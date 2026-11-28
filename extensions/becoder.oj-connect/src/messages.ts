@@ -7,6 +7,15 @@ import * as vscode from 'vscode';
 export function userError(error: unknown): string {
 	const message = error instanceof Error ? error.message : String(error);
 	if (message === 'translation-model-unavailable') { return vscode.l10n.t('Choose an available translation model in Beacon Settings → Problem translation.'); }
+	if (message === 'translation-response-timeout' || message === 'translation-timeout') { return vscode.l10n.t('The translation model did not respond in time. The original statement is retained. Try again or choose a faster model.'); }
+	if (message === 'translation-stream-timeout') { return vscode.l10n.t('The translation stream stopped responding. The original statement is retained. Check the connection and try again.'); }
+	if (message === 'translation-authentication') { return vscode.l10n.t('The translation provider rejected the credentials or model access. Check the connection in Beacon settings.'); }
+	if (message === 'translation-quota') { return vscode.l10n.t('The translation provider account has insufficient balance. The original statement is retained.'); }
+	if (message === 'translation-rate-limit') { return vscode.l10n.t('The translation provider is rate limiting requests. The original statement is retained. Try again later.'); }
+	if (message === 'translation-unavailable') { return vscode.l10n.t('The translation provider is temporarily unavailable. The original statement is retained. Try again later.'); }
+	if (message === 'translation-network') { return vscode.l10n.t('The connection to the translation provider failed. The original statement is retained. Check the network and try again.'); }
+	if (message === 'translation-thinking-unsupported') { return vscode.l10n.t('This model rejected the translation thinking setting. Choose Use model settings under Beacon Settings → Problem translation, then try again.'); }
+	if (message === 'translation-request-rejected') { return vscode.l10n.t('The translation provider rejected the request. Check the selected model and parameters in Beacon settings.'); }
 	if (message === 'statement-translation-busy') { return vscode.l10n.t('This problem is already being translated.'); }
 	if (message === 'statement-source-changed' || message === 'statement-translation-owner') { return vscode.l10n.t('The problem changed or the translation was cancelled. Select the language again to start a new translation.'); }
 	if (message === 'translation-capacity' || message === 'translation-too-large') { return vscode.l10n.t('The problem exceeds this model\u2019s translation capacity. Choose a model with a larger context or output limit. The original statement is retained.'); }

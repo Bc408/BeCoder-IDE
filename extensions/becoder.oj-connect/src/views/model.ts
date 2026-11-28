@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { ProblemDocument, RecordRef, RecordSnapshot, LanguageOption, SubmissionEvaluation } from '../domain';
+import type { StatementTranslationPhase } from 'becoder-oj-connect';
 export interface PanelState {
 	kind: 'problem' | 'record';
 	labels: Record<string, string>;
@@ -14,7 +15,7 @@ export interface PanelState {
 	snapshot?: RecordSnapshot;
 	submission?: SubmissionEvaluation;
 	locale?: string;
-	translation?: { target: 'zh-CN' | 'en'; completed: number; total: number };
+	translation?: { target: 'zh-CN' | 'en'; completed: number; total: number; phase?: StatementTranslationPhase };
 	message?: string;
 	tracking?: boolean;
 	canRetry?: boolean;

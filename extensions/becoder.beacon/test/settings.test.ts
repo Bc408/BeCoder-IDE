@@ -10,6 +10,7 @@ import { Connections, connectionError } from '../src/connections';
 import { RequestRecovery } from '../src/requestRecovery';
 import { isProvider, normalizeBaseURL, providers, requiresApiKey, secretName, type ProviderId } from '../src/connection';
 import { emptyConfiguration, replaceDiscoveredModels, parameterPolicy, modelParameterIssues, parseConfiguration, parseModel, validateModel, type SettingsCommand } from '../src/modelConfiguration';
+import { translationModelSettings } from '../src/models';
 import * as mock from './vscodeMock';
 
 async function fixture(run: (connections: Connections, context: ReturnType<typeof mock.reset>) => Promise<void>) {
@@ -22,6 +23,95 @@ function apply(connections: Connections, command: Omit<SettingsCommand, 'revisio
 }
 
 suite('Beacon settings', () => {
+	test('translation request settings clone nested overrides and preserve model defaults and custom service policy', () => {
+		const saved = { thinking: 'enabled' as const, effort: 'max' as const, overrides: { reasoning: true, reasoningEfforts: ['high' as const], maxOutputTokens: 2000 } };
+		const before = structuredClone(saved);
+		for (const provider of ['deepseek', 'bailian', 'moonshot', 'ollama', 'custom'] as const) {
+			const result = translationModelSettings(provider, saved);
+			assert.deepStrictEqual(result, provider === 'custom' ? before : { thinking: 'disabled', overrides: { reasoning: true, reasoningEfforts: ['high'], maxOutputTokens: 2000 } });
+			assert.notStrictEqual(result, saved);
+			result.overrides!.reasoningEfforts!.push('low');
+			assert.deepStrictEqual(saved, before);
+			assert.deepStrictEqual(translationModelSettings(provider, saved, 'model-default'), before);
+		}
+	});
+	test('legacy translation settings default to disabled without rewriting the saved document', async () => fixture(async connections => {
+		const before = structuredClone(mock.values.get('modelConfiguration'));
+		await apply(connections, { type: 'selectTranslationModel', id: 'deepseek-flash' });
+		assert.equal(connections.translationConnection().translationThinking, 'disabled');
+		assert.deepStrictEqual(connections.translationConnection().modelSettings, { thinking: 'disabled' });
+		assert.equal(Object.hasOwn(parseConfiguration(before), 'translationThinking'), false);
+		assert.equal(Object.hasOwn(mock.values.get('modelConfiguration') as object, 'translationThinking'), false);
+	}));
+	test('translation thinking parser rejects malformed modes and retains explicit choices', () => {
+		const data = emptyConfiguration();
+		for (const translationThinking of [null, true, 0, '', 'enabled', 'default', {}, []]) {
+			assert.throws(() => parseConfiguration({ ...data, translationThinking }), /invalid-translation-thinking/);
+		}
+		for (const translationThinking of ['disabled', 'model-default'] as const) {
+			assert.equal(parseConfiguration({ ...data, translationThinking }).translationThinking, translationThinking);
+		}
+	});
+	test('translation effective parameters bypass chat thinking conflicts without changing shared model settings', async () => fixture(async connections => {
+		const data = parseConfiguration(mock.values.get('modelConfiguration'));
+		data.providers.deepseek.models[0].settings = { thinking: 'enabled', effort: 'high', overrides: { reasoning: true, maxOutputTokens: 2000 } };
+		data.providers.deepseek.models[0].parameters = { temperature: 0.4, topP: 0.7, maxOutputTokens: 1500 };
+		mock.values.set('modelConfiguration', data); await connections.refresh();
+		const chat = connections.snapshot;
+		assert.throws(() => connections.request(async input => ({ ok: false, path: input.path }), 'none', [], false), /unsupported-sampling/);
+		await apply(connections, { type: 'selectTranslationModel', id: 'deepseek-flash' });
+		const connection = connections.translationConnection();
+		assert.deepStrictEqual(connection.modelSettings, { thinking: 'disabled', overrides: { reasoning: true, maxOutputTokens: 2000 } });
+		assert.deepStrictEqual(connection.parameters, { temperature: 0.4, topP: 0.7, maxOutputTokens: 1500 });
+		assert.deepStrictEqual(connections.snapshot.modelSettings, chat.modelSettings);
+		assert.deepStrictEqual(connections.settings.providers.deepseek.models[0].settings, data.providers.deepseek.models[0].settings);
+	}));
+	test('known translation providers disable thinking and clear inherited effort without mutating chat models', async () => fixture(async (connections, context) => {
+		const data = parseConfiguration(mock.values.get('modelConfiguration'));
+		for (const provider of ['deepseek', 'bailian', 'moonshot', 'ollama'] as const) {
+			data.providers[provider].models = [parseModel({ id: 'translator', name: 'Translator', parameters: { temperature: 0.2 }, settings: { thinking: 'enabled', effort: 'max', overrides: { reasoning: false, maxOutputTokens: 2000 } } })];
+			await context.secrets.store(secretName(provider), 'fixture-key');
+		}
+		mock.values.set('modelConfiguration', data); await connections.refresh();
+		for (const provider of ['deepseek', 'bailian', 'moonshot', 'ollama'] as const) {
+			await apply(connections, { type: 'selectTranslationModel', provider, id: 'translator' });
+			const connection = connections.translationConnection();
+			assert.deepStrictEqual(connection.modelSettings, { thinking: 'disabled', overrides: { reasoning: false, maxOutputTokens: 2000 } });
+			assert.deepStrictEqual(connections.settings.providers[provider].models[0].settings, { thinking: 'enabled', effort: 'max', overrides: { reasoning: false, maxOutputTokens: 2000 } });
+		}
+	}));
+	test('translation thinking mode switches only future snapshots and never selects another model', async () => fixture(async connections => {
+		await apply(connections, { type: 'saveModel', originalId: 'deepseek-flash', model: { id: 'deepseek-flash', name: 'Shared model', parameters: {}, settings: { thinking: 'enabled', effort: 'high' } } });
+		await apply(connections, { type: 'selectTranslationModel', id: 'deepseek-flash' });
+		const frozen = connections.translationConnection(), chat = connections.snapshot;
+		await apply(connections, { type: 'setTranslationThinking', thinking: 'model-default' });
+		assert.equal(connections.settings.translationThinking, 'model-default');
+		assert.deepStrictEqual(connections.settings.translationSelection, { provider: 'deepseek', model: 'deepseek-flash' });
+		assert.deepStrictEqual(connections.translationConnection().modelSettings, { thinking: 'enabled', effort: 'high' });
+		assert.equal(connections.translationConnection().translationThinking, 'model-default');
+		assert.deepStrictEqual(frozen.modelSettings, { thinking: 'disabled' });
+		assert.equal(frozen.translationThinking, 'disabled');
+		assert.deepStrictEqual(connections.snapshot.modelSettings, chat.modelSettings);
+		assert.deepStrictEqual(connections.settings.selection, { provider: 'deepseek', model: 'deepseek-flash' });
+		await apply(connections, { type: 'setTranslationThinking', thinking: 'disabled' });
+		assert.equal(connections.translationConnection().translationThinking, 'disabled');
+		await assert.rejects(apply(connections, { type: 'setTranslationThinking' }), /invalid-translation-thinking/);
+	}));
+	test('custom translation preserves service defaults without claiming a reasoning shutdown', async () => fixture(async connections => {
+		await apply(connections, { type: 'saveConnection', provider: 'custom', baseURL: 'https://host.test/api' });
+		await apply(connections, { type: 'saveModel', provider: 'custom', model: { id: 'opaque', name: 'Opaque', parameters: { topP: 0.7 }, settings: { overrides: { reasoning: true } } } });
+		await apply(connections, { type: 'selectTranslationModel', provider: 'custom', id: 'opaque' });
+		assert.deepStrictEqual(connections.translationConnection().modelSettings, { overrides: { reasoning: true } });
+		await apply(connections, { type: 'setTranslationThinking', provider: 'custom', thinking: 'model-default' });
+		assert.deepStrictEqual(connections.translationConnection().modelSettings, { overrides: { reasoning: true } });
+		assert.deepStrictEqual(connections.settings.translationSelection, { provider: 'custom', model: 'opaque' });
+	}));
+	test('custom translation still rejects unsupported saved reasoning controls when reasoning is unavailable', async () => fixture(async connections => {
+		const data = parseConfiguration(mock.values.get('modelConfiguration'));
+		data.providers.custom = { baseURL: 'https://host.test/api', models: [parseModel({ id: 'opaque', name: 'Opaque', parameters: {}, settings: { thinking: 'disabled', overrides: { reasoning: false } } })] };
+		mock.values.set('modelConfiguration', data); await connections.refresh();
+		await assert.rejects(apply(connections, { type: 'selectTranslationModel', provider: 'custom', id: 'opaque' }), /invalid-thinking/);
+	}));
 	test('translation selection is independent from chat enabled state and uses frozen shared credentials', async () => fixture(async (connections, context) => {
 		const chatSelection = connections.settings.selection;
 		await apply(connections, { type: 'saveModel', provider: 'custom', model: { id: 'translate', name: 'Translator', parameters: {}, settings: {} } });

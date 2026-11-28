@@ -21,7 +21,7 @@ test('problem panel keeps original until publication and suppresses cancelled cl
 	const modulePath = require.resolve('../src/views/problemPanel'); delete require.cache[modulePath];
 	const event = () => ({ dispose() {} });
 	Module._load = function (id: string, ...args: unknown[]) {
-		if (id === 'vscode') { return { l10n: { t: (value: string) => value }, window: { showInformationMessage: async (value: string) => notices.push(value) }, env: { language: 'zh-cn' }, Uri: { parse: (value: string) => ({ fsPath: fileURLToPath(value) }) }, workspace: { onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event } }; }
+		if (id === 'vscode') { return { l10n: { t: (value: string) => value }, window: { showInformationMessage: async (value: string) => notices.push(value), showWarningMessage: async (value: string) => notices.push(value) }, env: { language: 'zh-cn' }, Uri: { parse: (value: string) => ({ fsPath: fileURLToPath(value) }) }, workspace: { onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event } }; }
 		if (id === './webview') { return { labels: () => ({}), Panel: class {
 			constructor(_context: unknown, readonly state: PanelState, action: (value: PanelAction) => Promise<void>, readonly close: () => void) { captures.push({ state, action, close }); }
 			update(value: Partial<PanelState>) { Object.assign(this.state, value); } reveal() {} dispose() { this.close(); }
@@ -30,9 +30,9 @@ test('problem panel keeps original until publication and suppresses cancelled cl
 	};
 	try {
 		const { ProblemPanel } = require('../src/views/problemPanel');
-		let calls = 0, finish!: (value: StatementContent) => void, pendingSignal!: AbortSignal;
+		let calls = 0, finish!: (value: StatementContent) => void, pendingSignal!: AbortSignal, progress!: (completed: number, total: number, phase?: string) => void;
 		const panels = new ProblemPanel({}, { preferredLanguage: () => undefined, selectLanguage: () => {},
-			translateStatement: (_source: unknown, _target: unknown, signal: AbortSignal) => { calls++; pendingSignal = signal; return new Promise<StatementContent>(resolve => { finish = resolve; }); } });
+			translateStatement: (_source: unknown, _target: unknown, signal: AbortSignal, report: typeof progress) => { calls++; pendingSignal = signal; progress = report; return new Promise<StatementContent>(resolve => { finish = resolve; }); } });
 		const document = { ref: { site: 'luogu' as const, nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' }, title: 'Original', bodies: [{ locale: 'en', sections: [{ format: 'markdown' as const, content: 'Original text' }] }], samples: [], limits: [], interactive: false };
 		for (const outcome of ['compiler-refresh', 'success', 'cancel', 'close', 'replace']) {
 			await panels.open(document, uri, source); const capture = captures.at(-1)!;
@@ -40,10 +40,16 @@ test('problem panel keeps original until publication and suppresses cancelled cl
 			await capture.action({ action: 'selectLocale', locale: 'en' }); assert.strictEqual(calls, before);
 			const pending = capture.action({ action: 'selectLocale', locale: 'zh-CN' });
 			assert.strictEqual(capture.state.locale, 'en'); assert.ok(capture.state.translation);
+			progress(0, 2, 'receiving');
+			assert.strictEqual((capture.state.translation as { phase?: string }).phase, 'receiving');
 			await assert.rejects(capture.action({ action: 'selectLocale', locale: 'zh-CN' }), /statement-translation-busy/);
 			if (outcome === 'cancel') { await capture.action({ action: 'cancelTranslation' }); }
 			if (outcome === 'close') { capture.close(); }
 			if (outcome === 'replace') { await panels.open({ ...document, title: 'New original' }, uri, source); }
+			if (outcome === 'cancel' || outcome === 'close' || outcome === 'replace') {
+				const stopped = capture.state.translation;
+				progress(1, 2, 'validating'); assert.strictEqual(capture.state.translation, stopped);
+			}
 			const catalogue = [{ id: '27', family: 'cpp' as const, label: 'C++17' }];
 			if (outcome === 'compiler-refresh') { panels.updateLanguages(document.ref, catalogue); }
 			finish({ ...document, bodies: [...document.bodies, { locale: 'zh-CN', origin: 'translation', title: 'Translated', sections: [{ format: 'markdown', content: 'Translated' }] }] }); await pending;
@@ -55,10 +61,34 @@ test('problem panel keeps original until publication and suppresses cancelled cl
 			} else { assert.strictEqual(pendingSignal.aborted, true); assert.strictEqual(capture.state.locale, 'en'); }
 			panels.dispose();
 		}
+		const { OjPreferences } = require('../src/preferences');
+		for (const outcome of ['success', 'preference-failure']) {
+			let savedLocale = 'en', preferenceWrites = 0;
+			const preferences = new OjPreferences({ get: () => savedLocale, update: async (_key: string, value: string) => { preferenceWrites++; if (outcome === 'preference-failure') { throw new Error('settings-write-failed'); } savedLocale = value; } });
+			const atcoder = { ...document, ref: { site: 'atcoder', nativeId: 'abc086/abc086_a', url: 'https://atcoder.jp/contests/abc086/tasks/abc086_a' } };
+			const translated = { ...atcoder, bodies: [...atcoder.bodies, { locale: 'zh-CN', origin: 'translation', sections: [{ format: 'markdown', content: '已保存的完整译文' }] }] };
+			const atcoderPanels = new ProblemPanel({}, { preferredLanguage: () => undefined, selectLanguage: () => {}, translateStatement: async () => translated }, preferences);
+			await atcoderPanels.open(atcoder, uri, source); const capture = captures.at(-1)!;
+			assert.strictEqual(capture.state.locale, 'en');
+			await capture.action({ action: 'selectLocale', locale: 'zh-CN' });
+			assert.strictEqual(preferenceWrites, 1, 'first translation persists the explicitly selected language');
+			assert.strictEqual(capture.state.locale, 'zh-CN');
+			atcoderPanels.refreshPreferences();
+			assert.strictEqual(capture.state.locale, 'zh-CN', 'compiler-only preference refresh retains the current language');
+			if (outcome === 'success') {
+				assert.strictEqual(savedLocale, 'zh-CN');
+				savedLocale = 'en'; atcoderPanels.refreshPreferences(true);
+				assert.strictEqual(capture.state.locale, 'en', 'an explicit statement-language setting change still applies');
+			} else { assert.match(notices.at(-1) ?? '', /translation.*saved.*language.*not.*saved/i); }
+			atcoderPanels.dispose();
+		}
 		const { userError } = require('../src/messages');
 		assert.match(userError(new Error('translation-incomplete')), /incomplete.*try again/i);
 		assert.match(userError(new Error('translation-capacity')), /capacity.*larger/i);
 		assert.match(userError(new Error('statement-cache-save-failed')), /could not be saved/i);
+		assert.match(userError(new Error('translation-response-timeout')), /respond.*time|timed out/i);
+		assert.match(userError(new Error('translation-rate-limit')), /limit|too many/i);
+		assert.match(userError(new Error('translation-thinking-unsupported')), /model settings/i);
 		assert.doesNotMatch(userError(new Error('statement-cache-unreadable')), /statement-cache-unreadable/);
 	} finally { Module._load = original; delete require.cache[modulePath]; fs.rmSync(root, { recursive: true, force: true }); }
 });

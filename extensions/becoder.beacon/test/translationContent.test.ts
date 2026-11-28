@@ -5,8 +5,15 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { parseMarkdown } from 'becoder-content';
+import type { Element, Nodes, Root } from 'hast';
 import type { StatementRead } from 'becoder-oj-connect';
 import * as translation from '../src/translationContent';
+import { translationSystemPrompt } from '../src/translationPrompts';
+
+declare module 'becoder-content' {
+	export function parseMarkdown(source: string, options?: { dialect: 'luogu' | 'beacon' }): Root;
+}
 
 const source = (content: string, format: 'html' | 'markdown' = 'markdown'): StatementRead => ({
 	ref: { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' },
@@ -14,6 +21,125 @@ const source = (content: string, format: 'html' | 'markdown' = 'markdown'): Stat
 	samples: [{ input: ' 1  2\r\n', output: '3\n' }], limits: [{ label: 'Time Limit', value: '1s' }], interactive: false
 });
 const connection = { provider: 'deepseek' as const, baseURL: 'https://api.deepseek.com', model: 'fixture', parameters: {}, capabilities: { purpose: 'chat' as const, tools: false, vision: false, reasoning: false, source: 'manual' as const, contextWindow: 32768, maxInputTokens: 24576, maxOutputTokens: 8192 } };
+function translatedContent(content: string, edit: (text: string) => string, format: 'html' | 'markdown' = 'markdown'): string {
+	const prepared = translation.prepareStatementTranslation(source(content, format), 'zh-CN');
+	return translation.applyStatementTranslation(prepared, translation.translationBatches(prepared, connection).map(batch => ({ id: batch.id, parts: batch.parts.map(part => ({ ...part, text: edit(part.text) })) }))).sections[0].content;
+}
+function elements(node: Nodes, tag: string): Element[] {
+	return [...(node.type === 'element' && node.tagName === tag ? [node] : []), ...('children' in node ? node.children.flatMap(child => elements(child, tag)) : [])];
+}
+function renderedText(node: Nodes): string {
+	return node.type === 'text' ? node.value : 'children' in node ? node.children.map(renderedText).join('') : '';
+}
+test('Luogu callouts retain their directive structure and translated visible labels', () => {
+	const content = translatedContent(':::warning[Read this]{open}\nBody\n:::', text => text.replace('Read this', '注意').replace('Body', '正文'));
+	const tree = parseMarkdown(content);
+	assert.equal(elements(tree, 'details').length, 1);
+	assert.equal(elements(tree, 'details')[0].properties.open, true);
+	assert.equal(renderedText(elements(tree, 'summary')[0]), '注意');
+	assert.equal(renderedText(tree), '注意正文');
+});
+test('all four callout title attributes translate their visible summaries', () => {
+	for (const name of ['info', 'warning', 'success', 'error']) {
+		const content = translatedContent(':::' + name + '{title="Read this" open #target .notice data-source="keep:exact"}\nBody\n:::', text => text.replace('Read this', '注意').replace('Body', '正文'));
+		const tree = parseMarkdown(content);
+		assert.equal(renderedText(elements(tree, 'summary')[0]), '注意');
+		assert.equal(elements(tree, 'details')[0].properties.open, true);
+		assert.ok(content.includes('open #target .notice data-source="keep:exact"'));
+		assert.equal(renderedText(tree), '注意正文');
+	}
+});
+test('callout title quoting entities and label precedence follow the shared parser', () => {
+	for (const [original, summary, retained] of [
+		[':::warning{title="Read &quot;this&quot; &amp; that" open}\nBody\n:::', '阅读 "这里" & 那里', 'open'],
+		[":::info{title='Read \"this\" \\path' open}\nBody\n:::", '阅读 "这里" \\path', 'open'],
+		['::::success{data-note="title=untouched" title=Read:this open}\nBody\n::::', '阅读:这里', 'data-note="title=untouched"'],
+		[':::error[Label]{title="Read this" open}\nBody\n:::', '阅读 这里', '[标签]'],
+		[':::warning{title="Hidden" title="Read this" open}\nBody\n:::', '阅读 这里', 'title="Hidden"'],
+		[':::info[Label]{title="" open}\nBody\n:::', '标签', 'title=""']
+	]) {
+		const content = translatedContent(original, text => text.replace('Read', '阅读').replaceAll('this', '这里').replace('that', '那里').replace('Label', '标签').replace('Body', '正文'));
+		const tree = parseMarkdown(content);
+		assert.equal(renderedText(elements(tree, 'summary')[0]), summary, original);
+		assert.equal(elements(tree, 'details').length, 1);
+		assert.ok(content.includes(retained), original);
+	}
+});
+test('callout titles retain numbers source markers and safe attribute boundaries', () => {
+	const original = ':::warning{title="Read 10 and __BC0__" open data-source=keep}\nBody\n:::';
+	const content = translatedContent(original, text => text.replace('Read', '阅读').replace(' and ', ' 和 ').replace('Body', '正文'));
+	assert.equal(renderedText(elements(parseMarkdown(content), 'summary')[0]), '阅读 10 和 __BC0__');
+	assert.ok(content.includes('open data-source=keep'));
+	assert.throws(() => translatedContent(original, text => text.includes('Read') ? text.replace(/(__BC\d+_\d+__)/, '1$1') : text), /translation-protected-content/);
+	const hostile = translatedContent(':::warning{title="Read" open data-source=keep}\nBody\n:::', text => text.replace('Read', '阅读" open=false}<img src=evil>'));
+	const tree = parseMarkdown(hostile);
+	assert.equal(renderedText(elements(tree, 'summary')[0]), '阅读" open=false}<img src=evil>');
+	assert.equal(elements(tree, 'details').length, 1);
+	assert.equal(elements(tree, 'details')[0].properties.open, true);
+	assert.equal(elements(tree, 'img').length, 0);
+	assert.ok(hostile.includes('open data-source=keep'));
+});
+test('Luogu cute-table directives remain active after translating table labels', () => {
+	const content = translatedContent('::cute-table{tuack}\n\n| Label | Value |\n| --- | --- |\n| Upper | 10 |', text => text.replace('Label', '名称').replace('Value', '数值').replace('Upper', '上界'));
+	const tree = parseMarkdown(content);
+	assert.deepEqual(elements(tree, 'table')[0].properties.className, ['cute-table']);
+	assert.deepEqual(elements(tree, 'th').map(renderedText), ['名称', '数值']);
+});
+test('HTML blocks inside Markdown escape as HTML without exposing Markdown backslashes', () => {
+	const content = translatedContent('<div>Print a_b, x+y, a.b and <strong>the answer</strong>.</div>', text => text.replace('Print', '输出').replace('the answer', '答案'));
+	assert.equal(renderedText(parseMarkdown(content)), '输出 a_b, x+y, a.b and 答案.');
+	assert.equal(elements(parseMarkdown(content), 'strong').length, 1);
+});
+test('existing Markdown escapes retain their displayed identifiers', () => {
+	const content = translatedContent('Print a\\_b and a\\*b.', text => text.replace('Print', '输出').replace(' and ', ' 和 '));
+	assert.equal(renderedText(parseMarkdown(content)), '输出 a_b 和 a*b.');
+});
+test('Chinese prose preserves emphasis when English surrounding spaces disappear', () => {
+	const content = translatedContent('Read _the answer_ now.', text => text.replace('Read ', '阅读').replace('the answer', '答案').replace(' now.', '现在。'));
+	const tree = parseMarkdown(content);
+	assert.equal(renderedText(tree), '阅读答案现在。');
+	assert.equal(renderedText(elements(tree, 'em')[0]), '答案');
+});
+test('nested emphasis keeps its original nesting inside Chinese prose', () => {
+	for (const [original, outer] of [['Read __*the answer*__ now.', 'strong'], ['Read _**the answer**_ now.', 'em'], ['Read **the _answer_** now.', 'strong']]) {
+		const content = translatedContent(original, text => text.replace('Read ', '阅读').replace('the ', '').replace('answer', '答案').replace(' now.', '现在。'));
+		const tree = parseMarkdown(content);
+		assert.equal(renderedText(tree), '阅读答案现在。');
+		assert.equal(elements(tree, 'em').length, 1);
+		assert.equal(elements(tree, 'strong').length, 1);
+		assert.equal(elements(elements(tree, outer)[0], outer === 'strong' ? 'em' : 'strong').length, 1);
+	}
+});
+test('new numeric text cannot extend or change a protected number', () => {
+	for (const [prefix, suffix] of [['1', ''], ['', '0'], ['-', ''], ['.', ''], ['', '.5'], ['', 'e2']]) {
+		assert.throws(() => translatedContent('The bound is 10.', text => text.includes('The bound is') ? text.replace(/(__BC\d+__)/, prefix + '$1' + suffix) : text), /translation-protected-content/, JSON.stringify({ prefix, suffix }));
+	}
+});
+test('normal translated punctuation negative bounds and protected formulas remain valid', () => {
+	const content = translatedContent('The lower bound is -5; the upper bound is 10. Keep $n+1$.', text => text.replace('The lower bound is ', '下界为').replace('; the upper bound is ', '，上界为').replace('. Keep ', '。保留').replace(/\.$/, '。'));
+	assert.ok(content.includes('-5'));
+	assert.ok(content.includes('10'));
+	assert.ok(content.includes('$n+1$'));
+	assert.match(renderedText(parseMarkdown(content)), /下界为-5，上界为10。保留/);
+});
+test('GFM automatic links preserve their original address as protected source', () => {
+	for (const original of ['See www.example.com for details.', 'Contact <help@example.com>.']) {
+		const content = translatedContent(original, text => text.replaceAll('example.com', 'different.org').replace('See', '参阅').replace('Contact', '联系'));
+		assert.ok(content.includes('example.com'));
+		assert.ok(!content.includes('different.org'));
+	}
+});
+test('service-default reasoning keeps its output allowance and reserves the actual context budget', () => {
+	const prepared = translation.prepareStatementTranslation(source('Find the answer.'), 'zh-CN');
+	for (const configured of [
+		{ ...connection, provider: 'custom' as const, parameters: { maxOutputTokens: 2048 } },
+		{ ...connection, translationThinking: 'model-default' as const, modelSettings: { thinking: 'enabled' as const }, parameters: { maxOutputTokens: 2048 } }
+	]) {
+		const batch = translation.translationBatches(prepared, configured)[0];
+		assert.equal(batch.maxOutputTokens, 2048);
+		assert.throws(() => translation.translationBatches(prepared, { ...configured, capabilities: { ...configured.capabilities, contextWindow: 2048 } }), /translation-capacity/);
+	}
+});
 test('code math numbers links and trailing text remain complete after translation', () => {
 	assert.equal(typeof translation.prepareStatementTranslation, 'function');
 	const input = source('Given $1 \\le n \\le 10^5$, read `n`.\n\n```cpp\nauto s="```";\n```\n\nPrint the answer. [Guide](https://example.org/1).');
@@ -49,7 +175,7 @@ test('reordered structural protection tokens cannot change the source document t
 	const prepared = translation.prepareStatementTranslation(source('<p>Keep <strong>important</strong> terms.</p>', 'html'), 'zh-CN');
 	const batches = translation.translationBatches(prepared, connection);
 	assert.throws(() => translation.applyStatementTranslation(prepared, batches.map(batch => ({ id: batch.id, parts: batch.parts.map(part => {
-		const tokens = part.text.match(/BC_[a-f0-9]+_\d+_END/g) ?? [];
+		const tokens = part.text.match(/__BC(?:\d+_)*\d+__|BC_[a-f0-9]+_\d+_END/g) ?? [];
 		return { ...part, text: tokens.length > 1 ? part.text.replace(tokens[0]!, 'TEMP').replace(tokens.at(-1)!, tokens[0]!).replace('TEMP', tokens.at(-1)!) : part.text };
 	}) }))), /translation-protected-content/);
 });
@@ -92,4 +218,97 @@ test('Chinese to English retains tables, formulas, code and exact sample bytes',
 	assert.match(result.sections[0].content, /\| Condition \|/); assert.match(result.sections[0].content, /-5/);
 	assert.ok(result.sections[0].content.includes('// 注释不翻译\nint n = 5;')); assert.ok(result.sections[0].content.includes('$n$'));
 	assert.deepStrictEqual(input, original);
+});
+
+test('protection uses compact task-local tokens and keeps marker-like source text unambiguous', () => {
+	const compact = translation.prepareStatementTranslation(source('Given $n$, print 42.'), 'zh-CN');
+	assert.ok(Object.keys(compact.protected).every(token => /^__BC\d+__$/.test(token)));
+	const prepared = translation.prepareStatementTranslation(source('Keep __BC0__ and __BC1_0__ beside $x$'), 'zh-CN');
+	for (const literal of ['__BC0__', '__BC1_0__']) {
+		assert.ok(Object.values(prepared.protected).includes(literal));
+		assert.ok(!prepared.parts.some(part => part.text.includes(literal)));
+	}
+	const batches = translation.translationBatches(prepared, connection);
+	const result = translation.applyStatementTranslation(prepared, batches.map(batch => ({ id: batch.id, parts: batch.parts })));
+	assert.equal(result.sections[0].content, prepared.source.version.sections[0].content);
+});
+
+test('unknown duplicate and cross-part protection tokens cannot become natural-language output', () => {
+	const prepared = translation.prepareStatementTranslation(source('Keep $x$ and 12.\n\nPrint $y$.'), 'zh-CN');
+	const batches = translation.translationBatches(prepared, connection);
+	const results = batches.map(batch => ({ id: batch.id, parts: batch.parts.map(part => ({ ...part })) }));
+	const content = results[0].parts.at(-1)!;
+	assert.throws(() => translation.applyStatementTranslation(prepared, results.map(batch => ({ ...batch, parts: batch.parts.map(part => part === content ? { ...part, text: part.text + ' __BC999999__' } : part) }))), /translation-protected-content/);
+	const token = prepared.slots.at(-1)!.tokens[0];
+	assert.throws(() => translation.applyStatementTranslation(prepared, results.map(batch => ({ ...batch, parts: batch.parts.map(part => part === content ? { ...part, text: part.text + token } : part) }))), /translation-protected-content/);
+	const otherToken = prepared.slots[0].tokens[0];
+	assert.throws(() => translation.applyStatementTranslation(prepared, results.map(batch => ({ ...batch, parts: batch.parts.map(part => part === content ? { ...part, text: part.text.replace(token, otherToken) } : part) }))), /translation-protected-content/);
+});
+
+test('part IDs can arrive out of order without changing document order or protected content', () => {
+	const prepared = translation.prepareStatementTranslation(source('Keep $x$\n\nPrint $y$'), 'zh-CN');
+	const results = translation.translationBatches(prepared, connection).map(batch => ({ id: batch.id, parts: batch.parts.slice().reverse() }));
+	assert.deepStrictEqual(translation.applyStatementTranslation(prepared, results).sections, prepared.source.version.sections);
+	assert.match(translationSystemPrompt, /IDs exactly once/);
+	assert.doesNotMatch(translationSystemPrompt, /IDs in the same order/);
+});
+
+test('translation token estimation is an integer heuristic rather than UTF-8 byte counting', () => {
+	assert.equal(typeof translation.estimateTranslationTokens, 'function');
+	assert.equal(translation.estimateTranslationTokens(''), 0);
+	for (const text of ['Useful natural language. '.repeat(100), '给定一个整数序列，输出答案。'.repeat(100)]) {
+		const estimate = translation.estimateTranslationTokens(text);
+		assert.ok(Number.isSafeInteger(estimate) && estimate > 0);
+		assert.ok(estimate < Buffer.byteLength(text, 'utf8') * 0.8);
+	}
+});
+
+test('batches expose actual output budgets and fit input output and shared context limits', () => {
+	const prepared = translation.prepareStatementTranslation(source('Given $n$, output the answer.'), 'zh-CN');
+	const smallContext = { ...connection, capabilities: { ...connection.capabilities, contextWindow: 1400 } };
+	const batches = translation.translationBatches(prepared, smallContext);
+	assert.equal(batches.length, 1);
+	for (const batch of batches) {
+		assert.ok(Number.isSafeInteger(batch.maxOutputTokens) && batch.maxOutputTokens > 0);
+		assert.ok(batch.maxOutputTokens < smallContext.capabilities.maxOutputTokens);
+		const inputTokens = translation.estimateTranslationTokens(translationSystemPrompt + translation.translationPayload(batch, prepared.source));
+		assert.ok(inputTokens <= smallContext.capabilities.maxInputTokens);
+		assert.ok(inputTokens + batch.maxOutputTokens <= smallContext.capabilities.contextWindow);
+	}
+	for (const capabilities of [
+		{ ...connection.capabilities, maxInputTokens: 64 },
+		{ ...connection.capabilities, maxOutputTokens: 64 },
+		{ ...connection.capabilities, contextWindow: 64 }
+	]) {
+		assert.throws(() => translation.translationBatches(prepared, { ...connection, capabilities }), /translation-capacity/);
+	}
+});
+
+test('explicit output settings cannot exceed the service cap or silently truncate a whole part', () => {
+	const prepared = translation.prepareStatementTranslation(source('Print the answer.'), 'zh-CN');
+	assert.throws(() => translation.translationBatches(prepared, { ...connection, parameters: { maxOutputTokens: 1024 }, capabilities: { ...connection.capabilities, maxOutputTokens: 512 } }), /translation-capacity/);
+	assert.throws(() => translation.translationBatches(prepared, { ...connection, parameters: { maxOutputTokens: 64 } }), /translation-capacity/);
+	const bounded = translation.translationBatches(prepared, { ...connection, parameters: { maxOutputTokens: 512 } });
+	assert.ok(bounded.every(batch => batch.maxOutputTokens <= 512));
+});
+
+test('soft output targets split long statements at complete parts while retaining a larger single part', () => {
+	const prepared = translation.prepareStatementTranslation(source(Array.from({ length: 12 }, () => 'Every value belongs to the sequence. '.repeat(20)).join('\n\n')), 'zh-CN');
+	const batches = translation.translationBatches(prepared, connection);
+	assert.ok(batches.length > 1);
+	assert.deepStrictEqual(batches.flatMap(batch => batch.parts), prepared.parts);
+	assert.ok(batches.every(batch => batch.maxOutputTokens <= 3072));
+	const large = translation.prepareStatementTranslation(source('Every value belongs to the sequence. '.repeat(160)), 'zh-CN');
+	const largeBatches = translation.translationBatches(large, connection);
+	assert.deepStrictEqual(largeBatches.flatMap(batch => batch.parts), large.parts);
+	assert.ok(largeBatches.some(batch => batch.maxOutputTokens > 3072 && batch.maxOutputTokens <= 8192));
+});
+
+test('formula-dense content has a compact complete payload', context => {
+	const prepared = translation.prepareStatementTranslation(source(Array.from({ length: 6 }, () => 'Given $n_i$, every value is at most 100 and at least -5. '.repeat(5)).join('\n\n')), 'zh-CN');
+	const batches = translation.translationBatches(prepared, connection);
+	const payloadBytes = batches.reduce((total, batch) => total + Buffer.byteLength(translation.translationPayload(batch, prepared.source), 'utf8'), 0);
+	context.diagnostic(JSON.stringify({ parts: prepared.parts.length, protectedTokens: Object.keys(prepared.protected).length, batches: batches.length, payloadBytes }));
+	assert.ok(payloadBytes < 10000, 'compact complete payload bytes: ' + payloadBytes);
+	assert.deepStrictEqual(batches.flatMap(batch => batch.parts), prepared.parts);
 });

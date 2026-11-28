@@ -11,7 +11,7 @@ import { SourceBinding } from '../sourceBinding';
 import { defaultLanguage, type OjPreferences } from '../preferences';
 import { compilerCatalogue, resolveCompiler, symbolicCompiler } from '../compilerCatalogue';
 import { selectStatement } from '../statementLanguages';
-import type { StatementRead, StatementLanguage, StatementContent } from 'becoder-oj-connect';
+import type { StatementRead, StatementLanguage, StatementContent, StatementTranslationPhase } from 'becoder-oj-connect';
 
 export interface ProblemActions {
 	preferredLanguage(site: SiteId, family: 'c' | 'cpp'): string | undefined;
@@ -21,7 +21,7 @@ export interface ProblemActions {
 	openLink(url: string): Promise<void>;
 	loadLanguages?(problem: ProblemRef, signal: AbortSignal): Promise<LanguageCatalogue>;
 	mergeStatement?(document: StatementContent): Promise<StatementContent>;
-	translateStatement?(source: StatementRead, target: StatementLanguage, signal: AbortSignal, progress: (completed: number, total: number) => void): Promise<StatementContent>;
+	translateStatement?(source: StatementRead, target: StatementLanguage, signal: AbortSignal, progress: (completed: number, total: number, phase?: StatementTranslationPhase) => void): Promise<StatementContent>;
 }
 interface ProblemPanelEntry {
 	panel: Panel;
@@ -82,10 +82,16 @@ export class ProblemPanel implements vscode.Disposable {
 						if (!entry || !sourceStatement || !this.actions.translateStatement) { throw new Error('translation-model-unavailable'); }
 						const request = new AbortController(); entry.translation = request;
 						const current = () => this.panels.get(key) === entry && entry.translation === request && !request.signal.aborted;
-						panel.update({ translation: { target: value.locale, completed: 0, total: 0 } });
+						panel.update({ translation: { target: value.locale, completed: 0, total: 0, phase: 'waiting' } });
 						try {
-							const translated = await this.actions.translateStatement(sourceStatement, value.locale, request.signal, (completed, total) => { if (current()) { panel.update({ translation: { target: value.locale, completed, total } }); } });
-							if (current()) { panel.update({ problem: validateProblem({ ...panel.state.problem!, ...translated }), locale: value.locale }); }
+							const translated = await this.actions.translateStatement(sourceStatement, value.locale, request.signal, (completed, total, phase) => { if (current()) { panel.update({ translation: { target: value.locale, completed, total, phase } }); } });
+							if (current()) {
+								panel.update({ problem: validateProblem({ ...panel.state.problem!, ...translated }), locale: value.locale });
+								if (document.ref.site === 'atcoder') {
+									try { await this.preferences?.selectStatementLocale(value.locale); }
+									catch { if (current()) { void vscode.window.showWarningMessage(vscode.l10n.t('The translation was saved, but the preferred statement language could not be saved. The current language is retained.')); } }
+								}
+							}
 						} catch (error) { if (!request.signal.aborted) { throw error; } }
 						finally { if (entry.translation === request) { entry.translation = undefined; panel.update({ translation: undefined }); } }
 					}
@@ -171,13 +177,13 @@ export class ProblemPanel implements vscode.Disposable {
 			if (options.some(option => option.id === languageId)) { panel.update({ languages: options, languageId }); }
 		}
 	}
-	refreshPreferences(): void {
+	refreshPreferences(statementLanguageChanged = false): void {
 		for (const { panel, binding } of this.panels.values()) {
 			const problem = panel.state.problem!;
 			const family = binding.source.languageId === 'c' ? 'c' : 'cpp';
 			const saved = this.actions.preferredLanguage(problem.ref.site, family);
 			const languageId = panel.state.languages?.find(option => option.id === saved)?.id ?? (saved === undefined && !this.preferences?.hasLanguagePreference(problem.ref.site, family) ? defaultLanguage(panel.state.languages ?? [], family, problem.ref.site)?.id : undefined);
-			panel.update({ languageId, ...(problem.ref.site === 'atcoder' ? { locale: this.preferences?.statementLocale(problem.bodies.map(body => body.locale)) } : {}) });
+			panel.update({ languageId, ...(statementLanguageChanged && problem.ref.site === 'atcoder' ? { locale: this.preferences?.statementLocale(problem.bodies.map(body => body.locale)) } : {}) });
 		}
 	}
 	beaconProblems() {

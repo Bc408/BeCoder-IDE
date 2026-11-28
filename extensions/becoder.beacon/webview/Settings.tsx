@@ -6,7 +6,7 @@
 import { Children, cloneElement, isValidElement, useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { normalizeBaseURL, requiresApiKey, type ModelParameterName, type ProviderId } from '../src/connection';
 import { resolveCapabilities, type CapabilityField, type ModelCapabilities, type ModelSettings } from '../src/models';
-import { modelParameterIssues, parameterPolicy, type ConfiguredModel, type SettingsResult, type SettingsSnapshot } from '../src/modelConfiguration';
+import { modelParameterIssues, parameterPolicy, type ConfiguredModel, type SettingsCommand, type SettingsResult, type SettingsSnapshot } from '../src/modelConfiguration';
 import { ModelDiscoveryDialog, ModelSelect, ProviderSelector, SettingsDialog } from './SettingsDialogs';
 import { Notifications, type Notification } from './Notifications';
 import { ApiKeyDialog, ProviderTestResults, SavedApiKey, type RunSettings as Run } from './ApiKeyControls';
@@ -148,7 +148,9 @@ export function Settings({ post }: { post(message: unknown): void }) {
 	const [modelsOpen, setModelsOpen] = useState(true);
 	const [discovering, setDiscovering] = useState(false);
 	const [connectionDirty, setConnectionDirty] = useState(false);
-	const [result, setResult] = useState<{ ok: boolean; text: string }>();
+	const [operationResult, setResult] = useState<{ ok: boolean; text: string; type?: string }>();
+	const translationResult = operationResult && ['selectTranslationModel', 'setTranslationThinking'].includes(operationResult.type ?? '');
+	const result = (category === 'translation') === !!translationResult ? operationResult : undefined;
 	const [notices, setNotices] = useState<Notification[]>([]);
 	const [latestNotice, setLatestNotice] = useState<Notification>();
 	const noticeId = useRef(0);
@@ -178,7 +180,7 @@ export function Settings({ post }: { post(message: unknown): void }) {
 			const request = requests.current.get(value.requestId);
 			if (!request) { return; }
 			requests.current.delete(value.requestId); setLocalPending(false);
-			setResult({ ok: value.ok, text: value.ok ? request.type === 'fetchModels' ? t('Choose models, then confirm.', '请选择模型后确认。') : request.type === 'testProvider' ? t('Connection tests finished.', '连接测试已结束。') : t('Saved. Changes apply to the next response.', '已保存，修改将在下一轮回复中生效。') : value.error ?? t('Operation failed. Your draft is preserved.', '操作失败，已保留草稿。') });
+			setResult({ type: request.type, ok: value.ok, text: value.ok ? request.type === 'fetchModels' ? t('Choose models, then confirm.', '请选择模型后确认。') : request.type === 'testProvider' ? t('Connection tests finished.', '连接测试已结束。') : t('Saved. Changes apply to the next response.', '已保存，修改将在下一轮回复中生效。') : value.error ?? t('Operation failed. Your draft is preserved.', '操作失败，已保留草稿。') });
 			if (!value.ok) { notify(value.error ?? t('Operation failed. Your draft is preserved.', '操作失败，已保留草稿。')); }
 			else if (request.type === 'testProvider') {
 				const models = currentSnapshot.current?.providerTest?.models ?? [];
@@ -198,11 +200,12 @@ export function Settings({ post }: { post(message: unknown): void }) {
 	if (!snapshot) { return <main className="settings-page"><p>{t('Loading settings…', '正在读取设置…')}</p></main>; }
 	const testing = !!snapshot.providerTest?.running;
 	const state = { ...snapshot, pending: snapshot.pending || localPending || testing };
-	const run: Run = (command, revision = currentSnapshot.current!.revision) => {
+	const runForProvider = (command: Omit<SettingsCommand, 'requestId' | 'revision'>, revision = currentSnapshot.current!.revision): Promise<boolean> => {
 		if (currentSnapshot.current?.pending || currentSnapshot.current?.providerTest?.running || requests.current.size) { return Promise.resolve(false); }
 		const requestId = ++counter.current; setLocalPending(true); setResult(undefined);
-		return new Promise(resolve => { requests.current.set(requestId, { type: command.type, done: resolve }); post({ ...command, provider, revision, requestId }); });
+		return new Promise(resolve => { requests.current.set(requestId, { type: command.type, done: resolve }); post({ ...command, revision, requestId }); });
 	};
+	const run: Run = (command, revision) => runForProvider({ ...command, provider }, revision);
 	const cancelDiscovery = () => { post({ type: 'cancelDiscovery', provider, revision: snapshot.revision, requestId: ++counter.current, discoveryId: snapshot.discovery?.id }); lastCandidate.current = undefined; setDiscovering(false); flowEpoch.current++; setKeyFlow(undefined); };
 	const closeFlow = () => {
 		flowEpoch.current++;
@@ -250,6 +253,6 @@ export function Settings({ post }: { post(message: unknown): void }) {
 		</div><footer>{!state.pending && profile.models.length > 0 && <button disabled={busy} onClick={startTests}>{t('Test again', '重新检测')}</button>}<button className="settings-primary" onClick={closeFlow}>{state.pending ? t('Cancel tests', '取消检测') : t('Done', '完成')}</button></footer></SettingsDialog>}
 
 		{editing && <SettingsDialog title={editing === 'new' ? t('Add model', '添加模型') : t('Edit model', '编辑模型')} close={() => { if (!state.pending) { setEditing(undefined); } }}>{result && !result.ok && <p className="settings-feedback failure" role="alert">{result.text}</p>}<ModelForm provider={provider} snapshot={state} model={editing === 'new' ? undefined : editing} run={run} close={() => setEditing(undefined)} /></SettingsDialog>}
-		</div>{category === 'translation' && <div className="settings-main-content"><TranslationSettings snapshot={snapshot} post={post} /></div>}<div className="settings-notifications"><Notifications notices={notices} latest={latestNotice} dismiss={dismissNotice} /></div>
+		</div>{category === 'translation' && <div className="settings-main-content translation-settings"><TranslationSettings snapshot={state} run={runForProvider} error={result && !result.ok ? result.text : undefined} /></div>}<div className="settings-notifications"><Notifications notices={notices} latest={latestNotice} dismiss={dismissNotice} /></div>
 	</main>;
 }

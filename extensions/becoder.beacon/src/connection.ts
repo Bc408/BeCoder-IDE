@@ -21,6 +21,7 @@ export interface Connection {
 	parameters: ModelParameters;
 	capabilities?: ModelCapabilities;
 	modelSettings?: ModelSettings;
+	translationThinking?: 'disabled' | 'model-default';
 	apiKey?: string;
 }
 export interface ConnectionState {

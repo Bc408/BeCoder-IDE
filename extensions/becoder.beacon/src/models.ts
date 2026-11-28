@@ -24,6 +24,17 @@ export interface ModelSettings {
 	thinking?: 'enabled' | 'disabled';
 	effort?: 'low' | 'high' | 'max';
 }
+
+/** Translation settings are request-local; custom services own their reasoning defaults. */
+export function translationModelSettings(provider: ProviderId, settings: ModelSettings, thinking: 'disabled' | 'model-default' = 'disabled'): ModelSettings {
+	const result = structuredClone(settings);
+	if (provider !== 'custom' && thinking === 'disabled') {
+		result.thinking = 'disabled';
+		delete result.effort;
+	}
+	return result;
+}
+
 export const defaultCapabilities: ModelCapabilities = { purpose: 'chat', vision: true, reasoning: true, tools: true, source: 'default' };
 const capacityDefaults = { contextWindow: 32768, maxInputTokens: 24576, maxOutputTokens: 8192 };
 const supportFields = ['vision', 'reasoning', 'tools'] as const;
@@ -119,4 +130,13 @@ export function reasoningOptions(provider: ProviderId, _model: string, capabilit
 	if (provider === 'moonshot') { return { moonshot: settings.thinking ? { thinking: { type: settings.thinking } } : {} }; }
 	// Ollama's OpenAI-compatible endpoint exposes reasoning_effort, not the native /api/chat think field.
 	return { ollama: settings.thinking ? { reasoningEffort: settings.thinking === 'enabled' ? 'high' : 'none' } : {} };
+}
+
+/** Preserve omitted translation overrides without changing the chat transport policy. */
+export function translationReasoningOptions(provider: ProviderId, model: string, capabilities: ModelCapabilities, settings: ModelSettings, thinking: 'disabled' | 'model-default' = 'disabled'): ProviderMetadata {
+	// These names enable thinking inside the installed DeepSeek SDK. Keep its
+	// existing suppression when the selected model explicitly cannot reason.
+	const sdkThinkingDefault = provider === 'deepseek' && (model === 'deepseek-reasoner' || model.includes('deepseek-v4') || model.startsWith('deepseek-flash') || model.startsWith('deepseek-pro'));
+	if (provider !== 'custom' && thinking === 'model-default' && settings.thinking === undefined && !capabilities.reasoning && !sdkThinkingDefault) { return {}; }
+	return reasoningOptions(provider, model, capabilities, settings);
 }

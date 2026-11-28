@@ -11,7 +11,7 @@ import { InvalidToolInputError, jsonSchema, streamText, tool, wrapLanguageModel,
 import { fileModelOutput, type Generate, type ToolActivity } from './session';
 import { safeFileError, type FileInput, type FileOutput, type FilePermission, type FileRoot } from './fileTools';
 import { ConnectionError, normalizeBaseURL, requiresApiKey, type Connection, type ModelInfo, type ProviderId } from './connection';
-import { defaultCapabilities, ModelCapabilityError, reasoningOptions, resolveCapabilities, serviceCapabilities, validCapability, type ModelCapabilities } from './models';
+import { defaultCapabilities, ModelCapabilityError, reasoningOptions, resolveCapabilities, serviceCapabilities, translationModelSettings, translationReasoningOptions, validCapability, type ModelCapabilities } from './models';
 import { ProtocolRecorder } from './protocol';
 import { createWebTool, webModelOutput, type WebInput, type WebOutput } from './webTools';
 import { toolErrorCode, type ToolError } from './toolFeedback';
@@ -219,22 +219,126 @@ export async function testModelConnection(connection: Connection, signal: AbortS
 	} finally { controller.abort(); }
 }
 
-/** Independent task generation: no conversation assembly, tools, retries or history writes. */
-export async function generateTranslationBatch(connection: Connection, system: string, payload: string, signal: AbortSignal, request: typeof fetch = fetch): Promise<string> {
-	signal.throwIfAborted();
-	const capabilities = connection.capabilities ?? defaultCapabilities;
-	const result = streamText({ model: adapters[connection.provider].createModel(connection, request), system,
-		messages: [{ role: 'user', content: payload }], abortSignal: signal, maxRetries: 0, onError: () => {},
-		...connection.parameters, providerOptions: reasoningOptions(connection.provider, connection.model, capabilities, connection.modelSettings ?? {}) });
-	let text = '';
-	for await (const part of result.fullStream) {
-		signal.throwIfAborted();
-		if (part.type === 'error') { throw part.error; }
-		if (part.type === 'text-delta') { text += part.text; if (Buffer.byteLength(text, 'utf8') > 8 * 1024 * 1024) { throw new Error('translation-too-large'); } }
+export interface TranslationRequestDiagnostic {
+	elapsedMs: number;
+	firstResponseMs?: number;
+	firstTextMs?: number;
+	inputTokens?: number;
+	outputTokens?: number;
+	reasoningTokens?: number;
+	failure?: string;
+}
+export interface TranslationGenerationOptions {
+	onActivity?(): void;
+	diagnostic?(value: TranslationRequestDiagnostic): void;
+	responseTimeoutMs?: number;
+	idleTimeoutMs?: number;
+}
+
+class TranslationGenerationError extends Error { }
+
+function translationStructuredFailure(...values: unknown[]): string | undefined {
+	for (const value of values) {
+		if (!record(value)) { continue; }
+		const detail = record(value.error) ? value.error : undefined;
+		const responseError = record(value.response) && record(value.response.error) ? value.response.error : undefined;
+		for (const code of [detail?.code, detail?.type, responseError?.code, responseError?.type, value.code, value.type]) {
+			if (typeof code !== 'string' || code.length > 128) { continue; }
+			const normalized = code.toLowerCase();
+			if (['insufficient_quota', 'quota_exceeded', 'billing_hard_limit', 'billing_hard_limit_reached', 'credits_exhausted'].includes(normalized)) { return 'translation-quota'; }
+			if (['authentication_error', 'invalid_api_key', 'permission_denied'].includes(normalized)) { return 'translation-authentication'; }
+			if (['rate_limit', 'rate_limit_error', 'rate_limit_exceeded', 'too_many_requests', 'resource_exhausted'].includes(normalized)) { return 'translation-rate-limit'; }
+		}
 	}
+	return;
+}
+
+function translationFailure(error: unknown): Error {
+	if (error instanceof TranslationGenerationError) { return error; }
+	const failures: { statusCode?: number; code?: string; name?: string; message?: string }[] = [];
+	let current: unknown = error;
+	for (let depth = 0; depth < 5 && current && typeof current === 'object'; depth++) {
+		const value = current as { statusCode?: number; code?: string; name?: string; message?: string; data?: unknown; responseBody?: unknown; cause?: unknown };
+		let body: unknown;
+		if (typeof value.responseBody === 'string' && value.responseBody.length <= 16384) {
+			try { body = JSON.parse(value.responseBody); } catch { /* Invalid error bodies retain the HTTP classification. */ }
+		}
+		const structured = translationStructuredFailure(value.data, body, value);
+		if (structured) { return new Error(structured); }
+		failures.push(value); current = value.cause;
+	}
+	for (const value of failures) {
+		const status = value.statusCode;
+		if (status === 401 || status === 403) { return new Error('translation-authentication'); }
+		if (status === 402) { return new Error('translation-quota'); }
+		if (status === 429) { return new Error('translation-rate-limit'); }
+		if (status !== undefined && status >= 500) { return new Error('translation-unavailable'); }
+		if (status === 400 && /thinking|reasoning|enable_thinking/i.test(value.message ?? '')) { return new Error('translation-thinking-unsupported'); }
+		if (status !== undefined && status >= 400) { return new Error('translation-request-rejected'); }
+		if (/^(ECONN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|UND_ERR_)/.test(value.code ?? '') || value.name === 'TypeError') { return new Error('translation-network'); }
+	}
+	return new Error('translation-service-failed');
+}
+
+/** Independent task generation: no conversation assembly, tools, retries or history writes. */
+export async function generateTranslationBatch(connection: Connection, system: string, payload: string, signal: AbortSignal, request: typeof fetch = fetch, options: TranslationGenerationOptions = {}): Promise<string> {
 	signal.throwIfAborted();
-	if (await result.finishReason !== 'stop' || !text.trim()) { throw new Error('translation-incomplete'); }
-	return text;
+	const controller = new AbortController(), requestSignal = AbortSignal.any([signal, controller.signal]);
+	const started = performance.now(), diagnostic: TranslationRequestDiagnostic = { elapsedMs: 0 };
+	let timer: ReturnType<typeof setTimeout> | undefined, aborted: (() => void) | undefined;
+	const arm = (milliseconds: number, code: string) => { clearTimeout(timer); timer = setTimeout(() => controller.abort(new Error(code)), milliseconds); };
+	const report = () => { diagnostic.elapsedMs = Math.round(performance.now() - started); try { options.diagnostic?.(diagnostic); } catch { /* Diagnostics cannot fail a translation. */ } };
+	arm(options.responseTimeoutMs ?? 30000, 'translation-response-timeout');
+	const fetchTranslation: typeof fetch = async (url, init) => {
+		const response = await request(url, { ...init, signal: requestSignal });
+		requestSignal.throwIfAborted();
+		diagnostic.firstResponseMs ??= Math.round(performance.now() - started);
+		arm(options.idleTimeoutMs ?? 20000, 'translation-stream-timeout');
+		if (!response.body || !response.ok) { return response; }
+		// Count raw stream activity too, including valid provider heartbeat chunks.
+		return new Response(response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({ transform(chunk, output) {
+			if (!requestSignal.aborted) { arm(options.idleTimeoutMs ?? 20000, 'translation-stream-timeout'); }
+			output.enqueue(chunk);
+		} })), { status: response.status, statusText: response.statusText, headers: response.headers });
+	};
+	try {
+		const capabilities = connection.capabilities ?? defaultCapabilities;
+		const settings = translationModelSettings(connection.provider, connection.modelSettings ?? {}, connection.translationThinking);
+		const result = streamText({ model: adapters[connection.provider].createModel(connection, fetchTranslation), system,
+			messages: [{ role: 'user', content: payload }], abortSignal: requestSignal, maxRetries: 0, onError: () => {},
+			...connection.parameters, providerOptions: translationReasoningOptions(connection.provider, connection.model, capabilities, settings, connection.translationThinking) });
+		const consume = async () => {
+			let text = '', bytes = 0;
+			for await (const part of result.fullStream) {
+				requestSignal.throwIfAborted();
+				if (part.type === 'error') { throw part.error; }
+				if ((part.type === 'text-delta' || part.type === 'reasoning-delta') && part.text) { options.onActivity?.(); }
+				if (part.type === 'text-delta') {
+					diagnostic.firstTextMs ??= Math.round(performance.now() - started);
+					text += part.text; bytes += Buffer.byteLength(part.text, 'utf8');
+					if (bytes > 8 * 1024 * 1024) { throw new TranslationGenerationError('translation-too-large'); }
+				}
+			}
+			requestSignal.throwIfAborted();
+			if (await result.finishReason !== 'stop' || !text.trim()) { throw new TranslationGenerationError('translation-incomplete'); }
+			const usage = await result.usage;
+			diagnostic.inputTokens = usage.inputTokens; diagnostic.outputTokens = usage.outputTokens; diagnostic.reasoningTokens = usage.outputTokenDetails.reasoningTokens;
+			return text;
+		};
+		const cancellation = new Promise<never>((_resolve, reject) => {
+			aborted = () => reject(requestSignal.reason);
+			if (requestSignal.aborted) { aborted(); } else { requestSignal.addEventListener('abort', aborted, { once: true }); }
+		});
+		const text = await Promise.race([consume(), cancellation]); report(); return text;
+	} catch (error) {
+		const failure = signal.aborted ? signal.reason : controller.signal.aborted ? controller.signal.reason : translationFailure(error);
+		const parentFailure = signal.reason instanceof Error ? signal.reason.message : '';
+		diagnostic.failure = signal.aborted ? parentFailure === 'translation-timeout' ? 'translation-timeout' : parentFailure.startsWith('translation-') ? 'task-aborted' : 'cancelled' : failure instanceof Error ? failure.message : 'translation-service-failed';
+		report(); throw failure;
+	} finally {
+		clearTimeout(timer); if (aborted) { requestSignal.removeEventListener('abort', aborted); }
+		controller.abort();
+	}
 }
 
 function fileScopeDescription(permission: FilePermission, roots: readonly FileRoot[]): string {

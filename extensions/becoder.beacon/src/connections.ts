@@ -8,8 +8,8 @@ import * as vscode from 'vscode';
 import { isProvider, normalizeBaseURL, providers, requiresApiKey, secretName, type Connection, type ConnectionState, type ProviderId } from './connection';
 import { createGenerator, listModels, testModelConnection } from './provider';
 import { ProviderTests } from './providerTests';
-import { ModelCapabilityError, resolveCapabilities } from './models';
-import { modelParameterIssues, replaceDiscoveredModels, emptyConfiguration, parseConfiguration, parseModel, validateModel, type ModelDiscovery, type ModelConfiguration, type SettingsCommand, type SettingsSnapshot } from './modelConfiguration';
+import { ModelCapabilityError, resolveCapabilities, translationModelSettings } from './models';
+import { modelParameterIssues, replaceDiscoveredModels, emptyConfiguration, parseConfiguration, parseModel, validateModel, type ConfiguredModel, type ModelDiscovery, type ModelConfiguration, type SettingsCommand, type SettingsSnapshot } from './modelConfiguration';
 import type { FileTool, FilePermission, FileRoot } from './fileTools';
 import { RequestRecoveryError, RequestRejectedError, type RequestDiagnostic } from './requestRecovery';
 
@@ -158,7 +158,7 @@ export class Connections implements vscode.Disposable {
 		try {
 			const data = structuredClone(this.data);
 			const profile = data.providers[value.provider];
-			if (profile.enabled === undefined && this.enabled(value.provider)) { profile.enabled = true; }
+			if (value.type !== 'setTranslationThinking' && profile.enabled === undefined && this.enabled(value.provider)) { profile.enabled = true; }
 			switch (value.type) {
 				case 'saveKey': {
 					if ((value.clearKey !== undefined && typeof value.clearKey !== 'boolean') || (value.clearKey ? value.key !== undefined : typeof value.key !== 'string' || !value.key.trim() || value.key.length > 4096)) { throw new Error('invalid-connection'); }
@@ -233,8 +233,13 @@ export class Connections implements vscode.Disposable {
 				case 'selectTranslationModel': {
 					const model = profile.models.find(item => item.id === value.id);
 					if (!model || !this.connectionReady(value.provider) || !['chat', 'unknown'].includes(resolveCapabilities(value.provider, profile.baseURL, model.id, model.discovered, model.settings).purpose)) { throw new Error('translation-model-unavailable'); }
-					validateModel(value.provider, profile.baseURL, model);
+					this.translationModel(value.provider, profile.baseURL, model);
 					data.translationSelection = { provider: value.provider, model: model.id };
+					await this.persist(data); break;
+				}
+				case 'setTranslationThinking': {
+					if (value.thinking !== 'disabled' && value.thinking !== 'model-default') { throw new Error('invalid-translation-thinking'); }
+					data.translationThinking = value.thinking;
 					await this.persist(data); break;
 				}
 				case 'selectModel': case 'removeModel': {
@@ -264,15 +269,24 @@ export class Connections implements vscode.Disposable {
 	private async writeKey(provider: ProviderId, key: string | undefined): Promise<void> {
 		if (key) { await this.context.secrets.store(secretName(provider), key); } else { await this.context.secrets.delete(secretName(provider)); }
 	}
+	private translationModel(provider: ProviderId, baseURL: string, model: ConfiguredModel): ConfiguredModel {
+		const settings = translationModelSettings(provider, model.settings, this.data.translationThinking);
+		const effective = { ...model, settings };
+		const capabilities = resolveCapabilities(provider, baseURL, model.id, model.discovered, settings);
+		// A non-reasoning model already has thinking disabled. Its transport still
+		// receives the explicit request, but it needs no optional thinking capability.
+		validateModel(provider, baseURL, provider !== 'custom' && settings.thinking === 'disabled' && !capabilities.reasoning ? { ...effective, settings: { ...settings, thinking: undefined } } : effective);
+		return effective;
+	}
 	translationConnection(): Connection {
 		const selected = this.data.translationSelection;
 		if (!selected || this.pending || this.refreshing || this.error) { throw new Error('translation-model-unavailable'); }
 		const profile = this.data.providers[selected.provider], model = profile.models.find(model => model.id === selected.model);
 		if (!model || !this.connectionReady(selected.provider)) { throw new Error('translation-model-unavailable'); }
-		const capabilities = resolveCapabilities(selected.provider, profile.baseURL, model.id, model.discovered, model.settings);
+		const effective = this.translationModel(selected.provider, profile.baseURL, model);
+		const capabilities = resolveCapabilities(selected.provider, profile.baseURL, model.id, model.discovered, effective.settings);
 		if (!['chat', 'unknown'].includes(capabilities.purpose)) { throw new Error('translation-model-unavailable'); }
-		validateModel(selected.provider, profile.baseURL, model);
-		return structuredClone({ provider: selected.provider, baseURL: profile.baseURL, model: model.id, parameters: model.parameters, modelSettings: model.settings, capabilities, apiKey: this.keys[selected.provider] });
+		return structuredClone({ provider: selected.provider, baseURL: profile.baseURL, model: model.id, parameters: model.parameters, modelSettings: effective.settings, capabilities, translationThinking: this.data.translationThinking ?? 'disabled', apiKey: this.keys[selected.provider] });
 	}
 	get translationSnapshot(): { selection?: ModelConfiguration['translationSelection']; error?: string } {
 		if (!this.data.translationSelection) { return {}; }
@@ -298,6 +312,6 @@ export function settingsError(error: unknown): string {
 	if (code === 'duplicate-model') { return vscode.l10n.t('This provider already has a model with that ID. Edit the existing model instead.'); }
 	if (code === 'empty-models') { return vscode.l10n.t('No models were returned. You can add a model manually.'); }
 	if (code === 'model-unavailable') { return vscode.l10n.t('This model is unavailable. Enable a chat model and save its provider connection first.'); }
-	if (['invalid-model', 'invalid-model-parameter', 'invalid-model-capability', 'invalid-model-settings', 'invalid-thinking', 'invalid-effort', 'output-limit', 'unsupported-sampling', 'invalid-connection', 'invalid-url'].includes(code) || error instanceof TypeError) { return vscode.l10n.t('Check the address, model ID, capabilities and parameter ranges. Use model defaults for unsupported parameters.'); }
+	if (['invalid-model', 'invalid-model-parameter', 'invalid-model-capability', 'invalid-model-settings', 'invalid-thinking', 'invalid-translation-thinking', 'invalid-effort', 'output-limit', 'unsupported-sampling', 'invalid-connection', 'invalid-url'].includes(code) || error instanceof TypeError) { return vscode.l10n.t('Check the address, model ID, capabilities and parameter ranges. Use model defaults for unsupported parameters.'); }
 	return connectionError(error);
 }

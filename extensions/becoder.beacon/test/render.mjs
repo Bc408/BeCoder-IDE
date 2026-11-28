@@ -174,13 +174,20 @@ async function renderTranslationSettings(context) {
 		});
 		await page.goto(`http://127.0.0.1:${server.address().port}/configuration${language === 'en' ? '-english' : ''}`);
 		await page.getByLabel(t('API address', 'API 地址'), { exact: true }).fill('https://draft.invalid/v1');
+		await page.getByRole('button', { name: t('Save address', '保存地址'), exact: true }).click();
+		await page.evaluate(() => {
+			const request = window.messages.at(-1);
+			window.postMessage({ type: 'settingsResult', requestId: request.requestId, ok: false, error: 'model-connection-save-error' }, '*');
+		});
+		await page.locator('.notification-text').filter({ hasText: 'model-connection-save-error' }).waitFor();
 		await page.getByRole('button', { name: t('Problem translation', '题面翻译'), exact: true }).click();
 		await page.getByRole('heading', { name: t('Problem translation', '题面翻译'), exact: true }).waitFor();
+		assert.equal(await page.locator('.translation-settings [role="alert"]').count(), 0, 'model connection errors do not appear as translation setting errors');
 		const selector = page.getByRole('combobox', { name: t('Translation model', '翻译模型'), exact: true });
 		await selector.selectOption(JSON.stringify({ provider: 'deepseek', model: 'translate' }));
 		const message = await page.evaluate(() => window.messages.at(-1));
 		assert.equal(message.type, 'selectTranslationModel'); assert.equal(message.provider, 'deepseek'); assert.equal(message.id, 'translate');
-		assert.ok(message.requestId < 0); assert.ok(await selector.isDisabled());
+		assert.ok(message.requestId > 0); assert.ok(await selector.isDisabled());
 		await page.evaluate(message => {
 			window.settings = { ...window.settings, revision: 2, translationSelection: { provider: 'deepseek', model: message.id } };
 			window.postMessage({ type: 'settingsSnapshot', settings: window.settings, busy: false }, '*');
@@ -188,6 +195,36 @@ async function renderTranslationSettings(context) {
 		}, message);
 		await selector.waitFor();
 		assert.deepStrictEqual(await page.evaluate(() => window.settings.selection), { provider: 'deepseek', model: 'chat' });
+		const thinking = page.getByRole('combobox', { name: t('Translation thinking', '翻译思考'), exact: true });
+		assert.equal(await thinking.inputValue(), 'disabled');
+		await thinking.selectOption('model-default');
+		const thinkingMessage = await page.evaluate(() => window.messages.at(-1));
+		assert.equal(thinkingMessage.type, 'setTranslationThinking'); assert.equal(thinkingMessage.thinking, 'model-default');
+		await page.evaluate(old => window.postMessage({ type: 'settingsResult', requestId: old.requestId, ok: false, error: 'obsolete-translation-setting-error' }, '*'), message);
+		await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+		assert.ok(await thinking.isDisabled(), 'an old reply cannot unlock the current translation setting request');
+		assert.equal(await page.getByText('obsolete-translation-setting-error', { exact: true }).count(), 0);
+		await page.evaluate(message => {
+			window.settings = { ...window.settings, revision: 3, translationThinking: message.thinking };
+			window.postMessage({ type: 'settingsSnapshot', settings: window.settings, busy: false }, '*');
+			window.postMessage({ type: 'settingsResult', requestId: message.requestId, ok: true }, '*');
+		}, thinkingMessage);
+		assert.equal(await thinking.inputValue(), 'model-default');
+		await thinking.selectOption('disabled');
+		const finalThinkingMessage = await page.evaluate(() => window.messages.at(-1));
+		await page.getByRole('button', { name: t('Model configuration', '模型配置'), exact: true }).click();
+		const translationCategory = page.getByRole('button', { name: t('Problem translation', '题面翻译'), exact: true });
+		assert.ok(await translationCategory.isDisabled(), 'changing categories cannot drop a pending translation request');
+		await page.evaluate(old => window.postMessage({ type: 'settingsResult', requestId: old.requestId, ok: false, error: 'obsolete-translation-setting-error' }, '*'), thinkingMessage);
+		await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+		assert.ok(await translationCategory.isDisabled(), 'a late prior reply cannot retire the request after category changes');
+		await page.evaluate(message => {
+			window.settings = { ...window.settings, revision: 4, translationThinking: message.thinking };
+			window.postMessage({ type: 'settingsSnapshot', settings: window.settings, busy: false }, '*');
+			window.postMessage({ type: 'settingsResult', requestId: message.requestId, ok: true }, '*');
+		}, finalThinkingMessage);
+		await translationCategory.click();
+		assert.equal(await thinking.inputValue(), 'disabled');
 		for (const theme of ['light', 'dark']) {
 			await page.evaluate(theme => { document.body.className = 'vscode-' + theme; }, theme);
 			await page.addStyleTag({ content: theme === 'light' ? ':root{--vscode-editor-background:#fff;--vscode-foreground:#24292e;--vscode-input-background:#f4f5f6;--vscode-input-foreground:#24292e;--vscode-widget-border:#d0d7de;--vscode-font-family:Segoe UI,sans-serif}' : ':root{--vscode-editor-background:#282c34;--vscode-foreground:#d4d5d8;--vscode-input-background:#21252b;--vscode-input-foreground:#d4d5d8;--vscode-widget-border:#3a3e46;--vscode-font-family:Segoe UI,sans-serif}' });
@@ -195,9 +232,19 @@ async function renderTranslationSettings(context) {
 				await page.setViewportSize({ width, height: 820 });
 				assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Translation settings fit ' + width);
 				const box = await selector.boundingBox(); assert.ok(box && box.x >= 0 && box.x + box.width <= width);
+				if (width === 360) {
+					const label = await page.locator('label[for="translation-model"]').boundingBox();
+					assert.ok(label && box.y > label.y + label.height && Math.abs(box.x - label.x) < 2, 'narrow translation settings put controls below their labels');
+				}
 				await page.screenshot({ path: path.join(output, `translation-${language}-${theme}-${width}.png`), fullPage: true });
 			}
 		}
+		await thinking.selectOption('model-default');
+		await page.evaluate(() => {
+			const request = window.messages.at(-1);
+			window.postMessage({ type: 'settingsResult', requestId: request.requestId, ok: false, error: 'translation-thinking-save-error' }, '*');
+		});
+		await page.locator('.translation-settings [role="alert"]').filter({ hasText: 'translation-thinking-save-error' }).waitFor();
 		await page.getByRole('button', { name: t('Model configuration', '模型配置'), exact: true }).click();
 		assert.equal(await page.getByLabel(t('API address', 'API 地址'), { exact: true }).inputValue(), 'https://draft.invalid/v1', 'Category navigation preserves the unsaved connection draft');
 		assert.deepStrictEqual(errors, []); await page.close();

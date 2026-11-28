@@ -149,6 +149,10 @@
 						},
 						"translationSelection": {
 							"type": "object"
+						},
+						"translationThinking": {
+							"type": "string",
+							"enum": ["disabled", "model-default"]
 						}
 					}
 				}

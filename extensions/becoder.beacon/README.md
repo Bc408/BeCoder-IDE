@@ -4,11 +4,21 @@
 
 Problem translation has an independent model selection below Model configuration in Beacon Settings, sharing the saved provider connection and key. It sends only the problem with a task-specific prompt. A missing zh-CN/en option explicitly offers translation; generated versions are marked Translation. Completion is validated and persisted before display; cancellation or failure retains the original. The shared 30-problem cache is independent of activity records, and fetchProblem performs exact read-only language lookup.
 
+翻译保留洛谷提示块／表格、混合HTML、已有转义与中文强调结构，数字和保护标记新增或拼接会拒收。设置页在窄栏上下排列说明与控件；旧回包不会解锁新操作，不同设置类别的错误分别显示。沿用模型设置时保留思考参数的省略语义；服务结构化余额、鉴权和限流错误优先分类。
+
+Translation preserves supported Luogu directives, mixed HTML, escaped text and emphasis in Chinese. Added or joined numeric markers are rejected. Narrow settings stack controls below their descriptions; replies match their own pending request, and errors stay with the corresponding category. Keep model settings preserves omitted thinking options; structured quota, authentication and rate-limit codes take precedence over HTTP fallback.
+
 BeCoder 内置的算法与编程学习助手。点击编辑器右上角 Beacon 按钮，或运行 **Beacon: 打开/关闭 Beacon 侧边栏**；聊天设置按钮、**Beacon: 打开设置**和扩展“功能”页打开同一个独立设置标签页。
 
-本说明对应2026-11-27的当前源码；源码检查、模型观察、staged应用与负责人运行验收分别成立。[设计入口](../../docs/beacon/README.md)、[能力需求](../../docs/beacon/prd.md)和[实现状态](../../docs/beacon/implementation-status.md)分别维护，后续记忆／dream和完整视觉仍未交付。
+本说明对应2026-11-29的当前源码；源码检查、模型观察、staged应用与负责人运行验收分别成立。[设计入口](../../docs/beacon/README.md)、[能力需求](../../docs/beacon/prd.md)和[实现状态](../../docs/beacon/implementation-status.md)分别维护，后续记忆／dream和完整视觉仍未交付。
 
 当前接入负责人审定的18岁天才少女与算法竞赛导师人格：将BeCoder作为工位，傲娇、闲聊随性，教学直接简洁。system使用英文，回答跟随用户语言；人格效果待实际体验，不增加工具或操作权限。
+
+题面翻译默认“优先关闭思考”，仅为翻译派生请求参数并清除推理强度，不修改聊天模型设置。服务要求思考时可选“沿用模型设置”；自定义 Responses 继续使用服务默认，无法确认已关闭思考，不自动更换模型。短保护标记减少模型回显开销，正常题一次请求，长题按完整片段最多两批并发；输出预算根据内容估算，保留思考时继续预留原模型输出额度。页面显示等待、生成、校验和保存阶段；30秒无响应、20秒流停滞或180秒总期限会结束任务，失败不自动重发。实际速度依赖所选模型、网络和题面长度，离线检查不证明3–5秒。
+
+排查耗时可查看“输出”中的 `Beacon Connections` 与 `OJ Connect 题面翻译`：同一随机任务标识关联扩展激活、请求首响应／首正文、生成Token用量、校验及缓存发布耗时。日志不保存题面、提示词、密钥、API地址或推理正文。
+
+Translation prefers thinking off through request-local settings; Keep model settings preserves models that require reasoning. Custom Responses retains service defaults. Short collision-checked markers reduce overhead; complete parts use estimated input/output budgets and at most two concurrent batches. Reasoning keeps its output allowance. The panel shows waiting, generating, checking and saving; response, idle and total timeouts are 30, 20 and 180 seconds, with no automatic retry. Output diagnostics contain random task IDs, timings and counts, never statement text or credentials. Actual service latency and translation quality require separate verification.
 
 ## 模型连接与设置
 

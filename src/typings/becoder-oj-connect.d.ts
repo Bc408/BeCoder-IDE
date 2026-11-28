@@ -28,6 +28,7 @@ declare module 'becoder-oj-connect' {
 		readonly languageError?: 'unavailable' | 'login-required';
 	}
 	export type StatementLanguage = 'zh-CN' | 'en';
+	export type StatementTranslationPhase = 'waiting' | 'receiving' | 'validating' | 'saving';
 	export type StatementOrigin = 'site' | 'translation';
 	export type StatementContent = Pick<ProblemDocument, 'ref' | 'title' | 'bodies' | 'samples' | 'limits' | 'interactive' | 'difficulty' | 'tags'>;
 	export interface StatementVersion {

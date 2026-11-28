@@ -1,5 +1,7 @@
 # 题面缓存与中英翻译设计
 
+后续性能策略见[速度与稳定性优化](2026-11-28-statement-translation-performance-design.md)：独立思考策略、短保护标记、估算预算、2并发及阶段诊断覆盖本稿原有共享参数／串行任务细节，缓存与完整发布边界保持。
+
 日期：2026-11-28（Asia/Shanghai）。状态：负责人已确认完整设计并选择 Native 实施；当前源码状态见[实现状态](../../beacon/implementation-status.md)。执行按已审定[实施计划](../plans/2026-11-28-problem-statement-translation.md)；选项文案按本轮批注修订。
 
 源码基线为 `Beacon_Persona@076eb778f234a83036c008b03567aeb3d82870ad`。本稿整理本轮对话中的已确认需求与工程规则。设计文档不代表功能已实现、翻译质量已验证或 stage 已交付；当前已授权源码实施及其直接验证；Git 提交、推送、stage 构建、原生 GUI 和真实模型调用均须分别授权。

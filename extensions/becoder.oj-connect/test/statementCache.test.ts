@@ -28,3 +28,17 @@ test('a panel merge delegates source matching to one native cache snapshot', asy
 	assert.deepStrictEqual(result.bodies.map(body => body.locale), ['en']);
 	assert.deepStrictEqual(calls, ['merge']);
 });
+
+test('translation reports saving before publication and logs only stage timings', async () => {
+	const { StatementCacheClient } = await import('../src/statementCache');
+	const source: StatementRead = { ref: { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' }, version: { title: 'private-title', language: 'en', origin: 'site', sections: [{ format: 'markdown', content: 'private-source' }] }, samples: [], limits: [], interactive: false };
+	const stages: string[] = [], diagnostics: unknown[] = [];
+	const client = new StatementCacheClient(async operation => {
+		if (operation === 'acquireTranslation') { return { id: 'random-ticket', source, targetLanguage: 'zh-CN' }; }
+		if (operation === 'publishTranslation') { assert.strictEqual(stages.at(-1), 'saving'); return {}; }
+		return undefined;
+	}, async (_ticket, _signal, progress) => { progress(1, 1, 'validating'); return { ...source.version, language: 'zh-CN', origin: 'translation' }; }, value => diagnostics.push(value));
+	await client.translate(source, 'zh-CN', new AbortController().signal, (_completed, _total, phase) => { if (phase) { stages.push(phase); } });
+	assert.strictEqual(diagnostics.length, 2);
+	assert.doesNotMatch(JSON.stringify(diagnostics), /private-|luogu|P1001/);
+});

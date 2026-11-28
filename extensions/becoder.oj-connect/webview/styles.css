@@ -63,5 +63,19 @@ pre.markdown-code .copyButton [data-copied='true'] {
 }
 /* Translation is a user action; long option explanations must not displace submission controls. */
 .statement-language { flex: 0 0 88px; width: 88px; min-width: 0; }
+.statement-language-control { display: flex; flex: 0 0 88px; flex-direction: column; align-items: center; gap: 4px; min-width: 0; }
+.statement-language-control .statement-language { flex-basis: auto; }
+.statement-origin { padding: 1px 6px; border: 1px solid var(--vscode-widget-border, transparent); border-radius: 3px; color: var(--vscode-descriptionForeground); font-size: 11px; line-height: 16px; white-space: nowrap; }
 .oj-problem .submissionControls { flex-basis: 140px; min-width: 140px; }
-.statement-translation-progress { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 12px 0; color: var(--vscode-descriptionForeground); }
+.statement-translation-progress { display: flex; gap: 12px; align-items: center; padding: 10px 12px; margin: 12px 0; border: 1px solid var(--vscode-widget-border, transparent); border-radius: 4px; background: var(--vscode-editorWidget-background, var(--vscode-editor-background)); }
+.statement-translation-indicator { display: flex; flex-shrink: 0; color: var(--vscode-progressBar-background, var(--vscode-foreground)); }
+.statement-translation-copy { display: flex; flex: 1; flex-direction: column; gap: 3px; min-width: 0; }
+.statement-translation-copy strong { font-size: 13px; font-weight: 500; line-height: 18px; }
+.statement-translation-copy > span { color: var(--vscode-descriptionForeground); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.statement-translation-count { padding-left: 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.statement-translation-progress > .vscode-button { flex-shrink: 0; }
+@media (max-width: 480px) {
+	.statement-translation-progress { display: grid; grid-template-columns: 16px minmax(0, 1fr); row-gap: 8px; align-items: start; }
+	.statement-translation-indicator { padding-top: 2px; }
+	.statement-translation-progress > .vscode-button { grid-column: 2; justify-self: start; }
+}

@@ -23,7 +23,7 @@ import type { Root } from 'hast';
 import send from '../request';
 import CopyablePre from './copyablePre';
 import { installCodeCopyButtons } from './codeCopy';
-import { CphIcon, Tag, resourceText } from './presentation';
+import { CphIcon, Spinner, Tag, resourceText } from './presentation';
 
 function Content({ section, url, scope, lanqiao = false, problemTitle }: { section: Section; url: string; scope: string; lanqiao?: boolean; problemTitle?: string }) {
 	const root = useRef<HTMLElement>(null);
@@ -65,6 +65,8 @@ export default function Problem({ state }: { state: PanelState }) {
 	const choosedLanguage = state.locale ?? data.bodies[0]?.locale;
 	const problemContent = data.bodies.find(body => body.locale === choosedLanguage) ?? data.bodies[0];
 	const title = problemContent?.title ?? data.title;
+	const translation = state.translation;
+	const translationPhase = translation?.phase && state.labels[{ waiting: 'translationWaiting', receiving: 'translationReceiving', validating: 'translationValidating', saving: 'translationSaving' }[translation.phase]];
 	const content = (notes: boolean) => problemContent?.sections.filter(section => section.kind !== 'sample-explanation' && (section.kind === 'notes') === notes).map((section, index) => <div key={index}>
 		{section.heading && <h2>{section.heading}</h2>}
 		<Content section={section} url={data.ref.url} scope={scope} lanqiao={data.ref.site === 'lanqiao'} problemTitle={!notes && index === 0 ? data.title : undefined} />
@@ -74,10 +76,10 @@ export default function Problem({ state }: { state: PanelState }) {
 			<div>
 				<h1><a href={data.ref.url}>{problemId}</a>{' '}{title.startsWith(problemId + ' ') ? title.slice(problemId.length + 1) : title}</h1>
 				<div>
-					<VSCodeDropdown className={'statement-language'} ariaLabelledby={state.labels.statementLanguage} value={choosedLanguage}
+					<div className={'statement-language-control'}><VSCodeDropdown className={'statement-language'} ariaLabelledby={state.labels.statementLanguage} value={choosedLanguage}
 						onChange={event => { void send({ action: 'selectLocale', locale: event.target.value as 'zh-CN' | 'en' }).catch(() => undefined); }}>
-						{languagesList.map(locale => { const body = data.bodies.find(body => body.locale === locale); return <VSCodeOption value={locale} key={locale}>{locale + (!body ? '\uFF08' + state.labels.statementMissing + '\uFF09' : body.origin === 'translation' ? '\uFF08' + state.labels.statementTranslated + '\uFF09' : '')}</VSCodeOption>; })}
-					</VSCodeDropdown>
+						{languagesList.map(locale => { const body = data.bodies.find(body => body.locale === locale); return <VSCodeOption value={locale} key={locale}>{locale + (!body ? '\uFF08' + state.labels.statementMissing + '\uFF09' : '')}</VSCodeOption>; })}
+					</VSCodeDropdown>{problemContent?.origin === 'translation' && <span className={'statement-origin'}>{state.labels.statementTranslated}</span>}</div>
 					<VSCodeButton onClick={() => { void send({ action: 'importCph' }).catch(() => undefined); }} appearance={'primary'} className={'problem-action problem-action-cph'} aria-label={state.labels.importCph} title={state.labels.importCph}><CphIcon /></VSCodeButton>
 					<SubmissionControls state={state} />
 				</div>
@@ -95,7 +97,11 @@ export default function Problem({ state }: { state: PanelState }) {
 				{data.interactive && <div><div>{state.labels.interactive}</div></div>}
 			</div>
 		</header>
-		{state.translation && <div className={'statement-translation-progress'} role={'status'}><span>{state.translation.target === 'zh-CN' ? state.labels.translatingChinese : state.labels.translatingEnglish}{state.translation.total > 1 ? ` ${state.translation.completed}/${state.translation.total}` : ''}</span><VSCodeButton appearance={'secondary'} onClick={() => { void send({ action: 'cancelTranslation' }); }}>{state.labels.cancelTranslation}</VSCodeButton></div>}
+		{translation && <div className={'statement-translation-progress'} role={'status'} aria-live={'polite'} aria-atomic={'true'}>
+			<span className={'statement-translation-indicator'} aria-hidden={'true'}><Spinner label={''} size={16} /></span>
+			<div className={'statement-translation-copy'}><strong>{translation.target === 'zh-CN' ? state.labels.translatingChinese : state.labels.translatingEnglish}</strong><span>{translationPhase}{translation.total > 1 && <span className={'statement-translation-count'}>{translation.completed}/{translation.total}</span>}</span></div>
+			<VSCodeButton appearance={'secondary'} onClick={() => { void send({ action: 'cancelTranslation' }); }}>{state.labels.cancelTranslation}</VSCodeButton>
+		</div>}
 		<div className={'problemContent'}>
 			{content(false)}
 			{data.samples.length > 0 && <div>

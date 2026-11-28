@@ -6,6 +6,8 @@
 
 | 文档 | 职责 |
 | --- | --- |
+| [翻译审查修复与视觉收敛](../superpowers/specs/2026-11-29-translation-review-fixes-design.md) · [实施计划](../superpowers/plans/2026-11-29-translation-review-fixes.md) | 内容保真、思考参数省略、结构化错误、AtCoder语种偏好及设置请求竞态；窄屏布局、独立译文标记和分层进度；验证边界见实施状态与本轮台账 |
+| [翻译速度与稳定性优化](../superpowers/specs/2026-11-28-statement-translation-performance-design.md) · [实施计划](../superpowers/plans/2026-11-28-statement-translation-performance.md) | 翻译独立思考策略、短保护标记、Token估算、长题2并发和分阶段超时／诊断；完整校验与发布保持，真实服务速度单独验收 |
 | [题面缓存与中英翻译设计](../superpowers/specs/2026-11-28-problem-statement-translation-design.md) · [实施计划](../superpowers/plans/2026-11-28-problem-statement-translation.md) | 应用级30题缓存、中英语种、独立翻译模型与fetchProblem本地路由；负责人已确认 Native；源码已接入，源码验证与真实模型／stage／负责人验收分开记录 |
 | [前端审查与外链修复](review/2026-11-27-frontend-review.md) | 删除绕过宿主确认的直开旁路，修复图片预览、键盘密钥操作、续答重连提示与运行中测试门禁；源码与headless回归，不代表新stage或原生体验验收 |
 | [Responses容量误判修复](implementation-status.md#2026-11-27-responses容量误判修复) | 修正加密推理的计量及原生input出站检查，保留真实载荷、工具配对与原有容量边界；离线回归和实际服务复测分别成立 |

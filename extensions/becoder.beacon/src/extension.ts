@@ -708,7 +708,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		vscode.commands.registerCommand('_becoder.beacon.translateProblem', async (ticket: StatementTranslationTicket, requestId: string) => {
 			if (typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/i.test(requestId) || !ticket?.source || !['en', 'zh-CN'].includes(ticket.targetLanguage) || translationJobs.has(requestId)) { throw new Error('translation-invalid-source'); }
 			const controller = new AbortController(); translationJobs.set(requestId, controller);
-			try { return await translateStatement(ticket, connections.translationConnection(), controller.signal, (completed, total) => { void vscode.commands.executeCommand('_becoder.ojConnect.translationProgress', { requestId, completed, total }); }); }
+			try {
+				const connection = connections.translationConnection();
+				return await translateStatement(ticket, connection, controller.signal, (completed, total, phase) => { void vscode.commands.executeCommand('_becoder.ojConnect.translationProgress', { requestId, completed, total, phase }); }, {
+					diagnostic: event => connectionLog.appendLine(JSON.stringify({ type: 'translation', requestId, provider: connection.provider, ...event }))
+				});
+			}
 			finally { translationJobs.delete(requestId); }
 		}),
 		vscode.commands.registerCommand('_becoder.beacon.cancelProblemTranslation', (requestId: string) => { translationJobs.get(requestId)?.abort(); }),

@@ -67,21 +67,27 @@ export async function activate(context: vscode.ExtensionContext) {
 		void vscode.window.showWarningMessage(vscode.l10n.t('OJ Connect could not migrate saved preferences. Unmigrated choices are kept; check your user settings and reload to retry.'));
 	}
 	const execute = async (command: string, ...args: unknown[]) => vscode.commands.executeCommand(command, ...args);
-	const translationProgress = new Map<string, (completed: number, total: number) => void>();
-	context.subscriptions.push(vscode.commands.registerCommand('_becoder.ojConnect.translationProgress', (value: { requestId: string; completed: number; total: number }) => {
-		if (value && Number.isSafeInteger(value.completed) && Number.isSafeInteger(value.total)) { translationProgress.get(value.requestId)?.(value.completed, value.total); }
+	const translationProgress = new Map<string, (completed: number, total: number, phase?: 'waiting' | 'receiving' | 'validating' | 'saving') => void>();
+	let translationLog: vscode.OutputChannel | undefined;
+	const logTranslation = (value: object) => {
+		if (!translationLog) { translationLog = vscode.window.createOutputChannel(vscode.l10n.t('OJ Connect Translation')); context.subscriptions.push(translationLog); }
+		translationLog.appendLine(JSON.stringify(value));
+	};
+	context.subscriptions.push(vscode.commands.registerCommand('_becoder.ojConnect.translationProgress', (value: { requestId: string; completed: number; total: number; phase?: 'waiting' | 'receiving' | 'validating' | 'saving' }) => {
+		if (value && Number.isSafeInteger(value.completed) && Number.isSafeInteger(value.total) && value.completed >= 0 && value.total >= value.completed && (value.phase === undefined || ['waiting', 'receiving', 'validating', 'saving'].includes(value.phase))) { translationProgress.get(value.requestId)?.(value.completed, value.total, value.phase); }
 	}));
 	const statements = new StatementCacheClient((operation, input) => execute('_becoder.ojConnect.statementCache', operation, input), async (ticket: StatementTranslationTicket, signal, progress) => {
-		const requestId = randomUUID(); translationProgress.set(requestId, progress);
+		const requestId = ticket.id, started = performance.now(); translationProgress.set(requestId, progress);
 		const cancel = () => { void execute('_becoder.beacon.cancelProblemTranslation', requestId).catch(() => { }); };
 		signal.addEventListener('abort', cancel, { once: true });
 		try {
 			const beacon = vscode.extensions.getExtension('becoder.beacon');
 			if (!beacon) { throw new Error('translation-model-unavailable'); }
 			await beacon.activate(); signal.throwIfAborted();
+			logTranslation({ ticketId: requestId, stage: 'activated', elapsedMs: Math.round(performance.now() - started) });
 			return await vscode.commands.executeCommand<StatementVersion>('_becoder.beacon.translateProblem', ticket, requestId) as StatementVersion;
 		} finally { signal.removeEventListener('abort', cancel); translationProgress.delete(requestId); }
-	});
+	}, logTranslation);
 	const collectionScope = async (): Promise<IBeaconCollectionScope | undefined> => {
 		try { return await vscode.commands.executeCommand<IBeaconCollectionScope>('_becoder.beacon.context', 'captureCollectionScope'); }
 		catch { void vscode.window.showWarningMessage(vscode.l10n.t('Beacon could not prepare this activity context. The requested OJ action will continue.')); return undefined; }
@@ -296,7 +302,7 @@ export async function activate(context: vscode.ExtensionContext) {
 	});
 	context.subscriptions.push(problems, records, importer,
 		vscode.workspace.onDidChangeConfiguration(event => {
-			if (event.affectsConfiguration('becoder.ojConnect')) { problems.refreshPreferences(); }
+			if (event.affectsConfiguration('becoder.ojConnect')) { problems.refreshPreferences(event.affectsConfiguration('becoder.ojConnect.atcoder.statementLanguage')); }
 			if (event.affectsConfiguration('workbench.browser.dataStorage')) { void login.refresh(true); }
 		}),
 		vscode.workspace.onDidGrantWorkspaceTrust(() => { void login.refresh(true); })

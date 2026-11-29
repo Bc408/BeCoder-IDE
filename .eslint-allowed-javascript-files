@@ -192,6 +192,7 @@ extensions/becoder.beacon/eslint.config.mjs
 extensions/becoder.beacon/test/attachments-render.mjs
 extensions/becoder.beacon/test/math-render.mjs
 extensions/becoder.beacon/test/render.mjs
+extensions/becoder.beacon/test/settings-ui-render.mjs
 extensions/becoder.beacon/test/syntax-render.mjs
 extensions/becoder.beacon/test/webview-syntax.mjs
 extensions/becoder.beacon/test/workspace-render.mjs

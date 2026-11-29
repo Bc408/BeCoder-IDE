@@ -6,6 +6,8 @@
 
 | 文档 | 职责 |
 | --- | --- |
+| [自定义服务预算修复](implementation-status.md#2026-11-29-设置图标与自定义服务预算修复) | 设置图标来源、代理计费用量与真实上下文用量的区分、错误提示及验证边界 |
+| [设置体验与微软翻译](review/2026-11-29-settings-microsoft-translation.md) | 左侧固定导航、统一圆角菜单、新配置默认免密钥微软；源码与隔离页面验证、40题观察和两题保护拒收单列，无新stage |
 | [翻译代码审查与清理](review/2026-11-29-translation-code-review.md) | 数字实体、原始引用身份、跨段HTML、过期恢复与失败界面修复；清理不可达分支及无消费者状态，离线回放和交付边界单列 |
 | [真实题库驱动的翻译修复](../superpowers/plans/2026-11-29-translation-real-corpus-fixes.md) | 内容原子与结构边界分开验证、完整行内分段、局部纠错及独立批次保留；40题重复实测与源码检查／stage／负责人验收分别记录 |
 | [翻译稳定性收敛](../superpowers/specs/2026-11-29-translation-stability-design.md) · [实施计划](../superpowers/plans/2026-11-29-translation-stability.md) | 分类诊断、确定性包装／软换行处理、空正文拦截、官方DeepSeek JSON模式与一次用户主动失败片段恢复；保持整题原子发布，实际成功率单独验收 |

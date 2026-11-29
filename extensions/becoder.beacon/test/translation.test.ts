@@ -19,6 +19,23 @@ const ticket = (): StatementTranslationTicket => ({ id: 'fixture', targetLanguag
 } });
 const taskConnection = { provider: 'deepseek' as const, baseURL: 'https://fixture.invalid/v1', model: 'fixture', apiKey: 'fixture-key', parameters: { maxOutputTokens: 1000 }, capabilities: { purpose: 'chat' as const, reasoning: true, tools: false, vision: false, source: 'manual' as const, contextWindow: 16000, maxInputTokens: 12000, maxOutputTokens: 4000 } };
 
+test('Microsoft dispatch bypasses model generation and retains complete statement validation', async () => {
+	const base = ticket(), input = { ...base, source: { ...base.source, version: { ...base.source.version, sections: [{ format: 'markdown' as const, content: 'Return $k$ items.' }] } } };
+	let calls = 0;
+	const result = await translation.translateStatement(input, { provider: 'microsoft', baseURL: 'https://edge.microsoft.com/translate/translatetext', model: 'microsoft-translator', parameters: {} }, new AbortController().signal, () => {}, {
+		generate: async () => { throw new Error('model-must-not-run'); },
+		microsoft: { fetch: async (_url, init) => {
+			calls++;
+			assert.equal(new Headers(init?.headers).has('Authorization'), false);
+			return Response.json((JSON.parse(init!.body as string) as string[]).map(text => ({ translations: [{ text, to: 'zh-Hans' }] })));
+		} }
+	});
+	assert.equal(calls, 1);
+	assert.equal(result.origin, 'translation');
+	assert.equal(result.language, 'zh-CN');
+	assert.ok(result.sections[0].content.includes('$k$'));
+});
+
 test('complete fenced JSON is accepted but malformed wrappers and extra prose remain rejected', async () => {
 	const base = ticket(), input: StatementTranslationTicket = { ...base, source: { ...base.source, version: { ...base.source.version, sections: [{ format: 'markdown', content: 'Return the answer.' }] } } };
 	for (const [before, after, accepted] of [['```json\n', '\n```', true], ['```\r\n', '\r\n```', true], ['Here is the translation:\n', '', false], ['```json\n', '', false]] as const) {

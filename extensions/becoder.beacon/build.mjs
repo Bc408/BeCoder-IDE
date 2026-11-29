@@ -11,6 +11,7 @@ const syntaxAssets = syntax.plugin();
 const { grammarExtensions } = syntax;
 await build({ ...shared, entryPoints: ['test/translationContent.test.ts'], outfile: 'dist-test/translationContent.test.cjs', platform: 'node', format: 'cjs', target: 'node22', minify: false });
 await build({ ...shared, entryPoints: ['test/translation.test.ts'], outfile: 'dist-test/translation.test.cjs', platform: 'node', format: 'cjs', target: 'node22', minify: false });
+await build({ ...shared, entryPoints: ['test/microsoftTranslation.test.ts'], outfile: 'dist-test/microsoftTranslation.test.cjs', platform: 'node', format: 'cjs', target: 'node22', minify: false });
 const host = await build({ ...shared, entryPoints: ['src/extension.ts'], outfile: 'dist/extension.cjs', platform: 'node', format: 'cjs', target: 'node22', external: ['vscode'] });
 const ui = await build({ ...shared, entryPoints: ['webview/App.tsx'], outfile: 'dist/beacon.js', platform: 'browser', format: 'iife', target: 'chrome142', plugins: [syntaxAssets], loader: { '.woff': 'file', '.woff2': 'file', '.ttf': 'file', '.svg': 'dataurl' }, assetNames: 'fonts/[name]-[hash]', define: { 'process.env.NODE_ENV': '"production"' } });
 const worker = await build({ ...shared, entryPoints: ['../becoder.shared/browser/content/syntax.worker.ts'], outfile: 'dist/syntax-worker.js', platform: 'browser', format: 'iife', target: 'chrome142', plugins: [syntaxAssets] });
@@ -55,8 +56,10 @@ for (const file of [...Object.keys(host.metafile.inputs), ...Object.keys(ui.meta
 	}
 }
 const notices = [fs.readFileSync(path.join(root, 'licenses/lobe-icons.txt'), 'utf8'), 'Beacon bundled dependency notices. AI Elements attribution is in ../UPSTREAM.md.'];
+notices.push('\nOpenAI mark: Microsoft Codicons 0.0.46-43 (CC-BY-4.0); see ../UPSTREAM.md.\n', fs.readFileSync(path.join(root, 'licenses/codicons.txt'), 'utf8'));
 notices.push('\nShared Markdown pipeline adapted from @luogu-saver-next/markdown-renderer 1.0.3; BeCoder changes remove HTML round trips, generate native callouts and keep code unhighlighted until display.\n', fs.readFileSync(path.join(root, '../becoder.shared/content/LICENSE.luogu-markdown.txt'), 'utf8'));
 notices.push('\nShared content heading icon: Lucide pin (ISC); retained with shared parser provenance.\n', fs.readFileSync(path.join(root, '../becoder.shared/content/LICENSE.lucide.txt'), 'utf8'));
+notices.push('\nTranslation navigation icon: Lucide Languages 0.545.0 (ISC); see ../UPSTREAM.md.\n', fs.readFileSync(path.join(root, 'licenses/lucide-languages.txt'), 'utf8'));
 notices.push(`\nBeCoder built-in grammar sources: ${grammarExtensions.join(', ')}; corresponding upstream notices follow.\n`, fs.readFileSync(path.join(root, '../../ThirdPartyNotices.txt'), 'utf8'));
 for (const file of ['markdown-latex-combined-license.txt', 'cpp-bailout-license.txt']) { notices.push(fs.readFileSync(path.join(root, '../latex', file), 'utf8')); }
 const shikiLanguages = path.join(root, 'node_modules/@shikijs/langs');

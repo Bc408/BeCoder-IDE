@@ -7,53 +7,49 @@ import { providers, type ProviderId } from '../src/connection';
 import { ProviderMark, providerName } from './ProviderIdentity';
 const t = (en: string, cn: string) => document.documentElement.lang.startsWith('zh') ? cn : en;
 export function ProviderSelector({ value, disabled, onChange }: { value: ProviderId; disabled?: boolean; onChange(value: ProviderId): void }) {
-	const [open, setOpen] = useState(false);
-	const root = useRef<HTMLDivElement>(null);
-	const trigger = useRef<HTMLButtonElement>(null);
-	const list = useRef<HTMLDivElement>(null);
-	const ids = Object.keys(providers) as ProviderId[];
-	const focus = (index: number) => requestAnimationFrame(() => list.current?.querySelectorAll<HTMLButtonElement>('button')[index]?.focus());
-	useEffect(() => { if (disabled) { setOpen(false); } }, [disabled]);
-	useEffect(() => {
-		if (!open) { return; }
-		const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) { setOpen(false); } };
-		document.addEventListener('pointerdown', outside);
-		return () => document.removeEventListener('pointerdown', outside);
-	}, [open]);
-	return <div ref={root} className={'settings-provider-picker' + (open ? ' open' : '')} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) { setOpen(false); } }} onKeyDown={event => {
-		if (event.key === 'Escape') { event.preventDefault(); setOpen(false); trigger.current?.focus(); }
-		else if (!disabled && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-			event.preventDefault();
-			const active = [...list.current!.querySelectorAll('button')].indexOf(document.activeElement as HTMLButtonElement);
-			const next = event.key === 'Home' ? 0 : event.key === 'End' ? ids.length - 1 : active < 0 ? ids.indexOf(value) : (active + (event.key === 'ArrowDown' ? 1 : -1) + ids.length) % ids.length;
-			setOpen(true); focus(next);
-		}
-	}}><div className="settings-provider-shell"><button ref={trigger} id="settings-provider" type="button" role="combobox" disabled={disabled} aria-label={t('Provider', '供应商')} aria-expanded={open} aria-controls="settings-providers" aria-haspopup="listbox" onClick={() => setOpen(!open)}><span>{providerName(value)}</span><Icon name="chevron" /></button><div className="settings-provider-reveal" inert={!open} aria-hidden={!open}><div ref={list} id="settings-providers" role="listbox" aria-label={t('Providers', '供应商列表')}>{ids.map(id => <button key={id} type="button" role="option" aria-selected={id === value} onClick={() => { onChange(id); setOpen(false); trigger.current?.focus(); }}><ProviderMark provider={id} /><span>{providerName(id)}</span>{id === value && <Icon name="check" />}</button>)}</div></div></div></div>;
+	return <div className="settings-provider-picker"><SettingsSelect id="settings-provider" listId="settings-providers" label={t('Provider', '供应商')} value={value} disabled={disabled} options={(Object.keys(providers) as ProviderId[]).map(provider => ({ value: provider, label: providerName(provider), provider }))} onChange={value => onChange(value as ProviderId)} /></div>;
 }
-// Keep settings menus inside the modal layer, outside its scrolling form body.
-export function ModelSelect({ label, value, options, disabled, onChange }: { label: string; value: string; options: { value: string; label: string }[]; disabled?: boolean; onChange(value: string): void }) {
-	const id = useId();
+export interface SettingsSelectOption { value: string; label: string; provider?: ProviderId; icon?: ReactNode; disabled?: boolean }
+// Keep a shared menu in its settings/modal layer, outside the scrolling form body.
+export function SettingsSelect({ id, listId, label, value, options, disabled, onChange }: { id?: string; listId?: string; label: string; value: string; options: SettingsSelectOption[]; disabled?: boolean; onChange(value: string): void }) {
+	const generatedId = useId();
+	const menuId = listId ?? generatedId;
 	const trigger = useRef<HTMLButtonElement>(null);
 	const menu = useRef<HTMLDivElement>(null);
-	const [position, setPosition] = useState<{ left: number; top: number; width: number; maxHeight: number }>();
+	const [position, setPosition] = useState<{ left: number; top: number; width: number; maxHeight: number; transform?: string }>();
 	const [active, setActive] = useState(0);
 	const open = !!position && !disabled;
+	const enabled = options.flatMap((option, index) => option.disabled ? [] : [index]);
+	const selected = options.find(option => option.value === value);
 	const locate = () => {
 		const rect = trigger.current!.getBoundingClientRect();
-		const height = Math.min(options.length * 32 + 12, 224);
-		const below = innerHeight - rect.bottom - 12, above = rect.top - 12;
+		const height = Math.min(options.length * 42 + 12, 260, Math.max(0, innerHeight - 16));
+		const below = Math.max(0, innerHeight - rect.bottom - 12), above = Math.max(0, rect.top - 12);
 		const down = below >= height || below >= above;
-		const maxHeight = Math.min(height, Math.max(32, down ? below : above));
-		return { left: rect.left, top: down ? rect.bottom + 4 : rect.top - maxHeight - 4, width: rect.width, maxHeight };
+		const width = Math.min(rect.width, Math.max(0, innerWidth - 16));
+		const left = Math.max(8, Math.min(rect.left, innerWidth - width - 8));
+		// A wrapped label may cover the viewport; give its menu independent space.
+		if (Math.max(below, above) < Math.min(height, 96)) {
+			return { left, top: Math.max(8, Math.min(rect.top, innerHeight - height - 8)), width, maxHeight: height };
+		}
+		const maxHeight = Math.min(height, down ? below : above);
+		return { left, top: Math.max(8, down ? rect.bottom + 4 : rect.top - 4), width, maxHeight, transform: down ? undefined : 'translateY(-100%)' };
 	};
-	const show = () => { setActive(Math.max(0, options.findIndex(option => option.value === value))); setPosition(locate()); };
-	const choose = (index: number) => { onChange(options[index].value); setPosition(undefined); trigger.current?.focus(); };
+	const show = (index = options.findIndex(option => option.value === value && !option.disabled)) => { if (enabled.length) { setActive(index < 0 ? enabled[0] : index); setPosition(locate()); } };
+	const choose = (index: number) => { if (!options[index] || options[index].disabled) { return; } onChange(options[index].value); setPosition(undefined); trigger.current?.focus(); };
+	useEffect(() => { if (open && !enabled.includes(active)) { if (enabled.length) { setActive(enabled[0]); } else { setPosition(undefined); } } }, [open, active, enabled.join(',')]);
+	useEffect(() => { if (open) { menu.current?.children[active]?.scrollIntoView({ block: 'nearest' }); } }, [active, open]);
 	useEffect(() => {
 		if (!open) { if (disabled) { setPosition(undefined); } return; }
 		const outside = (event: PointerEvent) => { if (!trigger.current?.contains(event.target as Node) && !menu.current?.contains(event.target as Node)) { setPosition(undefined); } };
 		const scroll = (event: Event) => { if (!menu.current?.contains(event.target as Node)) {
-			const rect = trigger.current!.getBoundingClientRect(), body = trigger.current!.closest('.model-form-body')!.getBoundingClientRect();
-			setPosition(rect.bottom <= body.top || rect.top >= body.bottom ? undefined : locate());
+			const rect = trigger.current!.getBoundingClientRect();
+			let clipped = rect.bottom <= 0 || rect.top >= innerHeight || rect.right <= 0 || rect.left >= innerWidth;
+			for (let parent = trigger.current!.parentElement; parent && !clipped; parent = parent.parentElement) {
+				const style = getComputedStyle(parent), bounds = parent.getBoundingClientRect();
+				clipped = /auto|scroll|hidden|clip/.test(style.overflowY) && (rect.bottom <= bounds.top || rect.top >= bounds.bottom);
+			}
+			setPosition(clipped ? undefined : locate());
 		} };
 		const resize = () => setPosition(undefined);
 		document.addEventListener('pointerdown', outside);
@@ -61,15 +57,17 @@ export function ModelSelect({ label, value, options, disabled, onChange }: { lab
 		window.addEventListener('resize', resize);
 		return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('scroll', scroll, true); window.removeEventListener('resize', resize); };
 	}, [open, disabled, options.length]);
-	return <><button ref={trigger} type="button" className="model-select-trigger" role="combobox" aria-label={label} aria-expanded={open} aria-haspopup="listbox" aria-controls={open ? id : undefined} aria-activedescendant={open ? `${id}-${active}` : undefined} disabled={disabled} onClick={() => open ? setPosition(undefined) : show()} onBlur={() => setPosition(undefined)} onKeyDownCapture={event => {
+	const mark = (option: SettingsSelectOption) => option.icon ?? (option.provider && <ProviderMark provider={option.provider} />);
+	return <><button ref={trigger} id={id} type="button" className="settings-select-trigger" role="combobox" aria-label={label} aria-expanded={open} aria-haspopup="listbox" aria-controls={open ? menuId : undefined} aria-activedescendant={open ? `${menuId}-${active}` : undefined} disabled={disabled || !enabled.length} onClick={() => open ? setPosition(undefined) : show()} onBlur={() => setPosition(undefined)} onKeyDownCapture={event => {
 		if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); setPosition(undefined); }
 		else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
 			event.preventDefault();
-			if (!open) { show(); }
-			else { setActive(event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 : (active + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length); }
+			const next = event.key === 'Home' ? enabled[0] : event.key === 'End' ? enabled.at(-1)! : enabled[(enabled.indexOf(active) + (event.key === 'ArrowDown' ? 1 : -1) + enabled.length) % enabled.length];
+			if (!open) { show(event.key === 'Home' || event.key === 'End' ? next : undefined); }
+			else { setActive(next); }
 		} else if ((event.key === 'Enter' || event.key === ' ') && open) { event.preventDefault(); choose(active); }
-	}}><span>{options.find(option => option.value === value)?.label}</span><Icon name="chevron" /></button>
-	{open && createPortal(<div ref={menu} id={id} role="listbox" aria-label={label} className="model-select-menu" style={position} onPointerDown={event => event.preventDefault()}>{options.map((option, index) => <div key={option.value} id={`${id}-${index}`} role="option" aria-selected={option.value === value} className={index === active ? 'active' : undefined} onPointerMove={() => setActive(index)} onClick={() => choose(index)}><span>{option.label}</span>{option.value === value && <Icon name="check" />}</div>)}</div>, trigger.current!.closest('.settings-dialog')!)}
+	}}><span className="settings-select-value">{selected && mark(selected)}<span>{selected?.label}</span></span><Icon name="chevron" /></button>
+	{open && createPortal(<div ref={menu} id={menuId} role="listbox" aria-label={label} className="settings-select-menu" style={position} onMouseDown={event => { if ((event.target as Element).closest('[role="option"]')) { event.preventDefault(); } }}>{options.map((option, index) => <div key={option.value} id={`${menuId}-${index}`} role="option" aria-selected={option.value === value} aria-disabled={option.disabled || undefined} className={index === active ? 'active' : undefined} onPointerMove={() => { if (!option.disabled) { setActive(index); } }} onClick={() => choose(index)}>{mark(option)}<span>{option.label}</span>{option.value === value && <Icon name="check" />}</div>)}</div>, trigger.current!.closest('.settings-dialog, .settings-page') ?? document.body)}
 	</>;
 }
 export function SettingsDialog({ title, heading, close, children }: { title: string; heading?: ReactNode; close(): void; children: ReactNode }) {

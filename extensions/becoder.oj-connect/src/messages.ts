@@ -6,8 +6,8 @@
 import * as vscode from 'vscode';
 export function userError(error: unknown): string {
 	const message = error instanceof Error ? error.message : String(error);
-	if (message === 'translation-model-unavailable') { return vscode.l10n.t('Choose an available translation model in Beacon Settings → Problem translation.'); }
-	if (message === 'translation-response-timeout') { return vscode.l10n.t('The translation model did not respond in time. The original statement is retained. Try again or choose a faster model.'); }
+	if (message === 'translation-model-unavailable') { return vscode.l10n.t('Choose Microsoft Translator or an available model in Beacon Settings → Problem translation.'); }
+	if (message === 'translation-response-timeout') { return vscode.l10n.t('The translation service did not respond in time. The original statement is retained. Try again or choose another service.'); }
 	if (message === 'translation-timeout') { return vscode.l10n.t('The translation task expired, including any wait for a retry decision. The original statement is retained. Select the language to start again.'); }
 	if (message === 'translation-stream-timeout') { return vscode.l10n.t('The translation stream stopped responding. The original statement is retained. Check the connection and try again.'); }
 	if (message === 'translation-authentication') { return vscode.l10n.t('The translation provider rejected the credentials or model access. Check the connection in Beacon settings.'); }
@@ -16,14 +16,14 @@ export function userError(error: unknown): string {
 	if (message === 'translation-unavailable') { return vscode.l10n.t('The translation provider is temporarily unavailable. The original statement is retained. Try again later.'); }
 	if (message === 'translation-network') { return vscode.l10n.t('The connection to the translation provider failed. The original statement is retained. Check the network and try again.'); }
 	if (message === 'translation-thinking-unsupported') { return vscode.l10n.t('This model rejected the translation thinking setting. Choose Use model settings under Beacon Settings → Problem translation, then try again.'); }
-	if (message === 'translation-request-rejected') { return vscode.l10n.t('The translation provider rejected the request. Check the selected model and parameters in Beacon settings.'); }
+	if (message === 'translation-request-rejected') { return vscode.l10n.t('The translation service rejected the request. Try again later or choose another service in Beacon settings.'); }
 	if (message === 'statement-translation-busy') { return vscode.l10n.t('This problem is already being translated.'); }
 	if (message === 'statement-source-changed' || message === 'statement-translation-owner') { return vscode.l10n.t('The problem changed or the translation was cancelled. Select the language again to start a new translation.'); }
-	if (message === 'translation-capacity' || message === 'translation-too-large') { return vscode.l10n.t('The problem exceeds this model\u2019s translation capacity. Choose a model with a larger context or output limit. The original statement is retained.'); }
+	if (message === 'translation-capacity' || message === 'translation-too-large') { return vscode.l10n.t('The problem exceeds the selected translation service\u2019s capacity. Choose another service or a model with a larger limit. The original statement is retained.'); }
 	if (message === 'translation-truncated') { return vscode.l10n.t('The model reached its output limit before finishing the translation. The original statement is retained. Check the output limit or choose another model.'); }
-	if (message === 'translation-empty-response') { return vscode.l10n.t('The model returned an empty translation. The original statement is retained. Retry or check the selected model.'); }
+	if (message === 'translation-empty-response') { return vscode.l10n.t('The translation service returned an empty result. The original statement is retained. Retry or choose another service.'); }
 	if (message === 'translation-incomplete') { return vscode.l10n.t('The provider did not confirm a complete response. The original statement is retained. Check the connection or retry.'); }
-	if (message === 'translation-invalid-output') { return vscode.l10n.t('The model returned an invalid translation format or missing parts. The original statement is retained.'); }
+	if (message === 'translation-invalid-output') { return vscode.l10n.t('The translation service returned an invalid format or missing parts. The original statement is retained.'); }
 	if (message === 'translation-protected-content:missing-token') { return vscode.l10n.t('The translation omitted protected content. The original statement is retained.'); }
 	if (message === 'translation-protected-content:duplicate-token') { return vscode.l10n.t('The translation duplicated protected content. The original statement is retained.'); }
 	if (message === 'translation-protected-content:token-order') { return vscode.l10n.t('The translation reordered protected content. The original statement is retained.'); }
@@ -34,7 +34,7 @@ export function userError(error: unknown): string {
 	if (message === 'statement-cache-publication-uncertain') { return vscode.l10n.t('The translation save could not be confirmed. The original statement is retained. Reopen the problem to check before translating again.'); }
 	if (message.startsWith('statement-cache-')) { return vscode.l10n.t('The translation could not be saved. The original statement is retained. Check available storage and reopen the problem before trying again.'); }
 	if (message.startsWith('statement-')) { return vscode.l10n.t('The statement is unavailable for translation. Reopen the problem and select the language again.'); }
-	if (message.startsWith('translation-')) { return vscode.l10n.t('The translation service failed. The original statement is retained. Check the connection and translation model, then try again.'); }
+	if (message.startsWith('translation-')) { return vscode.l10n.t('The translation service failed. The original statement is retained. Check the network or choose another translation service, then try again.'); }
 	if (message === 'lanqiao-login-required') { return vscode.l10n.t('Sign in to Lanqiao from the OJ Connect sidebar.'); }
 	if (message === 'lanqiao-unsupported-problem') { return vscode.l10n.t('Only accessible public Lanqiao C/C++ standard input/output practice problems are supported.'); }
 	if (message === 'lanqiao-receipt-unconfirmed') { return vscode.l10n.t('The Lanqiao submission is unconfirmed. Continue querying this attempt; no code or report will be sent again.'); }

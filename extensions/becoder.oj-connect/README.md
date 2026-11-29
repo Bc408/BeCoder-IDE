@@ -1,6 +1,6 @@
 # OJ Connect
 
-翻译默认优先关闭已支持服务的思考，聊天配置不变；需要思考的模型可在题面翻译设置中选择“沿用模型设置”，自定义服务仍按服务默认。正常题一次请求，长题最多两批并发，页面区分等待响应、生成、校验和保存；完整成功后才切换。响应超时、断流、限流、鉴权和余额问题分别提示，不自动重发。输出中的“OJ Connect 题面翻译”和“Beacon Connections”仅记录随机任务标识、阶段耗时及数量，不记录题面或密钥。
+翻译服务在 Beacon 设置 → 题面翻译独立选择，新配置默认免密钥的微软翻译，已有模型选择保留。微软使用 Edge 网页翻译接口，不发送聊天历史或模型密钥，失败保留原题、不自动换服务或重试。大模型翻译默认优先关闭已支持服务的思考，聊天配置不变；需要思考的模型可选择“沿用模型设置”，自定义服务仍按服务默认。长题最多两批并发，页面区分等待响应、翻译、校验和保存；完整成功后才切换。响应超时、断流、限流、鉴权和余额问题分别提示。输出中的“OJ Connect 题面翻译”和“Beacon Connections”仅记录随机任务标识、阶段耗时及数量，不记录题面或密钥。
 
 Translation prefers thinking off without changing chat settings; models that require reasoning can Keep model settings, while custom services retain their defaults. Long statements use at most two concurrent batches. Waiting, generation, validation and saving are shown separately; only the complete published result becomes visible. Timeouts, interrupted streams, rate limits, credentials and balance errors remain distinct, with no automatic retry. Output diagnostics contain only random task IDs, timings and counts.
 
@@ -12,11 +12,11 @@ A recoverable first failure offers **Retry failed parts** once per task. Request
 
 Whole formulas/code may follow translated word order within their source container, retaining exact content and IDs. Paragraphs, list items, source line breaks and link/emphasis ownership remain protected. Content-validation failures retain other valid batch results before the explicit correction; cancellation and fatal connection errors still stop promptly. Validation cannot guarantee semantic accuracy.
 
-题面语言栏常驻 `zh-CN`／`en`。站点已有版本直接切换，缺失项显示“原题未提供，点击翻译”；用户选择后使用“Beacon 设置 → 题面翻译”独立配置的模型翻译，可取消。完整校验并写入应用缓存后标为“译文”并展示，失败／取消保留原题面；公式、代码和样例保持原样。缓存默认30题，同题双语合并，跨工作区及无Beacon根可用；Get仍重新读取站点，原文变化使旧译文失效。单纯fetchProblem读缓存或联网均不更新该缓存。
+题面语言栏常驻 `zh-CN`／`en`。站点已有版本直接切换，仅显示语言名；缺失项显示 `zh-CN(未翻译)`／`en(not translated yet)`，用户选择后使用“Beacon 设置 → 题面翻译”独立配置的模型翻译，可取消。完整校验并写入应用缓存后显示 `zh-CN(译文)`／`en(translated)`，失败／取消保留原题面；公式、代码和样例保持原样。状态文案跟随题面语言，不随界面语言变化。缓存默认30题，同题双语合并，跨工作区及无Beacon根可用；Get仍重新读取站点，原文变化使旧译文失效。单纯fetchProblem读缓存或联网均不更新该缓存。
 
-“译文”来源标记独立显示在语种框下，进度分层显示目标语种、阶段和批次，窄屏取消按钮单独一行。AtCoder首次翻译成功会保存题面语种偏好；偏好保存失败单独提示，已完成译文保留，编译器设置刷新不会重置当前语种。
+翻译状态直接显示在语言选项内，语种框下不再单独显示来源标记。进度分层显示目标语种、阶段和批次，窄屏取消按钮单独一行。AtCoder首次翻译成功会保存题面语种偏好；偏好保存失败单独提示，已完成译文保留，编译器设置刷新不会重置当前语种。
 
-Translation origin appears below the language picker. Progress separates the target language, stage and batch count, with the cancel action on its own row in narrow views. A successful first AtCoder translation saves the preferred statement language. A preference-write failure is reported separately and retains the completed result; compiler-setting refreshes keep the current statement language.
+Translation status appears inside the language picker: `zh-CN(译文)` / `en(translated)` for translations and `zh-CN(未翻译)` / `en(not translated yet)` for missing versions. Source-provided versions show only the language name; status wording follows the statement language regardless of the interface locale. Progress separates the target language, stage and batch count, with the cancel action on its own row in narrow views. A successful first AtCoder translation saves the preferred statement language. A preference-write failure is reported separately and retains the completed result; compiler-setting refreshes keep the current statement language.
 
 BeCoder 内置刷题扩展，接入洛谷、AtCoder、Codeforces、牛客 ACM 和蓝桥公开普通 C/C++ 练习。五站均已获得负责人核心闭环确认，2026-11-20 的 2.1.0 Setup 整体验收也已通过；具体站点范围、语言例外与验证边界见下文及[交付记录](../../docs/oj-connect/release-2.1.0-regression.md)。扩展依赖 BeCoder 的浏览器宿主；标准 VS Code 不提供这些私有业务接口。
 

@@ -5,14 +5,42 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { beaconMedia, beaconTextRepresentation, measureBeaconRequest, type PreparedBeaconRequest } from '../src/contextBudget';
+import { beaconContextInputTokens, beaconMedia, beaconTextRepresentation, measureBeaconRequest, type PreparedBeaconRequest } from '../src/contextBudget';
 import { createGenerator } from '../src/provider';
 import { defaultCapabilities, resolveCapabilities } from '../src/models';
 import { ChatSession } from '../src/session';
 import { ChatHistory } from '../src/history';
 import type { Connection } from '../src/connection';
+import { responsesStream } from './responsesFixture';
 
 const prepared = (): PreparedBeaconRequest => ({ source: { provider: 'fixture', baseURL: 'https://fixture.example', model: 'one' }, phase: 'answer', limits: { contextWindow: 32768, maxInputTokens: 24576, maxOutputTokens: 8192 }, instructions: 'mentor', activeTools: [], messages: [{ role: 'user', content: '中文与 code {}' }], media: [], projectionFingerprint: 'p', contractFingerprint: 'c', unitFingerprints: ['u'] });
+
+test('context usage uses explicit upstream tokens without dividing billing values or subtracting cache hits', () => {
+	assert.equal(beaconContextInputTokens({ inputTokens: 27136, raw: { proxy_accounting: { attribution_basis: 'billed', multiplier: 4, upstream_usage: { input_tokens: 6784, input_tokens_details: { cached_tokens: 4096 } } } } }), 6784);
+	assert.equal(beaconContextInputTokens({ inputTokens: 27136, raw: { proxy_accounting: { attribution_basis: 'billed', multiplier: 4 } } }), undefined);
+	assert.equal(beaconContextInputTokens({ inputTokens: 6784, raw: { input_tokens_details: { cached_tokens: 4096 } } }), 6784);
+	assert.equal(beaconContextInputTokens({ inputTokens: 30000, raw: { proxy_accounting: { upstream_usage: { input_tokens: 100 } } } }), 30000, 'An unrelated field is not an explicit billing declaration');
+	assert.equal(beaconContextInputTokens({ inputTokens: 120000, raw: { proxy_accounting: { attribution_basis: 'billed', upstream_usage: { input_tokens: 30000 } } } }), 30000, 'Real input can still exceed the configured capacity');
+	assert.equal(beaconContextInputTokens({ inputTokens: 0 }), undefined);
+});
+
+for (const upstreamInput of [6784, undefined, '6784', -1]) {
+	test(`Responses billing tokens do not trigger unnecessary compaction after a small tool result (upstream=${upstreamInput})`, async () => {
+		const connection: Connection = { provider: 'custom', baseURL: 'https://provider.invalid/v1', model: 'arbitrary-model', parameters: {} };
+		let requests = 0, reads = 0;
+		const request: typeof fetch = async (_url, init) => {
+			const body = JSON.parse(String(init?.body)); requests++;
+			assert.ok(body.tools?.some((item: { name: string }) => item.name === 'readCurrentCode'), 'A small exchange must not enter the summary-only request');
+			if (requests === 1) { return responsesStream('', { id: 'read', name: 'readCurrentCode', input: '{}' }, false, { inputTokens: 27136, rawUsage: { proxy_accounting: { multiplier: 4, attribution_basis: 'billed', upstream_usage: { input_tokens: upstreamInput, input_tokens_details: { cached_tokens: 4096 } } } } }); }
+			assert.ok(JSON.stringify(body.input).includes('int main() {}'), 'The complete result still reaches the model');
+			return responsesStream('The current code is available.');
+		};
+		const session = new ChatSession(() => {}, String);
+		await session.send('Explain the current code.', createGenerator(async () => connection, request, 'none', [], false, request, {}, { names: ['readCurrentCode'], describe: async () => '', execute: async () => { reads++; return { files: [{ kind: 'code', fileName: 'main.cpp', filePath: 'C:/practice/main.cpp', isDirty: false, code: 'int main() {}' }] }; } }), connection);
+		assert.equal(session.snapshot.error, ''); assert.equal(requests, 2); assert.equal(reads, 1);
+		assert.equal(session.snapshot.messages.at(-1)?.text, 'The current code is available.');
+	});
+}
 for (const contextWindow of [4096, 8192]) {
 	for (const explicitOutputLimit of [false, true]) {
 		test(`request preparation: default output respects complete persona capacity (${contextWindow}, ${explicitOutputLimit ? 'declared output limit' : 'missing output limit'})`, async () => {

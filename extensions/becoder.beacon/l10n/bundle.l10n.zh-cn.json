@@ -1,4 +1,8 @@
 {
+	"The saved model capacity cannot accommodate the reply budget. Adjust the model capacity or reply limit in Beacon settings.": "已保存的模型容量无法容纳当前回复预算，请在 Beacon 设置中调整模型容量或回复上限。",
+	"This response reached its tool-step limit. The original conversation and completed tool results are preserved. Continue with a new request.": "本次回答已达到工具步骤上限。原始对话与已完成的工具结果已保留，可以发送新问题继续。",
+	"The conversation or access scope changed during context preparation. The original conversation and completed tool results are preserved. Please retry.": "上下文整理期间，对话或访问范围发生变化。原始对话与已完成的工具结果已保留，请重试。",
+	"The model did not return a complete, valid context summary. The original conversation and completed tool results are preserved. Please retry.": "模型未返回完整、有效的上下文摘要。原始对话与已完成的工具结果已保留，请重试。",
 	"The current input could not fit this model after the permitted context preparation. The original conversation and completed tool results are preserved. Reduce the current material or adjust the model capacity.": "本次上下文整理后，输入仍无法装入当前模型。原始对话与已完成的工具结果已保留，请减少本轮材料或调整模型容量。",
 	"The requested page is no longer open.": "所读取的页面已关闭。",
 	"The saved generation parameters conflict with the current model capabilities. Adjust them in Beacon settings.": "已保存的生成参数与当前模型能力冲突，请在 Beacon 设置中调整。",

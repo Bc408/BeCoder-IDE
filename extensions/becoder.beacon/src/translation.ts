@@ -4,10 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { StatementTranslationPhase, StatementTranslationTicket, StatementVersion } from 'becoder-oj-connect';
-import type { Connection } from './connection';
+import type { Connection, TranslationConnection } from './connection';
 import { generateTranslationBatch, type TranslationRequestDiagnostic } from './provider';
 import { applyStatementTranslation, estimateTranslationTokens, prepareStatementTranslation, translationBatches, translationPayload, validateTranslationPart, TranslationValidationError, type TranslationFailureDetail, type TranslationBatch, type TranslationPart, type TranslationRepair } from './translationContent';
 import { translationSystemPrompt } from './translationPrompts';
+import { translateMicrosoftStatement, type MicrosoftTranslationOptions } from './microsoftTranslation';
 
 export const translationConcurrency = 2;
 export interface TranslationDiagnostic {
@@ -23,6 +24,7 @@ export interface TranslationDiagnostic {
 }
 export interface TranslationOptions {
 	generate?: typeof generateTranslationBatch;
+	microsoft?: MicrosoftTranslationOptions;
 	diagnostic?(value: TranslationDiagnostic): void;
 	retry?(signal: AbortSignal): Promise<boolean>;
 }
@@ -30,8 +32,8 @@ export interface TranslationOptions {
 /** One pending user decision per active ticket; task cancellation owns cleanup. */
 export class TranslationRetryGate {
 	private readonly pending = new Map<string, () => void>();
-	constructor(private readonly currentConnection: () => Connection, private readonly validateTask?: (id: string) => Promise<void>) { }
-	wait(id: string, connection: Connection, signal: AbortSignal): Promise<boolean> {
+	constructor(private readonly currentConnection: () => TranslationConnection, private readonly validateTask?: (id: string) => Promise<void>) { }
+	wait(id: string, connection: TranslationConnection, signal: AbortSignal): Promise<boolean> {
 		signal.throwIfAborted();
 		if (this.pending.has(id)) { throw new Error('statement-translation-busy'); }
 		const snapshot = JSON.stringify(connection);
@@ -102,8 +104,11 @@ function requestPayload(batch: TranslationBatch, ticket: StatementTranslationTic
 	return reasons;
 }
 
-export async function translateStatement(ticket: StatementTranslationTicket, connection: Connection, signal: AbortSignal, progress: (completed: number, total: number, phase?: StatementTranslationPhase) => void, options: TranslationOptions = {}): Promise<StatementVersion> {
+export async function translateStatement(ticket: StatementTranslationTicket, connection: TranslationConnection, signal: AbortSignal, progress: (completed: number, total: number, phase?: StatementTranslationPhase) => void, options: TranslationOptions = {}): Promise<StatementVersion> {
 	signal.throwIfAborted();
+	if (connection.provider === 'microsoft') {
+		return translateMicrosoftStatement(ticket, signal, progress, { ...options.microsoft, diagnostic: event => options.diagnostic?.(event) });
+	}
 	const controller = new AbortController(), requestSignal = AbortSignal.any([signal, controller.signal]);
 	const timeout = setTimeout(() => controller.abort(new Error('translation-timeout')), 180000), started = performance.now();
 	const diagnostic = (value: Omit<TranslationDiagnostic, 'elapsedMs'>) => { try { options.diagnostic?.({ ...value, elapsedMs: Math.round(performance.now() - started) }); } catch { /* Diagnostics cannot fail a translation. */ } };

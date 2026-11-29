@@ -23,6 +23,46 @@ function apply(connections: Connections, command: Omit<SettingsCommand, 'revisio
 }
 
 suite('Beacon settings', () => {
+	test('context summary failures are not all described as input capacity failures', () => {
+		for (const code of ['invalid', 'incomplete', 'stale']) {
+			const message = connectionError(new Error('beacon-compaction-' + code));
+			assert.doesNotMatch(message, /could not fit|model capacity/);
+			assert.match(message, /original conversation and completed tool results are preserved/i);
+		}
+		assert.doesNotMatch(connectionError(new Error('beacon-step-budget')), /could not fit|model capacity/);
+		assert.match(connectionError(new Error('beacon-compaction-capacity')), /could not fit/);
+	});
+	test('Microsoft is the default translation service without credentials or rewriting saved settings', async () => fixture(async connections => {
+		const before = structuredClone(mock.values.get('modelConfiguration'));
+		assert.equal(connections.settings.translationService, 'microsoft');
+		assert.equal(connections.translationConnection().provider, 'microsoft');
+		assert.equal(connections.translationConnection().apiKey, undefined);
+		assert.deepStrictEqual(mock.values.get('modelConfiguration'), before);
+	}));
+	test('legacy translation models remain selected until Microsoft is explicitly chosen', async () => fixture(async connections => {
+		const data = parseConfiguration(mock.values.get('modelConfiguration'));
+		data.translationSelection = { provider: 'deepseek', model: 'deepseek-flash' };
+		mock.values.set('modelConfiguration', data); await connections.refresh();
+		const chat = structuredClone(connections.settings.selection), frozen = connections.translationConnection();
+		assert.equal(connections.settings.translationService, 'model');
+		assert.equal(frozen.provider, 'deepseek');
+		await apply(connections, { type: 'setTranslationService', service: 'microsoft' });
+		assert.equal(connections.translationConnection().provider, 'microsoft');
+		assert.deepStrictEqual(connections.settings.translationSelection, data.translationSelection);
+		assert.deepStrictEqual(connections.settings.selection, chat);
+		assert.equal(frozen.provider, 'deepseek');
+		await apply(connections, { type: 'selectTranslationModel', id: 'deepseek-flash' });
+		assert.equal(connections.settings.translationService, 'model');
+		assert.equal(connections.translationConnection().provider, 'deepseek');
+	}));
+	test('translation service parser rejects invalid modes and keeps explicit choices', () => {
+		for (const translationService of [null, true, 0, '', 'azure', {}, []]) {
+			assert.throws(() => parseConfiguration({ ...emptyConfiguration(), translationService }), /invalid-translation-service/);
+		}
+		for (const translationService of ['microsoft', 'model']) {
+			assert.equal(parseConfiguration({ ...emptyConfiguration(), translationService }).translationService, translationService);
+		}
+	});
 	test('translation request settings clone nested overrides and preserve model defaults and custom service policy', () => {
 		const saved = { thinking: 'enabled' as const, effort: 'max' as const, overrides: { reasoning: true, reasoningEfforts: ['high' as const], maxOutputTokens: 2000 } };
 		const before = structuredClone(saved);

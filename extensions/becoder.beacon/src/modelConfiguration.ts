@@ -19,6 +19,7 @@ export interface ProviderConfiguration { baseURL: string; models: ConfiguredMode
 export interface ModelConfiguration {
 	selection?: { provider: ProviderId; model: string };
 	translationSelection?: { provider: ProviderId; model: string };
+	translationService?: 'microsoft' | 'model';
 	translationThinking?: 'disabled' | 'model-default';
 	providers: Record<ProviderId, ProviderConfiguration>;
 }
@@ -34,11 +35,12 @@ export interface SettingsSnapshot extends ModelConfiguration {
 	error: string;
 }
 export interface SettingsCommand {
-	type: 'saveKey' | 'saveConnection' | 'saveModel' | 'removeModel' | 'fetchModels' | 'selectModel' | 'selectTranslationModel' | 'setTranslationThinking' | 'toggleProvider' | 'confirmModels' | 'cancelDiscovery' | 'testProvider' | 'cancelProviderTest';
+	type: 'saveKey' | 'saveConnection' | 'saveModel' | 'removeModel' | 'fetchModels' | 'selectModel' | 'selectTranslationModel' | 'setTranslationService' | 'setTranslationThinking' | 'toggleProvider' | 'confirmModels' | 'cancelDiscovery' | 'testProvider' | 'cancelProviderTest';
 	requestId: number;
 	revision: number;
 	provider: ProviderId;
 	thinking?: 'disabled' | 'model-default';
+	service?: 'microsoft' | 'model';
 	baseURL?: string;
 	key?: string;
 	clearKey?: boolean;
@@ -94,6 +96,10 @@ export function parseConfiguration(value: unknown): ModelConfiguration {
 	if (value.translationThinking !== undefined) {
 		if (value.translationThinking !== 'disabled' && value.translationThinking !== 'model-default') { throw new Error('invalid-translation-thinking'); }
 		result.translationThinking = value.translationThinking;
+	}
+	if (value.translationService !== undefined) {
+		if (value.translationService !== 'microsoft' && value.translationService !== 'model') { throw new Error('invalid-translation-service'); }
+		result.translationService = value.translationService;
 	}
 	return result;
 }

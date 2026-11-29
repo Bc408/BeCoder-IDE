@@ -10,6 +10,8 @@ const paths = {
 	close: 'm6 6 12 12M6 18 18 6',
 	info: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 11v6M12 7h.01',
 	globe: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c3 3 3 15 0 18-3-3-3-15 0-18Z',
+	// Lucide Languages (ISC); retained geometry with the shared stroke styling.
+	translate: 'M5 8l6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6',
 	shield: 'M12 3 3 7v5c0 5 9 9 9 9s9-4 9-9V7ZM9 12l2 2 4-4',
 	folder: 'M3 7V5h6l2 2h10v13H3Z',
 	computer: 'M3 4h18v13H3ZM8 21h8M12 17v4',

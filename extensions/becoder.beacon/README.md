@@ -1,16 +1,16 @@
 # Beacon
 
-题面翻译的首轮可恢复失败支持用户主动“重试失败片段”，同任务至多一次，沿用原模型并复用当前任务内已验证的片段；没有自动重试或半篇缓存。180秒总期限包含等待选择，取消、关闭或模型配置变化后的恢复会清理暂存。官方DeepSeek翻译使用JSON模式及非思考任务独立采样策略；其他兼容端点按已确认能力处理，不修改聊天参数。格式包装／软换行容错、纯保护符漏译拦截与分类诊断已接入，真实模型成功率单独验收。
+使用大模型翻译时，首轮可恢复失败支持用户主动“重试失败片段”，同任务至多一次，沿用原模型并复用当前任务内已验证的片段；没有自动重试或半篇缓存。180秒总期限包含等待选择，取消、关闭或模型配置变化后的恢复会清理暂存。官方DeepSeek翻译使用JSON模式及非思考任务独立采样策略；其他兼容端点按已确认能力处理，不修改聊天参数。格式包装／软换行容错、纯保护符漏译拦截与分类诊断已接入，真实模型成功率单独验收。
 
-Problem translation can retry failed parts once after an explicit user action, keeping verified parts only within the active task. It retains the original model and publishes only the complete validated result. The 180-second deadline includes the user decision. Official DeepSeek translation uses JSON mode and independent non-thinking sampling; unknown endpoints and chat parameters retain their behavior. Actual model success rates require separate evaluation.
+Model-based translation can retry failed parts once after an explicit user action, keeping verified parts only within the active task. It retains the original model and publishes only the complete validated result. The 180-second deadline includes the user decision. Official DeepSeek translation uses JSON mode and independent non-thinking sampling; unknown endpoints and chat parameters retain their behavior. Actual model success rates require separate evaluation.
 
-公式、代码和数值保持原样，允许在同一合法容器内随中文语序整体换位；段落／列表项、原换行、链接与强调配对及受保护内容归属继续检查。混合列表按连续行内内容分段。可恢复的内容错误先保留其他独立批次结果；用户重试时附带具体错误纠正信息，不反复生成已验证片段。技术校验通过不等于题意一定翻译正确。
+大模型翻译中，公式、代码和数值保持原样，允许在同一合法容器内随中文语序整体换位；段落／列表项、原换行、链接与强调配对及受保护内容归属继续检查。混合列表按连续行内内容分段。可恢复的内容错误先保留其他独立批次结果；用户重试时附带具体错误纠正信息，不反复生成已验证片段。微软使用传统正文片段翻译，公式等保护原子及分隔符保持本地位置，不跨原子重排整句。技术校验通过不等于题意一定翻译正确。
 
-Formulas, code and numbers remain immutable while whole atoms may follow natural word order within their original container. Paragraphs, list items, source line breaks, paired links/emphasis and protected child ownership remain checked. Mixed lists preserve complete inline runs. Recoverable content errors retain independent batch results; an explicit retry includes local correction details and excludes verified parts. Technical validation does not certify semantic accuracy.
+For model translation, formulas, code and numbers remain immutable while whole atoms may follow natural word order within their original container. Paragraphs, list items, source line breaks, paired links/emphasis and protected child ownership remain checked. Mixed lists preserve complete inline runs. Recoverable content errors retain independent batch results; an explicit retry includes local correction details and excludes verified parts. Microsoft translates prose runs while atoms and separators retain their host-owned positions. Technical validation does not certify semantic accuracy.
 
-题面翻译在 Beacon 设置的“模型配置”下方独立配置模型，共用已有服务商连接与密钥，切换聊天模型不改变翻译选择。题面页常驻 zh-CN／en，缺失项标“原题未提供，点击翻译”，已生成版本标“译文”。用户选择缺失项才产生翻译请求，不带聊天历史或人格，可取消；完整校验并保存后切换，失败保留原文。应用缓存默认30题，跨工作区／重启共用，原文变化失效对应译文；fetchProblem只读指定题目与语种，不列目录、不翻译或写缓存。
+Beacon 设置 → 题面翻译独立选择翻译服务。新配置默认“微软翻译”，无需密钥；已选择过的大模型保持原选择，也可随时切回微软。微软通过 Edge 网页翻译接口处理题面文字，不接收聊天历史或模型密钥；接口不可用时保留原题，不自动换服务或重试。大模型仍复用已有连接与密钥，思考设置仅在大模型下显示。题面页常驻 zh-CN／en：缺失项显示 `zh-CN(未翻译)`／`en(not translated yet)`，已生成版本显示 `zh-CN(译文)`／`en(translated)`。用户选择缺失项才产生请求，可取消；完整校验并保存后切换。应用缓存默认30题，跨工作区／重启共用，原文变化失效对应译文；fetchProblem只读指定题目与语种，不列目录、不翻译或写缓存。
 
-Problem translation has an independent model selection below Model configuration in Beacon Settings, sharing the saved provider connection and key. It sends only the problem with a task-specific prompt. A missing zh-CN/en option explicitly offers translation; generated versions are marked Translation. Completion is validated and persisted before display; cancellation or failure retains the original. The shared 30-problem cache is independent of activity records, and fetchProblem performs exact read-only language lookup.
+Problem translation independently selects a service in Beacon Settings. New configurations default to keyless Microsoft Translator through the Edge webpage interface; existing model selections are retained. Microsoft receives statement text without chat history or model credentials. Model services reuse their saved connections and expose thinking settings separately. Missing options show `zh-CN(未翻译)` / `en(not translated yet)` and completed translations show `zh-CN(译文)` / `en(translated)`. Completion is validated and persisted before display; cancellation or failure retains the original, with no automatic service switch or retry. The shared 30-problem cache is independent of activity records, and fetchProblem performs exact read-only language lookup.
 
 翻译保留洛谷提示块／表格、混合HTML、已有转义与中文强调结构，数字和保护标记新增或拼接会拒收。设置页在窄栏上下排列说明与控件；旧回包不会解锁新操作，不同设置类别的错误分别显示。沿用模型设置时保留思考参数的省略语义；服务结构化余额、鉴权和限流错误优先分类。
 
@@ -22,7 +22,7 @@ BeCoder 内置的算法与编程学习助手。点击编辑器右上角 Beacon �
 
 当前接入负责人审定的18岁天才少女与算法竞赛导师人格：将BeCoder作为工位，傲娇、闲聊随性，教学直接简洁。system使用英文，回答跟随用户语言；人格效果待实际体验，不增加工具或操作权限。
 
-题面翻译默认“优先关闭思考”，仅为翻译派生请求参数并清除推理强度，不修改聊天模型设置。服务要求思考时可选“沿用模型设置”；自定义 Responses 继续使用服务默认，无法确认已关闭思考，不自动更换模型。短保护标记减少模型回显开销，正常题一次请求，长题按完整片段最多两批并发；输出预算根据内容估算，保留思考时继续预留原模型输出额度。页面显示等待、生成、校验和保存阶段；30秒无响应、20秒流停滞或180秒总期限会结束任务，失败不自动重发。实际速度依赖所选模型、网络和题面长度，离线检查不证明3–5秒。
+大模型题面翻译默认“优先关闭思考”，仅为翻译派生请求参数并清除推理强度，不修改聊天模型设置。服务要求思考时可选“沿用模型设置”；自定义 Responses 继续使用服务默认，无法确认已关闭思考，不自动更换模型。短保护标记减少模型回显开销，正常题一次请求，长题按完整片段最多两批并发；输出预算根据内容估算，保留思考时继续预留原模型输出额度。页面显示等待、生成、校验和保存阶段；30秒无响应、20秒流停滞或180秒总期限会结束任务，失败不自动重发。微软使用有界文本批次，至多两批并发、30秒单请求与180秒任务期限，保留原有完整内容校验。实际速度依赖服务、网络和题面长度，离线检查不证明3–5秒。
 
 排查耗时可查看“输出”中的 `Beacon Connections` 与 `OJ Connect 题面翻译`：同一随机任务标识关联扩展激活、请求首响应／首正文、生成Token用量、校验及缓存发布耗时。日志不保存题面、提示词、密钥、API地址或推理正文。
 

@@ -16,6 +16,14 @@ export interface BeaconMeasurement { estimatedInput: number; budget: number; tri
 export const beaconFingerprint = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const objectValue = (value: unknown): Record<string, unknown> | undefined => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
+/** A gateway's billed usage is a price unit, not the occupied context window. */
+export function beaconContextInputTokens(usage: { inputTokens?: number; raw?: unknown }): number | undefined {
+	const accounting = objectValue(objectValue(usage.raw)?.proxy_accounting);
+	const tokens = accounting?.attribution_basis === 'billed' ? objectValue(accounting.upstream_usage)?.input_tokens : usage.inputTokens;
+	// Without valid upstream usage, fall back to the existing input estimate.
+	return typeof tokens === 'number' && Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined;
+}
+
 /** Opaque media/reasoning bytes are not text tokens. Only the measurement projection changes. */
 export function beaconTextRepresentation(value: unknown): unknown {
 	if (Array.isArray(value)) { return value.map(beaconTextRepresentation); }

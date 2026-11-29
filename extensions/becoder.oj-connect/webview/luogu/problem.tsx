@@ -25,6 +25,13 @@ import CopyablePre from './copyablePre';
 import { installCodeCopyButtons } from './codeCopy';
 import { CphIcon, Spinner, Tag, resourceText } from './presentation';
 
+// Keep each statement language's status in that language, independently of the UI locale.
+const statementStatus = {
+	// allow-any-unicode-next-line
+	'zh-CN': { missing: '未翻译', translated: '译文' },
+	en: { missing: 'not translated yet', translated: 'translated' }
+};
+
 function Content({ section, url, scope, lanqiao = false, problemTitle }: { section: Section; url: string; scope: string; lanqiao?: boolean; problemTitle?: string }) {
 	const root = useRef<HTMLElement>(null);
 	useEffect(() => {
@@ -61,7 +68,7 @@ function Content({ section, url, scope, lanqiao = false, problemTitle }: { secti
 // Cropped from viewProblem/app.tsx: the original header, controls and paired sample layout.
 export default function Problem({ state }: { state: PanelState }) {
 	const scope = useId() + (state.locale ?? '');
-	const data = state.problem!, problemId = data.ref.site === 'nowcoder' ? data.ref.nativeId.replace(/^problem\//, 'NC').replace(/^contest\//, '').replace('/', ' / ') : data.ref.nativeId.split('/').at(-1)!, languagesList = ['zh-CN', 'en'];
+	const data = state.problem!, problemId = data.ref.site === 'nowcoder' ? data.ref.nativeId.replace(/^problem\//, 'NC').replace(/^contest\//, '').replace('/', ' / ') : data.ref.nativeId.split('/').at(-1)!, languagesList = ['zh-CN', 'en'] as const;
 	const choosedLanguage = state.locale ?? data.bodies[0]?.locale;
 	const problemContent = data.bodies.find(body => body.locale === choosedLanguage) ?? data.bodies[0];
 	const title = problemContent?.title ?? data.title;
@@ -76,10 +83,14 @@ export default function Problem({ state }: { state: PanelState }) {
 			<div>
 				<h1><a href={data.ref.url}>{problemId}</a>{' '}{title.startsWith(problemId + ' ') ? title.slice(problemId.length + 1) : title}</h1>
 				<div>
-					<div className={'statement-language-control'}><VSCodeDropdown className={'statement-language'} ariaLabelledby={state.labels.statementLanguage} value={choosedLanguage}
+					<VSCodeDropdown className={'statement-language'} ariaLabelledby={state.labels.statementLanguage} value={choosedLanguage}
 						onChange={event => { void send({ action: 'selectLocale', locale: event.target.value as 'zh-CN' | 'en' }).catch(() => undefined); }}>
-						{languagesList.map(locale => { const body = data.bodies.find(body => body.locale === locale); return <VSCodeOption value={locale} key={locale}>{locale + (!body ? '\uFF08' + state.labels.statementMissing + '\uFF09' : '')}</VSCodeOption>; })}
-					</VSCodeDropdown>{problemContent?.origin === 'translation' && <span className={'statement-origin'}>{state.labels.statementTranslated}</span>}</div>
+						{languagesList.map(locale => {
+							const body = data.bodies.find(body => body.locale === locale);
+							const status = !body ? statementStatus[locale].missing : body.origin === 'translation' ? statementStatus[locale].translated : undefined;
+							return <VSCodeOption value={locale} key={locale}>{locale + (status ? '(' + status + ')' : '')}</VSCodeOption>;
+						})}
+					</VSCodeDropdown>
 					<VSCodeButton onClick={() => { void send({ action: 'importCph' }).catch(() => undefined); }} appearance={'primary'} className={'problem-action problem-action-cph'} aria-label={state.labels.importCph} title={state.labels.importCph}><CphIcon /></VSCodeButton>
 					<SubmissionControls state={state} />
 				</div>

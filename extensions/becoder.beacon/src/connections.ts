@@ -5,7 +5,7 @@
 
 import { randomUUID } from 'crypto';
 import * as vscode from 'vscode';
-import { isProvider, normalizeBaseURL, providers, requiresApiKey, secretName, type Connection, type ConnectionState, type ProviderId } from './connection';
+import { isProvider, normalizeBaseURL, providers, requiresApiKey, secretName, type Connection, type ConnectionState, type ProviderId, type TranslationConnection } from './connection';
 import { createGenerator, listModels, testModelConnection } from './provider';
 import { ProviderTests } from './providerTests';
 import { ModelCapabilityError, resolveCapabilities, translationModelSettings } from './models';
@@ -14,7 +14,13 @@ import type { FileTool, FilePermission, FileRoot } from './fileTools';
 import { RequestRecoveryError, RequestRejectedError, type RequestDiagnostic } from './requestRecovery';
 
 export function connectionError(error: unknown): string {
-	if (error instanceof Error && (/^beacon-(?:context-capacity|invalid-model-budget|compaction-|step-budget)/.test(error.message) || error instanceof RequestRejectedError && error.code === 'CONTEXT_TOO_LARGE')) { return vscode.l10n.t('The current input could not fit this model after the permitted context preparation. The original conversation and completed tool results are preserved. Reduce the current material or adjust the model capacity.'); }
+	if (error instanceof Error) {
+		if (error.message === 'beacon-invalid-model-budget') { return vscode.l10n.t('The saved model capacity cannot accommodate the reply budget. Adjust the model capacity or reply limit in Beacon settings.'); }
+		if (error.message === 'beacon-step-budget') { return vscode.l10n.t('This response reached its tool-step limit. The original conversation and completed tool results are preserved. Continue with a new request.'); }
+		if (error.message === 'beacon-compaction-stale') { return vscode.l10n.t('The conversation or access scope changed during context preparation. The original conversation and completed tool results are preserved. Please retry.'); }
+		if (/^beacon-compaction-(?:invalid|incomplete)$/.test(error.message)) { return vscode.l10n.t('The model did not return a complete, valid context summary. The original conversation and completed tool results are preserved. Please retry.'); }
+		if (/^beacon-(?:context-capacity|compaction-(?:capacity|no-gain))$/.test(error.message) || error instanceof RequestRejectedError && error.code === 'CONTEXT_TOO_LARGE') { return vscode.l10n.t('The current input could not fit this model after the permitted context preparation. The original conversation and completed tool results are preserved. Reduce the current material or adjust the model capacity.'); }
+	}
 	if (error instanceof RequestRejectedError) {
 		if (error.code === 'QUOTA_EXHAUSTED') { return vscode.l10n.t('The provider account has insufficient balance.'); }
 		if (error.code === 'AUTHENTICATION') { return vscode.l10n.t('The provider rejected the API key or access to this model.'); }
@@ -80,6 +86,7 @@ export class Connections implements vscode.Disposable {
 		const providerIds = Object.keys(providers) as ProviderId[];
 		return structuredClone({
 			...this.data,
+			translationService: this.data.translationService ?? (this.data.translationSelection ? 'model' : 'microsoft'),
 			translationError: this.translationSnapshot.error,
 			providers: Object.fromEntries(providerIds.map(id => [id, { ...this.data.providers[id], enabled: this.enabled(id) }])) as ModelConfiguration['providers'],
 			providerTest: this.tests.snapshot, discovery: this.discovery,
@@ -158,7 +165,7 @@ export class Connections implements vscode.Disposable {
 		try {
 			const data = structuredClone(this.data);
 			const profile = data.providers[value.provider];
-			if (value.type !== 'setTranslationThinking' && profile.enabled === undefined && this.enabled(value.provider)) { profile.enabled = true; }
+			if (!['setTranslationThinking', 'setTranslationService'].includes(value.type) && profile.enabled === undefined && this.enabled(value.provider)) { profile.enabled = true; }
 			switch (value.type) {
 				case 'saveKey': {
 					if ((value.clearKey !== undefined && typeof value.clearKey !== 'boolean') || (value.clearKey ? value.key !== undefined : typeof value.key !== 'string' || !value.key.trim() || value.key.length > 4096)) { throw new Error('invalid-connection'); }
@@ -235,6 +242,13 @@ export class Connections implements vscode.Disposable {
 					if (!model || !this.connectionReady(value.provider) || !['chat', 'unknown'].includes(resolveCapabilities(value.provider, profile.baseURL, model.id, model.discovered, model.settings).purpose)) { throw new Error('translation-model-unavailable'); }
 					this.translationModel(value.provider, profile.baseURL, model);
 					data.translationSelection = { provider: value.provider, model: model.id };
+					data.translationService = 'model';
+					await this.persist(data); break;
+				}
+				case 'setTranslationService': {
+					if (value.service !== 'microsoft' && value.service !== 'model') { throw new Error('invalid-translation-service'); }
+					if (value.service === 'model' && !data.translationSelection) { throw new Error('translation-model-unavailable'); }
+					data.translationService = value.service;
 					await this.persist(data); break;
 				}
 				case 'setTranslationThinking': {
@@ -278,9 +292,13 @@ export class Connections implements vscode.Disposable {
 		validateModel(provider, baseURL, provider !== 'custom' && settings.thinking === 'disabled' && !capabilities.reasoning ? { ...effective, settings: { ...settings, thinking: undefined } } : effective);
 		return effective;
 	}
-	translationConnection(): Connection {
+	translationConnection(): TranslationConnection {
 		const selected = this.data.translationSelection;
-		if (!selected || this.pending || this.refreshing || this.error) { throw new Error('translation-model-unavailable'); }
+		if (this.pending || this.refreshing || this.error) { throw new Error('translation-model-unavailable'); }
+		if ((this.data.translationService ?? (selected ? 'model' : 'microsoft')) === 'microsoft') {
+			return { provider: 'microsoft', baseURL: 'https://edge.microsoft.com/translate/translatetext', model: 'microsoft-translator', parameters: {} };
+		}
+		if (!selected) { throw new Error('translation-model-unavailable'); }
 		const profile = this.data.providers[selected.provider], model = profile.models.find(model => model.id === selected.model);
 		if (!model || !this.connectionReady(selected.provider)) { throw new Error('translation-model-unavailable'); }
 		const effective = this.translationModel(selected.provider, profile.baseURL, model);
@@ -289,7 +307,7 @@ export class Connections implements vscode.Disposable {
 		return structuredClone({ provider: selected.provider, baseURL: profile.baseURL, model: model.id, parameters: model.parameters, modelSettings: effective.settings, capabilities, translationThinking: this.data.translationThinking ?? 'disabled', apiKey: this.keys[selected.provider] });
 	}
 	get translationSnapshot(): { selection?: ModelConfiguration['translationSelection']; error?: string } {
-		if (!this.data.translationSelection) { return {}; }
+		if ((this.data.translationService ?? (this.data.translationSelection ? 'model' : 'microsoft')) === 'microsoft') { return {}; }
 		try { this.translationConnection(); return { selection: this.data.translationSelection }; }
 		catch { return { selection: this.data.translationSelection, error: vscode.l10n.t('The selected translation model is unavailable. Check its connection, credentials and parameters in Model configuration.') }; }
 	}
@@ -312,6 +330,6 @@ export function settingsError(error: unknown): string {
 	if (code === 'duplicate-model') { return vscode.l10n.t('This provider already has a model with that ID. Edit the existing model instead.'); }
 	if (code === 'empty-models') { return vscode.l10n.t('No models were returned. You can add a model manually.'); }
 	if (code === 'model-unavailable') { return vscode.l10n.t('This model is unavailable. Enable a chat model and save its provider connection first.'); }
-	if (['invalid-model', 'invalid-model-parameter', 'invalid-model-capability', 'invalid-model-settings', 'invalid-thinking', 'invalid-translation-thinking', 'invalid-effort', 'output-limit', 'unsupported-sampling', 'invalid-connection', 'invalid-url'].includes(code) || error instanceof TypeError) { return vscode.l10n.t('Check the address, model ID, capabilities and parameter ranges. Use model defaults for unsupported parameters.'); }
+	if (['invalid-model', 'invalid-model-parameter', 'invalid-model-capability', 'invalid-model-settings', 'invalid-thinking', 'invalid-translation-thinking', 'invalid-translation-service', 'invalid-effort', 'output-limit', 'unsupported-sampling', 'invalid-connection', 'invalid-url'].includes(code) || error instanceof TypeError) { return vscode.l10n.t('Check the address, model ID, capabilities and parameter ranges. Use model defaults for unsupported parameters.'); }
 	return connectionError(error);
 }

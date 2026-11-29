@@ -24,6 +24,8 @@ export interface Connection {
 	translationThinking?: 'disabled' | 'model-default';
 	apiKey?: string;
 }
+/** Translation services remain separate from the chat-provider catalogue. */
+export type TranslationConnection = Connection | (Omit<Connection, 'provider'> & { provider: 'microsoft' });
 export interface ConnectionState {
 	provider: ProviderId;
 	baseURL: string;

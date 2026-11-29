@@ -19,7 +19,7 @@ import { RequestRecovery, RequestRejectedError, type RecoveryOptions } from './r
 import type { ContextAccess, ContextOutput } from './contextTools';
 import { contextToolSchema, contextToolNames, contextToolDescriptions, type BeaconContextToolName } from './contextToolContract';
 import { composeBeaconPrompt, type BeaconToolName } from './prompts';
-import { measureBeaconRequest, beaconFingerprint, beaconMedia, type PreparedBeaconRequest, type BeaconUsageAnchor } from './contextBudget';
+import { measureBeaconRequest, beaconContextInputTokens, beaconFingerprint, beaconMedia, type PreparedBeaconRequest, type BeaconUsageAnchor } from './contextBudget';
 import { compactBeaconContext, coveredCount, prefixFingerprint, projectCompaction, selectCompaction, type BeaconCompaction, type EffectiveUnit } from './compaction';
 import { contextModelOutput, modelFailureOutput, normalizeNewToolFailures, sdkToolFailure, type BeaconModelFailure } from './toolModelOutput';
 
@@ -585,8 +585,9 @@ export function createGenerator(readConnection: () => PromiseLike<Connection>, f
 							generation?.acceptClosed({ requestId: generation.requestId, sequence: protocol.sequence, turn: { provider: connection.provider, baseURL: connection.baseURL, model: connection.model, messages: protocol.closedMessages, stepEnds: protocol.stepEnds }, stepEnds: protocol.stepEnds });
 							ordinaryStep++;
 							steps.remaining--; repairUsed = false; stepStarted = false;
-							if (lastPrepared && step.usage.inputTokens && step.usage.inputTokens > 0) { usageAnchor = { source: lastPrepared.source, phase: lastPrepared.phase, inputTokens: step.usage.inputTokens, projectionFingerprint: lastPrepared.projectionFingerprint, contractFingerprint: lastPrepared.contractFingerprint, unitFingerprints: lastPrepared.unitFingerprints }; }
-							if (step.usage.inputTokens && step.usage.inputTokens > 0) { for (const value of measuredRequests.values()) { if (value.phase === 'answer') { anchors.set(value.contractFingerprint, { source: value.source, phase: value.phase, inputTokens: step.usage.inputTokens, projectionFingerprint: value.projectionFingerprint, contractFingerprint: value.contractFingerprint, unitFingerprints: value.unitFingerprints }); } } }
+							const inputTokens = beaconContextInputTokens(step.usage);
+							if (lastPrepared && inputTokens) { usageAnchor = { source: lastPrepared.source, phase: lastPrepared.phase, inputTokens, projectionFingerprint: lastPrepared.projectionFingerprint, contractFingerprint: lastPrepared.contractFingerprint, unitFingerprints: lastPrepared.unitFingerprints }; }
+							if (inputTokens) { for (const value of measuredRequests.values()) { if (value.phase === 'answer') { anchors.set(value.contractFingerprint, { source: value.source, phase: value.phase, inputTokens, projectionFingerprint: value.projectionFingerprint, contractFingerprint: value.contractFingerprint, unitFingerprints: value.unitFingerprints }); } } }
 							measuredRequests.clear();
 						} catch (error) { observerError = error; }
 					},

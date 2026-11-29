@@ -101,7 +101,8 @@ try {
 			state = { kind: 'problem', labels: localLabels, sourceName: 'P1001.cpp', locale: sourceLocale, languages: [{ id: '27', family: 'cpp', label: 'C++17' }], languageId: '27', problem: { ref: acmProblems[0], title: 'Original title', bodies: [{ locale: sourceLocale, sections: [{ format: 'markdown', content: 'Original statement $a+b$.' }] }], samples: [{ input: ' 1  2\r\n', output: '3\n' }], limits: [], interactive: false } };
 			await page.goto(url); await page.locator('.katex').waitFor();
 			const picker = page.locator('.statement-language');
-			assert.deepStrictEqual(await picker.locator('option').allTextContents(), ['zh-CN', 'en'].map(locale => locale + (locale === target ? '（' + localLabels.statementMissing + '）' : '')));
+			assert.deepStrictEqual(await picker.locator('option').allTextContents(), sourceLocale === 'en' ? ['zh-CN(未翻译)', 'en'] : ['zh-CN', 'en(not translated yet)']);
+			assert.equal(await page.locator('.statement-origin').count(), 0, 'translation status stays inside the language picker');
 			await page.evaluate(() => { window.__messages = []; });
 			await picker.focus(); await picker.press(sourceLocale === 'en' ? 'ArrowUp' : 'ArrowDown'); await picker.press('Enter');
 			assert.deepStrictEqual(await page.evaluate(() => window.__messages.filter(value => value.data?.action === 'selectLocale').map(value => value.data)), [{ action: 'selectLocale', locale: target }]);
@@ -135,7 +136,9 @@ try {
 			state.translation = undefined; state.locale = target;
 			state.problem.bodies.push({ locale: target, origin: 'translation', title: 'Translated title', sections: [{ format: 'markdown', content: 'Translated statement $a+b$.' }] });
 			await updateAcmState(); await page.getByRole('heading', { name: 'P1001 Translated title', exact: true }).waitFor();
-			assert.equal(await page.locator('.statement-origin').textContent(), localLabels.statementTranslated, 'translation origin is visible outside the native language picker');
+			assert.deepStrictEqual(await picker.locator('option').allTextContents(), target === 'zh-CN' ? ['zh-CN(译文)', 'en'] : ['zh-CN', 'en(translated)']);
+			assert.equal(await picker.locator('option:checked').textContent(), target === 'zh-CN' ? 'zh-CN(译文)' : 'en(translated)', 'the selected language includes its translation status');
+			assert.equal(await page.locator('.statement-origin').count(), 0, 'no separate translation marker remains below the picker');
 			for (const theme of ['light', 'dark']) {
 				await page.evaluate(theme => { document.body.className = 'vscode-' + theme; document.documentElement.style.setProperty('--vscode-foreground', theme === 'light' ? '#24292e' : '#d4d5d8'); document.documentElement.style.setProperty('--vscode-editor-foreground', theme === 'light' ? '#24292e' : '#d4d5d8'); document.documentElement.style.setProperty('--vscode-editor-background', theme === 'light' ? '#fff' : '#282c34'); }, theme);
 				for (const width of [360, 900]) {
@@ -151,7 +154,7 @@ try {
 			state = { kind: 'problem', labels: localLabels, sourceName: 'a.cpp', acmMode: true, problem: { ref: problem, title: 'ACM fixture', bodies: [{ locale: 'en', sections: [{ format: 'markdown', content: 'Preserved statement.' }] }], difficulty: { label: 'Hard', color: '#ff0000' }, tags: [{ label: 'Hidden algorithm' }], limits: [{ label: 'Time Limit', value: '2.00s' }], samples: [{ input: '1 2', output: '3' }], interactive: false } };
 			await page.goto(url); await page.locator('h1').waitFor();
 			assert.strictEqual(await page.locator('.statement-language').count(), 1, 'Two statement languages are always visible');
-			assert.ok((await page.locator('.statement-language').textContent()).includes(localLabels.statementMissing), 'Missing source language explains translation before activation');
+			assert.deepStrictEqual(await page.locator('.statement-language option').allTextContents(), ['zh-CN(未翻译)', 'en'], 'a missing language shows its untranslated status');
 			assert.equal(await page.locator('.problem-difficulty, .problem-tags').count(), 0, 'ACM mode removes difficulty and tags for every site');
 			assert.equal(await page.locator('.problem-limit').count(), 1);
 			await page.getByText('Preserved statement.', { exact: true }).waitFor();

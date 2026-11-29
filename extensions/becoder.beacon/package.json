@@ -25,10 +25,7 @@
 				"command": "becoder.beacon.open",
 				"title": "%open%",
 				"category": "Beacon",
-				"icon": {
-					"light": "resources/beacon-light.svg",
-					"dark": "resources/beacon.svg"
-				}
+				"icon": "$(mortar-board)"
 			},
 			{
 				"command": "becoder.beacon.settings",
@@ -87,7 +84,7 @@
 				{
 					"id": "becoder-beacon",
 					"title": "Beacon",
-					"icon": "resources/beacon.svg"
+					"icon": "$(mortar-board)"
 				}
 			]
 		},

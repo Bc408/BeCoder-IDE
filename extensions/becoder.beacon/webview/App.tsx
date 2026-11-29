@@ -23,7 +23,7 @@ import type { FilePermission } from '../src/fileTools';
 import type { Attachment } from '../src/attachments';
 import { providers, type ConnectionState } from '../src/connection';
 import { providerName } from './ProviderIdentity';
-import beaconIcon from '../resources/beacon.svg';
+import beaconIcon from '@vscode/codicons/src/icons/mortar-board.svg';
 import 'katex/dist/katex.min.css';
 import './beacon.css';
 

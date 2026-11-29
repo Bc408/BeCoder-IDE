@@ -6,6 +6,7 @@
 import type { SiteId } from 'becoder-oj-connect';
 export type { SiteId } from 'becoder-oj-connect';
 export type SiteDirectories = Record<SiteId, string>;
+export type { ProblemImportSettings } from 'becoder-oj-connect';
 export const defaultDirectories: Readonly<SiteDirectories> = Object.freeze({ luogu: 'luogu', codeforces: 'codeforces', atcoder: 'atcoder', lanqiao: 'lanqiao', nowcoder: 'nowcoder' });
 
 export function validDirectoryName(name: unknown): name is string {
@@ -18,4 +19,10 @@ export function readDirectories(value: unknown): SiteDirectories {
 	const names = Object.values(directories);
 	if (names.some(name => !validDirectoryName(name)) || new Set(names.map(name => name.toLowerCase())).size !== names.length) { throw new Error('oj-connect-invalid-directories'); }
 	return directories;
+}
+
+/** Copy and freeze the complete settings before an import crosses an asynchronous boundary. */
+export function readImportSettings(value: unknown): import('becoder-oj-connect').ProblemImportSettings {
+	if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 2 || !Object.hasOwn(value, 'directories') || !Object.hasOwn(value, 'byContest') || typeof Reflect.get(value, 'byContest') !== 'boolean') { throw new Error('oj-connect-invalid-import-settings'); }
+	return Object.freeze({ byContest: Reflect.get(value, 'byContest'), directories: Object.freeze(readDirectories(Reflect.get(value, 'directories'))) });
 }

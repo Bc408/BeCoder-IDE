@@ -8,6 +8,7 @@ declare module 'becoder-oj-connect' {
 	export type SiteId = 'luogu' | 'codeforces' | 'atcoder' | 'lanqiao' | 'nowcoder';
 	export interface ISourceSnapshot { uri: string; fileName: string; version: number; family: 'c' | 'cpp'; source: string }
 	export interface ProblemRef { readonly site: SiteId; readonly nativeId: string; readonly url: string }
+	export interface ProblemImportSettings { readonly byContest: boolean; readonly directories: Readonly<Record<SiteId, string>> }
 	export type ProblemResolution = { kind: 'problem'; problem: ProblemRef } | { kind: 'inputRequired'; site?: SiteId } | { kind: 'unsupported'; site: SiteId };
 	export interface ProblemReadOptions { readonly family: 'c' | 'cpp' }
 	export interface ILanqiaoPrepared { readonly handle: string; readonly languages: readonly LanguageOption[]; readonly hasDraft: boolean }
@@ -18,6 +19,7 @@ declare module 'becoder-oj-connect' {
 	export interface Section { readonly heading?: string; readonly format: 'markdown' | 'html'; readonly content: string; readonly kind?: 'notes' | 'sample-explanation'; readonly sampleIndex?: number }
 	export interface ProblemDocument {
 		readonly ref: ProblemRef; readonly title: string;
+		readonly contestTitle?: string;
 		readonly difficulty?: { readonly label: string; readonly color?: string };
 		readonly tags?: readonly { readonly label: string; readonly color?: string }[];
 		readonly bodies: readonly { readonly locale: string; readonly title?: string; readonly origin?: StatementOrigin; readonly sections: readonly Section[] }[];

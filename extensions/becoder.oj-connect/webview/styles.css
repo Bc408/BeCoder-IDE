@@ -62,7 +62,7 @@ pre.markdown-code .copyButton [data-copied='true'] {
 	color: var(--vscode-errorForeground);
 }
 /* Keep the language and translation status together while allowing controls to wrap. */
-.statement-language { flex: 0 1 auto; width: auto; min-width: 0; }
+.statement-language { field-sizing: content; flex: 0 1 auto; width: auto; min-width: 0; padding-right: 18px; }
 .oj-problem .submissionControls { flex-basis: 140px; min-width: 140px; }
 .statement-translation-progress { display: flex; gap: 12px; align-items: center; padding: 10px 12px; margin: 12px 0; border: 1px solid var(--vscode-widget-border, transparent); border-radius: 4px; background: var(--vscode-editorWidget-background, var(--vscode-editor-background)); }
 .statement-translation-indicator { display: flex; flex-shrink: 0; color: var(--vscode-progressBar-background, var(--vscode-foreground)); }

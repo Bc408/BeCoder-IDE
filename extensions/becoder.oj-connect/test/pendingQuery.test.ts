@@ -5,7 +5,8 @@
 
 import assert from 'assert';
 import { test, type TestContext } from 'node:test';
-import type { ProblemDocument, RecordRef, RecordSnapshot, SubmissionOutcome } from '../src/domain';
+import type { ProblemDocument, ProblemRef, RecordRef, RecordSnapshot, SubmissionOutcome } from '../src/domain';
+import type { SiteDirectories } from '../src/settings';
 import type { RecordCapture } from '../src/views/recordPanel';
 import type { IBeaconCollectionScope, IBeaconRecordWrite } from 'becoder-beacon';
 import { toBeaconVerdictRecord } from '../src/beaconRecords';
@@ -21,13 +22,14 @@ function deferred<T>() {
 	return { promise, resolve, reject };
 }
 
-async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeaconCollectionScope; scopeError?: boolean; importRoot?: string; confirmedSend?: boolean; failCapture?: boolean; captureError?: string; endError?: string; sourceUri?: string; outside?: boolean; statementPublication?: ReturnType<typeof deferred<void>>; publication?: ReturnType<typeof deferred<void>>; verification?: RecordSnapshot['sourceVerification'] } = {}) {
+async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeaconCollectionScope; scopeError?: boolean; importRoot?: string; confirmedSend?: boolean; failCapture?: boolean; captureError?: string; endError?: string; sourceUri?: string; sourcePath?: string; workspaceRoot?: string; directories?: Partial<SiteDirectories>; outside?: boolean; statementPublication?: ReturnType<typeof deferred<void>>; publication?: ReturnType<typeof deferred<void>>; verification?: RecordSnapshot['sourceVerification']; association?: string; associationPending?: ReturnType<typeof deferred<{ url: string } | undefined>>; sourceOpenPending?: ReturnType<typeof deferred<void>> } = {}) {
 	const Module = require('module'), original = Module._load;
 	const commands = new Map<string, (...args: any[]) => Promise<any>>();
 	let problemActions!: ProblemActions;
 	const imports: unknown[] = [];
 	const notices: ReturnType<typeof deferred<string | undefined>>[] = [];
 	const warnings: string[] = [];
+	const errors: string[] = [], prepared: ProblemRef[] = [], sentInputs: unknown[] = [];
 	const queries: { attemptId: string; result: ReturnType<typeof deferred<SubmissionOutcome>> }[] = [];
 	const opened: { record: RecordRef; sourceUri: string }[] = [];
 	const reads: ReturnType<typeof deferred<ProblemDocument>>[] = [], shown: ProblemDocument[] = [], problemDisplayCollections: number[] = [];
@@ -36,24 +38,29 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 	const captures: { record: IBeaconRecordWrite<'verdict'>; collectionScope: IBeaconCollectionScope }[] = [];
 	const problemCaptures: { record: IBeaconRecordWrite<'problem'>; collectionScope: IBeaconCollectionScope }[] = [];
 	const statements: ProblemDocument[] = [];
+	const browsers: unknown[] = [], readTargets: unknown[] = [];
+	const revealedSources: unknown[] = [];
 	const collections = new Set<string>(), collectionEvents: { operation: string; input: unknown }[] = [];
 	let collectionId = 0;
 	let captureRecord!: (ref: RecordRef, sourceUri: string, scope?: IBeaconCollectionScope, attemptId?: string) => RecordCapture;
 	let attempts = 0, missingSource = false, failRecordOpen = false;
 	const disposable = () => ({ dispose() { } });
-	const sourcePath = lanqiao ? 'C:/practice/lanqiao/254.cpp' : 'C:/practice/luogu/P1001.cpp';
-	const source = { uri: { scheme: 'file', fsPath: sourcePath, toString: () => options.sourceUri ?? 'file:///' + sourcePath }, languageId: 'cpp', version: 1, getText: () => 'int main() {}' };
+	const sourcePath = options.sourcePath ?? (lanqiao ? 'C:/practice/lanqiao/254.cpp' : 'C:/practice/luogu/P1001.cpp');
+	let sourceText = 'int main() {}';
+	const source = { uri: { scheme: 'file', fsPath: sourcePath, toString: () => options.sourceUri ?? 'file:///' + sourcePath }, languageId: 'cpp', version: 1, isClosed: false, getText: () => sourceText };
 	const record = (id: string): Extract<SubmissionOutcome, { kind: 'record' }> => {
 		const ref = { problem, id, url: lanqiao ? 'https://www.lanqiao.cn/problems/254/submissions/' + id + '/' : 'https://www.luogu.com.cn/record/' + id };
 		return { kind: 'record', record: ref, ...(lanqiao ? { observed: { attemptId: 'attempt-1', snapshot: { ref, phase: 'finished' as const, rawStatus: 'AC', sourceVerification: options.verification ?? 'matched' } } } : {}) };
 	};
 	const vscode = {
+		extensions: { getExtension: () => ({ activate: async () => ({ acquireImportLease: async () => async () => { }, readProblemAssociation: async () => options.associationPending ? options.associationPending.promise : options.association ? { url: options.association } : undefined }) }) },
 		ConfigurationTarget: { Global: 1 },
 		EventEmitter: class { event = disposable; fire() { } dispose() { } },
 		l10n: { t: (value: string, ...args: string[]) => value.replace('{0}', args[0]) },
-		Uri: { parse: (value: string) => value }, ViewColumn: { One: 1 },
+		Uri: { parse: (value: string) => value, file: (fsPath: string) => ({ scheme: 'file', fsPath, toString: () => 'file:///' + fsPath }) }, ViewColumn: { One: 1 },
 		commands: {
 			registerCommand: (id: string, action: (...args: any[]) => Promise<any>) => { commands.set(id, action); return disposable(); }, executeCommand: async (id: string, ...args: unknown[]) => {
+				if (id === 'workbench.action.browser.open') { browsers.push(args[0]); return undefined; }
 				if (id === '_becoder.ojConnect.statementCache') {
 					if (args[0] === 'publishAcquired') { statements.push(structuredClone((args[1] as { document: ProblemDocument }).document)); await options.statementPublication?.promise; }
 					return undefined;
@@ -75,22 +82,22 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 					return undefined;
 				}
 				if (id === '_becoder.cph.importSamplesForSource') { imports.push(args[0]); return true; }
-				if (id.endsWith('.prepare')) { return { handle: 'prepared', languages: [{ id: lanqiao ? 'cpp' : '27', family: 'cpp', label: lanqiao ? 'C++（g++17）' : 'C++' }], hasDraft: false }; }
-				if (id.endsWith('.send')) { attempts++; if (options.confirmedSend) { previews.at(-1)!.closed = true; return record('a'.repeat(24)); } return { kind: 'unconfirmed', problem, attemptId: 'attempt-' + attempts, message: 'Connection lost' }; }
+				if (id.endsWith('.prepare')) { prepared.push(args[0] as ProblemRef); return { handle: 'prepared', languages: [{ id: lanqiao ? 'cpp' : '27', family: 'cpp', label: lanqiao ? 'C++（g++17）' : 'C++' }], hasDraft: false }; }
+				if (id.endsWith('.send')) { sentInputs.push(args[1]); attempts++; if (options.confirmedSend) { previews.at(-1)!.closed = true; return record('a'.repeat(24)); } return { kind: 'unconfirmed', problem: prepared.at(-1) ?? problem, attemptId: 'attempt-' + attempts, message: 'Connection lost' }; }
 				if (id.endsWith('.reconcile')) { const result = deferred<SubmissionOutcome>(); queries.push({ attemptId: String(args[0]), result }); return result.promise; }
-				if (id.endsWith('.readProblem')) { const result = deferred<ProblemDocument>(); reads.push(result); return result.promise; }
+				if (id.endsWith('.readProblem')) { readTargets.push(args[0]); const result = deferred<ProblemDocument>(); reads.push(result); return result.promise; }
 				if (id.endsWith('.loginSummary')) { return { site: id.includes('.luogu.') ? 'luogu' : 'atcoder', state: 'unknown' }; }
 				return undefined;
 			}
 		},
-		workspace: { isTrusted: true, workspaceFolders: options.importRoot ? [{ uri: { scheme: 'file', fsPath: options.importRoot } }] : [], getConfiguration: () => ({ get: () => undefined, update: async () => { } }), onDidChangeConfiguration: () => ({ dispose() { } }), onDidGrantWorkspaceTrust: () => ({ dispose() { } }), openTextDocument: async () => { if (missingSource) { throw new Error('source-removed'); } return source; } },
+		workspace: { isTrusted: true, workspaceFolders: options.importRoot ? [{ uri: { scheme: 'file', fsPath: options.importRoot } }] : [], getWorkspaceFolder: () => options.workspaceRoot ? { uri: { scheme: 'file', fsPath: options.workspaceRoot } } : undefined, getConfiguration: () => ({ get: (key: string) => key === 'directories' ? options.directories : undefined, update: async () => { } }), onDidChangeConfiguration: () => ({ dispose() { } }), onDidGrantWorkspaceTrust: () => ({ dispose() { } }), openTextDocument: async () => { await options.sourceOpenPending?.promise; if (missingSource) { throw new Error('source-removed'); } return source; } },
 		window: {
 			activeTextEditor: { document: source, viewColumn: 1 },
 			registerWebviewViewProvider: disposable,
 			createStatusBarItem: () => ({ show() { }, dispose() { } }),
-			showQuickPick: async (options: unknown[]) => options[0], showTextDocument: async () => undefined,
+			showQuickPick: async (options: unknown[]) => options[0], showTextDocument: async (document: typeof source) => { revealedSources.push(document.uri.toString()); vscode.window.activeTextEditor = { document, viewColumn: 1 }; },
 			showWarningMessage: (message: string, ...actions: string[]) => { if (!actions.length) { warnings.push(message); return Promise.resolve(undefined); } const notice = deferred<string | undefined>(); notices.push(notice); return notice.promise; },
-			showErrorMessage: async () => undefined
+			showErrorMessage: async (message: string) => { errors.push(message); return undefined; }
 		}
 	};
 	const extensionPath = require.resolve('../src/extension'); delete require.cache[extensionPath];
@@ -115,13 +122,17 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 	const extension = require('../src/extension'); const api = await extension.activate({ subscriptions, globalState: { get: () => undefined, update: async () => { } } });
 	t.after(async () => { await extension.deactivate(); subscriptions.forEach(value => value.dispose()); Module._load = original; delete require.cache[extensionPath]; });
 	return {
-		queries, opened, notices, warnings, previews, captures, problemCaptures, collections, collectionEvents, imports, statements, api,
+		queries, opened, notices, warnings, errors, prepared, sentInputs, previews, captures, problemCaptures, collections, collectionEvents, imports, statements, api,
 		captureRecord: (snapshot: RecordSnapshot, attemptId?: string, sourceUri = source.uri.toString()) => captureRecord(snapshot.ref, sourceUri, options.scopeError ? undefined : options.scope, attemptId),
 		importCph: (document: ProblemDocument) => problemActions.importCph(source.uri.toString(), document),
+		submitProblem: (document: ProblemDocument) => problemActions.submit(source as unknown as Parameters<ProblemActions['submit']>[0], document),
 		importBrowser: (document: ProblemDocument) => commands.get('_becoder.ojConnect.importFromBrowser')!(document),
 		removeSource: () => { missingSource = true; },
 		failRecordOpen: () => { failRecordOpen = true; },
-		reads, shown, problemDisplayCollections, showProblem: () => commands.get('becoder.ojConnect.showProblem')!(),
+		reads, shown, browsers, readTargets, revealedSources, problemDisplayCollections, showProblem: () => commands.get('becoder.ojConnect.showProblem')!(),
+		closeSource: () => { source.isClosed = true; },
+		focusOtherSource: () => { vscode.window.activeTextEditor = { document: { ...source }, viewColumn: 1 }; },
+		editSource: (text: string) => { sourceText = text; source.version++; },
 		dispose: () => subscriptions.forEach(value => value.dispose()),
 		problemDocument: (title: string): ProblemDocument => ({ ref: problem, title, interactive: false, bodies: [{ locale: 'zh-CN', sections: [{ format: 'markdown', content: title }] }], samples: [], limits: [], languages: [] }),
 		submit: () => commands.get('becoder.ojConnect.submit')!(),
@@ -130,6 +141,137 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 		record
 	};
 }
+
+test('shortcut and Beacon use the actual workspace site before a colliding contest folder', async t => {
+	const f = await fixture(t, false, { sourcePath: 'C:/workspace/atcoder/abc386/abc386_a.cpp', workspaceRoot: 'C:/workspace', directories: { codeforces: 'abc386' } });
+	const ref = { site: 'atcoder', nativeId: 'abc386/abc386_a', url: 'https://atcoder.jp/contests/abc386/tasks/abc386_a' };
+	assert.deepStrictEqual(f.api.resolveBeaconProblem('file:///C:/workspace/atcoder/abc386/abc386_a.cpp'), { kind: 'problem', problem: ref });
+	const opening = f.showProblem(); await f.settle();
+	assert.deepStrictEqual(f.readTargets, [ref]);
+	f.reads[0].resolve({ ...f.problemDocument('A'), ref: { ...ref, site: 'atcoder' } }); await opening;
+});
+
+test('submit shortcut follows the saved source association and keeps the original source snapshot during lookup', async t => {
+	const associationPending = deferred<{ url: string } | undefined>();
+	const f = await fixture(t, false, { associationPending });
+	const submitting = f.submit(); await f.settle();
+	f.editSource('changed during association lookup');
+	associationPending.resolve({ url: 'https://www.luogu.com.cn/problem/P1002' }); await f.settle();
+	assert.deepStrictEqual(f.prepared, [{ site: 'luogu', nativeId: 'P1002', url: 'https://www.luogu.com.cn/problem/P1002' }]);
+	assert.strictEqual((f.sentInputs[0] as { source: string }).source, 'int main() {}');
+	f.notices[0].resolve(undefined); await submitting;
+});
+
+test('unsupported saved submission associations never fall back to a misleading source filename', async t => {
+	for (const association of ['https://www.acwing.com/problem/content/1/', 'https://user:secret@www.luogu.com.cn/problem/P1002', 'not a URL']) {
+		await t.test(association, async child => {
+			const f = await fixture(child, false, { association });
+			const submitting = f.submit(); await f.settle();
+			assert.deepStrictEqual(f.prepared, []);
+			assert.deepStrictEqual(f.sentInputs, []);
+			assert.strictEqual(f.errors.length, 1);
+			await submitting;
+		});
+	}
+});
+
+test('explicit statement submission retains its statement problem over a saved source association', async t => {
+	const f = await fixture(t, false, { association: 'https://www.luogu.com.cn/problem/P1002' });
+	const submitting = f.submitProblem(f.problemDocument('P1001')); await f.settle();
+	assert.deepStrictEqual(f.prepared, [{ site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' }]);
+	f.notices[0].resolve(undefined); await submitting;
+});
+
+test('shortcut opens a CPH-only imported problem in the integrated browser without a model or statement read', async t => {
+	const url = 'https://www.acwing.com/problem/content/1/';
+	const f = await fixture(t, false, { association: url });
+	const opening = f.showProblem(); await f.settle();
+	assert.deepStrictEqual(f.browsers, [{ url, openToSide: true }]);
+	assert.deepStrictEqual(f.reads, []);
+	await opening;
+});
+
+test('shortcut prefers the saved CPH URL over a misleading source filename', async t => {
+	const ref = { site: 'nowcoder' as const, nativeId: 'contest/5657/A', url: 'https://ac.nowcoder.com/acm/contest/5657/A' };
+	const f = await fixture(t, false, { association: ref.url });
+	const opening = f.showProblem(); await f.settle();
+	assert.deepStrictEqual(f.readTargets, [ref]);
+	f.reads[0].resolve({ ...f.problemDocument('Sum'), ref }); await opening;
+	assert.strictEqual(f.shown[0].ref.site, 'nowcoder');
+});
+
+test('shortcut opens an explicitly unsupported statement in the browser and retains source content', async t => {
+	const url = 'https://ac.nowcoder.com/acm/contest/5657/A';
+	const f = await fixture(t, false, { association: url });
+	const opening = f.showProblem(); await f.settle();
+	f.reads[0].reject(new Error('nowcoder-unsupported-contest')); await opening;
+	assert.deepStrictEqual(f.browsers, [{ url, openToSide: true }]);
+	assert.deepStrictEqual(f.shown, []);
+});
+
+test('shortcut opens a source-provided unsupported statement language in the browser', async t => {
+	const f = await fixture(t);
+	const opening = f.showProblem(); await f.settle();
+	f.reads[0].reject(new Error('statement-language-unavailable')); await f.settle();
+	assert.deepStrictEqual(f.browsers, [{ url: 'https://www.luogu.com.cn/problem/P1001', openToSide: true }]);
+	assert.deepStrictEqual(f.notices, []); await opening;
+});
+
+test('shortcut temporary failure offers browser recovery only after the user chooses it', async t => {
+	const f = await fixture(t);
+	const opening = f.showProblem(); await f.settle();
+	f.reads[0].reject(new Error('Connection lost')); await f.settle();
+	assert.strictEqual(f.notices.length, 1);
+	assert.deepStrictEqual(f.browsers, []);
+	f.notices[0].resolve('Open in Integrated Browser'); await opening;
+	assert.deepStrictEqual(f.browsers, [{ url: 'https://www.luogu.com.cn/problem/P1001', openToSide: true }]);
+});
+
+test('shortcut closing a source prevents a late association from opening a browser', async t => {
+	const associationPending = deferred<{ url: string } | undefined>();
+	const f = await fixture(t, false, { associationPending });
+	const opening = f.showProblem(); await f.settle(); f.closeSource();
+	associationPending.resolve({ url: 'https://www.acwing.com/problem/content/1/' }); await f.settle();
+	assert.deepStrictEqual(f.browsers, []); assert.deepStrictEqual(f.reads, []); await opening;
+});
+
+test('shortcut browser recovery from an older failure cannot replace a newer successful request', async t => {
+	const f = await fixture(t);
+	const first = f.showProblem(); await f.settle();
+	f.reads[0].reject(new Error('Connection lost')); await f.settle();
+	assert.strictEqual(f.notices.length, 1);
+	const second = f.showProblem(); await f.settle();
+	f.reads[1].resolve(f.problemDocument('current')); await second;
+	f.notices[0].resolve('Open in Integrated Browser'); await first;
+	assert.deepStrictEqual(f.browsers, []);
+	assert.deepStrictEqual(f.shown.map(document => document.title), ['current']);
+});
+
+test('shortcut closing a source while its statement loads prevents late publication', async t => {
+	const f = await fixture(t);
+	const opening = f.showProblem(); await f.settle(); f.closeSource();
+	f.reads[0].resolve(f.problemDocument('late')); await opening;
+	assert.deepStrictEqual(f.shown, []); assert.deepStrictEqual(f.statements, []);
+});
+
+test('shortcut browser fallback cannot reveal a source closed while openTextDocument is pending', async t => {
+	const sourceOpenPending = deferred<void>();
+	const f = await fixture(t, false, { association: 'https://www.acwing.com/problem/content/1/', sourceOpenPending });
+	const opening = f.showProblem(); await f.settle();
+	f.closeSource(); sourceOpenPending.resolve(); await opening;
+	assert.deepStrictEqual(f.revealedSources, [], 'the old source must not be reopened');
+	assert.deepStrictEqual(f.browsers, []); assert.deepStrictEqual(f.shown, []);
+});
+
+test('shortcut statement completion cannot steal source focus while openTextDocument is pending', async t => {
+	const sourceOpenPending = deferred<void>();
+	const f = await fixture(t, false, { sourceOpenPending });
+	const opening = f.showProblem(); await f.settle();
+	f.reads[0].resolve(f.problemDocument('loaded')); await f.settle();
+	f.focusOtherSource(); sourceOpenPending.resolve(); await opening;
+	assert.deepStrictEqual(f.revealedSources, [], 'the newer source keeps editor focus');
+	assert.deepStrictEqual(f.browsers, []); assert.deepStrictEqual(f.shown, []);
+});
 
 test('Get publishes the application statement without a Beacon root while model reads and sample import stay read only', async t => {
 	const f = await fixture(t), document = f.problemDocument('A+B');

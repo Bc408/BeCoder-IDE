@@ -98,6 +98,8 @@
 	color: #000;
 }
 
+.problem-action-retranslate.vscode-button > svg { width: 1.1em; height: 1.1em; }
+
 .sample-explanation { grid-column: 1 / -1; margin-top: 0.5em; }
 .oj-input-format {
 	white-space: pre-wrap;

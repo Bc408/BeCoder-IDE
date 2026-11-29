@@ -23,7 +23,15 @@ export class AtCoderProblemParser extends Parser {
       .trim();
 
     task.setName(name);
-    task.setCategory(elem.querySelector('.contest-name, .contest-title').textContent);
+    const contestPath = /^\/contests\/[^/]+/.exec(new URL(url).pathname)?.[0];
+    const contestURL = 'https://atcoder.jp' + contestPath;
+    const names = [...elem.querySelectorAll('.contest-name[href], .contest-title[href]')].flatMap(node => {
+      try {
+        const href = new URL(node.getAttribute('href'), url), title = node.textContent.trim();
+        return href.href.replace(/\/$/, '') === contestURL && title && title.length <= 1000 ? [title] : [];
+      } catch { return []; }
+    });
+    if (new Set(names).size === 1) { task.setCategory(names[0]); }
 
     const interactiveSentences = ['This is an interactive task', 'This is a reactive problem'];
     task.setInteractive(interactiveSentences.some(x => html.includes(x)));

@@ -17,7 +17,7 @@ test('ACM checkbox follows all accounts, sends a boolean action and updates with
 	const icons = Object.fromEntries(sites.map(site => [site, 'https://local.test/' + site + '.png'])) as typeof names;
 	for (const enabled of [false, true]) {
 		const messages: unknown[] = [];
-		const dom = new JSDOM(loginContent(sites.map(site => ({ site, state: 'signed-out' })), names, { 'signed-in': 'Signed in', 'signed-out': 'Signed out', unknown: 'Unknown', unavailable: 'Unavailable' }, icons, 'https://local.test', 'test-nonce', { enabled, label: 'ACM <Mode>' }), { runScripts: 'dangerously', beforeParse(window: any) { window.acquireVsCodeApi = () => ({ postMessage: (value: unknown) => messages.push(value) }); } });
+		const dom = new JSDOM(loginContent(sites.map(site => ({ site, state: 'signed-out' })), names, { 'signed-in': 'Signed in', 'signed-out': 'Signed out', unknown: 'Unknown', unavailable: 'Unavailable' }, icons, 'https://local.test', 'test-nonce', { enabled, label: 'ACM <Mode>' }, { enabled: !enabled, label: 'Contests <Folders>' }), { runScripts: 'dangerously', beforeParse(window: any) { window.acquireVsCodeApi = () => ({ postMessage: (value: unknown) => messages.push(value) }); } });
 		try {
 			const document = dom.window.document;
 			const checkbox = document.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
@@ -41,6 +41,15 @@ test('ACM checkbox follows all accounts, sends a boolean action and updates with
 			assert.strictEqual(document.activeElement, account);
 			account.click();
 			assert.strictEqual(JSON.stringify(messages.at(-1)), '{"site":"atcoder"}');
+			const contests = document.querySelector('.group-by-contest input') as HTMLInputElement;
+			assert.strictEqual(contests.checked, !enabled);
+			assert.strictEqual(contests.closest('label')?.textContent, 'Contests <Folders>');
+			contests.focus(); contests.click();
+			assert.strictEqual(JSON.stringify(messages.at(-1)), JSON.stringify({ action: 'setGroupByContest', enabled }));
+			dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: { groupByContest: !enabled } }));
+			assert.strictEqual(contests.checked, !enabled);
+			assert.strictEqual(document.activeElement, contests);
+			assert.strictEqual(messages.length, 3, 'host synchronization must not send another preference action');
 		} finally { dom.window.close(); }
 	}
 });
@@ -52,18 +61,20 @@ async function withAcmSettings(initial: unknown, run: (fixture: {
 	errors: string[];
 	commands: string[];
 	fail: (error: Error) => void;
+	delay: () => { started: Promise<void>; release: () => void };
 }) => Promise<void>): Promise<void> {
 	const Module = require('module'), original = Module._load, { JSDOM } = require('jsdom');
 	const listeners = new Set<(event: { affectsConfiguration: (key: string) => boolean }) => void>();
 	const writes: { section: string; key: string; value: unknown; target: unknown }[] = [], errors: string[] = [], commands: string[] = [], doms: any[] = [];
-	let value = initial, failure: Error | undefined;
-	const change = (next: unknown, key = 'becoder.ojConnect.acmMode') => { value = next; for (const listener of listeners) { listener({ affectsConfiguration: candidate => candidate === key }); } };
+	const values: Record<string, unknown> = { acmMode: initial };
+	let failure: Error | undefined, pending: { wait: Promise<void>; started: () => void } | undefined;
+	const change = (next: unknown, key = 'becoder.ojConnect.acmMode') => { values[key.slice('becoder.ojConnect.'.length)] = next; for (const listener of listeners) { listener({ affectsConfiguration: candidate => candidate === key }); } };
 	const mock = {
 		l10n: { t: (text: string, ...args: unknown[]) => text.replace(/\{(\d+)\}/g, (_match: string, index: string) => String(args[Number(index)])) },
 		Uri: { joinPath: () => ({ toString: () => 'https://local.test/icon.png' }) },
 		ConfigurationTarget: { Global: 1 },
 		workspace: {
-			getConfiguration: (section: string) => ({ get: (key: string, fallback: unknown) => section === 'becoder.ojConnect' && key === 'acmMode' ? value ?? fallback : fallback, update: async (key: string, next: unknown, target: unknown) => { writes.push({ section, key, value: next, target }); if (failure) { throw failure; } change(next); } }),
+			getConfiguration: (section: string) => ({ get: (key: string, fallback: unknown) => section === 'becoder.ojConnect' ? values[key] ?? fallback : fallback, update: async (key: string, next: unknown, target: unknown) => { writes.push({ section, key, value: next, target }); const held = pending; pending = undefined; if (held) { held.started(); await held.wait; } if (failure) { throw failure; } change(next, section + '.' + key); } }),
 			onDidChangeConfiguration: (listener: (event: { affectsConfiguration: (key: string) => boolean }) => void) => { listeners.add(listener); return { dispose: () => listeners.delete(listener) }; }
 		},
 		window: { showErrorMessage: async (text: string) => { errors.push(text); } }
@@ -87,7 +98,12 @@ async function withAcmSettings(initial: unknown, run: (fixture: {
 				dom = new JSDOM(view.webview.html, { runScripts: 'dangerously', beforeParse(window: any) { window.acquireVsCodeApi = () => ({ postMessage: receive }); } });
 				doms.push(dom);
 				return { document: dom.window.document, send: receive, posts, dispose };
-			}, change, writes, errors, commands, fail: error => { failure = error; }
+			}, change, writes, errors, commands, fail: error => { failure = error; }, delay: () => {
+				let release!: () => void, signalStarted!: () => void;
+				const started = new Promise<void>(resolve => { signalStarted = resolve; });
+				pending = { wait: new Promise<void>(resolve => { release = resolve; }), started: signalStarted };
+				return { started, release };
+			}
 		});
 	} finally { login?.dispose(); for (const peer of peers) { peer.dispose(); } for (const dom of doms) { dom.window.close(); } Module._load = original; delete require.cache[require.resolve('../src/views/loginView')]; }
 }
@@ -149,6 +165,99 @@ test('ACM host messages accept only the exact action and boolean payload', async
 		view.send({ action: 'setAcmMode', enabled: true });
 		await new Promise(resolve => setTimeout(resolve, 0));
 		assert.deepStrictEqual(fixture.writes, [{ section: 'becoder.ojConnect', key: 'acmMode', value: true, target: 1 }]);
+	});
+});
+
+test('contest folders default on and preserve an explicit personal false', async () => {
+	for (const enabled of [undefined, false, true]) {
+		await withAcmSettings(false, async fixture => {
+			if (enabled !== undefined) { fixture.change(enabled, 'becoder.ojConnect.groupByContest'); }
+			const view = fixture.resolve(), checkbox = view.document.querySelector('.group-by-contest input') as HTMLInputElement | null;
+			assert.ok(checkbox, 'the sidebar exposes the contest-directory preference');
+			assert.strictEqual(checkbox.checked, enabled ?? true);
+			assert.strictEqual(checkbox.closest('label')?.textContent, 'Create Subfolders for Contests');
+			assert.strictEqual(view.document.querySelector('.acm-mode')?.nextElementSibling, checkbox.closest('label'), 'the matching option follows ACM Mode immediately');
+			const mode = view.document.querySelector('.acm-mode')!;
+			assert.strictEqual(view.document.defaultView!.getComputedStyle(checkbox.closest('label')!).display, view.document.defaultView!.getComputedStyle(mode).display);
+			view.send({ ready: true });
+			assert.strictEqual(view.posts.at(-1).groupByContest, enabled ?? true);
+			assert.deepStrictEqual(fixture.writes, [], 'default-on must not rewrite an explicit preference');
+		});
+	}
+});
+
+test('contest selection saves globally and native changes update both controls without replacing focus', async () => {
+	await withAcmSettings(false, async fixture => {
+		const view = fixture.resolve(), checkbox = view.document.querySelector('.group-by-contest input') as HTMLInputElement | null;
+		assert.ok(checkbox);
+		const peer = fixture.resolve(true), peerCheckbox = peer.document.querySelector('.group-by-contest input') as HTMLInputElement;
+		checkbox.focus(); checkbox.click();
+		await new Promise(resolve => setImmediate(resolve));
+		assert.deepStrictEqual(fixture.writes, [{ section: 'becoder.ojConnect', key: 'groupByContest', value: false, target: 1 }]);
+		assert.strictEqual(checkbox.checked, false);
+		assert.strictEqual(peerCheckbox.checked, false);
+		fixture.change(true, 'becoder.ojConnect.acmMode');
+		fixture.change(true, 'becoder.ojConnect.groupByContest');
+		assert.strictEqual((view.document.querySelector('.acm-mode input') as HTMLInputElement).checked, true);
+		assert.strictEqual(checkbox.checked, true);
+		assert.strictEqual(view.document.activeElement, checkbox);
+		assert.strictEqual(view.document.querySelector('.group-by-contest input'), checkbox);
+		assert.strictEqual(view.posts.at(-1).groupByContest, true);
+		assert.strictEqual(view.posts.at(-1).acmMode, true);
+		view.dispose();
+		const recreated = fixture.resolve();
+		assert.strictEqual((recreated.document.querySelector('.group-by-contest input') as HTMLInputElement).checked, true);
+		assert.deepStrictEqual(fixture.errors, []);
+	});
+});
+
+test('contest-directory host messages reject extra keys and non-boolean payloads', async () => {
+	await withAcmSettings(false, async fixture => {
+		const view = fixture.resolve();
+		for (const message of [null, [], { action: 'setGroupByContest' }, { enabled: false }, { action: 'setGroupByContest', enabled: 'false' }, { action: 'setGroupByContest', enabled: 0 }, { action: 'setGroupByContest', enabled: false, site: 'luogu' }, { action: 'setGroupByContest', enabled: false, ready: true }, { action: 'setGroupByContest', enabled: false, extra: false }]) { view.send(message); }
+		await new Promise(resolve => setImmediate(resolve));
+		assert.deepStrictEqual(fixture.writes, []);
+		assert.deepStrictEqual(fixture.commands, []);
+		view.send({ action: 'setGroupByContest', enabled: false });
+		await new Promise(resolve => setImmediate(resolve));
+		assert.deepStrictEqual(fixture.writes, [{ section: 'becoder.ojConnect', key: 'groupByContest', value: false, target: 1 }]);
+	});
+});
+
+test('failed contest-directory persistence shows its reason and restores the actual host preference', async () => {
+	await withAcmSettings(false, async fixture => {
+		const view = fixture.resolve(), checkbox = view.document.querySelector('.group-by-contest input') as HTMLInputElement | null;
+		assert.ok(checkbox);
+		const held = fixture.delay();
+		fixture.fail(new Error('atcoder-login-required'));
+		checkbox.focus(); checkbox.click();
+		await held.started;
+		fixture.change(false, 'becoder.ojConnect.groupByContest');
+		held.release();
+		await new Promise(resolve => setImmediate(resolve));
+		assert.strictEqual(checkbox.checked, false, 'failure restores the current host value rather than the initial snapshot');
+		assert.strictEqual(view.posts.at(-1).groupByContest, false);
+		assert.strictEqual(view.document.activeElement, checkbox);
+		assert.deepStrictEqual(fixture.errors, ['OJ Connect: Sign in to AtCoder from the OJ Connect sidebar.']);
+	});
+});
+
+test('rapid setting toggles cannot let an older asynchronous write overwrite the latest intent', async () => {
+	await withAcmSettings(false, async fixture => {
+		const view = fixture.resolve(), held = fixture.delay();
+		assert.ok(view.document.querySelector('.group-by-contest input'));
+		view.send({ action: 'setGroupByContest', enabled: false });
+		await held.started;
+		view.send({ action: 'setGroupByContest', enabled: true });
+		view.send({ action: 'setGroupByContest', enabled: false });
+		view.send({ action: 'setGroupByContest', enabled: true });
+		await new Promise(resolve => setImmediate(resolve));
+		try { assert.strictEqual(fixture.writes.length, 1, 'only the first asynchronous configuration write may run until it settles'); }
+		finally { held.release(); }
+		await new Promise(resolve => setImmediate(resolve));
+		assert.deepStrictEqual(fixture.writes.map(write => write.value), [false, true]);
+		assert.strictEqual(view.posts.at(-1).groupByContest, true);
+		assert.strictEqual((view.document.querySelector('.group-by-contest input') as HTMLInputElement).checked, true);
 	});
 });
 

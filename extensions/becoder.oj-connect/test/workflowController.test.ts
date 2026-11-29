@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import type { OjAdapter, SubmissionSession } from '../src/adapters/adapter';
 import type { ISourceSnapshot, ProblemRef, RecordRef } from '../src/domain';
 import { SubmissionController, type SubmissionHost } from '../src/workflowController';
-import { defaultDirectories } from '../src/settings';
+import { defaultDirectories, readDirectories } from '../src/settings';
 import { luoguProblem } from '../src/adapters/luogu/task';
 import { atCoderProblem } from '../src/adapters/atcoder/task';
 import { OjPreferences } from '../src/preferences';
@@ -22,7 +22,7 @@ function fixture() {
 		site, resolve, fileName: () => 'P1001.cpp', readProblem: async () => { throw new Error('unused'); }, loginSummary: async () => ({ site, state: 'unknown' }),
 		prepare: async problem => ({
 			languages: [{ id: site === 'luogu' ? '28:o2' : '6017', label: 'C++17', family: 'cpp' }, { id: site === 'luogu' ? '2' : '6016', label: 'C11', family: 'c' }], hasDraft: false,
-			send: async input => { sent.push({ site, snapshot: input.snapshot, languageId: input.languageId }); return { kind: 'record', record: { problem, id: '11', url: site === 'luogu' ? 'https://www.luogu.com.cn/record/11' : 'https://atcoder.jp/contests/abc086/submissions/11' } }; },
+			send: async input => { sent.push({ site, snapshot: input.snapshot, languageId: input.languageId }); return { kind: 'record', record: { problem, id: '11', url: site === 'luogu' ? 'https://www.luogu.com.cn/record/11' : 'https://atcoder.jp/contests/' + problem.nativeId.split('/')[0] + '/submissions/11' } }; },
 			cancel: async () => { cancelled++; }, dispose: async () => { released++; }
 		}),
 		readRecord: async () => { throw new Error('unused'); }, reconcile: async () => { throw new Error('unused'); }
@@ -50,6 +50,13 @@ test('both adapters share fixed source snapshot and remember languages separatel
 	await g.controller.submit(snapshot);
 	assert.strictEqual(g.selected(), 2);
 	assert.deepStrictEqual(g.sent.map(value => value.languageId), ['28:o2', '6017', '28:o2']);
+});
+
+test('submission resolves a contest source from its owning workspace before a colliding directory name', async () => {
+	const f = fixture();
+	Object.assign(f.host, { directories: () => readDirectories({ codeforces: 'abc386' }), workspaceRoot: () => 'C:/workspace' });
+	await f.controller.submit({ ...snapshot, uri: 'file:///C:/workspace/atcoder/abc386/abc386_a.cpp', fileName: 'abc386_a.cpp' });
+	assert.deepStrictEqual(f.sent.map(value => value.site), ['atcoder']);
 });
 
 test('Lanqiao opens a pending view before preparation and upgrades only after a formal receipt', async () => {

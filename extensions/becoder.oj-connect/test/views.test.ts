@@ -14,6 +14,34 @@ import { OjPreferences } from '../src/preferences';
 import type { RecordRef, RecordSnapshot } from '../src/domain';
 import { RecordController } from '../src/recordController';
 
+test('cancelled problem cache merge cannot create a late bound panel', async () => {
+	const Module = require('module'), original = Module._load;
+	const entry = require.resolve('../src/views/problemPanel'); delete require.cache[entry];
+	let merged!: () => void;
+	const merge = new Promise<void>(resolve => { merged = resolve; });
+	let created = 0;
+	Module._load = function (id: string, ...args: unknown[]) {
+		if (id === 'vscode') { const event = () => ({ dispose() { } }); return { env: { language: 'en' }, l10n: { t: (value: string) => value }, workspace: { onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event } }; }
+		if (id === './webview') { return { labels: () => ({}), Panel: class { constructor(_context: unknown, readonly state: PanelState) { created++; } update() { } dispose() { } } }; }
+		return original.call(this, id, ...args);
+	};
+	try {
+		const { ProblemPanel } = require('../src/views/problemPanel');
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-panel-abort-')), file = path.join(root, 'p1001.cpp'); fs.writeFileSync(file, '');
+		try {
+			const ref = { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' };
+			const document = { ref, title: 'A+B', bodies: [{ locale: 'en', sections: [] }], limits: [], samples: [], interactive: false };
+			const panels = new ProblemPanel({}, { mergeStatement: async () => { await merge; return document; }, preferredLanguage: () => undefined });
+			const signal = new AbortController();
+			const source = { uri: { fsPath: file, toString: () => pathToFileURL(file).href }, isClosed: false, languageId: 'cpp' };
+			const pending = panels.open(document, source.uri.toString(), source, () => !signal.signal.aborted);
+			signal.abort(); merged(); await pending;
+			assert.strictEqual(created, 0);
+			panels.dispose();
+		} finally { fs.rmSync(root, { recursive: true, force: true }); }
+	} finally { Module._load = original; delete require.cache[entry]; }
+});
+
 test('the AtCoder record panel respects the official polling interval', async () => {
 	const Module = require('module'), original = Module._load;
 	const modulePath = require.resolve('../src/views/recordPanel'); delete require.cache[modulePath];
@@ -99,6 +127,8 @@ test('webview state cannot terminate its script and actions cannot inject a sour
 	assert.strictEqual(panelMessage({ action: 'selectLocale', locale: 1 }), undefined);
 	assert.strictEqual(panelMessage({ action: 'selectLocale', locale: 'ja' }), undefined);
 	assert.deepStrictEqual(panelMessage({ action: 'cancelTranslation' }), { action: 'cancelTranslation' });
+	assert.deepStrictEqual(panelMessage({ action: 'retranslate' }), { action: 'retranslate' });
+	assert.strictEqual(panelMessage({ action: 'retranslate', locale: 'en' }), undefined);
 	assert.deepStrictEqual(panelMessage({ action: 'ready' }), { action: 'ready' });
 	assert.deepStrictEqual(panelMessage({ action: 'renderContent', format: 'markdown', content: 'text' }), { action: 'renderContent', format: 'markdown', content: 'text' });
 	assert.strictEqual(panelMessage({ action: 'renderContent', format: 'markdown', content: 1 }), undefined);

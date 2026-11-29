@@ -18,6 +18,28 @@ function fixture() {
 	return dom;
 }
 
+test('contest titles come from matching official contest links rather than a foreign page label', () => {
+	const dom = fixture();
+	try {
+		const atcoder = { site: 'atcoder', nativeId: 'abc086/abc086_a', url: 'https://atcoder.jp/contests/abc086/tasks/abc086_a' };
+		const body = '<span class="h2">A - Product</span><div id="task-statement"><p>Statement</p></div>';
+		for (const [link, expected] of [
+			['<a class="contest-title" href="/contests/abc086">AtCoder Beginner Contest 086</a>', 'AtCoder Beginner Contest 086'],
+			['<a class="contest-title" href="/contests/abc087">Foreign contest</a>', undefined],
+			['<a class="contest-title" href="https://example.org/contests/abc086">Foreign host</a>', undefined]
+		]) {
+			assert.strictEqual(dom.window.BeCoderOj.parseAtCoderProblem(atcoder, link + body).contestTitle, expected);
+		}
+		const codeforces = { site: 'codeforces', nativeId: '4/A', url: 'https://codeforces.com/contest/4/problem/A' };
+		const statement = '<div class="problem-statement"><div class="header"><div class="title">A. Watermelon</div></div></div>';
+		const companion = { url: codeforces.url, name: 'A. Watermelon', tests: [], interactive: false };
+		for (const [href, expected] of [['/contest/4', 'Codeforces Round 4'], ['/contest/5', undefined], ['https://example.org/contest/4', undefined]]) {
+			const html = '<table class="rtable"><tbody><tr><th><a href="' + href + '">Codeforces Round 4</a></th></tr></tbody></table>' + statement;
+			assert.strictEqual(dom.window.BeCoderOj.parseCodeforcesProblem({ problem: codeforces, companion }, html).contestTitle, expected);
+		}
+	} finally { dom.window.close(); }
+});
+
 test('Codeforces reads current DOM sections and reuses exact CPH samples and limits', async () => {
 	const dom = fixture();
 	try {

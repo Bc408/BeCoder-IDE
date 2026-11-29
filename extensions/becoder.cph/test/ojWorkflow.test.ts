@@ -12,6 +12,7 @@ import { test } from 'node:test';
 import { ImportController } from '../src/importController';
 import { ProblemStore } from '../src/problemStore';
 import { CphExecutor } from '../src/execution';
+import { acquireWorkspaceLease } from '../src/workspaceLease';
 
 // Compile the owning OJ test project before this cross-extension workflow suite.
 const oj = path.resolve('extensions/becoder.oj-connect/out-test/src');
@@ -40,6 +41,7 @@ test('three OJs: Get Problem → statement send to CPH preserves source, samples
 		return documents.get(filename);
 	};
 	const api = {
+		extensions: { getExtension: () => ({ activate: async () => ({ resolveImportTarget: (url: string, _json: string, folder: string, settings: { byContest: boolean }, signal: AbortSignal, current: () => void) => { current(); return browserImportTarget(url, () => directories, adapters, { root: folder, byContest: settings.byContest, signal }); } }) }) },
 		l10n: { t: (text: string) => text }, env: { language: 'zh-cn' }, ViewColumn: { Beside: 2 },
 		Uri: { file: uri, parse: (value: string) => uri(fileURLToPath(value)) },
 		EventEmitter: class { event = event; fire() { } dispose() { } },
@@ -57,6 +59,7 @@ test('three OJs: Get Problem → statement send to CPH preserves source, samples
 			showInformationMessage: async () => undefined
 		}
 	};
+	commands.set('_becoder.ojConnect.importTarget', async (url: string, _json: string, folder: string) => browserImportTarget(url, () => directories, adapters, { root: folder }));
 	Module._load = function (name: string, parent: any, ...rest: unknown[]) {
 		if (name === 'vscode') { return api; }
 		if (name === './judgeView' && parent.filename.endsWith(path.join('src', 'extension.js'))) {
@@ -74,7 +77,7 @@ test('three OJs: Get Problem → statement send to CPH preserves source, samples
 		const { ProblemPanel } = require(panelEntry);
 		const panels = new ProblemPanel({}, { preferredLanguage: () => undefined, selectLanguage: () => undefined, submit: async () => assert.fail('no online submission'),
 			importCph: async (sourceUri: string, value: unknown) => commands.get('_becoder.cph.importSamplesForSource')!({ sourceUri, problem: cphSamples(value) }), openOriginal: async () => assert.fail('no browser navigation') });
-		const importer = new OjImportController(adapters, { folders: () => [root], directories: () => directories, selectFolder: async () => assert.fail(),
+		const importer = new OjImportController(adapters, { folders: () => [root], directories: () => directories, byContest: () => false, selectFolder: async () => assert.fail(),
 			open: async (sourceUri: string, value: unknown) => panels.open(value, sourceUri, document(fileURLToPath(sourceUri))) });
 		const direct = new ImportController({ workspaceFolders: () => [root], selectFolder: async () => assert.fail(), requestWorkspace: async () => assert.fail(),
 			confirmReplacement: async () => replace, showProblem: async value => { displayed.push(value.problem.srcPath); },
@@ -105,7 +108,7 @@ test('three OJs: Get Problem → statement send to CPH preserves source, samples
 			const payload = { ...cphSamples(value), timeLimit: 2000, memoryLimit: 256, batch: { id: 'one', size: 1 }, input: { type: 'stdin' }, output: { type: 'stdout' }, testType: 'single' };
 			const targeted = await direct.import(JSON.stringify(payload), url, browserImportTarget(url, () => directories, adapters));
 			assert.strictEqual(targeted!.problem.srcPath, source);
-			await commands.get('_becoder.cph.importProblem')!(JSON.stringify(payload), url, browserImportTarget(url, () => directories, adapters));
+			await commands.get('_becoder.cph.importProblem')!(JSON.stringify(payload), url, { ...browserImportTarget(url, () => directories, adapters), settings: { byContest: false, directories } });
 			await importer.import(value); await action({ action: 'importCph' });
 			assert.deepStrictEqual(fs.readdirSync(folder).sort(), ['.cph', path.basename(source)].sort());
 			assert.strictEqual(fs.readdirSync(path.join(folder, '.cph')).filter(name => name.endsWith('.prob')).length, 1);
@@ -126,7 +129,7 @@ test('three OJs: Get Problem → statement send to CPH preserves source, samples
 			const first = await directFirst.import(JSON.stringify(payload), url, browserImportTarget(url, () => directories, adapters));
 			const firstSource = first!.problem.srcPath; assert.strictEqual(fs.readFileSync(firstSource, 'utf8'), 'first template');
 			fs.writeFileSync(firstSource, solution);
-			const getSecond = new OjImportController(adapters, { folders: () => [fresh], directories: () => directories, selectFolder: async () => assert.fail(),
+			const getSecond = new OjImportController(adapters, { folders: () => [fresh], directories: () => directories, byContest: () => false, selectFolder: async () => assert.fail(),
 				open: async (sourceUri: string, body: unknown) => panels.open(body, sourceUri, document(fileURLToPath(sourceUri))) });
 			assert.strictEqual(fileURLToPath((await getSecond.import(value))!.sourceUri), firstSource);
 			await captures.at(-1)!.action({ action: 'importCph' });
@@ -136,4 +139,65 @@ test('three OJs: Get Problem → statement send to CPH preserves source, samples
 		}
 		importer.dispose(); panels.dispose(); captures.forEach(capture => capture.dispose());
 	} finally { Module._load = load; subscriptions.forEach(value => value.dispose()); }
+});
+
+test('contest grouping shares exact source across CPH-first, Get-first, renamed contests and setting changes', async t => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-oj-contest-workflow-')));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const { companionContestTitle } = require(path.join(oj, 'importTarget.js'));
+	const url = 'https://ac.nowcoder.com/acm/contest/5657/A', adapter = adapters[2], ref = adapter.resolve(url);
+	let byContest = true, title = '河北科技师范学院训练赛';
+	const body = () => ({ ref, contestTitle: title, title: 'A+B', bodies: [{ locale: 'zh-CN', sections: [] }], samples: [{ input: '1 2\n', output: '3\n' }], limits: [], interactive: false });
+	const payload = () => JSON.stringify({ name: 'A+B', group: 'NowCoder - ' + title, url, timeLimit: 1000, memoryLimit: 256, interactive: false, tests: [{ input: '1 2', output: '3' }], batch: { id: 'one', size: 1 }, input: { type: 'stdin' }, output: { type: 'stdout' }, testType: 'single' });
+	for (const firstKind of ['get', 'cph']) {
+		const folder = path.join(root, firstKind); fs.mkdirSync(folder);
+		const target = (json: string) => browserImportTarget(url, () => directories, adapters, { root: folder, byContest, contestTitle: companionContestTitle(json, ref) });
+		const get = new OjImportController(adapters, { folders: () => [folder], directories: () => directories, byContest: () => byContest, selectFolder: async () => assert.fail(), open: async () => { } });
+		const cph = new ImportController({ workspaceFolders: () => [folder], selectFolder: async () => assert.fail(), requestWorkspace: async () => assert.fail(), confirmReplacement: async () => false, showProblem: async () => { }, sourcePreferences: async () => ({ language: 'cpp', stem: 'ignored', contents: 'template' }), resolveDestination: async (_folder, problem) => target(JSON.stringify(problem)) });
+		const cphImport = () => cph.import(payload(), url, target(payload()));
+		const first = firstKind === 'get' ? fileURLToPath((await get.import(body()))!.sourceUri) : (await cphImport())!.problem.srcPath;
+		assert.strictEqual(first, path.join(folder, 'nowcoder', title + '_5657', '5657_a.cpp'));
+		fs.writeFileSync(first, 'user solution');
+		assert.strictEqual((await cphImport())!.problem.srcPath, first);
+		assert.strictEqual(fileURLToPath((await get.import(body()))!.sourceUri), first);
+		title = '新比赛名';
+		assert.strictEqual((await cphImport())!.problem.srcPath, first);
+		assert.strictEqual(fileURLToPath((await get.import(body()))!.sourceUri), first);
+		byContest = false;
+		const flat = path.join(folder, 'nowcoder', '5657_a.cpp');
+		assert.strictEqual((await cphImport())!.problem.srcPath, flat);
+		assert.strictEqual(fileURLToPath((await get.import(body()))!.sourceUri), flat);
+		assert.notStrictEqual(flat, first);
+		assert.strictEqual(fs.readFileSync(first, 'utf8'), 'user solution');
+		assert.strictEqual(fs.readFileSync(flat, 'utf8'), 'template');
+		assert.ok(new ProblemStore(path.dirname(first)).load(first));
+		assert.ok(new ProblemStore(path.dirname(flat)).load(flat));
+		get.dispose(); cph.dispose(); byContest = true; title = '河北科技师范学院训练赛';
+	}
+});
+
+test('concurrent Get and CPH contest imports reject immediately and retry reuses the published source', async t => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-oj-contest-concurrent-')));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const url = 'https://ac.nowcoder.com/acm/contest/5657/A', ref = adapters[2].resolve(url);
+	const body = { ref, contestTitle: 'New title', title: 'A+B', bodies: [{ locale: 'en', sections: [] }], samples: [], limits: [], interactive: false };
+	const payload = JSON.stringify({ name: 'A+B', group: 'NowCoder - Old title', url, timeLimit: 1000, memoryLimit: 256, interactive: false, tests: [], batch: { id: 'one', size: 1 }, input: { type: 'stdin' }, output: { type: 'stdout' }, testType: 'single' });
+	let resume!: () => void, planned!: () => void;
+	const ready = new Promise<void>(resolve => { planned = resolve; });
+	const cph = new ImportController({ workspaceFolders: () => [root], selectFolder: async () => assert.fail(), requestWorkspace: async () => assert.fail(), confirmReplacement: async () => false, showProblem: async () => { }, resolveDestination: async () => {
+		const target = browserImportTarget(url, () => directories, adapters, { root, byContest: true, contestTitle: 'Old title' });
+		planned(); await new Promise<void>(resolve => { resume = resolve; }); return target;
+	} });
+	let failOpen = true;
+	const get = new OjImportController(adapters, { folders: () => [root], directories: () => directories, byContest: () => true, acquireLease: acquireWorkspaceLease, selectFolder: async () => assert.fail(), open: async () => { if (failOpen) { throw new Error('view failed'); } } });
+	const pending = cph.import(payload, url, browserImportTarget(url, () => directories, adapters));
+	await ready;
+	try { await assert.rejects(get.import(body), /busy|active|occupied|import/i); }
+	finally { resume(); await pending; }
+	await assert.rejects(get.import(body), /view failed/);
+	failOpen = false;
+	const imported = await get.import(body); assert.ok(imported);
+	assert.strictEqual(fileURLToPath(imported.sourceUri), path.join(root, 'nowcoder', 'old title_5657', '5657_a.cpp'));
+	assert.deepStrictEqual(fs.readdirSync(path.join(root, 'nowcoder')).sort(), ['.oj-connect', 'old title_5657']);
+	get.dispose(); cph.dispose();
 });

@@ -1,4 +1,6 @@
 {
+	"becoder.ojConnect.groupByContest.title": "Create Subfolders for Contests",
+	"groupByContest": "Create a contest subfolder under its site directory when importing from the browser. Enabled by default; changing this setting does not move existing solutions. Applies to all projects as a personal setting.",
 	"becoder.ojConnect.acmMode.title": "ACM Mode",
 	"becoder.ojConnect.directories.title": "Site Directory Names",
 	"becoder.ojConnect.luogu.cCompiler.title": "Luogu C Compiler",

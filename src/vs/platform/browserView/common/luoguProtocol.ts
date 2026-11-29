@@ -149,6 +149,9 @@ export function parseLuoguProblem(ref: ProblemRef, raw: unknown, rawTags?: unkno
 	assertLuoguProblem(ref);
 	const data = dataOf(raw), problem = object(data.problem), content = object(problem.content);
 	if (problem.pid !== ref.nativeId.split('@')[0]) { throw new Error('Luogu returned a different problem.'); }
+	const contestId = new URL(ref.url).searchParams.get('contestId');
+	const contest = data.contest && typeof data.contest === 'object' && !Array.isArray(data.contest) ? object(data.contest) : undefined;
+	const contestTitle = contestId && Number.isSafeInteger(contest?.id) && String(contest?.id) === contestId && typeof contest?.name === 'string' && contest.name.trim() && contest.name.length <= 1000 ? contest.name : undefined;
 	const bodies: { locale: string; title?: string; sections: Section[] }[] = [];
 	const add = (rawContent: unknown, fallback: string) => {
 		const value = object(rawContent), locale = typeof value.locale === 'string' ? value.locale : fallback;
@@ -174,6 +177,7 @@ export function parseLuoguProblem(ref: ProblemRef, raw: unknown, rawTags?: unkno
 	if (!Array.isArray(problem.samples)) { throw new Error('Luogu samples are unavailable.'); }
 	return {
 		ref, title: ref.nativeId + ' ' + text(problem.title ?? problem.name ?? content.name, 1024), bodies, limits, ...problemMetadata(problem, rawTags), interactive: false,
+		...(contestTitle === undefined ? {} : { contestTitle }),
 		samples: problem.samples.map(sample => { if (!Array.isArray(sample) || sample.length !== 2) { throw new Error('Invalid Luogu sample.'); } return { input: text(sample[0], 8 * 1024 * 1024, true), output: text(sample[1], 8 * 1024 * 1024, true) }; })
 	};
 }

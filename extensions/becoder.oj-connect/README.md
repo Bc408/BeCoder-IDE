@@ -1,5 +1,29 @@
 # OJ Connect
 
+“按比赛创建子文件夹”（`becoder.ojConnect.groupByContest`）默认开启，位于登录侧栏 ACM 模式下方，并与原生设置双向同步；已有显式关闭保持不变。浏览器 Get Problem 与 Import to CPH 按本次触发时的设置使用唯一目标：开启时为站点下的比赛目录，关闭时为站点平铺目录。其他路径的同名源码不参与认领，不移动、复制或迁移旧文件；普通题库题保持平铺。设置在导入途中改变只影响下一次。
+
+新建题目文件统一小写，例如 `p1001.cpp`、`abc086_a.cpp`、`2121_h.cpp`、`5657_a.cpp`；纯数字题号保持纯数字，洛谷比赛保留 `p1001@123.cpp`。目标存在时保留源码和未保存编辑稿，样例替换仍需确认；Windows 上同一文件的大小写别名沿用实际源码及 CPH 关联。不同路径的同名源码拥有独立样例；旧题面的 CPH／提交动作及源码快捷键仍操作原绑定，不受开关影响。
+
+比赛目录使用简短确定性名称：CF 普通 `cf1060_d2`／`cf1060_d12`、Educational `cfedu186_d2`、Global `cfglobal30`，其他回退 `cf_官网比赛ID`；AtCoder 使用官网比赛标识，如 `abc386`／`arc234`／`agc079`／`ahc075`；洛谷官方 LGR 如 `lgr311_d2`。牛客和洛谷自建赛清理完整日期、非法字符及多余分隔符后保留名称与 ID，例如 `河北科技师范学院acm集训_144885`；独立年度、学校、轮次和组别不删除。洛谷必须有明确比赛上下文并核对返回 ID。官网题面标题保持正式原文。
+
+首次成功确定的比赛目录保存到该站点目录下 `.oj-connect/contests.json`，只记录比赛身份与目录名，不保存源码绑定、账户或正文；之后补全名称、比赛改名或重启都保持首次目录。首次缺名称时按本站 ID 回退并固定，不追认旧日期目录。记录损坏、链接或不同比赛短名碰撞时明确停止，不静默另建路径。
+
+两种 OJ 导入在同一工作区（包括多个窗口）共用导入占用；已有导入期间的新请求立即提示忙，不排队或自动重放，结束或失败后可重新发起。
+
+聚焦 C/C++ 源码按 **Ctrl+Alt+P**，优先使用 CPH 保存的官网链接，再根据站点目录（含一层比赛目录）与文件名识别。五站优先打开独立题面，明确不支持时在源码右侧打开内置浏览器；仅支持 CPH 的其他题源直接打开已保存的官网链接。网络、登录等临时读取失败会说明原因并提供“在内置浏览器打开”，不自动跳转。该读取独立于 Beacon；本地自建样例不作为官网链接。
+
+**Ctrl+Alt+S** 同样优先使用该源码保存的 CPH 题目关联；关联无效或暂不支持交题时明确停止。仅打开站点／比赛文件夹且目录名对应多个站点、无法确认归属时，快捷键要求输入官网链接，避免猜测站点。已打开题面的提交仍使用该题面的明确绑定。
+
+**Create Subfolders for Contests** (`becoder.ojConnect.groupByContest`) defaults on, preserves explicit off preferences, and appears below ACM Mode. Both browser import actions snapshot the setting and use only that mode's exact target. Files at other paths remain independent. Compact CF, AtCoder and LGR names and cleaned custom contest names are fixed on first import in the site's `.oj-connect/contests.json`; missing names use the site's ID fallback. Existing source and unsaved edits at the exact target remain; Windows case aliases retain the existing association. Source shortcuts and actions inside an already bound statement retain their source regardless of the setting.
+
+**Ctrl+Alt+P** prefers the URL associated by CPH, including other CPH-supported sites, before inferring a task from its site/contest directory and filename. Supported statements open normally; explicitly unsupported statements open in the integrated browser to the source's right. Temporary read failures retain their cause and offer a manual browser action. This association lookup is independent of Beacon.
+
+**Ctrl+Alt+S** also prefers the source's saved CPH association and stops if it is invalid or unsupported for submission. If a reopened site/contest folder has conflicting site names and no clear owner, shortcuts request an official URL. Submission from an open statement retains that statement's explicit binding.
+
+题面显示译文时，语言栏右侧提供“重新翻译”图标按钮，使用当前翻译服务从原题重新生成；完成并保存后替换旧译文，失败或取消保留旧译文。原题自带语种不显示该按钮，翻译期间按钮不可重复触发。
+
+When a translated statement is displayed, **Retranslate** beside the language picker regenerates it from the original using the current translation service. The previous translation remains until the complete replacement is saved. The button is hidden for official statement languages and disabled while translating.
+
 翻译服务在 Beacon 设置 → 题面翻译独立选择，新配置默认免密钥的微软翻译，已有模型选择保留。微软使用 Edge 网页翻译接口，不发送聊天历史或模型密钥，失败保留原题、不自动换服务或重试。大模型翻译默认优先关闭已支持服务的思考，聊天配置不变；需要思考的模型可选择“沿用模型设置”，自定义服务仍按服务默认。长题最多两批并发，页面区分等待响应、翻译、校验和保存；完整成功后才切换。响应超时、断流、限流、鉴权和余额问题分别提示。输出中的“OJ Connect 题面翻译”和“Beacon Connections”仅记录随机任务标识、阶段耗时及数量，不记录题面或密钥。
 
 Translation prefers thinking off without changing chat settings; models that require reasoning can Keep model settings, while custom services retain their defaults. Long statements use at most two concurrent batches. Waiting, generation, validation and saving are shown separately; only the complete published result becomes visible. Timeouts, interrupted streams, rate limits, credentials and balance errors remain distinct, with no automatic retry. Output diagnostics contain only random task IDs, timings and counts.
@@ -44,13 +68,14 @@ AtCoder 题面首次默认英文，主动选择的日／英偏好跨题、跨重
 
 Beacon协作将用户Get Problem／支持的CPH导入／提交事实与模型只读取材分开：正常所选Beacon根内三档持续采集，Blackout仅禁Beacon消费。problem队列只保存五站oj／problemId、关联代码路径与查看时间，不保存题面正文；模型通过fetchProblem按题号与语种优先读取独立应用缓存，缺失时联网取得题面，与聊天搜索开关互不影响。OJ真实评测完整终态进入verdict队列，同站同题可靠提交代码严格相同则替换旧项；采集不额外查询或重交。Beacon不读取打开题面／判题页作备用证据，模型取题复用现有解析器及adapter只读接口，不获得登录、提交、建源码或导入副作用。见[实现状态](../../docs/beacon/implementation-status.md)，本扩展原有用户流程保留。
 
-`becoder.ojConnect.directories` 默认 `luogu`、`codeforces`、`atcoder`、`lanqiao`、`nowcoder`，设置修改不会移动已有文件。直接父目录优先，再猜文件名；失配提示输入，不建持久绑定库。例：`luogu/P1001.cpp`、`codeforces/4_a.cpp`、`atcoder/abc086_a.cpp`、`lanqiao/254.cpp`、`nowcoder/18204.cpp`、`nowcoder/5657_A.cpp`；牛客保留公开题库／比赛身份，无站点目录时不从纯数字或通用比赛文件名猜测牛客，目录外纯数字文件名也不认领蓝桥；显式上下文例 `P1001@123.cpp`、`tenka1-2019-beginner@tenka1_2019_a.cpp`。CF 身份 `4/A` 对应 `codeforces/4_a.cpp`，真实题号后缀保留为 `4_a1.cpp`；站点内支持 `4/A`、`4_a` 和普通官网 contest／problemset URL，通用下划线文件名不在目录外自动猜成 CF。无目录的 `AT_abc086_a.cpp` 有歧义时提示，不静默选站。
+`becoder.ojConnect.directories` 默认 `luogu`、`codeforces`、`atcoder`、`lanqiao`、`nowcoder`，设置修改不会移动已有文件。无 CPH 关联时，先识别站点目录（包括其下一层比赛目录），再解析文件名；失配提示输入，不建新的持久绑定库。例：`luogu/p1001.cpp`、`codeforces/4_a.cpp`、`atcoder/abc086_a.cpp`、`lanqiao/254.cpp`、`nowcoder/18204.cpp`、`nowcoder/5657_a.cpp`；牛客保留公开题库／比赛身份，无站点目录时不从纯数字或通用比赛文件名猜测牛客，目录外纯数字文件名也不认领蓝桥；显式上下文例 `p1001@123.cpp`、`tenka1-2019-beginner@tenka1_2019_a.cpp`。CF 身份 `4/A` 对应 `codeforces/4_a.cpp`，真实题号后缀保留为 `4_a1.cpp`；站点内支持 `4/A`、`4_a` 和普通官网 contest／problemset URL，通用下划线文件名不在目录外自动猜成 CF。无目录的 `AT_abc086_a.cpp` 有歧义时提示，不静默选站，旧大写文件名继续兼容。
 
 设置页搜索 `OJ Connect` 可调整以下设置。编译器与题面语言是跨项目的个人设置，页面选择写入对应设置，不另存隐藏偏好：
 
 | 设置（前缀 `becoder.ojConnect.`） | 用途 |
 | --- | --- |
 | `acmMode` | 五站统一的 ACM 精简展示；侧栏勾选后跨项目及重启保留，默认关闭 |
+| `groupByContest` | 按比赛创建子文件夹；侧栏与设置同步，默认开启，浏览器导入严格使用本次模式的目标路径 |
 | `luogu.cCompiler`、`luogu.cppCompiler` | 分别保存洛谷 C／C++ 的语言 ID，含本站支持的 `:o2` 后缀 |
 | `atcoder.cCompiler`、`atcoder.cppCompiler` | 分别保存 AtCoder C／C++ 的数字语言 ID |
 | `codeforces.cCompiler`、`codeforces.cppCompiler` | 分别保存 CF C／C++ 的数字语言 ID，从当次官方表单选择 |

@@ -16,6 +16,7 @@ import type { IBeaconCollectionScope } from 'becoder-beacon';
 export interface SubmissionHost {
 	readonly adapters: readonly OjAdapter[];
 	directories(): SiteDirectories;
+	workspaceRoot?(filePath: string): string | undefined;
 	requestProblem(fileName: string, site?: SiteId): Promise<ProblemRef | undefined>;
 	chooseLanguage(options: readonly LanguageOption[], fileName: string, site: SiteId, problem: ProblemRef): Promise<string | undefined>;
 	onLanguages?(problem: ProblemRef, options: readonly LanguageOption[]): void;
@@ -48,7 +49,7 @@ export class SubmissionController {
 		const attempts = new Set<string>();
 		this.active = request;
 		try {
-			const resolution = explicitProblem ? { kind: 'problem' as const, problem: validateProblemRef(explicitProblem) } : resolveProblem(filePath, this.host.directories(), this.host.adapters);
+			const resolution = explicitProblem ? { kind: 'problem' as const, problem: validateProblemRef(explicitProblem) } : resolveProblem(filePath, this.host.directories(), this.host.adapters, this.host.workspaceRoot?.(filePath));
 			if (resolution.kind === 'unsupported') { throw new OperationError('prepare', 'not-sent', 'This site is not available: ' + resolution.site); }
 			const problem = resolution.kind === 'problem' ? resolution.problem : await this.host.requestProblem(snapshot.fileName, resolution.site);
 			signal.throwIfAborted();

@@ -6,24 +6,28 @@
 import { pathToFileURL } from 'url';
 import type { OjAdapter } from './adapters/adapter';
 import { type ProblemDocument, validateProblem } from './domain';
-import type { SiteDirectories } from './settings';
-import { SourceStore } from './sourceStore';
+import { readImportSettings, type ProblemImportSettings, type SiteDirectories } from './settings';
+import { SourceStore, captureSourceRoot } from './sourceStore';
 import { browserProblem } from './browserProblem';
 import type { IBeaconAcquisition } from 'becoder-beacon';
+import { problemImportTarget, type ImportOptions, type ImportTarget } from './importTarget';
 
-export function browserImportTarget(input: string, directories: () => SiteDirectories, adapters: readonly OjAdapter[]): { directory: string; fileName: string } | undefined {
+export function browserImportTarget(input: string, directories: () => SiteDirectories, adapters: readonly OjAdapter[], options?: ImportOptions): ImportTarget | undefined {
 	const problem = browserProblem(input);
 	if (!problem) { return undefined; }
 	const adapter = adapters.find(adapter => adapter.site === problem.site);
 	if (!adapter) { return undefined; }
-	return { directory: directories()[problem.site], fileName: adapter.fileName(problem) };
+	return problemImportTarget(problem, directories()[problem.site], adapter.fileName(problem), options);
 }
 
 export interface ImportHost {
 	folders(): readonly string[];
 	selectFolder(folders: readonly string[]): Promise<string | undefined>;
 	directories(): SiteDirectories;
-	open(sourceUri: string, document: ProblemDocument): Promise<void>;
+	byContest?(): boolean;
+	acquireLease?(root: string): Promise<() => Promise<void>>;
+	assertAssociation?(sourceUri: string, problem: ProblemDocument['ref']): Promise<void>;
+	open(sourceUri: string, document: ProblemDocument, signal?: AbortSignal): Promise<void>;
 	acquired?(document: ProblemDocument, sourceUri: string, acquisition: IBeaconAcquisition | undefined): Promise<void>;
 }
 export class ImportController {
@@ -32,25 +36,39 @@ export class ImportController {
 	private readonly cancelledRequests = new Set<string>();
 	private disposed = false;
 	constructor(private readonly adapters: readonly OjAdapter[], private readonly host: ImportHost, private readonly store = new SourceStore()) { }
-	async import(input: unknown, requestId?: string, acquisition?: IBeaconAcquisition): Promise<{ sourceUri: string } | undefined> {
+	async import(input: unknown, requestId?: string, acquisition?: IBeaconAcquisition, suppliedSettings?: ProblemImportSettings): Promise<{ sourceUri: string } | undefined> {
 		if (requestId && this.cancelledRequests.delete(requestId)) { throw new DOMException('Import cancelled.', 'AbortError'); }
 		if (this.disposed || this.active) { throw new Error('A problem import is already in progress or OJ Connect is stopped.'); }
 		const controller = new AbortController(); this.active = controller; this.requestId = requestId;
+		let release: (() => Promise<void>) | undefined;
 		try {
+			const settings = readImportSettings(suppliedSettings ?? { byContest: this.host.byContest?.() ?? true, directories: this.host.directories() });
 			const document = validateProblem(input), adapter = this.adapters.find(item => item.site === document.ref.site);
 			if (!adapter) { throw new Error('This site is not available yet.'); }
 			const folders = [...this.host.folders()];
 			if (!folders.length) { throw new Error('Open a folder before importing a problem.'); }
+			const roots = new Map(folders.map(folder => { try { return [folder, captureSourceRoot(folder)] as const; } catch { return [folder, undefined] as const; } }));
 			const root = folders.length === 1 ? folders[0] : await this.host.selectFolder(folders);
 			controller.signal.throwIfAborted(); if (!root) { return undefined; }
 			if (!folders.includes(root) || !this.host.folders().includes(root)) { throw new Error('The selected workspace changed.'); }
-			const result = await this.store.openOrCreate(root, this.host.directories()[document.ref.site], adapter.fileName(document.ref), controller.signal);
+			const checkRoot = roots.get(root);
+			if (!checkRoot) { throw new Error('The selected workspace changed.'); }
+			checkRoot();
+			release = await this.host.acquireLease?.(root);
+			controller.signal.throwIfAborted();
+			checkRoot();
+			if (!this.host.folders().includes(root)) { throw new Error('The selected workspace changed.'); }
+			const target = problemImportTarget(document.ref, settings.directories[document.ref.site], adapter.fileName(document.ref), { root, byContest: settings.byContest, contestTitle: document.contestTitle, signal: controller.signal });
+			const result = await this.store.openOrCreate(root, target.directory, target.fileName, controller.signal, target.subdirectory);
 			controller.signal.throwIfAborted();
 			const sourceUri = pathToFileURL(result.sourcePath).href;
-			await this.host.open(sourceUri, document);
+			await this.host.assertAssociation?.(sourceUri, document.ref);
+			controller.signal.throwIfAborted();
+			checkRoot();
+			await this.host.open(sourceUri, document, controller.signal);
 			try { await this.host.acquired?.(document, sourceUri, acquisition); } catch { /* Evidence storage cannot undo a successful user import. */ }
 			return { sourceUri };
-		} finally { this.active = undefined; this.requestId = undefined; }
+		} finally { try { await release?.(); } finally { this.active = undefined; this.requestId = undefined; } }
 	}
 	cancel(requestId: string): void {
 		if (!requestId) { return; }

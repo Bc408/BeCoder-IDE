@@ -26,7 +26,7 @@ export class LuoguAdapter implements OjAdapter {
 	constructor(private readonly host: LuoguHost) { }
 	resolve(input: string): ProblemRef | undefined { return luoguProblem(input); }
 	private problem(problem: ProblemRef): void { if (validateProblemRef(problem).site !== 'luogu') { throw new Error('Luogu received a different site.'); } }
-	fileName(problem: ProblemRef): string { this.problem(problem); return problem.nativeId + '.cpp'; }
+	fileName(problem: ProblemRef): string { this.problem(problem); return problem.nativeId.toLowerCase() + '.cpp'; }
 	async readProblem(problem: ProblemRef, signal: AbortSignal): Promise<ProblemDocument> { signal.throwIfAborted(); this.problem(problem); return this.host.readProblem(problem); }
 	async loginSummary(signal: AbortSignal): Promise<LoginSummary> { signal.throwIfAborted(); return this.host.loginSummary(); }
 	async readRecord(record: RecordRef, signal: AbortSignal): Promise<RecordSnapshot> {

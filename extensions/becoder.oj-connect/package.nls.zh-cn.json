@@ -1,4 +1,6 @@
 {
+	"becoder.ojConnect.groupByContest.title": "按比赛创建子文件夹",
+	"groupByContest": "从浏览器导入时，在站点目录下创建比赛子文件夹。默认开启；切换设置不会移动已有源码。作为个人设置对所有项目生效。",
 	"becoder.ojConnect.acmMode.title": "ACM 模式",
 	"becoder.ojConnect.directories.title": "站点目录名称",
 	"becoder.ojConnect.luogu.cCompiler.title": "洛谷 C 编译器",

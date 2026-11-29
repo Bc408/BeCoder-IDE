@@ -11,6 +11,7 @@ import { ImportResult, ProblemStore } from './problemStore';
 import { JudgeView } from './judgeView';
 import { fillTemplate, problemFileStem, problemDisplayName } from './importPreferences';
 import { CphSampleProblem } from './problem';
+import { acquireWorkspaceLease } from './workspaceLease';
 
 export const importProblemCommand = '_becoder.cph.importProblem';
 
@@ -65,6 +66,15 @@ export function activate(context: vscode.ExtensionContext) {
 		await judgeView.runSource(document.uri.fsPath);
 	}));
 	const controller = new ImportController({
+		resolveDestination: async (folder, problem, destination, signal, assertCurrent) => {
+			const oj = vscode.extensions.getExtension<{ resolveImportTarget(url: string, json: string, root: string, settings: unknown, signal: AbortSignal, assertCurrent: () => void): ImportDestination | undefined }>('becoder.oj-connect');
+			if (!oj || !destination.settings) { throw new Error(vscode.l10n.t('The problem import destination is no longer available.')); }
+			const api = await oj.activate();
+			assertCurrent(); signal.throwIfAborted();
+			const resolved = api.resolveImportTarget(problem.url, JSON.stringify(problem), folder, destination.settings, signal, assertCurrent);
+			if (!resolved) { throw new Error(vscode.l10n.t('The problem import destination is no longer available.')); }
+			return resolved;
+		},
 		sourcePreferences: async (problem, folder, forcedLanguage) => {
 			const configuration = vscode.workspace.getConfiguration('becoder.cph', vscode.Uri.file(folder));
 			let language = configuration.get<string>('general.defaultLanguage', 'cpp');
@@ -91,7 +101,7 @@ export function activate(context: vscode.ExtensionContext) {
 					return configuration.get('general.doTemplateFileVariableReplacement', false) ? fillTemplate(contents, stored) : contents;
 				} };
 		},
-		workspaceFolders: () => (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath),
+		workspaceFolders: () => (vscode.workspace.isTrusted ? vscode.workspace.workspaceFolders ?? [] : []).filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath),
 		selectFolder: async folders => {
 			const selected = await vscode.window.showQuickPick(folders.map(folder => ({ label: path.basename(folder), description: folder, folder })), {
 				placeHolder: vscode.l10n.t('Choose a workspace folder for this problem')
@@ -111,18 +121,24 @@ export function activate(context: vscode.ExtensionContext) {
 				{ modal: true, detail: problem.srcPath }, replace
 			) === replace;
 		},
-		showProblem: async result => {
+		showProblem: async (result, signal) => {
+			signal.throwIfAborted();
 			const document = await vscode.workspace.openTextDocument(vscode.Uri.file(result.problem.srcPath));
+			signal.throwIfAborted();
 			const editor = await vscode.window.showTextDocument(document, { preview: false, viewColumn: vscode.ViewColumn.Beside });
+			signal.throwIfAborted();
 			const placeholder = '$CURSOR_PLACEHOLDER';
 			const index = document.getText().indexOf(placeholder);
 			if (result.sourceCreated && !document.isDirty && index !== -1) {
 				const start = document.positionAt(index);
 				await editor.edit(edit => edit.delete(new vscode.Range(start, document.positionAt(index + placeholder.length))));
+				signal.throwIfAborted();
 				editor.selection = new vscode.Selection(start, start);
 				editor.revealRange(new vscode.Range(start, start), vscode.TextEditorRevealType.InCenter);
 			}
+			signal.throwIfAborted();
 			imported.fire(result);
+			signal.throwIfAborted();
 			await judgeView.open(result.problem);
 		}
 	});
@@ -163,7 +179,20 @@ export function activate(context: vscode.ExtensionContext) {
 			imported.fire(result); await judgeView.open(result.problem); return result;
 		} finally { preciseImport = false; }
 	}));
-	return { onDidImportProblem: imported.event, readBeaconAssociation: async (sourceUri: string) => {
+	return { onDidImportProblem: imported.event, acquireImportLease: async (folder: string) => {
+		if (!vscode.workspace.isTrusted || !vscode.workspace.workspaceFolders?.some(value => value.uri.scheme === 'file' && value.uri.fsPath === folder)) { throw new Error(vscode.l10n.t('The selected workspace changed.')); }
+		return acquireWorkspaceLease(fs.realpathSync(folder));
+	}, readProblemAssociation: async (sourceUri: string) => {
+		if (!vscode.workspace.isTrusted) { return undefined; }
+		const uri = vscode.Uri.parse(sourceUri);
+		if (uri.scheme !== 'file' || !/\.(?:c|cpp|cc|cxx)$/i.test(uri.fsPath) || !vscode.workspace.workspaceFolders?.some(folder => {
+			if (folder.uri.scheme !== 'file') { return false; }
+			const relative = path.relative(folder.uri.fsPath, uri.fsPath);
+			return relative !== '' && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+		})) { return undefined; }
+		const current = new ProblemStore(path.dirname(uri.fsPath)).load(uri.fsPath);
+		return current && !current.problem.local ? { sourceUri, url: current.problem.url, revision: current.revision } : undefined;
+	}, readBeaconAssociation: async (sourceUri: string) => {
 		const uri = vscode.Uri.parse(sourceUri);
 		if (uri.scheme !== 'file') { return undefined; }
 		const current = new ProblemStore(path.dirname(uri.fsPath)).load(uri.fsPath);

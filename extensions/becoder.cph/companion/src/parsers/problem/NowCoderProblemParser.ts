@@ -22,6 +22,18 @@ export class NowCoderProblemParser extends Parser {
 
     if (url.includes('/acm/')) {
       this.parseACM(elem, task);
+      const match = /^\/acm\/contest\/([1-9]\d*)\/([A-Z][A-Z0-9]*)\/?$/i.exec(new URL(url).pathname);
+      if (match) {
+        const contestURL = 'https://ac.nowcoder.com/acm/contest/' + match[1];
+        const hasHome = [...elem.querySelectorAll('a[title="返回比赛主页"][href]')].some(node => {
+          try { return new URL(node.getAttribute('href'), url).href.replace(/\/$/, '') === contestURL; }
+          catch { return false; }
+        });
+        const prefix = match[2].toUpperCase() + '-' + task.name + '_';
+        const title = elem.querySelector('title')?.textContent ?? '';
+        const name = title.startsWith(prefix) ? title.slice(prefix.length).trim() : '';
+        if (hasHome && name && name.length <= 1000) { task.setCategory(name); }
+      }
     } else {
       this.parsePAT(elem, task);
     }

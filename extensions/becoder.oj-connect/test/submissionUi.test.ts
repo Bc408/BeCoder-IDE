@@ -70,6 +70,8 @@ test('shortcut sends with noncancelable status and preserves the manual verifica
 	let login!: { refresh: (reset?: boolean) => Promise<void> };
 	const source = { uri: { scheme: 'file', fsPath: 'C:/practice/luogu/P1001.cpp', toString: () => 'file:///C:/practice/luogu/P1001.cpp' }, languageId: 'cpp', version: 1, getText: () => 'int main() {}' };
 	const mock = {
+		extensions: { getExtension: () => ({ activate: async () => ({ readProblemAssociation: async () => undefined }) }) },
+		Uri: { file: (fsPath: string) => ({ scheme: 'file', fsPath, toString: () => 'file:///' + fsPath }) },
 		ConfigurationTarget: { Global: 1 },
 		EventEmitter: class { event = disposable; fire() { } dispose() { } },
 		l10n: { t: (value: string, ...args: string[]) => value.replace('{0}', args[0]) }, ProgressLocation: { Window: 10, Notification: 15 },
@@ -82,7 +84,7 @@ test('shortcut sends with noncancelable status and preserves the manual verifica
 				return undefined;
 			}
 		},
-		workspace: { isTrusted: true, getConfiguration: () => ({ get: () => undefined, inspect: () => undefined, update: async () => { if (migrationWrite) { migrationWrite = false; throw new Error('settings write failed'); } } }), onDidChangeConfiguration: (listener: typeof configurationChanged) => { configurationChanged = listener; return disposable(); }, onDidGrantWorkspaceTrust: (listener: typeof trustGranted) => { trustGranted = listener; return disposable(); } },
+		workspace: { isTrusted: true, getWorkspaceFolder: () => undefined, getConfiguration: () => ({ get: () => undefined, inspect: () => undefined, update: async () => { if (migrationWrite) { migrationWrite = false; throw new Error('settings write failed'); } } }), onDidChangeConfiguration: (listener: typeof configurationChanged) => { configurationChanged = listener; return disposable(); }, onDidGrantWorkspaceTrust: (listener: typeof trustGranted) => { trustGranted = listener; return disposable(); } },
 		window: {
 			createStatusBarItem: () => status,
 			showWarningMessage: async (message: string) => { warnings.push(message); },
@@ -153,10 +155,12 @@ test('shortcut sends with noncancelable status and preserves the manual verifica
 		await commands.get('becoder.ojConnect.showProblem')!();
 		assert.deepStrictEqual(errors.splice(0), ['OJ Connect: Focus the C/C++ source editor.']);
 		Object.assign(mock.window, { activeTextEditor: active });
+		warnings.length = 0;
 		source.uri.fsPath = 'C:/practice/lanqiao/1.cpp';
 		source.uri.toString = () => 'file:///C:/practice/lanqiao/1.cpp';
 		await commands.get('becoder.ojConnect.showProblem')!();
-		assert.deepStrictEqual(errors, ['OJ Connect: Sign in to Lanqiao from the OJ Connect sidebar.']);
+		assert.deepStrictEqual(errors, []);
+		assert.deepStrictEqual(warnings, ['OJ Connect: Sign in to Lanqiao from the OJ Connect sidebar.']);
 		await extension.deactivate();
 	} finally { Module._load = original; }
 });

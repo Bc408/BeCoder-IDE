@@ -10,7 +10,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import type { PanelState, PanelAction } from '../src/views/model';
-import type { StatementContent } from 'becoder-oj-connect';
+import type { StatementContent, StatementRead } from 'becoder-oj-connect';
 
 test('problem panel keeps original until publication and suppresses cancelled closed or replaced translations', async () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'statement-panel-')), file = path.join(root, 'a.cpp'); fs.writeFileSync(file, 'int main(){}');
@@ -107,7 +107,7 @@ test('problem panel keeps original until publication and suppresses cancelled cl
 		const { userError } = require('../src/messages');
 		assert.match(userError(new Error('translation-incomplete')), /did not confirm a complete response/i);
 		assert.match(userError(new Error('translation-truncated')), /output limit/i);
-		assert.match(userError(new Error('translation-empty-response')), /empty translation/i);
+		assert.match(userError(new Error('translation-empty-response')), /empty (?:translation|result)/i);
 		assert.match(userError(new Error('translation-missing-prose')), /omitted text/i);
 		assert.match(userError(new Error('translation-model-changed')), /settings changed/i);
 		assert.match(userError(new Error('translation-capacity')), /capacity.*larger/i);
@@ -116,5 +116,58 @@ test('problem panel keeps original until publication and suppresses cancelled cl
 		assert.match(userError(new Error('translation-rate-limit')), /limit|too many/i);
 		assert.match(userError(new Error('translation-thinking-unsupported')), /model settings/i);
 		assert.doesNotMatch(userError(new Error('statement-cache-unreadable')), /statement-cache-unreadable/);
+	} finally { Module._load = original; delete require.cache[modulePath]; fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('retranslation uses the official source and retains the old translation until a current complete result replaces it', async () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'statement-retranslate-')), file = path.join(root, 'a.cpp'); fs.writeFileSync(file, 'int main(){}');
+	const uri = pathToFileURL(file).href, source = { uri: { fsPath: file, toString: () => uri }, languageId: 'cpp', isClosed: false };
+	const Module = require('module'), original = Module._load;
+	const captures: { state: PanelState; action: (value: unknown) => Promise<void>; close(): void }[] = [];
+	const modulePath = require.resolve('../src/views/problemPanel'); delete require.cache[modulePath];
+	const event = () => ({ dispose() {} });
+	Module._load = function (id: string, ...args: unknown[]) {
+		if (id === 'vscode') { return { l10n: { t: (value: string) => value }, env: { language: 'zh-cn' }, Uri: { parse: (value: string) => ({ fsPath: fileURLToPath(value) }) }, workspace: { onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event } }; }
+		if (id === './webview') { return { labels: () => ({}), Panel: class {
+			constructor(_context: unknown, readonly state: PanelState, action: (value: unknown) => Promise<void>, readonly close: () => void) { captures.push({ state, action, close }); }
+			update(value: Partial<PanelState>) { Object.assign(this.state, value); } reveal() {} dispose() { this.close(); }
+		} }; }
+		return original.call(this, id, ...args);
+	};
+	try {
+		const { ProblemPanel } = require('../src/views/problemPanel');
+		const document = { ref: { site: 'luogu' as const, nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' }, title: 'Original', bodies: [{ locale: 'en', origin: 'site' as const, sections: [{ format: 'markdown' as const, content: 'Original text' }] }, { locale: 'zh-CN', origin: 'translation' as const, sections: [{ format: 'markdown' as const, content: 'Previous translation' }] }], samples: [], limits: [], interactive: false };
+		for (const outcome of ['success', 'failure', 'cancel', 'switch', 'close', 'replace']) {
+			let calls = 0, finish!: (value: StatementContent) => void, fail!: (error: Error) => void, signal!: AbortSignal;
+			const panels = new ProblemPanel({}, { preferredLanguage: () => undefined, selectLanguage: () => {}, translateStatement: (input: StatementRead, target: string, pending: AbortSignal) => {
+				calls++; signal = pending;
+				assert.strictEqual(input.version.origin, 'site'); assert.strictEqual(input.version.sections[0].content, 'Original text'); assert.strictEqual(target, 'zh-CN');
+				return new Promise<StatementContent>((resolve, reject) => { finish = resolve; fail = reject; });
+			} });
+			await panels.open(document, uri, source); const capture = captures.at(-1)!;
+			await capture.action({ action: 'selectLocale', locale: 'en' });
+			await capture.action({ action: 'retranslate' }); assert.strictEqual(calls, 0, 'official language cannot be retranslated');
+			await capture.action({ action: 'selectLocale', locale: 'zh-CN' });
+			const pending = capture.action({ action: 'retranslate' });
+			assert.strictEqual(calls, 1, 'an existing translation starts a new generation');
+			assert.strictEqual(capture.state.locale, 'zh-CN');
+			assert.strictEqual(capture.state.problem?.bodies[1].sections[0].content, 'Previous translation');
+			assert.strictEqual(capture.state.translation?.phase, 'waiting');
+			await assert.rejects(capture.action({ action: 'retranslate' }), /statement-translation-busy/);
+			if (outcome === 'failure') {
+				fail(new Error('translation-network')); await assert.rejects(pending, /translation-network/);
+			} else {
+				if (outcome === 'cancel') { await capture.action({ action: 'cancelTranslation' }); }
+				if (outcome === 'switch') { await capture.action({ action: 'selectLocale', locale: 'en' }); }
+				if (outcome === 'close') { capture.close(); }
+				if (outcome === 'replace') { await panels.open({ ...document, title: 'Reopened problem' }, uri, source); }
+				finish({ ...document, bodies: [document.bodies[0], { ...document.bodies[1], sections: [{ format: 'markdown', content: 'New translation' }] }] }); await pending;
+			}
+			assert.strictEqual(capture.state.problem?.bodies[1].sections[0].content, outcome === 'success' ? 'New translation' : 'Previous translation');
+			assert.strictEqual(capture.state.locale, outcome === 'switch' ? 'en' : 'zh-CN');
+			if (outcome !== 'success' && outcome !== 'failure') { assert.strictEqual(signal.aborted, true); }
+			if (outcome !== 'close') { assert.strictEqual(capture.state.translation, undefined); }
+			panels.dispose();
+		}
 	} finally { Module._load = original; delete require.cache[modulePath]; fs.rmSync(root, { recursive: true, force: true }); }
 });

@@ -33,11 +33,14 @@ interface ProblemPanelEntry {
 export class ProblemPanel implements vscode.Disposable {
 	private readonly panels = new Map<string, ProblemPanelEntry>();
 	constructor(private readonly context: vscode.ExtensionContext, private readonly actions: ProblemActions, private readonly preferences?: OjPreferences) { }
-	async open(input: ProblemDocument, sourceUri: string, sourceDocument?: vscode.TextDocument): Promise<void> {
+	async open(input: ProblemDocument, sourceUri: string, sourceDocument?: vscode.TextDocument, isCurrent: () => boolean = () => true): Promise<void> {
+		if (!isCurrent()) { return; }
 		let document = validateProblem(input);
 		if (this.actions.mergeStatement) { try { document = validateProblem({ ...document, ...await this.actions.mergeStatement(document) }); } catch { /* Fresh official content remains usable after cache failure. */ } }
+		if (!isCurrent()) { return; }
 		const key = sourceUri + '\n' + document.ref.url;
 		const source = sourceDocument ?? await vscode.workspace.openTextDocument(vscode.Uri.parse(sourceUri));
+		if (!isCurrent()) { return; }
 		const binding = new SourceBinding(source);
 		const family = source.languageId === 'c' ? 'c' : 'cpp';
 		const usingCompilerCatalogue = !document.languages?.length && compilerCatalogue(document.ref.site).length > 0;
@@ -71,10 +74,15 @@ export class ProblemPanel implements vscode.Disposable {
 			const document = panel.state.problem!;
 			switch (value.action) {
 				case 'selectLocale':
-					if (document.bodies.some(body => body.locale === value.locale)) {
+				case 'retranslate': {
+					const target = value.action === 'selectLocale' ? value.locale : panel.state.locale;
+					if (target !== 'zh-CN' && target !== 'en') { break; }
+					const currentBody = document.bodies.find(body => body.locale === target);
+					if (value.action === 'retranslate' && currentBody?.origin !== 'translation') { break; }
+					if (value.action === 'selectLocale' && currentBody) {
 						this.panels.get(key)?.translation?.abort();
-						if (document.ref.site === 'atcoder') { await this.preferences?.selectStatementLocale(value.locale); }
-						if (panel.state.problem!.bodies.some(body => body.locale === value.locale)) { panel.update({ locale: value.locale }); }
+						if (document.ref.site === 'atcoder') { await this.preferences?.selectStatementLocale(target); }
+						if (panel.state.problem!.bodies.some(body => body.locale === target)) { panel.update({ locale: target }); }
 					} else {
 						const entry = this.panels.get(key);
 						if (entry?.translation) { throw new Error('statement-translation-busy'); }
@@ -83,13 +91,13 @@ export class ProblemPanel implements vscode.Disposable {
 						if (!entry || !sourceStatement || !this.actions.translateStatement) { throw new Error('translation-model-unavailable'); }
 						const request = new AbortController(); entry.translation = request;
 						const current = () => this.panels.get(key) === entry && entry.translation === request && !request.signal.aborted;
-						panel.update({ translation: { target: value.locale, completed: 0, total: 0, phase: 'waiting' } });
+						panel.update({ translation: { target, completed: 0, total: 0, phase: 'waiting' } });
 						try {
-							const translated = await this.actions.translateStatement(sourceStatement, value.locale, request.signal, (completed, total, phase) => { if (current()) { panel.update({ translation: { target: value.locale, completed, total, phase } }); } });
+							const translated = await this.actions.translateStatement(sourceStatement, target, request.signal, (completed, total, phase) => { if (current()) { panel.update({ translation: { target, completed, total, phase } }); } });
 							if (current()) {
-								panel.update({ problem: validateProblem({ ...panel.state.problem!, ...translated }), locale: value.locale });
+								panel.update({ problem: validateProblem({ ...panel.state.problem!, ...translated }), locale: target });
 								if (document.ref.site === 'atcoder') {
-									try { await this.preferences?.selectStatementLocale(value.locale); }
+									try { await this.preferences?.selectStatementLocale(target); }
 									catch { if (current()) { void vscode.window.showWarningMessage(vscode.l10n.t('The translation was saved, but the preferred statement language could not be saved. The current language is retained.')); } }
 								}
 							}
@@ -97,6 +105,7 @@ export class ProblemPanel implements vscode.Disposable {
 						finally { if (entry.translation === request) { entry.translation = undefined; panel.update({ translation: undefined }); } }
 					}
 					break;
+				}
 				case 'retryTranslation': {
 					const entry = this.panels.get(key), translation = panel.state.translation;
 					if (entry?.translation && !entry.translation.signal.aborted && translation?.phase === 'retry' && this.actions.retryTranslation) {

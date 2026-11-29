@@ -11,6 +11,26 @@ suite('Luogu production protocol', () => {
 	const problem = { site: 'luogu' as const, nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' };
 	const config = { CodeLanguage: { 27: { id: 27, name: 'C++20', fileExt: ['cpp'], canO2: true, disabled: false }, 2: { id: 2, name: 'C', fileExt: ['c'], canO2: true, disabled: false } }, RecordStatus: { 0: { name: 'Waiting', shortName: 'Waiting' }, 12: { name: 'Accepted', shortName: 'AC' } } };
 	const context = { user: { uid: 123, name: 'test-user' }, data: { problem: { pid: 'P1001', name: 'A+B', content: { locale: 'zh-CN', description: '$a+b$', hint: 'Sample explanation' }, samples: [[' 20 30\n', '50\n']], limits: { time: [1000], memory: [524288] }, acceptLanguages: [27, 2] }, translations: {} } };
+	test('contest title preserves the official name only for the matching explicit contest route', () => {
+		const ref = { ...problem, nativeId: 'P1001@364653', url: problem.url + '?contestId=364653' };
+		const name = '【LGR-311-Div.2】洛谷 10 月月赛 IV &「LDOI」Round #2';
+		const data = { ...context.data, contest: { id: 364653, name } };
+		assert.strictEqual(parseLuoguProblem(ref, { data }).contestTitle, name);
+		assert.strictEqual(parseLuoguProblem(ref, { currentData: data }).contestTitle, name);
+		assert.strictEqual(parseLuoguProblem(ref, { data: { ...data, contest: { id: 364653, name: '  自建比赛  ' } } }).contestTitle, '  自建比赛  ');
+		assert.strictEqual(parseLuoguProblem(ref, { data: { ...data, contest: { id: 364653, name: 'x'.repeat(1000) } } }).contestTitle?.length, 1000);
+		assert.strictEqual(parseLuoguProblem(problem, { data }).contestTitle, undefined);
+	});
+
+	test('contest title ignores foreign or invalid metadata without blocking problem reading', () => {
+		const ref = { ...problem, nativeId: 'P1001@364653', url: problem.url + '?contestId=364653' };
+		for (const contest of [undefined, null, [], { id: 364654, name: 'Foreign' }, { name: 'No ID' }, { id: '364653', name: 'Unverified ID type' }, { id: 364653 }, { id: 364653, name: '' }, { id: 364653, name: ' \t\n' }, { id: 364653, name: 123 }, { id: 364653, name: 'x'.repeat(1001) }]) {
+			const result = parseLuoguProblem(ref, { data: { ...context.data, contest } });
+			assert.strictEqual(result.contestTitle, undefined);
+			assert.strictEqual(result.samples[0].input, ' 20 30\n');
+		}
+	});
+
 	test('English body uses English generated headings and preserves each language title', () => {
 		const raw = structuredClone(context);
 		Object.assign(raw.data.problem, { content: { locale: 'en', name: 'English title', description: 'Original statement' } });

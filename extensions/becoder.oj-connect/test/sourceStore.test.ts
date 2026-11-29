@@ -10,6 +10,48 @@ import * as path from 'path';
 import { test } from 'node:test';
 import { SourceStore } from '../src/sourceStore';
 
+test('Windows case-only source targets return the existing file casing without creating a copy', { skip: process.platform !== 'win32' }, async t => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oj-source-case-'))); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const site = path.join(root, 'nowcoder'); fs.mkdirSync(site);
+	const source = path.join(site, '5657_A.cpp'); fs.writeFileSync(source, 'retained user code\r\n');
+	const identity = fs.lstatSync(source, { bigint: true });
+	const result = await new SourceStore().openOrCreate(root, 'nowcoder', '5657_a.cpp', new AbortController().signal);
+	assert.deepStrictEqual(result, { sourcePath: source, created: false });
+	assert.deepStrictEqual(fs.readdirSync(site), ['5657_A.cpp']);
+	assert.strictEqual(fs.readFileSync(source, 'utf8'), 'retained user code\r\n');
+	const retained = fs.lstatSync(result.sourcePath, { bigint: true });
+	assert.strictEqual(retained.dev, identity.dev); assert.strictEqual(retained.ino, identity.ino);
+});
+
+test('Windows source canonicalization rejects a changed file identity before returning its casing', { skip: process.platform !== 'win32' }, async t => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oj-source-case-identity-'))); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const site = path.join(root, 'nowcoder'); fs.mkdirSync(site);
+	const source = path.join(site, '5657_A.cpp'); fs.writeFileSync(source, 'retained');
+	const lstatSync = fs.lstatSync;
+	const mocked = t.mock.method(require('fs'), 'lstatSync', (input: fs.PathLike, options?: { bigint?: boolean }) => {
+		const stat = options?.bigint ? lstatSync(input, { bigint: true }) : lstatSync(input);
+		return input === source ? Object.assign(stat, { ino: options?.bigint ? (stat.ino as bigint) + 1n : Number(stat.ino) + 1 }) : stat;
+	});
+	t.after(() => mocked.mock.restore());
+	await assert.rejects(new SourceStore().openOrCreate(root, 'nowcoder', '5657_a.cpp', new AbortController().signal), /source file changed/i);
+	assert.strictEqual(fs.readFileSync(source, 'utf8'), 'retained');
+	assert.deepStrictEqual(fs.readdirSync(site), ['5657_A.cpp']);
+});
+
+test('nested contest source creation checks each ancestor and preserves existing code', async t => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-source-contest-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const open = (store: SourceStore, subdirectory: string) => Reflect.apply(store.openOrCreate, store, [root, 'nowcoder', '5657_a.cpp', new AbortController().signal, subdirectory]);
+	const first = await open(new SourceStore(), '训练赛_5657');
+	assert.strictEqual(first.sourcePath, path.join(root, 'nowcoder', '训练赛_5657', '5657_a.cpp'));
+	fs.writeFileSync(first.sourcePath, 'unchanged');
+	assert.strictEqual((await open(new SourceStore(), '训练赛_5657')).created, false);
+	assert.strictEqual(fs.readFileSync(first.sourcePath, 'utf8'), 'unchanged');
+	await assert.rejects(open(new SourceStore(), '../escape'));
+	const replaced = new SourceStore(() => { fs.renameSync(path.join(root, 'nowcoder'), path.join(root, 'old')); fs.mkdirSync(path.join(root, 'nowcoder')); });
+	await assert.rejects(open(replaced, '训练赛_5657'));
+	assert.deepStrictEqual(fs.readdirSync(path.join(root, 'nowcoder')), []);
+});
+
 test('source import exclusively creates a site child and preserves an existing solution', async t => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-source-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	const store = new SourceStore(), signal = new AbortController().signal;

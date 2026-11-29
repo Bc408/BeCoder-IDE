@@ -78,6 +78,17 @@ export function problemIdentity(value: string): string {
 	return url.href;
 }
 
+/** Known official display aliases may identify one task; contest context remains significant. */
+export function sourceProblemIdentity(value: string): string {
+	const url = new URL(problemIdentity(value));
+	if (url.origin === 'https://codeforces.com' && [...url.searchParams.keys()].every(key => key === 'locale')) {
+		const match = /^\/(?:contest\/([1-9]\d*)\/problem\/([A-Z][A-Z0-9]*)|problemset\/problem\/([1-9]\d*)\/([A-Z][A-Z0-9]*))\/?$/i.exec(url.pathname);
+		if (match) { return 'https://codeforces.com/contest/' + (match[1] ?? match[3]) + '/problem/' + (match[2] ?? match[4]).toUpperCase(); }
+	}
+	if (url.origin === 'https://atcoder.jp' && /^\/contests\/[a-zA-Z0-9_-]+\/tasks\/[a-zA-Z0-9_-]+\/?$/.test(url.pathname) && [...url.searchParams.keys()].every(key => key === 'lang')) { url.search = ''; url.pathname = url.pathname.replace(/\/$/, ''); }
+	return url.href;
+}
+
 function sampleText(value: unknown): string {
 	const data = text(value, maximumPayloadBytes, true).replace(/\r\n/g, '\n');
 	// Preserve empty input (real EOF) and meaningful spaces/blank lines.

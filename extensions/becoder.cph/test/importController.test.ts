@@ -14,6 +14,107 @@ const url = 'https://codeforces.com/problemset/problem/1/A';
 const json = JSON.stringify({ name: 'A', group: 'CF', url, timeLimit: 1000, memoryLimit: 256,
 	interactive: false, tests: [], batch: { id: 'one', size: 1 }, input: { type: 'stdin' }, output: { type: 'stdout' }, testType: 'single' });
 
+test('contest destinations retain workspace template scope and reject escaping child paths', async t => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cph-contest-target-')));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const controller = new ImportController({ workspaceFolders: () => [root], selectFolder: async () => assert.fail(), requestWorkspace: async () => assert.fail(), confirmReplacement: async () => true, showProblem: async () => { }, sourcePreferences: async (_problem, folder) => { assert.strictEqual(folder, root); return { language: 'cpp', stem: 'ignored', contents: '', initialize: () => 'template' }; } });
+	const first = await controller.import(json, url, { directory: 'codeforces', fileName: '1_a.cpp', subdirectory: '训练赛_1' } as Parameters<ImportController['import']>[2]); assert.ok(first);
+	assert.strictEqual(first.problem.srcPath, path.join(root, 'codeforces', '训练赛_1', '1_a.cpp'));
+	fs.writeFileSync(first.problem.srcPath, 'user code');
+	await controller.import(json, url, { directory: 'codeforces', fileName: '1_a.cpp', subdirectory: '训练赛_1' } as Parameters<ImportController['import']>[2]);
+	assert.strictEqual(fs.readFileSync(first.problem.srcPath, 'utf8'), 'user code');
+	await assert.rejects(controller.import(json, url, { directory: 'codeforces', fileName: '1_a.cpp', subdirectory: '../escape' } as Parameters<ImportController['import']>[2]), /destination/i);
+});
+
+test('browser destination snapshot cannot be changed while source preferences are read', async t => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cph-contest-snapshot-'))); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const snapshot = { byContest: true, directories: { luogu: 'luogu', atcoder: 'atcoder', codeforces: 'codeforces', nowcoder: 'nowcoder', lanqiao: 'lanqiao' } };
+	const target = { directory: 'codeforces', fileName: '1_a.cpp', settings: snapshot };
+	const controller = new ImportController({ workspaceFolders: () => [root], selectFolder: async () => assert.fail(), requestWorkspace: async () => assert.fail(), confirmReplacement: async () => false, showProblem: async () => { }, sourcePreferences: async () => { snapshot.byContest = false; snapshot.directories.codeforces = 'changed'; return { language: 'cpp', stem: 'ignored', contents: '' }; }, resolveDestination: async (_folder, _problem, destination) => {
+		const captured = Reflect.get(destination, 'settings');
+		assert.ok(captured);
+		assert.strictEqual(captured.byContest, true);
+		assert.strictEqual(captured.directories.codeforces, 'codeforces');
+		return { ...destination, subdirectory: 'cf1_d2' };
+	} });
+	const first = await controller.import(json, url, target); assert.ok(first);
+	assert.strictEqual(first.problem.srcPath, path.join(root, 'codeforces', 'cf1_d2', '1_a.cpp'));
+});
+
+test('contest destination is resolved after source preferences finish and revalidated before writing', async t => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cph-contest-resolve-')));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	let ready = false;
+	const controller = new ImportController({ workspaceFolders: () => [root], selectFolder: async () => assert.fail(), requestWorkspace: async () => assert.fail(), confirmReplacement: async () => false, showProblem: async () => { }, sourcePreferences: async () => { ready = true; return { language: 'cpp', stem: 'ignored', contents: '' }; }, resolveDestination: async () => { assert.strictEqual(ready, true); return { directory: 'codeforces', subdirectory: '../escape', fileName: '1_a.cpp' }; } });
+	await assert.rejects(controller.import(json, url, { directory: 'codeforces', fileName: '1_a.cpp' }), /destination/i);
+	assert.deepStrictEqual(fs.readdirSync(root), []);
+});
+
+test('contest imports retain the selected workspace identity across preference reads', async t => {
+	const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cph-contest-root-change-')));
+	t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+	const root = path.join(base, 'workspace'); fs.mkdirSync(root);
+	const controller = new ImportController({ workspaceFolders: () => [root], selectFolder: async () => assert.fail(), requestWorkspace: async () => assert.fail(), confirmReplacement: async () => false, showProblem: async () => { }, sourcePreferences: async () => { fs.renameSync(root, path.join(base, 'old')); fs.mkdirSync(root); return { language: 'cpp', stem: 'ignored', contents: '' }; } });
+	await assert.rejects(controller.import(json, url, { directory: 'codeforces', fileName: '1_a.cpp' }), { code: 'changed' });
+	assert.deepStrictEqual(fs.readdirSync(root), []);
+});
+
+test('CPH rejects a selected workspace replaced while the folder picker is open', async t => {
+	const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cph-picker-replaced-'))); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+	const root = path.join(base, 'workspace'); fs.mkdirSync(root);
+	const controller = new ImportController({ workspaceFolders: () => [root, base], selectFolder: async () => { fs.renameSync(root, path.join(base, 'old')); fs.mkdirSync(root); return root; }, requestWorkspace: async () => assert.fail(), confirmReplacement: async () => false, showProblem: async () => { } });
+	await assert.rejects(controller.import(json, url, { directory: 'codeforces', fileName: '1_a.cpp' }), { code: 'changed' });
+	assert.deepStrictEqual(fs.readdirSync(root), []);
+});
+
+for (const linkedAncestor of [false, true]) {
+	test(`browser explicit destination rejects an offered ${linkedAncestor ? 'ancestor junction' : 'workspace junction'} before writing`, { skip: process.platform !== 'win32' }, async t => {
+		const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cph-browser-linked-root-')));
+		t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+		const outside = path.join(base, 'outside'); fs.mkdirSync(outside);
+		const actual = linkedAncestor ? path.join(outside, 'workspace') : outside;
+		if (linkedAncestor) { fs.mkdirSync(actual); }
+		const link = path.join(base, 'linked'); fs.symlinkSync(outside, link, 'junction');
+		const root = linkedAncestor ? path.join(link, 'workspace') : link;
+		assert.strictEqual(fs.lstatSync(root).isSymbolicLink(), !linkedAncestor);
+		const controller = new ImportController({ workspaceFolders: () => [root], selectFolder: async () => assert.fail(), requestWorkspace: async () => assert.fail(), confirmReplacement: async () => false, showProblem: async () => { } });
+		await assert.rejects(controller.import(json, url, { directory: 'codeforces', fileName: '1_a.cpp' }), { code: 'changed' });
+		assert.deepStrictEqual(fs.readdirSync(actual), [], 'the linked target receives no source, samples, or site directory');
+	});
+}
+
+test('browser explicit destination rechecks its original workspace after a preference await redirects an ancestor', { skip: process.platform !== 'win32' }, async t => {
+	const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cph-browser-root-redirect-')));
+	t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+	const parent = path.join(base, 'parent'); fs.mkdirSync(parent);
+	const root = path.join(parent, 'workspace'); fs.mkdirSync(root);
+	const moved = path.join(base, 'moved');
+	let entered!: () => void, resume!: () => void;
+	const preparing = new Promise<void>(resolve => { entered = resolve; });
+	const barrier = new Promise<void>(resolve => { resume = resolve; });
+	const controller = new ImportController({ workspaceFolders: () => [root], selectFolder: async () => assert.fail(), requestWorkspace: async () => assert.fail(), confirmReplacement: async () => false, showProblem: async () => assert.fail(),
+		sourcePreferences: async () => { entered(); await barrier; return { language: 'cpp', contents: '', stem: 'ignored' }; }
+	});
+	const pending = controller.import(json, url, { directory: 'codeforces', fileName: '1_a.cpp' });
+	const rejected = assert.rejects(pending, { code: 'changed' });
+	await preparing;
+	fs.renameSync(parent, moved); fs.symlinkSync(moved, parent, 'junction'); resume();
+	await rejected;
+	assert.deepStrictEqual(fs.readdirSync(path.join(moved, 'workspace')), [], 'redirecting the original ancestor cannot publish into the moved workspace');
+	assert.strictEqual(controller.isBusy, false);
+});
+
+test('ordinary CPH imports retain their existing selected-junction workflow', { skip: process.platform !== 'win32' }, async t => {
+	const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cph-local-linked-root-')));
+	t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+	const actual = path.join(base, 'actual'); fs.mkdirSync(actual);
+	const root = path.join(base, 'linked'); fs.symlinkSync(actual, root, 'junction');
+	const controller = new ImportController({ workspaceFolders: () => [root], selectFolder: async () => assert.fail(), requestWorkspace: async () => assert.fail(), confirmReplacement: async () => false, showProblem: async () => { } });
+	const imported = await controller.import(json, url); assert.ok(imported);
+	assert.strictEqual(imported.problem.srcPath, path.join(actual, 'A.cpp'));
+	assert.strictEqual(fs.readFileSync(imported.problem.srcPath, 'utf8'), '');
+});
+
 test('no workspace prompts without writing; picker cancellation does not import', async () => {
 	let prompted = 0;
 	const host: ImportHost = {
@@ -118,4 +219,24 @@ test('cancellation delivered before extension activation cannot start an import'
 		requestWorkspace: async () => assert.fail(), confirmReplacement: async () => assert.fail(), showProblem: async () => assert.fail() });
 	controller.cancel('pending-activation');
 	await assert.rejects(controller.import(json, url, undefined, 'pending-activation'), { name: 'AbortError' });
+});
+
+test('browser cancellation reaches an already pending problem presentation without deleting the imported source', async t => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cph-oj-presentation-abort-')));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	let entered!: () => void, release!: () => void, signal: AbortSignal | undefined, shown = 0;
+	const opened = new Promise<void>(resolve => { entered = resolve; });
+	const barrier = new Promise<void>(resolve => { release = resolve; });
+	const controller = new ImportController({ workspaceFolders: () => [root], selectFolder: async () => assert.fail(), requestWorkspace: async () => assert.fail(), confirmReplacement: async () => assert.fail(),
+		showProblem: async (_result, current?: AbortSignal) => { signal = current; entered(); await barrier; assert.ok(current, 'presentation receives the active import signal'); current.throwIfAborted(); shown++; }
+	});
+	const pending = controller.import(json, url, { directory: 'codeforces', fileName: '1_a.cpp' }, 'browser-presentation');
+	const cancelled = assert.rejects(pending, { name: 'AbortError' });
+	await opened;
+	controller.cancel('browser-presentation'); release();
+	await cancelled;
+	assert.strictEqual(signal?.aborted, true);
+	assert.strictEqual(shown, 0);
+	assert.strictEqual(controller.isBusy, false, 'cancelled presentation retires the active import');
+	assert.ok(fs.existsSync(path.join(root, 'codeforces', '1_a.cpp')), 'a published source survives late cancellation');
 });

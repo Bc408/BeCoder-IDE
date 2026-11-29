@@ -92,6 +92,90 @@ test('same URL preserves source and declined replacement preserves exact metadat
 	assert.strictEqual(updated.problem.tests[0].output, '3\n');
 });
 
+test('an exact OJ target rejects different problem metadata without rebinding source or samples', async t => {
+	const root = workspace(t), store = new ProblemStore(root), source = path.join(root, '1_a.cpp');
+	const first = await store.importProblem(problem(), async () => false, undefined, { language: 'cpp', stem: 'ignored', contents: 'solution' }, { source, create: true });
+	const before = store.load(source)!;
+	await assert.rejects(store.importProblem(problem('https://atcoder.jp/contests/abc001/tasks/abc001_1'), async () => assert.fail('a different identity is not sample replacement'), undefined, undefined, { source, create: true }), /different problem/i);
+	assert.strictEqual(fs.readFileSync(source, 'utf8'), 'solution');
+	assert.strictEqual(store.load(first.problem.srcPath)!.revision, before.revision);
+});
+
+test('Windows case alias loads the existing exact source metadata and preserves declined samples', { skip: process.platform !== 'win32' }, async t => {
+	const root = workspace(t), store = new ProblemStore(root);
+	const source = path.join(root, '5657_A.cpp'), alias = path.join(root, '5657_a.cpp');
+	const input = problem('https://ac.nowcoder.com/acm/contest/5657/A');
+	fs.writeFileSync(source, 'user solution\r\n');
+	await store.importProblem(input, async () => assert.fail('new metadata does not replace samples'), undefined, undefined, { source, create: true });
+	const snapshot = store.load(source)!;
+	const before = fs.readFileSync(snapshot.metadataPath, 'utf8');
+	assert.strictEqual(store.load(alias)?.metadataPath, snapshot.metadataPath);
+	assert.strictEqual(store.load(alias)?.problem.srcPath, source);
+	const result = await store.importProblem({ ...input, tests: [{ input: 'new', output: 'new' }] }, async existing => {
+		assert.strictEqual(existing.srcPath, source);
+		assert.deepStrictEqual(existing.tests, snapshot.problem.tests);
+		return false;
+	}, undefined, { language: 'cpp', stem: 'ignored', contents: 'must not initialize' }, { source: alias, create: true });
+	assert.strictEqual(result.kind, 'kept');
+	assert.strictEqual(result.problem.srcPath, source);
+	assert.strictEqual(fs.readFileSync(source, 'utf8'), 'user solution\r\n');
+	assert.strictEqual(fs.readFileSync(snapshot.metadataPath, 'utf8'), before);
+	assert.deepStrictEqual(fs.readdirSync(path.join(root, '.cph')), [metadataName(source)]);
+	assert.deepStrictEqual(fs.readdirSync(root).filter(name => name.endsWith('.cpp')), ['5657_A.cpp']);
+});
+
+test('Windows case alias exact import rejects a foreign existing association', { skip: process.platform !== 'win32' }, async t => {
+	const root = workspace(t), store = new ProblemStore(root);
+	const source = path.join(root, '5657_A.cpp'), alias = path.join(root, '5657_a.cpp');
+	fs.writeFileSync(source, 'protected solution');
+	await store.importProblem(problem('https://ac.nowcoder.com/acm/contest/5657/B'), async () => false, undefined, undefined, { source, create: true });
+	const snapshot = store.load(source)!;
+	const before = fs.readFileSync(snapshot.metadataPath, 'utf8');
+	await assert.rejects(store.importProblem(problem('https://ac.nowcoder.com/acm/contest/5657/A'), async () => assert.fail('foreign identity is not sample replacement'), undefined, undefined, { source: alias, create: true }), /different problem/i);
+	assert.strictEqual(fs.readFileSync(source, 'utf8'), 'protected solution');
+	assert.strictEqual(fs.readFileSync(snapshot.metadataPath, 'utf8'), before);
+	assert.deepStrictEqual(fs.readdirSync(path.join(root, '.cph')), [metadataName(source)]);
+});
+
+test('Windows case alias new metadata records the existing physical source casing', { skip: process.platform !== 'win32' }, async t => {
+	const root = workspace(t), store = new ProblemStore(root);
+	const source = path.join(root, '5657_A.cpp'), alias = path.join(root, '5657_a.cpp');
+	fs.writeFileSync(source, 'existing solution');
+	const result = await store.importProblem(problem('https://ac.nowcoder.com/acm/contest/5657/A'), async () => assert.fail(), undefined, undefined, { source: alias, create: true });
+	assert.strictEqual(result.problem.srcPath, source);
+	assert.strictEqual(result.sourceCreated, undefined);
+	assert.strictEqual(fs.readFileSync(source, 'utf8'), 'existing solution');
+	assert.deepStrictEqual(fs.readdirSync(path.join(root, '.cph')), [metadataName(source)]);
+});
+
+test('Windows case alias local creation and precise sample import use the physical source', { skip: process.platform !== 'win32' }, async t => {
+	const root = workspace(t), store = new ProblemStore(root);
+	const source = path.join(root, '5657_A.cpp'), alias = path.join(root, '5657_a.cpp');
+	fs.writeFileSync(source, 'local solution');
+	const local = await store.createLocal(alias);
+	assert.strictEqual(local.problem.srcPath, source);
+	assert.strictEqual(local.problem.url, source);
+	assert.strictEqual(store.load(alias)?.metadataPath, local.metadataPath);
+	const input = { name: 'A', group: 'NowCoder', url: 'https://ac.nowcoder.com/acm/contest/5657/A', interactive: false, tests: [{ input: '1', output: '2' }] };
+	const imported = await store.importSamplesForSource(alias, input, async existing => {
+		assert.strictEqual(existing.srcPath, source);
+		return true;
+	});
+	assert.strictEqual(imported.kind, 'replaced');
+	assert.strictEqual(imported.problem.srcPath, source);
+	assert.strictEqual(store.load(alias)?.problem.url, input.url);
+	assert.strictEqual(fs.readFileSync(source, 'utf8'), 'local solution');
+	assert.deepStrictEqual(fs.readdirSync(path.join(root, '.cph')), [metadataName(source)]);
+});
+
+test('an exact OJ target accepts the same CF contest and problemset identity', async t => {
+	const root = workspace(t), store = new ProblemStore(root), source = path.join(root, '1_a.cpp');
+	await store.importProblem(problem('https://codeforces.com/contest/1/problem/A'), async () => false, undefined, { language: 'cpp', stem: 'ignored', contents: 'solution' }, { source, create: true });
+	const result = await store.importProblem(problem('https://codeforces.com/problemset/problem/1/A?locale=en'), async () => true, undefined, undefined, { source, create: true });
+	assert.strictEqual(result.kind, 'replaced');
+	assert.strictEqual(fs.readFileSync(source, 'utf8'), 'solution');
+});
+
 test('different URLs reuse the CPH filename and replace metadata without overwriting source', async t => {
 	const root = workspace(t);
 	fs.writeFileSync(path.join(root, '中文题目.cpp'), 'existing');
@@ -139,6 +223,19 @@ test('refuses changed metadata after confirmation without overwriting the edit',
 		return true;
 	}), { code: 'changed' });
 	assert.strictEqual(fs.readFileSync(file, 'utf8'), 'edited during confirmation');
+});
+
+test('nested contest stores reject a replaced site ancestor after confirmation', async t => {
+	const root = workspace(t), site = path.join(root, 'nowcoder');
+	const store = new ProblemStore(root).child('nowcoder').child('训练赛_5657');
+	const first = await store.importProblem(problem(), async () => true);
+	fs.writeFileSync(first.problem.srcPath, 'user code');
+	await assert.rejects(store.importProblem(problem(), async () => {
+		fs.renameSync(site, path.join(root, 'old-site')); fs.mkdirSync(site);
+		return true;
+	}), { code: 'changed' });
+	assert.strictEqual(fs.readFileSync(path.join(root, 'old-site', '训练赛_5657', path.basename(first.problem.srcPath)), 'utf8'), 'user code');
+	assert.deepStrictEqual(fs.readdirSync(site), []);
 });
 
 test('rejects another importer during confirmation and unlocks afterwards', async t => {

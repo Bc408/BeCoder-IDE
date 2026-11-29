@@ -106,6 +106,7 @@ export function validateProblem(raw: unknown): ProblemDocument {
 	if (value.languageError !== undefined && value.languageError !== 'unavailable' && value.languageError !== 'login-required') { throw new Error('oj-connect-invalid-language'); }
 	return {
 		ref, title: text(value.title, 2048), interactive: value.interactive,
+		...(value.contestTitle === undefined ? {} : { contestTitle: text(value.contestTitle, 2048) }),
 		...(value.languageError === undefined ? {} : { languageError: value.languageError }),
 		...(value.difficulty === undefined ? {} : { difficulty: metadata(value.difficulty) }),
 		...(value.tags === undefined ? {} : { tags: array(value.tags, 256).map(metadata) }),

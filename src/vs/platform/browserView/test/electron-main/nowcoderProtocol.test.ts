@@ -11,6 +11,13 @@ import { parseNowcoderStatus, parseNowcoderPage, nowcoderLanguages } from '../..
 suite('Nowcoder ACM protocol', () => {
 	const problem = { site: 'nowcoder' as const, nativeId: 'contest/5657/A', url: 'https://ac.nowcoder.com/acm/contest/5657/A' };
 	const page = (info: string) => `<script>window.pageInfo = {questionId:'235780',problemId:'18204',tagId:'4',codeJudgeType:'0',${info}};</script><script src="//static.nowcoder.com/acm/nowcoder/2.0.120/javascripts-acm/lib/env.js"></script><div class="terminal-topic-title">A+B</div><div class="question-intr"><span>Time: 1s</span></div><div class="subject-describe"><p>Compute $a+b$.</p><div class="question-oi"><div class="question-oi-bd"><pre> 1 2\n</pre><pre>3\n</pre></div></div></div>`;
+	test('contest title is optional and bound to the matching contest home route', async () => {
+		const html = page(`contestId:'5657',subTagId:'1',doneQuestionId:'5657',isFinished:true,isTeamSignUp:false,settingInfo:{needPassword:false,needCharge:false}`);
+		const header = '<title>A-A+B_Training &amp; Practice</title><a href="/acm/contest/5657" title="返回比赛主页">比赛主页</a>';
+		assert.strictEqual((await parseNowcoderPage(problem, header + html)).document.contestTitle, 'Training & Practice');
+		assert.strictEqual((await parseNowcoderPage(problem, html)).document.contestTitle, undefined);
+		assert.strictEqual((await parseNowcoderPage(problem, header.replace('/5657', '/5658') + html)).document.contestTitle, undefined);
+	});
 	test('statement chapter normalization preserves anchors and nested code headings', async () => {
 		const code = '<pre><code class="language-html"><h2>Literal heading</h2></code></pre>';
 		const html = page(`contestId:'5657',subTagId:'1',doneQuestionId:'5657',isFinished:true,isTeamSignUp:false,settingInfo:{needPassword:false,needCharge:false}`).replace('<p>Compute $a+b$.</p>', '<div class="subject-question"><a href="#input">Input</a></div><h2 id="input">输入描述:</h2><p>Input prose.</p>' + code + '<h2><em>Special</em> rules</h2><p>Keep markup.</p>');

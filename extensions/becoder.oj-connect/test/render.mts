@@ -50,7 +50,7 @@ const server = createServer(async (req, res) => {
 			const rows = Object.keys(names).map(site => ({ site, state: site === 'luogu' ? 'signed-in' : site === 'lanqiao' ? 'unavailable' : site === 'codeforces' ? 'unknown' : 'signed-out' }));
 			const icons = Object.fromEntries(Object.keys(names).map(site => [site, '/' + site + (site === 'luogu' || site === 'codeforces' ? '.svg' : '.png')]));
 			res.setHeader('Content-Type', 'text/html; charset=utf-8');
-			res.end(loginContent(rows, names, { 'signed-in': '已登录', 'signed-out': '未登录', unknown: '未检查', unavailable: '未接入' }, icons, '\'self\'', 'fixture', { enabled: false, label: translations['ACM Mode'] }).replace('<script nonce="fixture">', '<script nonce="fixture">window.__messages=[];window.acquireVsCodeApi=()=>({postMessage:m=>window.__messages.push(m)});'));
+			res.end(loginContent(rows, names, { 'signed-in': '已登录', 'signed-out': '未登录', unknown: '未检查', unavailable: '未接入' }, icons, '\'self\'', 'fixture', { enabled: false, label: translations['ACM Mode'] }, { enabled: true, label: translations['Create Subfolders for Contests'] }).replace('<script nonce="fixture">', '<script nonce="fixture">window.__messages=[];window.acquireVsCodeApi=()=>({postMessage:m=>window.__messages.push(m)});'));
 		} else if (/^\/((luogu|codeforces)\.svg|(atcoder|nowcoder|lanqiao)\.png)$/.test(req.url)) {
 			res.setHeader('Content-Type', req.url.endsWith('.svg') ? 'image/svg+xml' : 'image/png');
 			res.end(await readFile(path.resolve('resources', req.url.slice(1))));
@@ -100,7 +100,9 @@ try {
 			const target = sourceLocale === 'en' ? 'zh-CN' : 'en';
 			state = { kind: 'problem', labels: localLabels, sourceName: 'P1001.cpp', locale: sourceLocale, languages: [{ id: '27', family: 'cpp', label: 'C++17' }], languageId: '27', problem: { ref: acmProblems[0], title: 'Original title', bodies: [{ locale: sourceLocale, sections: [{ format: 'markdown', content: 'Original statement $a+b$.' }] }], samples: [{ input: ' 1  2\r\n', output: '3\n' }], limits: [], interactive: false } };
 			await page.goto(url); await page.locator('.katex').waitFor();
+			await page.addStyleTag({ content: 'body { --vscode-button-background:#4b83ff;--vscode-button-hoverBackground:#3971eb;--vscode-button-foreground:#fff;--vscode-input-background:#1e2127;--vscode-input-foreground:#ddd;--vscode-focusBorder:#8db3ff; }' });
 			const picker = page.locator('.statement-language');
+			assert.equal(await page.getByRole('button', { name: localLabels.retranslate, exact: true }).count(), 0, 'official language has no retranslation button');
 			assert.deepStrictEqual(await picker.locator('option').allTextContents(), sourceLocale === 'en' ? ['zh-CN(未翻译)', 'en'] : ['zh-CN', 'en(not translated yet)']);
 			assert.equal(await page.locator('.statement-origin').count(), 0, 'translation status stays inside the language picker');
 			await page.evaluate(() => { window.__messages = []; });
@@ -139,6 +141,21 @@ try {
 			assert.deepStrictEqual(await picker.locator('option').allTextContents(), target === 'zh-CN' ? ['zh-CN(译文)', 'en'] : ['zh-CN', 'en(translated)']);
 			assert.equal(await picker.locator('option:checked').textContent(), target === 'zh-CN' ? 'zh-CN(译文)' : 'en(translated)', 'the selected language includes its translation status');
 			assert.equal(await page.locator('.statement-origin').count(), 0, 'no separate translation marker remains below the picker');
+			const retranslate = page.getByRole('button', { name: localLabels.retranslate, exact: true });
+			await retranslate.waitFor(); await retranslate.click();
+			assert.deepStrictEqual(await page.evaluate(() => window.__messages.at(-1).data), { action: 'retranslate' });
+			const positions = await page.evaluate(() => {
+				const language = document.querySelector('.statement-language').getBoundingClientRect(), refresh = document.querySelector('.problem-action-retranslate').getBoundingClientRect(), cph = document.querySelector('.problem-action-cph').getBoundingClientRect();
+				return { languageRight: language.right, refreshLeft: refresh.left, refreshRight: refresh.right, cphLeft: cph.left, icon: document.querySelector('.problem-action-retranslate svg').getBoundingClientRect().width, cphIcon: document.querySelector('.problem-action-cph svg').getBoundingClientRect().width };
+			});
+			assert.ok(positions.refreshLeft >= positions.languageRight && positions.cphLeft >= positions.refreshRight, 'retranslation stays between the picker and import');
+			assert.ok(Math.abs(positions.icon / positions.cphIcon - 1.1) < 0.02, 'retranslation artwork uses the approved 110% size');
+			state.translation = { target, completed: 0, total: 1, phase: 'waiting' }; await updateAcmState();
+			await page.waitForFunction(() => document.querySelector('.problem-action-retranslate')?.disabled);
+			assert.ok((await page.locator('.luogu-markdown').first().textContent()).includes('Translated statement'), 'old translation remains visible while its replacement runs');
+			state.translation = undefined; state.locale = sourceLocale; await updateAcmState();
+			await retranslate.waitFor({ state: 'detached' });
+			state.locale = target; await updateAcmState(); await retranslate.waitFor();
 			for (const theme of ['light', 'dark']) {
 				await page.evaluate(theme => { document.body.className = 'vscode-' + theme; document.documentElement.style.setProperty('--vscode-foreground', theme === 'light' ? '#24292e' : '#d4d5d8'); document.documentElement.style.setProperty('--vscode-editor-foreground', theme === 'light' ? '#24292e' : '#d4d5d8'); document.documentElement.style.setProperty('--vscode-editor-background', theme === 'light' ? '#fff' : '#282c34'); }, theme);
 				for (const width of [360, 900]) {
@@ -1063,13 +1080,21 @@ try {
 	await page.evaluate(() => { const style = document.createElement('style'); style.nonce = 'fixture'; style.textContent = 'body { background:#1e1e1e;--vscode-foreground:#ddd;--vscode-font-size:13px;--vscode-font-family:Segoe UI,sans-serif;--vscode-textLink-foreground:#4daafc;--vscode-descriptionForeground:#aaa;--vscode-disabledForeground:#777; }'; document.head.append(style); });
 	const modeSwitch = page.getByRole('checkbox', { name: 'ACM 模式', exact: true });
 	assert.equal(await modeSwitch.isChecked(), false);
-	const modeGap = await page.locator('.acm-mode').evaluate(element => element.getBoundingClientRect().top - document.querySelector('[data-site="lanqiao"]').getBoundingClientRect().bottom);
+	const modeGap = await page.locator('.acm-mode:not(.group-by-contest)').evaluate(element => element.getBoundingClientRect().top - document.querySelector('[data-site="lanqiao"]').getBoundingClientRect().bottom);
 	assert.equal(modeGap, 30, 'the mode switch sits one account row below Lanqiao');
 	await modeSwitch.check();
 	assert.deepEqual(await page.evaluate(() => window.__messages.splice(0)), [{ action: 'setAcmMode', enabled: true }]);
 	await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: { acmMode: false } })));
 	assert.equal(await modeSwitch.isChecked(), false, 'external config updates the existing checkbox');
 	await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: { acmMode: true } })));
+	const contestSwitch = page.getByRole('checkbox', { name: '按比赛创建子文件夹', exact: true });
+	assert.equal(await contestSwitch.isChecked(), true);
+	const contestGap = await page.locator('.group-by-contest').evaluate(element => element.getBoundingClientRect().top - document.querySelector('.acm-mode:not(.group-by-contest)').getBoundingClientRect().bottom);
+	assert.equal(contestGap, 0, 'contest folders follow ACM in the same row style');
+	await contestSwitch.uncheck();
+	assert.deepEqual(await page.evaluate(() => window.__messages.splice(0)), [{ action: 'setGroupByContest', enabled: false }]);
+	await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: { groupByContest: true } })));
+	assert.equal(await contestSwitch.isChecked(), true, 'external settings update the existing contest checkbox');
 	for (const selector of ['.status', '.account img']) { for (const element of await page.locator(selector).all()) { await element.click(); } }
 	assert.deepEqual(await page.evaluate(() => window.__messages), [], 'status text and logos remain inert');
 	assert.equal(await page.locator('[data-site="codeforces"] button').isDisabled(), false);

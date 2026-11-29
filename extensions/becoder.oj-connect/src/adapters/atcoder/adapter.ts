@@ -26,7 +26,7 @@ export class AtCoderAdapter implements OjAdapter {
 	fileName(problem: ProblemRef): string {
 		this.problem(problem);
 		const [contest, task] = problem.nativeId.split('/'), natural = task + '.cpp';
-		return atCoderProblem(natural)?.nativeId === problem.nativeId ? natural : contest + '@' + task + '.cpp';
+		return (atCoderProblem(natural)?.nativeId === problem.nativeId ? natural : contest + '@' + task + '.cpp').toLowerCase();
 	}
 	private problem(problem: ProblemRef): void {
 		if (validateProblemRef(problem).site !== this.site) { throw new Error('AtCoder received a different site.'); }

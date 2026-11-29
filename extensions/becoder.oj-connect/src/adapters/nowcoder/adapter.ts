@@ -26,7 +26,7 @@ export class NowcoderAdapter implements OjAdapter {
 	constructor(private readonly host: NowcoderHost) { }
 	resolve(input: string): ProblemRef | undefined { return nowcoderProblem(input); }
 	private problem(problem: ProblemRef): void { if (validateProblemRef(problem).site !== 'nowcoder') { throw new Error('Nowcoder received a different site.'); } }
-	fileName(problem: ProblemRef): string { this.problem(problem); return problem.nativeId.replace(/^problem\//, '').replace(/^contest\//, '').replace('/', '_') + '.cpp'; }
+	fileName(problem: ProblemRef): string { this.problem(problem); return problem.nativeId.replace(/^problem\//, '').replace(/^contest\//, '').replace('/', '_').toLowerCase() + '.cpp'; }
 	async readProblem(problem: ProblemRef, signal: AbortSignal): Promise<ProblemDocument> { signal.throwIfAborted(); this.problem(problem); return this.host.readProblem(problem); }
 	async loginSummary(signal: AbortSignal): Promise<LoginSummary> { signal.throwIfAborted(); return this.host.loginSummary(); }
 	async readRecord(record: RecordRef, signal: AbortSignal): Promise<RecordSnapshot> {

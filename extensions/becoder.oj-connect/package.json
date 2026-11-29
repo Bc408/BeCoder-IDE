@@ -57,6 +57,13 @@
 		"configuration": {
 			"title": "%configurationTitle%",
 			"properties": {
+				"becoder.ojConnect.groupByContest": {
+					"title": "%becoder.ojConnect.groupByContest.title%",
+					"type": "boolean",
+					"default": true,
+					"scope": "application",
+					"description": "%groupByContest%"
+				},
 				"becoder.ojConnect.acmMode": {
 					"title": "%becoder.ojConnect.acmMode.title%",
 					"type": "boolean",

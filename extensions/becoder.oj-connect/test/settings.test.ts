@@ -6,7 +6,30 @@ import assert from 'assert';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { test } from 'node:test';
-import { readDirectories } from '../src/settings';
+import { readDirectories, readImportSettings } from '../src/settings';
+
+test('import settings are validated and copied before asynchronous work', () => {
+	const directories = readDirectories(undefined), input = { byContest: true, directories };
+	const snapshot = readImportSettings(input);
+	directories.nowcoder = 'changed'; input.byContest = false;
+	assert.strictEqual(snapshot.byContest, true);
+	assert.strictEqual(snapshot.directories.nowcoder, 'nowcoder');
+	assert.strictEqual(Object.isFrozen(snapshot.directories), true);
+	for (const value of [{ byContest: 'true', directories }, { byContest: true, directories, extra: true }, { byContest: true, directories: { nowcoder: '../escape' } }]) { assert.throws(() => readImportSettings(value)); }
+});
+
+test('contest folders default on as a personal application setting', () => {
+	const root = join(__dirname, '..', '..'), manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+	const setting = manifest.contributes.configuration.properties['becoder.ojConnect.groupByContest'];
+	assert.ok(setting);
+	assert.strictEqual(setting.default, true);
+	assert.strictEqual(setting.scope, 'application');
+	for (const file of ['package.nls.json', 'package.nls.zh-cn.json']) {
+		assert.ok(JSON.parse(readFileSync(join(root, file), 'utf8'))[setting.description.slice(1, -1)]);
+	}
+	assert.strictEqual(JSON.parse(readFileSync(join(root, 'package.nls.json'), 'utf8'))['becoder.ojConnect.groupByContest.title'], 'Create Subfolders for Contests');
+	assert.strictEqual(JSON.parse(readFileSync(join(root, 'package.nls.zh-cn.json'), 'utf8'))['becoder.ojConnect.groupByContest.title'], '按比赛创建子文件夹');
+});
 
 test('ACM mode is a default-off application setting with translated personal-preference wording', () => {
 	const root = join(__dirname, '..', '..');

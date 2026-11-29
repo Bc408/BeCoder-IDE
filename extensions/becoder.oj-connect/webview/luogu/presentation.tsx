@@ -48,6 +48,14 @@ export function CphIcon() {
 	</svg>;
 }
 
+// OpenCode refresh SVG, MIT, Copyright (c) 2025 opencode; see ThirdPartyNotices.txt.
+// Retain the original path and increase the stroke width for the statement action button.
+export function RetranslateIcon() {
+	return <svg aria-hidden={'true'} viewBox={'0 0 20 20'} fill={'none'} stroke={'currentColor'} strokeWidth={2.5} strokeLinecap={'round'} strokeLinejoin={'round'}>
+		<path d={'M16.25 7.5A6.5 6.5 0 1 0 16.5 11M16.25 3.5v4h-4'} />
+	</svg>;
+}
+
 // Font Awesome Free 7.1.0 faPaperPlane, as used by vscode-luogu.
 // Copyright (c) 2025 Fonticons, Inc. CC BY 4.0; see ThirdPartyNotices.txt.
 export function SubmitIcon() {

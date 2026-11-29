@@ -5,7 +5,7 @@
 
 import type { LoginSummary, SiteId } from '../domain';
 
-export function loginContent(rows: readonly LoginSummary[], names: Record<SiteId, string>, states: Record<LoginSummary['state'], string>, icons: Record<SiteId, string>, source: string, nonce: string, mode = { enabled: false, label: 'ACM Mode' }): string {
+export function loginContent(rows: readonly LoginSummary[], names: Record<SiteId, string>, states: Record<LoginSummary['state'], string>, icons: Record<SiteId, string>, source: string, nonce: string, mode = { enabled: false, label: 'ACM Mode' }, contests = { enabled: true, label: 'Create Subfolders for Contests' }): string {
 	const escape = (value: string) => value.replace(/[&<>"']/g, char => ({ 38: '&amp;', 60: '&lt;', 62: '&gt;', 34: '&quot;', 39: '&#39;' }[char.charCodeAt(0)]!));
 	return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${source}; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';"><style nonce="${nonce}">
 		body { padding: 4px 12px; color: var(--vscode-foreground); font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); user-select: none; }
@@ -20,16 +20,19 @@ export function loginContent(rows: readonly LoginSummary[], names: Record<SiteId
 		button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
 		button:disabled { color: var(--vscode-disabledForeground); cursor: default; text-decoration: none; }
 		.status { color: var(--vscode-descriptionForeground); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-	</style></head><body>${rows.map(row => `<div class="account" data-site="${row.site}" data-state="${row.state}"><img src="${escape(icons[row.site])}" alt=""><button type="button" ${row.state === 'unavailable' ? 'disabled' : ''}>${escape(names[row.site])}</button><span class="status" title="${escape(row.label ?? states[row.state])}">${escape(states[row.state] + (row.label ? ' · ' + row.label : ''))}</span></div>`).join('')}<div class="account-gap" aria-hidden="true"></div><label class="acm-mode"><input type="checkbox"${mode.enabled ? ' checked' : ''}>${escape(mode.label)}</label>
+	</style></head><body>${rows.map(row => `<div class="account" data-site="${row.site}" data-state="${row.state}"><img src="${escape(icons[row.site])}" alt=""><button type="button" ${row.state === 'unavailable' ? 'disabled' : ''}>${escape(names[row.site])}</button><span class="status" title="${escape(row.label ?? states[row.state])}">${escape(states[row.state] + (row.label ? ' · ' + row.label : ''))}</span></div>`).join('')}<div class="account-gap" aria-hidden="true"></div><label class="acm-mode"><input type="checkbox"${mode.enabled ? ' checked' : ''}>${escape(mode.label)}</label><label class="acm-mode group-by-contest"><input type="checkbox"${contests.enabled ? ' checked' : ''}>${escape(contests.label)}</label>
 	<script nonce="${nonce}">
 		const api = acquireVsCodeApi();
 		const acmMode = document.querySelector('.acm-mode input');
 		acmMode.addEventListener('change', () => api.postMessage({ action: 'setAcmMode', enabled: acmMode.checked }));
+		const groupByContest = document.querySelector('.group-by-contest input');
+		groupByContest.addEventListener('change', () => api.postMessage({ action: 'setGroupByContest', enabled: groupByContest.checked }));
 		for (const row of document.querySelectorAll('.account')) {
 			row.querySelector('button').addEventListener('click', () => api.postMessage({ site: row.dataset.site }));
 		}
 		window.addEventListener('message', event => {
 			if (typeof event.data.acmMode === 'boolean') { acmMode.checked = event.data.acmMode; }
+			if (typeof event.data.groupByContest === 'boolean') { groupByContest.checked = event.data.groupByContest; }
 			for (const item of event.data.rows || []) {
 				const row = [...document.querySelectorAll('.account')].find(row => row.dataset.site === item.site);
 				if (!row) { continue; }

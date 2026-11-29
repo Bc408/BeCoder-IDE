@@ -16,8 +16,9 @@ import { CphExecutionOptions } from '../src/execution';
 test('extension command binds imports to trusted local workspace and disposes registrations', async t => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-cph-host-'));
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-	const commands = new Map<string, (json: unknown, url: unknown) => Promise<unknown>>();
+	const commands = new Map<string, (...args: any[]) => any>();
 	const opened: string[] = [];
+	const revealed: string[] = [];
 	const delivered: unknown[] = [];
 	const settings: Record<string, unknown> = {};
 	const errors: string[] = [];
@@ -25,6 +26,8 @@ test('extension command binds imports to trusted local workspace and disposes re
 	let documentClose: (document: any) => void = () => undefined;
 	let provider: any;
 	let cursor = -1;
+	let edits = 0, cursorReveals = 0;
+	let beforeOpen: (() => Promise<void>) | undefined, beforeReveal: (() => Promise<void>) | undefined, beforeEdit: (() => Promise<void>) | undefined;
 	const subscriptions: { dispose(): void }[] = [];
 	const workspace = {
 		onDidCloseTextDocument: (listener: (document: any) => void) => { documentClose = listener; return { dispose() { } }; },
@@ -32,7 +35,7 @@ test('extension command binds imports to trusted local workspace and disposes re
 		isTrusted: true,
 		workspaceFolders: [{ uri: { scheme: 'file', fsPath: root } }],
 		onDidChangeTextDocument: () => ({ dispose() { } }),
-		openTextDocument: async (uri: { fsPath: string }) => { opened.push(uri.fsPath); return { uri, getText: () => fs.readFileSync(uri.fsPath, 'utf8'), positionAt: (offset: number) => offset }; }
+		openTextDocument: async (uri: { fsPath: string }) => { opened.push(uri.fsPath); await beforeOpen?.(); return { uri, getText: () => fs.readFileSync(uri.fsPath, 'utf8'), positionAt: (offset: number) => offset }; }
 	};
 	const api = {
 		workspace,
@@ -42,7 +45,7 @@ test('extension command binds imports to trusted local workspace and disposes re
 			dispose() { }
 		},
 		commands: {
-			registerCommand: (id: string, handler: (json: unknown, url: unknown) => Promise<unknown>) => {
+			registerCommand: (id: string, handler: (...args: any[]) => any) => {
 				commands.set(id, handler);
 				return { dispose: () => { commands.delete(id); } };
 			},
@@ -51,16 +54,18 @@ test('extension command binds imports to trusted local workspace and disposes re
 		window: {
 			onDidChangeActiveTextEditor: (listener: (editor: unknown) => void) => { editorChange = listener; return { dispose() { } }; },
 			registerWebviewViewProvider: (_id: string, value: unknown) => { provider = value; return { dispose() { } }; },
-			showTextDocument: async (document: any) => ({ edit: async (callback: any) => {
+			showTextDocument: async (document: any) => { revealed.push(document.uri.fsPath); await beforeReveal?.(); return { edit: async (callback: any) => {
+				edits++;
 				callback({ delete: (range: any) => fs.writeFileSync(document.uri.fsPath, document.getText().slice(0, range.start) + document.getText().slice(range.end)) });
+				await beforeEdit?.();
 				return true;
-			}, set selection(value: any) { cursor = value.start; }, revealRange() { } }),
+			}, set selection(value: any) { cursor = value.start; }, revealRange() { cursorReveals++; } }; },
 			showErrorMessage: async (message: string) => { errors.push(message); },
 			showWarningMessage: async () => undefined,
 			showQuickPick: async () => assert.fail('single root must not prompt'),
 			showInformationMessage: async () => assert.fail('workspace already open')
 		},
-		Uri: { file: (fsPath: string) => ({ fsPath }) },
+		Uri: { file: (fsPath: string) => ({ fsPath }), parse: (value: string) => ({ scheme: value.startsWith('file:') ? 'file' : 'https', fsPath: value.replace(/^file:\/\//, '') }) },
 		ViewColumn: { Beside: -2 },
 		Range: class { constructor(public start: number, public end: number) { } },
 		Selection: class { constructor(public start: number, public end: number) { } },
@@ -82,20 +87,34 @@ test('extension command binds imports to trusted local workspace and disposes re
 		return nativeRequire(id);
 	};
 	wrapper(mockRequire, exports);
-	exports.activate!({ subscriptions, extensionPath: path.resolve('extensions/becoder.cph'), globalStorageUri: { fsPath: path.join(root, 'storage') } });
+	const extension = exports.activate!({ subscriptions, extensionPath: path.resolve('extensions/becoder.cph'), globalStorageUri: { fsPath: path.join(root, 'storage') } }) as { readProblemAssociation?: (sourceUri: string) => Promise<{ url: string } | undefined>; acquireImportLease(folder: string): Promise<() => Promise<void>> };
 	const command = commands.get('_becoder.cph.importProblem')!;
 	const url = 'https://codeforces.com/problemset/problem/1/A';
 	const json = JSON.stringify({ name: 'A', group: 'CF', url, timeLimit: 1000, memoryLimit: 256, interactive: false,
 		tests: [], input: { type: 'stdin' }, output: { type: 'stdout' }, testType: 'single', batch: { id: 'one', size: 1 } });
 	workspace.isTrusted = false;
 	await assert.rejects(command(json, url), /Trust this workspace/);
+	await assert.rejects(extension.acquireImportLease(root));
 	assert.deepStrictEqual(fs.readdirSync(root), []);
 	workspace.isTrusted = true;
+	const releaseImport = await extension.acquireImportLease(root);
+	await assert.rejects(extension.acquireImportLease(root), { code: 'busy' });
+	await releaseImport();
+	await assert.rejects(extension.acquireImportLease(path.dirname(root)));
 	await assert.rejects(command({}, url), /Invalid problem/);
 	await command(json, url);
 	assert.strictEqual(opened.length, 1);
 	assert.strictEqual(delivered.length, 1);
 	assert.strictEqual(path.dirname(opened[0]), fs.realpathSync(root));
+	assert.strictEqual(typeof extension.readProblemAssociation, 'function');
+	assert.strictEqual((await extension.readProblemAssociation!('file://' + opened[0]))?.url, url, 'source URL is available without Beacon');
+	workspace.isTrusted = false;
+	assert.strictEqual(await extension.readProblemAssociation!('file://' + opened[0]), undefined);
+	workspace.isTrusted = true;
+	const local = path.join(root, 'local.cpp'); fs.writeFileSync(local, '');
+	await new ProblemStore(root).createLocal(local);
+	assert.strictEqual(await extension.readProblemAssociation!('file://' + local), undefined, 'local sample sets have no website to open');
+	assert.strictEqual(await extension.readProblemAssociation!('https://example.com/problem'), undefined);
 	settings['autoShowJudge'] = false;
 	const template = path.join(root, 'template.txt');
 	fs.writeFileSync(template, '// $name$ $srcPath$\n$CURSOR_PLACEHOLDER');
@@ -130,6 +149,36 @@ test('extension command binds imports to trusted local workspace and disposes re
 	editorChange({ document: { uri: { scheme: 'file', fsPath: unrelated }, languageId: 'cpp' } });
 	await new Promise(resolve => setImmediate(resolve));
 	assert.strictEqual(provider.source, undefined);
+	fs.writeFileSync(template, '$CURSOR_PLACEHOLDER');
+	for (const phase of ['open', 'reveal', 'edit']) {
+		await t.test('browser cancellation during delayed document ' + phase + ' prevents later focus and judge publication', async () => {
+			let entered!: () => void, release!: () => void;
+			const started = new Promise<void>(resolve => { entered = resolve; });
+			const barrier = new Promise<void>(resolve => { release = resolve; });
+			const hold = async () => { entered(); await barrier; };
+			beforeOpen = phase === 'open' ? hold : undefined;
+			beforeReveal = phase === 'reveal' ? hold : undefined;
+			beforeEdit = phase === 'edit' ? hold : undefined;
+			const previous = { delivered: delivered.length, revealed: revealed.length, edits, cursor, cursorReveals, source: provider.source };
+			const requestId = 'delayed-' + phase;
+			const problem = { ...JSON.parse(json), name: 'Cancelled ' + phase, url: 'https://example.com/cancelled-' + phase };
+			const pending = command(JSON.stringify(problem), problem.url, undefined, requestId, { scope: undefined, trigger: 'import-cph' });
+			const cancelled = assert.rejects(pending, { name: 'AbortError' });
+			await started;
+			commands.get('_becoder.cph.cancelBrowserImport')!(requestId);
+			release();
+			try {
+				await cancelled;
+				assert.strictEqual(revealed.length, previous.revealed + (phase === 'open' ? 0 : 1), 'a cancelled document load must not initiate an editor reveal');
+				assert.strictEqual(edits, previous.edits + (phase === 'edit' ? 1 : 0), 'a cancelled editor reveal must not initiate placeholder edits');
+				assert.strictEqual(cursor, previous.cursor);
+				assert.strictEqual(cursorReveals, previous.cursorReveals);
+				assert.strictEqual(delivered.length, previous.delivered, 'cancelled imports must not publish their event');
+				assert.strictEqual(provider.source, previous.source, 'the judge remains bound to its earlier source');
+				assert.ok(fs.existsSync(opened.at(-1)!), 'the already imported source remains available');
+			} finally { beforeOpen = undefined; beforeReveal = undefined; beforeEdit = undefined; }
+		});
+	}
 	for (const disposable of subscriptions) { disposable.dispose(); }
 	assert.strictEqual(commands.size, 0);
 });

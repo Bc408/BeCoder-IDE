@@ -23,7 +23,7 @@ import type { Root } from 'hast';
 import send from '../request';
 import CopyablePre from './copyablePre';
 import { installCodeCopyButtons } from './codeCopy';
-import { CphIcon, Spinner, Tag, resourceText } from './presentation';
+import { CphIcon, RetranslateIcon, Spinner, Tag, resourceText } from './presentation';
 
 // Keep each statement language's status in that language, independently of the UI locale.
 const statementStatus = {
@@ -91,6 +91,7 @@ export default function Problem({ state }: { state: PanelState }) {
 							return <VSCodeOption value={locale} key={locale}>{locale + (status ? '(' + status + ')' : '')}</VSCodeOption>;
 						})}
 					</VSCodeDropdown>
+					{problemContent?.origin === 'translation' && <VSCodeButton onClick={() => { void send({ action: 'retranslate' }).catch(() => undefined); }} appearance={'primary'} disabled={!!translation} className={'problem-action problem-action-retranslate'} aria-label={state.labels.retranslate} title={state.labels.retranslate}><RetranslateIcon /></VSCodeButton>}
 					<VSCodeButton onClick={() => { void send({ action: 'importCph' }).catch(() => undefined); }} appearance={'primary'} className={'problem-action problem-action-cph'} aria-label={state.labels.importCph} title={state.labels.importCph}><CphIcon /></VSCodeButton>
 					<SubmissionControls state={state} />
 				</div>

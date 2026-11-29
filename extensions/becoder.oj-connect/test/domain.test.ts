@@ -20,6 +20,13 @@ test('five canonical Beacon problem IDs roundtrip through the real OJ parsers', 
 });
 
 const ref = { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' };
+test('optional contest titles survive problem validation without becoming required', () => {
+	const input = { ref, title: 'Original', bodies: [], samples: [], limits: [], interactive: false };
+	assert.strictEqual(Reflect.get(validateProblem({ ...input, contestTitle: 'Training - Round 1' }), 'contestTitle'), 'Training - Round 1');
+	assert.strictEqual(Reflect.get(validateProblem(input), 'contestTitle'), undefined);
+	for (const contestTitle of ['', 123, 'x'.repeat(2049)]) { assert.throws(() => validateProblem({ ...input, contestTitle })); }
+});
+
 test('per-language titles and translation provenance survive validation', () => {
 	const result = validateProblem({ ref, title: 'Original', bodies: [{ locale: 'zh-CN', title: 'Translated title', origin: 'translation', sections: [{ format: 'markdown', content: 'Translated' }] }], samples: [], limits: [], interactive: false });
 	assert.strictEqual(result.bodies[0].title, 'Translated title');

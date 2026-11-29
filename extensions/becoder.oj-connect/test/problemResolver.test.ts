@@ -8,8 +8,61 @@ import { resolveProblem } from '../src/problemResolver';
 import { defaultDirectories, readDirectories } from '../src/settings';
 import { atCoderProblem } from '../src/adapters/atcoder/task';
 import { luoguProblem } from '../src/adapters/luogu/task';
+import { nowcoderProblem } from '../src/adapters/nowcoder/task';
+import { codeforcesProblem } from '../src/adapters/codeforces/task';
 
 const adapters = [{ site: 'luogu' as const, resolve: luoguProblem }, { site: 'atcoder' as const, resolve: atCoderProblem }];
+
+test('the owning workspace site takes precedence over a contest name matching another site directory', () => {
+	const directories = readDirectories({ codeforces: 'abc386' });
+	assert.deepStrictEqual(resolveProblem('C:/workspace/atcoder/abc386/abc386_a.cpp', directories, adapters, 'C:/workspace'), {
+		kind: 'problem', problem: { site: 'atcoder', nativeId: 'abc386/abc386_a', url: 'https://atcoder.jp/contests/abc386/tasks/abc386_a' }
+	});
+});
+
+test('workspace ownership disambiguates shared Codeforces and Nowcoder numeric filenames', () => {
+	const directories = readDirectories({ nowcoder: 'cf1060_d2' });
+	const contestAdapters = [{ site: 'nowcoder' as const, resolve: nowcoderProblem }, { site: 'codeforces' as const, resolve: codeforcesProblem }];
+	assert.deepStrictEqual(resolveProblem('C:/workspace/codeforces/cf1060_d2/2153_a.cpp', directories, contestAdapters, 'C:/workspace'), {
+		kind: 'problem', problem: { site: 'codeforces', nativeId: '2153/A', url: 'https://codeforces.com/contest/2153/problem/A' }
+	});
+	assert.deepStrictEqual(resolveProblem('C:/workspace/nowcoder/codeforces/2153_a.cpp', defaultDirectories, contestAdapters, 'C:/workspace'), {
+		kind: 'problem', problem: { site: 'nowcoder', nativeId: 'contest/2153/A', url: 'https://ac.nowcoder.com/acm/contest/2153/A' }
+	});
+});
+
+test('reopening a site or contest folder refuses conflicting site names instead of guessing from shared numeric filenames', () => {
+	const directories = readDirectories({ nowcoder: 'cf1060_d2' });
+	const contestAdapters = [{ site: 'nowcoder' as const, resolve: nowcoderProblem }, { site: 'codeforces' as const, resolve: codeforcesProblem }];
+	for (const workspaceRoot of [undefined, 'C:/workspace/codeforces', 'C:/workspace/codeforces/cf1060_d2']) {
+		assert.deepStrictEqual(resolveProblem('C:/workspace/codeforces/cf1060_d2/2153_a.cpp', directories, contestAdapters, workspaceRoot), { kind: 'inputRequired' });
+	}
+});
+
+test('a site-like workspace name and its conflicting child do not manufacture a source association', () => {
+	assert.deepStrictEqual(resolveProblem('C:/workspace/luogu/atcoder/abc386_a.cpp', defaultDirectories, adapters, 'C:/workspace/luogu'), { kind: 'inputRequired' });
+	assert.deepStrictEqual(resolveProblem('C:/workspace/atcoder/luogu/p1001.cpp', defaultDirectories, adapters, 'C:/workspace/atcoder'), { kind: 'inputRequired' });
+});
+
+test('workspace ownership retains unsupported site and manual input boundaries', () => {
+	assert.deepStrictEqual(resolveProblem('C:/workspace/nowcoder/atcoder/abc386_a.cpp', defaultDirectories, adapters, 'C:/workspace'), { kind: 'unsupported', site: 'nowcoder' });
+	assert.deepStrictEqual(resolveProblem('C:/workspace/luogu/atcoder/abc386_a.cpp', defaultDirectories, adapters, 'C:/workspace'), { kind: 'inputRequired', site: 'luogu' });
+});
+
+test('workspace roots opened within an OJ or contest retain existing source lookup', () => {
+	for (const workspaceRoot of ['C:/workspace/atcoder', 'C:/workspace/atcoder/abc386', 'C:/another-root']) {
+		assert.deepStrictEqual(resolveProblem('C:/workspace/atcoder/abc386/abc386_a.cpp', defaultDirectories, adapters, workspaceRoot), {
+			kind: 'problem', problem: { site: 'atcoder', nativeId: 'abc386/abc386_a', url: 'https://atcoder.jp/contests/abc386/tasks/abc386_a' }
+		});
+	}
+});
+
+test('a contest directory retains its site and lowercase filename identity', () => {
+	const contestAdapters = [...adapters, { site: 'nowcoder' as const, resolve: nowcoderProblem }];
+	assert.deepStrictEqual(resolveProblem('C:/cpp/nowcoder/训练赛_5657/5657_a.cpp', defaultDirectories, contestAdapters), { kind: 'problem', problem: { site: 'nowcoder', nativeId: 'contest/5657/A', url: 'https://ac.nowcoder.com/acm/contest/5657/A' } });
+	assert.deepStrictEqual(resolveProblem('C:/cpp/luogu/训练赛_123/at_abc086_a.cpp', defaultDirectories, contestAdapters), { kind: 'problem', problem: { site: 'luogu', nativeId: 'AT_abc086_a', url: 'https://www.luogu.com.cn/problem/AT_abc086_a' } });
+	assert.deepStrictEqual(resolveProblem('C:/cpp/nowcoder/训练赛_5657/solution.cpp', defaultDirectories, contestAdapters), { kind: 'inputRequired', site: 'nowcoder' });
+});
 
 test('shared resolver respects site folders and asks on ambiguous imported aliases', () => {
 	assert.deepStrictEqual(resolveProblem('C:/cpp/luogu/P1001.cpp', defaultDirectories, adapters), { kind: 'problem', problem: { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' } });

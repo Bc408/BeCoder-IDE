@@ -62,7 +62,15 @@ function organizeCodeforcesProblem(problem: import('becoder-oj-connect').Problem
 		if (typeof limit === 'number' && Number.isFinite(limit) && limit > 0) { limits.push({ label, value: format(limit) }); }
 	}
 	const title = text(companion.name, 2048), prefix = problem.nativeId.split('/').at(-1)! + '. ';
-	const result = validateProblem({ ref: problem, title: title.startsWith(prefix) ? title.slice(prefix.length) : title, bodies: [{ locale: page.documentElement.lang || 'en', sections }], samples: companion.tests, limits, interactive: companion.interactive });
+	const contestURL = 'https://codeforces.com/contest/' + problem.nativeId.split('/')[0];
+	const contestNames = [...page.querySelectorAll('.rtable > tbody > tr > th > a[href]')].flatMap(node => {
+		try {
+			const url = new URL(node.getAttribute('href') ?? '', problem.url), name = node.textContent?.trim();
+			return url.href.replace(/\/$/, '') === contestURL && name && name.length <= 1000 ? [name] : [];
+		} catch { return []; }
+	});
+	const contestTitle = new Set(contestNames).size === 1 ? contestNames[0] : undefined;
+	const result = validateProblem({ ref: problem, title: title.startsWith(prefix) ? title.slice(prefix.length) : title, ...(contestTitle ? { contestTitle } : {}), bodies: [{ locale: page.documentElement.lang || 'en', sections }], samples: companion.tests, limits, interactive: companion.interactive });
 	return result;
 }
 

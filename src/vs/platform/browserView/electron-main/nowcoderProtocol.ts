@@ -165,6 +165,18 @@ export async function parseNowcoderPage(problem: ProblemRef, html: string): Prom
 	} else if (info.problemId !== parts[1]) { throw new Error('nowcoder-problem-mismatch'); }
 	const scripts = [...html.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']((?:https:)?\/\/static\.nowcoder\.com\/acm\/nowcoder\/[\d.]+\/javascripts-acm\/lib\/env\.js)["'][^>]*>/gi)];
 	const title = plain(fragments(html, 'terminal-topic-title')[0]?.content ?? '').trim();
+	let contestTitle: string | undefined;
+	if (contest) {
+		const contestURL = 'https://ac.nowcoder.com/acm/contest/' + parts[1];
+		const hasHome = [...html.matchAll(/<a\b([^>]*?)\bhref\s*=\s*(["'])(.*?)\2([^>]*)>/gi)].some(match => {
+			if (!/\btitle\s*=\s*(["'])\u8fd4\u56de\u6bd4\u8d5b\u4e3b\u9875\1/.test(match[1] + match[4])) { return false; }
+			try { return new URL(plain(match[3]), problem.url).href.replace(/\/$/, '') === contestURL; }
+			catch { return false; }
+		});
+		const pageTitle = plain(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(html)?.[1] ?? ''), prefix = parts[2] + '-' + title + '_';
+		const name = pageTitle.startsWith(prefix) ? pageTitle.slice(prefix.length).trim() : '';
+		if (hasHome && name && name.length <= 1000) { contestTitle = name; }
+	}
 	let body = fragments(html, 'subject-describe')[0]?.content;
 	if (!title || !body) { throw new Error('nowcoder-statement-missing'); }
 	const samples: { input: string; output: string }[] = [], explanations: Section[] = [];
@@ -184,7 +196,7 @@ export async function parseNowcoderPage(problem: ProblemRef, html: string): Prom
 		const time = /^(\u65f6\u95f4|Time)/i.test(match[1]), limit = cppLimit(match[2], time);
 		return limit === undefined ? [] : [{ label: time ? 'Time Limit' : 'Memory Limit', value: limit }];
 	});
-	return { questionId: info.questionId as string, tagId: '4', subTagId: contest ? '1' : '0', doneQuestionId: parts[1], ...(scripts.length === 1 ? { languageURL: new URL(scripts[0][1], problem.url).href } : {}), document: { ref: problem, title, bodies: [{ locale: 'zh-CN', sections: [...statementSections(body), ...explanations] }], samples, limits, interactive: false } };
+	return { questionId: info.questionId as string, tagId: '4', subTagId: contest ? '1' : '0', doneQuestionId: parts[1], ...(scripts.length === 1 ? { languageURL: new URL(scripts[0][1], problem.url).href } : {}), document: { ref: problem, title, ...(contestTitle ? { contestTitle } : {}), bodies: [{ locale: 'zh-CN', sections: [...statementSections(body), ...explanations] }], samples, limits, interactive: false } };
 }
 
 /** Read catalogue literals and the ACM host override; never evaluate the downloaded bundle. */

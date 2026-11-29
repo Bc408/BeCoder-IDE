@@ -67,10 +67,20 @@ export class CodeforcesProblemParser extends Parser {
       task.setCategory(breadcrumbs.join(' - '));
     } else {
       const contestType = url.includes('/gym/') ? 'gym' : 'contest';
-      const titleElem = elem.querySelector(`.rtable > tbody > tr > th > a[href*=${contestType}]`);
-
-      if (titleElem !== null) {
-        task.setCategory(titleElem.textContent.trim());
+      const source = new URL(url);
+      const id = /^\/(?:contest|gym)\/(\d+)\/problem\//.exec(source.pathname)?.[1]
+        ?? /^\/problemset\/problem\/(\d+)\//.exec(source.pathname)?.[1];
+      const contestURL = source.origin + '/' + contestType + '/' + id;
+      const names = [...elem.querySelectorAll('.rtable > tbody > tr > th > a[href]')].flatMap(node => {
+        try {
+          const href = new URL(node.getAttribute('href'), url), title = node.textContent.trim();
+          return id && href.href.replace(/\/$/, '') === contestURL && title && title.length <= 1000 ? [title] : [];
+        } catch { return []; }
+      });
+      if (new Set(names).size === 1) { task.setCategory(names[0]); }
+      else if (!id) {
+        const titleElem = elem.querySelector(`.rtable > tbody > tr > th > a[href*=${contestType}]`);
+        if (titleElem !== null) { task.setCategory(titleElem.textContent.trim()); }
       }
     }
 

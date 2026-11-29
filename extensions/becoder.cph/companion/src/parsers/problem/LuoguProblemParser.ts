@@ -22,20 +22,24 @@ export class LuoguProblemParser extends Parser {
       this.parseFromScript(task, elem);
     }
 
-    this.setContestCategory(task, elem);
+    this.setContestCategory(task, elem, url);
 
     return task.build();
   }
 
-  private setContestCategory(task: TaskBuilder, elem: Element): void {
+  private setContestCategory(task: TaskBuilder, elem: Element, url: string): void {
+    const contestId = new URL(url).searchParams.get('contestId');
+    if (contestId === null || !/^[1-9]\d*$/.test(contestId)) {
+      return;
+    }
     const script = elem.querySelector('#lentille-context');
     if (script === null) {
       return;
     }
     try {
-      const name = JSON.parse(script.textContent).data?.contest?.name;
-      if (typeof name === 'string' && name.length > 0) {
-        task.setCategory(name);
+      const contest = JSON.parse(script.textContent).data?.contest;
+      if (Number.isSafeInteger(contest?.id) && String(contest.id) === contestId && typeof contest?.name === 'string' && contest.name.trim() && contest.name.length <= 1000) {
+        task.setCategory(contest.name);
       }
     } catch {
       // Ignore parse errors and leave the category unset

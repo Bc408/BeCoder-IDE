@@ -160,19 +160,50 @@ test('Luogu structured data parsing preserves Unicode and samples', async () => 
 	assert.deepStrictEqual(result.tests, [{ input: '1 2\n', output: '3\n' }]);
 });
 
+test('Luogu contest title preserves the official name only for the matching explicit contest route', async () => {
+	const problem = { pid: 'P1001', name: '求和', limits: { time: [1000], memory: [131072] }, samples: [['1 2', '3']] };
+	const name = '【LGR-311-Div.2】洛谷 10 月月赛 IV &「LDOI」Round #2';
+	const page = (contest: unknown) => `<script id="lentille-context" type="application/json">${JSON.stringify({ data: { problem, contest } })}</script>`;
+	const url = 'https://www.luogu.com.cn/problem/P1001?contestId=364653';
+	assert.strictEqual((await parse(page({ id: 364653, name }), url)).group, 'Luogu - ' + name);
+	assert.strictEqual((await parse(page({ id: 364653, name: '  自建比赛  ' }), url)).group, 'Luogu -   自建比赛  ');
+	assert.strictEqual((await parse(page({ id: 364653, name: 'x'.repeat(1000) }), url)).group, 'Luogu - ' + 'x'.repeat(1000));
+	assert.strictEqual((await parse(page({ id: 364653, name }), 'https://www.luogu.com.cn/problem/P1001')).group, 'Luogu');
+	for (const contest of [undefined, null, [], { id: 364654, name: 'Foreign' }, { name: 'No ID' }, { id: '364653', name: 'Unverified ID type' }, { id: 364653 }, { id: 364653, name: '' }, { id: 364653, name: ' \t\n' }, { id: 364653, name: 123 }, { id: 364653, name: 'x'.repeat(1001) }]) {
+		const result = await parse(page(contest), url);
+		assert.strictEqual(result.group, 'Luogu');
+		assert.deepStrictEqual(result.tests, [{ input: '1 2\n', output: '3\n' }]);
+	}
+});
+
 test('unsupported hosts and resource-fetch pages fail without local POST', async () => {
 	await assert.rejects(parse(cf, 'https://codeforces.com.evil.invalid/contest/1/problem/A'), /not supported/);
 	await assert.rejects(parse('<embed type="application/pdf">', 'https://codeforces.com/contest/1/problem/A'), /additional resource/);
 });
 
 test('AtCoder Japanese sample sections produce one sample pair', async () => {
-	const result = await parse(`<h2>A - Sum</h2><a class="contest-title">ABC</a>
+	const result = await parse(`<h2>A - Sum</h2><a class="contest-title" href="/contests/abc001">ABC</a>
 	<p>Time Limit: 2 sec / Memory Limit: 1024 MiB</p><div id="task-statement">
 	<h3>入力例 1</h3><pre>1 2</pre><h3>出力例 1</h3><pre>3</pre></div>`,
 	'https://atcoder.jp/contests/abc001/tasks/abc001_1');
 	assert.strictEqual(result.timeLimit, 2000);
 	assert.strictEqual(result.group, 'AtCoder - ABC');
 	assert.deepStrictEqual(result.tests, [{ input: '1 2\n', output: '3\n' }]);
+});
+
+test('contest categories ignore foreign links and remain optional for AtCoder and Codeforces', async () => {
+	const atcoderBody = '<h2>A - Sum</h2><p>Time Limit: 2 sec / Memory Limit: 1024 MiB</p><div id="task-statement"><h3>入力例 1</h3><pre>1 2</pre><h3>出力例 1</h3><pre>3</pre></div>';
+	for (const [link, expected] of [
+		['<a class="contest-title" href="/contests/abc001">ABC</a>', 'AtCoder - ABC'],
+		['<a class="contest-title" href="/contests/abc002">Foreign</a>', 'AtCoder'],
+		['', 'AtCoder']
+	]) {
+		assert.strictEqual((await parse(link + atcoderBody, 'https://atcoder.jp/contests/abc001/tasks/abc001_1')).group, expected);
+	}
+	for (const [href, expected] of [['/contest/1', 'Codeforces - Round 1'], ['/contest/2', 'Codeforces'], ['https://example.org/contest/1', 'Codeforces']]) {
+		const link = '<table class="rtable"><tbody><tr><th><a href="' + href + '">Round 1</a></th></tr></tbody></table>';
+		assert.strictEqual((await parse(link + cf, 'https://codeforces.com/contest/1/problem/A')).group, expected);
+	}
 });
 
 test('Lanqiao DOM parser extracts title, limits and paired samples', async () => {
@@ -191,6 +222,18 @@ test('NowCoder ACM parser extracts independent sample blocks', async () => {
 	'https://ac.nowcoder.com/acm/problem/1001');
 	assert.strictEqual(result.timeLimit, 1000);
 	assert.deepStrictEqual(result.tests, [{ input: '1 2\n', output: '3\n' }]);
+});
+
+test('NowCoder contest title uses the verified page title and matching contest home link', async () => {
+	const body = '<h1 class="terminal-topic-title">A+B(1)</h1><div class="question-intr"><div class="subject-item-wrap"><span>1 秒</span><span>256 MB</span></div></div><div class="question-oi-bd"><pre>1 2</pre><pre>3</pre></div>';
+	const url = 'https://ac.nowcoder.com/acm/contest/5657/A';
+	const title = '<title>A-A+B(1)_OJ在线编程常见输入输出练习场</title>';
+	assert.strictEqual((await parse(title + '<a href="/acm/contest/5657" title="返回比赛主页">比赛主页</a>' + body, url)).group, 'NowCoder - OJ在线编程常见输入输出练习场');
+	assert.strictEqual((await parse('<title>A-A+B(1)_' + 'x'.repeat(2048) + '</title><a href="/acm/contest/5657" title="返回比赛主页">比赛主页</a>' + body, url)).group, 'NowCoder');
+	for (const prefix of [title, title + '<a href="/acm/contest/5658">比赛主页</a>', '<title>A-Foreign title_Contest</title><a href="/acm/contest/5657">比赛主页</a>']) {
+		assert.strictEqual((await parse(prefix + body, url)).group, 'NowCoder');
+	}
+	assert.strictEqual((await parse(title + '<a href="/acm/contest/5657">比赛主页</a>' + body, 'https://ac.nowcoder.com/acm/problem/18204')).group, 'NowCoder');
 });
 
 test('SPOJ parser handles separately labelled sample blocks', async () => {

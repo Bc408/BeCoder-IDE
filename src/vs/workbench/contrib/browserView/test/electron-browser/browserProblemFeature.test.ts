@@ -31,6 +31,7 @@ function fixture(store: Pick<DisposableStore, 'add'>, layout?: { groups: IEditor
 	let resolve = async (_url: string): Promise<unknown> => ({ site: 'atcoder', nativeId: 'abc086/abc086_a', url: taskUrl });
 	let parse = async () => ({ url: taskUrl, json: '{}' });
 	let execute = async (_id: string, _args: unknown[]): Promise<unknown> => undefined;
+	const settings = { byContest: true, directories: { luogu: 'luogu', codeforces: 'codeforces', atcoder: 'atcoder', nowcoder: 'nowcoder', lanqiao: 'lanqiao' } };
 	const service = {
 		getChannel: () => ({
 			call: async (name: string, args: unknown[]) => {
@@ -51,11 +52,12 @@ function fixture(store: Pick<DisposableStore, 'add'>, layout?: { groups: IEditor
 	};
 	const contribution = store.add(new BrowserProblemContribution(editor as never, context, service as never,
 		{ executeCommand: async (id: string, ...args: unknown[]) => { commands.push({ id, args }); return execute(id, args); } } as never,
-		{ info: () => undefined, error: (error: unknown) => errors.push(error) } as never, layout?.groups ?? { groups: [] } as never));
+		{ info: () => undefined, error: (error: unknown) => errors.push(error) } as never, layout?.groups ?? { groups: [] } as never,
+		{ getValue: (key: string) => key.endsWith('groupByContest') ? settings.byContest : settings.directories } as never));
 	attached.fire({ model });
 	const settled = async () => { for (let index = 0; index < 10; index++) { await Promise.resolve(); } };
 	return {
-		context, model, contribution, commands, errors, serviceCalls, settled,
+		context, model, contribution, commands, errors, serviceCalls, settled, settings,
 		setResolve: (value: typeof resolve) => { resolve = value; }, setParse: (value: typeof parse) => { parse = value; }, setExecute: (value: typeof execute) => { execute = value; },
 		navigate: (url: string) => { navigating.fire(); model.url = url; navigated.fire(); }, startNavigation: () => navigating.fire(), loading: () => loading.fire()
 	};
@@ -63,6 +65,16 @@ function fixture(store: Pick<DisposableStore, 'add'>, layout?: { groups: IEditor
 
 suite('Browser problem actions', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	for (const kind of ['get', 'cph'] as const) {
+		test(`${kind} captures import settings before the first asynchronous preparation`, async () => {
+			const f = fixture(store); await f.settled();
+			f.setExecute(async id => { if (id === '_becoder.beacon.context') { f.settings.byContest = false; f.settings.directories.atcoder = 'changed'; } });
+			await f.contribution.run(kind);
+			const command = f.commands.find(command => command.id === (kind === 'get' ? '_becoder.ojConnect.importFromBrowser' : '_becoder.ojConnect.importTarget'))!;
+			const captured = command.args[kind === 'get' ? 3 : 2];
+			assert.deepStrictEqual(captured, { byContest: true, directories: { luogu: 'luogu', codeforces: 'codeforces', atcoder: 'atcoder', nowcoder: 'nowcoder', lanqiao: 'lanqiao' } });
+		});
+	}
 	for (const [site, url, session] of [
 		['luogu', 'https://www.luogu.com.cn/problem/P1001', 'luogu-session'],
 		['nowcoder', 'https://ac.nowcoder.com/acm/problem/18204', 'nowcoder-session'],

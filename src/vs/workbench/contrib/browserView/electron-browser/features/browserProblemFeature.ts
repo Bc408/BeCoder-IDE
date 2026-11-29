@@ -27,6 +27,7 @@ import { IBrowserViewModel } from '../../common/browserView.js';
 import { BrowserEditor, BrowserEditorContribution, BROWSER_EDITOR_ACTIVE, BrowserActionCategory, BrowserActionGroup } from '../browserEditor.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import type { IBeaconCollectionScope } from '../../../../../platform/beacon/common/beaconContextTypes.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 
 export const browserProblemMenu = new MenuId('BrowserProblemActions');
 const canGet = new RawContextKey('browserCanGetProblem', false);
@@ -51,6 +52,8 @@ export class BrowserProblemActionViewContribution extends Disposable {
 				}
 				.browser-problem-actions-menu .action-item:nth-child(${index + 1}) .menu-item-check::before { content: none; }
 			`).join('') + `
+				.browser-problem-actions-menu .monaco-menu { min-width: 0; }
+				.browser-problem-actions-menu .monaco-action-bar.vertical .action-label:not(.separator) { padding-right: 10px; }
 				.browser-problem-actions-menu .action-item.disabled .menu-item-check { color: var(--vscode-disabledForeground); }
 				.browser-root .browser-actions-toolbar [data-command-id="${BrowserViewCommandId.GetProblem}"] .action-label.icon {
 					background-image: none !important;
@@ -84,7 +87,8 @@ export class BrowserProblemContribution extends BrowserEditorContribution {
 		@IMainProcessService mainProcess: IMainProcessService,
 		@ICommandService private readonly commands: ICommandService,
 		@INotificationService private readonly notifications: INotificationService,
-		@IEditorGroupsService private readonly groups: IEditorGroupsService
+		@IEditorGroupsService private readonly groups: IEditorGroupsService,
+		@IConfigurationService private readonly configuration: IConfigurationService
 	) {
 		super(editor);
 		this.getKey = canGet.bindTo(contextKeyService); this.cphKey = canImport.bindTo(contextKeyService); this.busyKey = importBusy.bindTo(contextKeyService);
@@ -126,6 +130,7 @@ export class BrowserProblemContribution extends BrowserEditorContribution {
 		const cancel = () => { if (importCommand) { void this.commands.executeCommand(`_becoder.${importCommand}.cancelBrowserImport`, requestId).catch(() => undefined); } };
 		controller.signal.addEventListener('abort', cancel, { once: true });
 		try {
+			const settings = { byContest: this.configuration.getValue<unknown>('becoder.ojConnect.groupByContest') !== false, directories: { luogu: 'luogu', codeforces: 'codeforces', atcoder: 'atcoder', lanqiao: 'lanqiao', nowcoder: 'nowcoder', ...this.configuration.getValue<Record<string, string>>('becoder.ojConnect.directories') } };
 			const scope = await this.commands.executeCommand<IBeaconCollectionScope | undefined>('_becoder.beacon.context', 'captureCollectionScope').catch(() => undefined);
 			check();
 			const acquisition = { scope, trigger: kind === 'get' ? 'get-problem' as const : 'import-cph' as const };
@@ -140,12 +145,12 @@ export class BrowserProblemContribution extends BrowserEditorContribution {
 				const document = await this.service.readOjProblem(sessionId, mainWindow.vscodeWindowId, problem, ...(problem.site === 'lanqiao' ? [{ family: 'cpp' as const }] : []));
 				check();
 				importCommand = 'ojConnect';
-				await this.commands.executeCommand('_becoder.ojConnect.importFromBrowser', document, requestId, acquisition);
+				await this.commands.executeCommand('_becoder.ojConnect.importFromBrowser', document, requestId, acquisition, settings);
 			} else {
 				const browserGroup = editor.group, browserInput = editor.input;
 				const result = await this.service.parseProblem(model.id, mainWindow.vscodeWindowId);
 				check();
-				const target = await this.commands.executeCommand('_becoder.ojConnect.importTarget', result.url);
+				const target = await this.commands.executeCommand('_becoder.ojConnect.importTarget', result.url, result.json, settings);
 				check();
 				importCommand = 'cph';
 				const existingGroups = new Set(this.groups.groups.map(group => group.id));

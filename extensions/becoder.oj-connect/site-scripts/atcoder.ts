@@ -73,10 +73,18 @@ export function parseAtCoderProblem(problem: ProblemRef, html: string): import('
 	const officialTitle = heading ? [...heading.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join('').trim() : '';
 	const prefix = problem.nativeId.split('_').at(-1)! + ' - ';
 	const title = officialTitle.toLowerCase().startsWith(prefix.toLowerCase()) ? officialTitle.slice(prefix.length) : officialTitle;
+	const contestURL = 'https://atcoder.jp/contests/' + problem.nativeId.split('/')[0];
+	const contestNames = [...page.querySelectorAll('.contest-name[href], .contest-title[href]')].flatMap(node => {
+		try {
+			const url = new URL(node.getAttribute('href') ?? '', problem.url), name = node.textContent?.trim();
+			return url.href.replace(/\/$/, '') === contestURL && name && name.length <= 1000 ? [name] : [];
+		} catch { return []; }
+	});
+	const contestTitle = new Set(contestNames).size === 1 ? contestNames[0] : undefined;
 	const languages = [...(page.querySelector<HTMLSelectElement>('select[name="data.LanguageId"]')?.options ?? [])].flatMap(option => {
 		const label = option.textContent?.trim() ?? '', family = label.startsWith('C++') ? 'cpp' : /^C(?:\d|\s|$)/.test(label) ? 'c' : undefined;
 		return !option.disabled && family && /^\d+$/.test(option.value) ? [{ id: option.value, label, family }] : [];
 	});
-	const document = validateProblem({ ref: problem, title: title || problem.nativeId, bodies, samples, limits, languages, interactive: /(?:interactive|reactive) (?:task|problem)/i.test(statement.textContent ?? '') });
+	const document = validateProblem({ ref: problem, title: title || problem.nativeId, ...(contestTitle ? { contestTitle } : {}), bodies, samples, limits, languages, interactive: /(?:interactive|reactive) (?:task|problem)/i.test(statement.textContent ?? '') });
 	return document;
 }

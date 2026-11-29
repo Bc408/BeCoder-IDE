@@ -1,4 +1,8 @@
 {
+	"The selected source is already associated with a different problem.": "目标源码已关联另一道题，请先检查该文件的 CPH 关联。",
+	"Invalid problem import settings.": "题目导入设置无效，请检查 OJ Connect 设置。",
+	"The selected workspace changed.": "所选工作区已发生变化。",
+	"The problem import destination is no longer available.": "题目的导入目标已不可用，请重新导入。",
 	"Samples were imported, but Beacon could not acquire the full problem statement.": "样例已导入，但 Beacon 未能取得完整题面。",
 	"Choose the source language": "选择源文件语言",
 	"Only C and C++ are supported.": "仅支持 C 和 C++。",

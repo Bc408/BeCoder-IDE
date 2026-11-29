@@ -14,19 +14,99 @@ import { LuoguAdapter } from '../src/adapters/luogu/adapter';
 import { AtCoderAdapter } from '../src/adapters/atcoder/adapter';
 import { NowcoderAdapter } from '../src/adapters/nowcoder/adapter';
 import { defaultDirectories } from '../src/settings';
+import { companionContestTitle } from '../src/importTarget';
 import type { OjAdapter } from '../src/adapters/adapter';
 test('browser targets use actual adapters and settings without accepting unsupported same-site entries', () => {
 	const adapters = [new LuoguAdapter({} as ConstructorParameters<typeof LuoguAdapter>[0]), new AtCoderAdapter({} as ConstructorParameters<typeof AtCoderAdapter>[0]), new NowcoderAdapter({} as ConstructorParameters<typeof NowcoderAdapter>[0])];
 	for (const [url, expected] of [
-		['https://www.luogu.com.cn/problem/P1001', { directory: 'practice', fileName: 'P1001.cpp' }],
+		['https://www.luogu.com.cn/problem/P1001', { directory: 'practice', fileName: 'p1001.cpp' }],
 		['https://atcoder.jp/contests/abc086/tasks/abc086_a?lang=en', { directory: 'atcoder', fileName: 'abc086_a.cpp' }],
 		['https://ac.nowcoder.com/acm/problem/18204', { directory: 'nowcoder', fileName: '18204.cpp' }],
-		['https://ac.nowcoder.com/acm/contest/5657/A', { directory: 'nowcoder', fileName: '5657_A.cpp' }],
+		['https://ac.nowcoder.com/acm/contest/5657/A', { directory: 'nowcoder', fileName: '5657_a.cpp' }],
 		['https://ac.nowcoder.com/pat/1/problem/2', undefined],
 		['https://codeforces.com/problemset/problem/1/A', undefined],
 		['P1001.cpp', undefined]
 	] as const) { assert.deepStrictEqual(browserImportTarget(url, () => ({ ...defaultDirectories, luogu: 'practice' }), adapters), expected); }
 	assert.strictEqual(browserImportTarget('https://codeforces.com/problemset/problem/1/A', () => assert.fail('unsupported page must ignore OJ settings'), adapters), undefined);
+});
+
+test('contest imports use only the selected mode target and never adopt legacy folders', t => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-contest-target-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const adapters = [new NowcoderAdapter({} as ConstructorParameters<typeof NowcoderAdapter>[0]), new LuoguAdapter({} as ConstructorParameters<typeof LuoguAdapter>[0])];
+	const url = 'https://ac.nowcoder.com/acm/contest/5657/A';
+	const target = (enabled: boolean, title?: string) => Reflect.apply(browserImportTarget, undefined, [url, () => defaultDirectories, adapters, { byContest: enabled, contestTitle: title, root }]);
+	assert.deepStrictEqual(target(false), { directory: 'nowcoder', fileName: '5657_a.cpp' });
+	assert.deepStrictEqual(target(true, '训练赛'), { directory: 'nowcoder', subdirectory: '训练赛_5657', fileName: '5657_a.cpp' });
+	assert.deepStrictEqual(target(true), { directory: 'nowcoder', subdirectory: '训练赛_5657', fileName: '5657_a.cpp' }, 'first recorded name remains fixed');
+	fs.writeFileSync(path.join(root, 'nowcoder', '5657_A.cpp'), 'old solution');
+	assert.deepStrictEqual(target(true, '训练赛'), { directory: 'nowcoder', subdirectory: '训练赛_5657', fileName: '5657_a.cpp' }, 'flat sources cannot redirect grouped imports');
+	fs.unlinkSync(path.join(root, 'nowcoder', '5657_A.cpp'));
+	fs.mkdirSync(path.join(root, 'nowcoder', '旧比赛名_5657')); fs.writeFileSync(path.join(root, 'nowcoder', '旧比赛名_5657', '5657_a.cpp'), 'kept');
+	assert.deepStrictEqual(target(true, '新比赛名'), { directory: 'nowcoder', subdirectory: '训练赛_5657', fileName: '5657_a.cpp' });
+	assert.deepStrictEqual(target(false), { directory: 'nowcoder', fileName: '5657_a.cpp' }, 'grouped sources cannot redirect flat imports');
+	assert.deepStrictEqual(Reflect.apply(browserImportTarget, undefined, ['https://ac.nowcoder.com/acm/problem/18204', () => defaultDirectories, adapters, { byContest: true }]), { directory: 'nowcoder', fileName: '18204.cpp' });
+});
+
+test('Get Problem creates the same contest target as browser CPH import', async t => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-contest-get-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const document = { ref: { site: 'nowcoder', nativeId: 'contest/5657/A', url: 'https://ac.nowcoder.com/acm/contest/5657/A' }, contestTitle: '训练赛', title: 'A+B', bodies: [{ locale: 'zh-CN', sections: [] }], samples: [], limits: [], interactive: false };
+	const importer = new ImportController([new NowcoderAdapter({} as ConstructorParameters<typeof NowcoderAdapter>[0])], { folders: () => [root], directories: () => defaultDirectories, byContest: () => true, selectFolder: async () => undefined, open: async () => { } } as ImportHost);
+	const first = await importer.import(document); assert.ok(first);
+	assert.strictEqual(fileURLToPath(first.sourceUri), path.join(root, 'nowcoder', '训练赛_5657', '5657_a.cpp'));
+	fs.writeFileSync(fileURLToPath(first.sourceUri), 'user solution');
+	assert.deepStrictEqual(await importer.import({ ...document, contestTitle: '比赛改名' }), first);
+	assert.strictEqual(fs.readFileSync(fileURLToPath(first.sourceUri), 'utf8'), 'user solution');
+});
+
+test('contest Get retains selected root identity while acquiring the shared lease', async t => {
+	const base = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-contest-lease-root-')); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+	const root = path.join(base, 'workspace'); fs.mkdirSync(root); let released = false;
+	const importer = new ImportController([new NowcoderAdapter({} as ConstructorParameters<typeof NowcoderAdapter>[0])], { folders: () => [root], directories: () => defaultDirectories, byContest: () => true, selectFolder: async () => undefined, open: async () => assert.fail('must not open replaced root'), acquireLease: async () => { fs.renameSync(root, path.join(base, 'old')); fs.mkdirSync(root); return async () => { released = true; }; } });
+	const document = { ref: { site: 'nowcoder', nativeId: 'contest/5657/A', url: 'https://ac.nowcoder.com/acm/contest/5657/A' }, title: 'A+B', bodies: [{ locale: 'en', sections: [] }], samples: [], limits: [], interactive: false };
+	await assert.rejects(importer.import(document), /changed/i);
+	assert.strictEqual(released, true);
+	assert.deepStrictEqual(fs.readdirSync(root), []);
+});
+
+test('different paths with the same filename do not make a selected import ambiguous', t => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-contest-ambiguous-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const site = path.join(root, 'nowcoder'), contest = path.join(site, '训练赛_5657'); fs.mkdirSync(site); fs.mkdirSync(contest);
+	const flat = path.join(site, '5657_A.cpp'), grouped = path.join(contest, '5657_a.cpp');
+	fs.writeFileSync(flat, 'first'); fs.writeFileSync(grouped, 'second');
+	const target = () => browserImportTarget('https://ac.nowcoder.com/acm/contest/5657/A', () => defaultDirectories, [new NowcoderAdapter({} as ConstructorParameters<typeof NowcoderAdapter>[0])], { root, byContest: true, contestTitle: '训练赛' });
+	assert.deepStrictEqual(target(), { directory: 'nowcoder', subdirectory: '训练赛_5657', fileName: '5657_a.cpp' });
+	assert.strictEqual(fs.readFileSync(flat, 'utf8'), 'first'); assert.strictEqual(fs.readFileSync(grouped, 'utf8'), 'second');
+	fs.unlinkSync(flat); fs.linkSync(grouped, flat);
+	assert.deepStrictEqual(target(), { directory: 'nowcoder', subdirectory: '训练赛_5657', fileName: '5657_a.cpp' }, 'path planning does not claim another matching source');
+});
+
+test('Get snapshots the mode and directories before awaiting workspace selection', async t => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-settings-snapshot-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	let byContest = true, directories = { ...defaultDirectories };
+	let select!: (root: string) => void;
+	const importer = new ImportController([new NowcoderAdapter({} as ConstructorParameters<typeof NowcoderAdapter>[0])], { folders: () => [root, 'other'], directories: () => directories, byContest: () => byContest, selectFolder: () => new Promise(resolve => { select = resolve; }), open: async () => { } });
+	const document = { ref: { site: 'nowcoder', nativeId: 'contest/5657/A', url: 'https://ac.nowcoder.com/acm/contest/5657/A' }, contestTitle: '训练赛', title: 'A+B', bodies: [{ locale: 'en', sections: [] }], samples: [], limits: [], interactive: false };
+	const pending = importer.import(document);
+	byContest = false; directories = { ...defaultDirectories, nowcoder: 'changed' }; select(root);
+	assert.strictEqual(fileURLToPath((await pending)!.sourceUri), path.join(root, 'nowcoder', '训练赛_5657', '5657_a.cpp'));
+	assert.strictEqual(fs.existsSync(path.join(root, 'changed')), false);
+});
+
+test('Get rejects a selected workspace replaced while the folder picker is open', async t => {
+	const base = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-picker-replaced-')); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+	const root = path.join(base, 'workspace'); fs.mkdirSync(root);
+	const importer = new ImportController([new NowcoderAdapter({} as ConstructorParameters<typeof NowcoderAdapter>[0])], { folders: () => [root, base], directories: () => defaultDirectories, selectFolder: async () => { fs.renameSync(root, path.join(base, 'old')); fs.mkdirSync(root); return root; }, open: async () => { } });
+	const document = { ref: { site: 'nowcoder', nativeId: 'contest/5657/A', url: 'https://ac.nowcoder.com/acm/contest/5657/A' }, title: 'A+B', bodies: [{ locale: 'en', sections: [] }], samples: [], limits: [], interactive: false };
+	await assert.rejects(importer.import(document), /changed/i);
+	assert.deepStrictEqual(fs.readdirSync(root), []);
+});
+
+test('Companion contest names require the same canonical problem identity', () => {
+	const ref = { site: 'codeforces' as const, nativeId: '4/A', url: 'https://codeforces.com/contest/4/problem/A' };
+	assert.strictEqual(companionContestTitle(JSON.stringify({ url: 'https://codeforces.com/problemset/problem/4/A', group: 'Codeforces - 训练赛' }), ref), '训练赛');
+	assert.strictEqual(companionContestTitle(JSON.stringify({ url: 'https://codeforces.com/problemset/problem/5/A', group: 'Codeforces - Wrong contest' }), ref), undefined);
+	assert.strictEqual(companionContestTitle(JSON.stringify({ url: ref.url, group: 'AtCoder - Foreign name' }), ref), undefined);
+	assert.strictEqual(companionContestTitle('{', ref), undefined);
 });
 test('browser import opens the same solution without CPH and supports every valid custom directory', async t => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-import-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));

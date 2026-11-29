@@ -26,7 +26,7 @@ import { contextModelOutput, modelFailureOutput, normalizeNewToolFailures, sdkTo
 class BeaconPreparationError extends Error { constructor() { super('beacon-context-capacity'); } }
 
 interface ProviderAdapter {
-	createModel(connection: Connection, request: typeof fetch): LanguageModel;
+	createModel(connection: Connection, request: typeof fetch): Exclude<LanguageModel, string>;
 	listModels(connection: Connection, signal: AbortSignal, request: typeof fetch): Promise<ModelInfo[]>;
 }
 
@@ -45,7 +45,7 @@ function compatibleAdapter(name: ProviderId, listModels = listCompatibleModels):
 	};
 }
 
-function customResponsesModel(connection: Connection, request: typeof fetch): LanguageModel {
+function customResponsesModel(connection: Connection, request: typeof fetch): Exclude<LanguageModel, string> {
 	const model = createOpenAI({
 		...options(connection, request), name: 'custom',
 		// An explicit empty value prevents SDK environment fallback. Remove its
@@ -227,6 +227,9 @@ export interface TranslationRequestDiagnostic {
 	outputTokens?: number;
 	reasoningTokens?: number;
 	failure?: string;
+	finishReason?: string;
+	maxOutputTokens?: number;
+	outputMode?: 'json' | 'text';
 }
 export interface TranslationGenerationOptions {
 	onActivity?(): void;
@@ -284,7 +287,7 @@ function translationFailure(error: unknown): Error {
 export async function generateTranslationBatch(connection: Connection, system: string, payload: string, signal: AbortSignal, request: typeof fetch = fetch, options: TranslationGenerationOptions = {}): Promise<string> {
 	signal.throwIfAborted();
 	const controller = new AbortController(), requestSignal = AbortSignal.any([signal, controller.signal]);
-	const started = performance.now(), diagnostic: TranslationRequestDiagnostic = { elapsedMs: 0 };
+	const started = performance.now(), diagnostic: TranslationRequestDiagnostic = { elapsedMs: 0, maxOutputTokens: connection.parameters.maxOutputTokens };
 	let timer: ReturnType<typeof setTimeout> | undefined, aborted: (() => void) | undefined;
 	const arm = (milliseconds: number, code: string) => { clearTimeout(timer); timer = setTimeout(() => controller.abort(new Error(code)), milliseconds); };
 	const report = () => { diagnostic.elapsedMs = Math.round(performance.now() - started); try { options.diagnostic?.(diagnostic); } catch { /* Diagnostics cannot fail a translation. */ } };
@@ -304,9 +307,13 @@ export async function generateTranslationBatch(connection: Connection, system: s
 	try {
 		const capabilities = connection.capabilities ?? defaultCapabilities;
 		const settings = translationModelSettings(connection.provider, connection.modelSettings ?? {}, connection.translationThinking);
-		const result = streamText({ model: adapters[connection.provider].createModel(connection, fetchTranslation), system,
+		const officialJson = connection.provider === 'deepseek' && ['https://api.deepseek.com', 'https://api.deepseek.com/v1'].includes(normalizeBaseURL(connection.baseURL, connection.provider).replace(/\/$/, ''));
+		const baseModel = adapters[connection.provider].createModel(connection, fetchTranslation);
+		const model = officialJson ? wrapLanguageModel({ model: baseModel, middleware: { transformParams: async ({ params }) => ({ ...params, responseFormat: { type: 'json' } }) } }) : baseModel;
+		diagnostic.outputMode = officialJson ? 'json' : 'text';
+		const result = streamText({ model, system,
 			messages: [{ role: 'user', content: payload }], abortSignal: requestSignal, maxRetries: 0, onError: () => {},
-			...connection.parameters, providerOptions: translationReasoningOptions(connection.provider, connection.model, capabilities, settings, connection.translationThinking) });
+			...connection.parameters, ...(officialJson && settings.thinking === 'disabled' ? { temperature: 0, topP: undefined } : {}), providerOptions: translationReasoningOptions(connection.provider, connection.model, capabilities, settings, connection.translationThinking) });
 		const consume = async () => {
 			let text = '', bytes = 0;
 			for await (const part of result.fullStream) {
@@ -320,9 +327,13 @@ export async function generateTranslationBatch(connection: Connection, system: s
 				}
 			}
 			requestSignal.throwIfAborted();
-			if (await result.finishReason !== 'stop' || !text.trim()) { throw new TranslationGenerationError('translation-incomplete'); }
+			const finishReason = await result.finishReason;
+			diagnostic.finishReason = finishReason;
 			const usage = await result.usage;
 			diagnostic.inputTokens = usage.inputTokens; diagnostic.outputTokens = usage.outputTokens; diagnostic.reasoningTokens = usage.outputTokenDetails.reasoningTokens;
+			if (finishReason === 'length') { throw new TranslationGenerationError('translation-truncated'); }
+			if (finishReason !== 'stop') { throw new TranslationGenerationError('translation-incomplete'); }
+			if (!text.trim()) { throw new TranslationGenerationError('translation-empty-response'); }
 			return text;
 		};
 		const cancellation = new Promise<never>((_resolve, reject) => {

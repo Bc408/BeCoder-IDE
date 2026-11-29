@@ -125,6 +125,22 @@ suite('Application problem statement cache', () => {
 		assert.notStrictEqual((await owner.acquireTranslation(2, source, 'zh-CN')).id, ticket.id);
 	}));
 
+	test('retry ownership validation preserves eviction but rejects changed reverted released and foreign tasks', () => fixture(async ({ OjStatementCacheStore, OjStatementCacheOwner }, root) => {
+		const owner = new OjStatementCacheOwner(new OjStatementCacheStore(root));
+		await owner.publishAcquired(document(1000));
+		const source = (await owner.read(document(1000).ref, 'en'))!;
+		const ticket = await owner.acquireTranslation(1, source, 'zh-CN');
+		assert.doesNotThrow(() => owner.validateTranslation(1, ticket.id));
+		assert.throws(() => owner.validateTranslation(2, ticket.id), /statement-translation-owner/);
+		for (let id = 1001; id <= 1030; id++) { await owner.publishAcquired(document(id)); }
+		assert.doesNotThrow(() => owner.validateTranslation(1, ticket.id), 'ordinary cache eviction leaves the active task valid');
+		await owner.publishAcquired(document(1000, 'Changed')); await owner.publishAcquired(document(1000));
+		assert.throws(() => owner.validateTranslation(1, ticket.id), /statement-translation-owner/, 'restoring source bytes never revives an invalidated ticket');
+		const replacement = await owner.acquireTranslation(1, source, 'zh-CN');
+		owner.releaseTranslation(1, replacement.id);
+		assert.throws(() => owner.validateTranslation(1, replacement.id), /statement-translation-owner/);
+	}));
+
 	test('redirected application directory is rejected without touching its target', () => fixture(async ({ OjStatementCacheStore }, root) => {
 		const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'foreign-statements-'));
 		try {

@@ -30,10 +30,27 @@ test('problem panel keeps original until publication and suppresses cancelled cl
 	};
 	try {
 		const { ProblemPanel } = require('../src/views/problemPanel');
-		let calls = 0, finish!: (value: StatementContent) => void, pendingSignal!: AbortSignal, progress!: (completed: number, total: number, phase?: string) => void;
+		let calls = 0, retries = 0, finish!: (value: StatementContent) => void, pendingSignal!: AbortSignal, progress!: (completed: number, total: number, phase?: string) => void;
 		const panels = new ProblemPanel({}, { preferredLanguage: () => undefined, selectLanguage: () => {},
+			retryTranslation: async () => { retries++; },
 			translateStatement: (_source: unknown, _target: unknown, signal: AbortSignal, report: typeof progress) => { calls++; pendingSignal = signal; progress = report; return new Promise<StatementContent>(resolve => { finish = resolve; }); } });
 		const document = { ref: { site: 'luogu' as const, nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' }, title: 'Original', bodies: [{ locale: 'en', sections: [{ format: 'markdown' as const, content: 'Original text' }] }], samples: [], limits: [], interactive: false };
+		for (const afterFailure of ['retry', 'receiving', 'cancel']) {
+			let finishRetry!: () => void;
+			const retryPanels = new ProblemPanel({}, { preferredLanguage: () => undefined, selectLanguage: () => {},
+				retryTranslation: async () => { await new Promise<void>(resolve => { finishRetry = resolve; }); throw new Error('retry-command-unavailable'); },
+				translateStatement: (_source: unknown, _target: unknown, _signal: AbortSignal, report: typeof progress) => { progress = report; return new Promise<StatementContent>(resolve => { finish = resolve; }); } });
+			await retryPanels.open(document, uri, source); const capture = captures.at(-1)!;
+			const pending = capture.action({ action: 'selectLocale', locale: 'zh-CN' });
+			progress(1, 2, 'retry');
+			const retry = capture.action({ action: 'retryTranslation' });
+			assert.strictEqual(capture.state.translation?.phase, 'waiting');
+			if (afterFailure === 'receiving') { progress(1, 2, 'receiving'); }
+			if (afterFailure === 'cancel') { await capture.action({ action: 'cancelTranslation' }); }
+			finishRetry(); await assert.rejects(retry, /retry-command-unavailable/);
+			assert.strictEqual(capture.state.translation?.phase, afterFailure === 'cancel' ? undefined : afterFailure, 'a failed command restores retry without overwriting newer progress or cancellation');
+			finish(document); await pending; retryPanels.dispose();
+		}
 		for (const outcome of ['compiler-refresh', 'success', 'cancel', 'close', 'replace']) {
 			await panels.open(document, uri, source); const capture = captures.at(-1)!;
 			const before = calls;
@@ -42,6 +59,11 @@ test('problem panel keeps original until publication and suppresses cancelled cl
 			assert.strictEqual(capture.state.locale, 'en'); assert.ok(capture.state.translation);
 			progress(0, 2, 'receiving');
 			assert.strictEqual((capture.state.translation as { phase?: string }).phase, 'receiving');
+			await capture.action({ action: 'retryTranslation' }); assert.strictEqual(retries, 0);
+			progress(1, 2, 'retry');
+			await capture.action({ action: 'retryTranslation' }); assert.strictEqual(retries, 1);
+			await capture.action({ action: 'retryTranslation' }); assert.strictEqual(retries, 1, 'double click cannot request two recoveries');
+			retries = 0;
 			await assert.rejects(capture.action({ action: 'selectLocale', locale: 'zh-CN' }), /statement-translation-busy/);
 			if (outcome === 'cancel') { await capture.action({ action: 'cancelTranslation' }); }
 			if (outcome === 'close') { capture.close(); }
@@ -83,7 +105,11 @@ test('problem panel keeps original until publication and suppresses cancelled cl
 			atcoderPanels.dispose();
 		}
 		const { userError } = require('../src/messages');
-		assert.match(userError(new Error('translation-incomplete')), /incomplete.*try again/i);
+		assert.match(userError(new Error('translation-incomplete')), /did not confirm a complete response/i);
+		assert.match(userError(new Error('translation-truncated')), /output limit/i);
+		assert.match(userError(new Error('translation-empty-response')), /empty translation/i);
+		assert.match(userError(new Error('translation-missing-prose')), /omitted text/i);
+		assert.match(userError(new Error('translation-model-changed')), /settings changed/i);
 		assert.match(userError(new Error('translation-capacity')), /capacity.*larger/i);
 		assert.match(userError(new Error('statement-cache-save-failed')), /could not be saved/i);
 		assert.match(userError(new Error('translation-response-timeout')), /respond.*time|timed out/i);

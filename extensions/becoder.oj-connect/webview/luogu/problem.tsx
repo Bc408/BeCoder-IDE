@@ -66,7 +66,7 @@ export default function Problem({ state }: { state: PanelState }) {
 	const problemContent = data.bodies.find(body => body.locale === choosedLanguage) ?? data.bodies[0];
 	const title = problemContent?.title ?? data.title;
 	const translation = state.translation;
-	const translationPhase = translation?.phase && state.labels[{ waiting: 'translationWaiting', receiving: 'translationReceiving', validating: 'translationValidating', saving: 'translationSaving' }[translation.phase]];
+	const translationPhase = translation?.phase && state.labels[{ waiting: 'translationWaiting', receiving: 'translationReceiving', validating: 'translationValidating', saving: 'translationSaving', retry: 'translationRetry' }[translation.phase]];
 	const content = (notes: boolean) => problemContent?.sections.filter(section => section.kind !== 'sample-explanation' && (section.kind === 'notes') === notes).map((section, index) => <div key={index}>
 		{section.heading && <h2>{section.heading}</h2>}
 		<Content section={section} url={data.ref.url} scope={scope} lanqiao={data.ref.site === 'lanqiao'} problemTitle={!notes && index === 0 ? data.title : undefined} />
@@ -98,9 +98,10 @@ export default function Problem({ state }: { state: PanelState }) {
 			</div>
 		</header>
 		{translation && <div className={'statement-translation-progress'} role={'status'} aria-live={'polite'} aria-atomic={'true'}>
-			<span className={'statement-translation-indicator'} aria-hidden={'true'}><Spinner label={''} size={16} /></span>
+			<span className={'statement-translation-indicator'} aria-hidden={'true'}>{translation.phase !== 'retry' && <Spinner label={''} size={16} />}</span>
 			<div className={'statement-translation-copy'}><strong>{translation.target === 'zh-CN' ? state.labels.translatingChinese : state.labels.translatingEnglish}</strong><span>{translationPhase}{translation.total > 1 && <span className={'statement-translation-count'}>{translation.completed}/{translation.total}</span>}</span></div>
-			<VSCodeButton appearance={'secondary'} onClick={() => { void send({ action: 'cancelTranslation' }); }}>{state.labels.cancelTranslation}</VSCodeButton>
+			<div className={'statement-translation-actions'}>{translation.phase === 'retry' && <VSCodeButton appearance={'primary'} onClick={() => { void send({ action: 'retryTranslation' }).catch(() => undefined); }}>{state.labels.retryTranslation}</VSCodeButton>}
+				<VSCodeButton appearance={'secondary'} onClick={() => { void send({ action: 'cancelTranslation' }); }}>{state.labels.cancelTranslation}</VSCodeButton></div>
 		</div>}
 		<div className={'problemContent'}>
 			{content(false)}

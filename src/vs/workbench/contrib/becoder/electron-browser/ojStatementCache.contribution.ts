@@ -20,6 +20,7 @@ CommandsRegistry.registerCommand(statementCacheCommand, (accessor, operation: un
 		case 'merge': if (value?.document) { return service.merge(windowId, value.document); } break;
 		case 'publishAcquired': if (value?.document) { return service.publishAcquired(windowId, value.document); } break;
 		case 'acquireTranslation': if (value?.source && isStatementLanguage(value.target)) { return service.acquireTranslation(windowId, value.source, value.target); } break;
+		case 'validateTranslation': if (typeof value?.ticketId === 'string') { return service.validateTranslation(windowId, value.ticketId); } break;
 		case 'publishTranslation': if (typeof value?.ticketId === 'string' && value.version) { return service.publishTranslation(windowId, value.ticketId, value.version); } break;
 		case 'releaseTranslation': if (typeof value?.ticketId === 'string') { return service.releaseTranslation(windowId, value.ticketId); } break;
 	}

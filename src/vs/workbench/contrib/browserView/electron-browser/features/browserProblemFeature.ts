@@ -143,18 +143,32 @@ export class BrowserProblemContribution extends BrowserEditorContribution {
 				await this.commands.executeCommand('_becoder.ojConnect.importFromBrowser', document, requestId, acquisition);
 			} else {
 				const browserGroup = editor.group, browserInput = editor.input;
-				const existingGroups = new Set(this.groups.groups.map(group => group.id));
 				const result = await this.service.parseProblem(model.id, mainWindow.vscodeWindowId);
 				check();
 				const target = await this.commands.executeCommand('_becoder.ojConnect.importTarget', result.url);
 				check();
 				importCommand = 'cph';
+				const existingGroups = new Set(this.groups.groups.map(group => group.id));
 				const imported = await this.commands.executeCommand<{ problem: { srcPath: string } } | undefined>('_becoder.cph.importProblem', result.json, result.url, target, requestId, acquisition);
 				check();
 				if (imported && browserInput && this.groups.getGroup(browserGroup.id) === browserGroup && browserGroup.contains(browserInput)) {
 					const source = URI.file(imported.problem.srcPath);
-					const sourceGroup = this.groups.groups.find(group => !existingGroups.has(group.id) && group.count === 1 && group.contains({ resource: source }));
-					if (sourceGroup && sourceGroup !== browserGroup) { this.groups.moveGroup(sourceGroup, browserGroup, GroupDirection.LEFT); }
+					const sourceGroups = this.groups.groups.filter(group => group.contains({ resource: source }));
+					const sourceGroup = sourceGroups.find(group => !existingGroups.has(group.id)) ?? sourceGroups.find(group => group === this.groups.activeGroup) ?? sourceGroups[0];
+					const sourceInput = sourceGroup?.findEditors(source)[0];
+					if (sourceGroup && sourceInput) {
+						const leftGroup = this.groups.findGroup({ direction: GroupDirection.LEFT }, browserGroup);
+						if (!leftGroup && !existingGroups.has(sourceGroup.id) && sourceGroup.count === 1) {
+							this.groups.moveGroup(sourceGroup, browserGroup, GroupDirection.LEFT);
+						} else if (leftGroup !== sourceGroup) {
+							// Reuse the left group without relocating unrelated tabs from the import's side group.
+							const target = leftGroup ?? this.groups.addGroup(browserGroup, GroupDirection.LEFT);
+							sourceGroup.moveEditor(sourceInput, target, { preserveFocus: true });
+							if (!existingGroups.has(sourceGroup.id) && sourceGroup.count === 0 && this.groups.getGroup(sourceGroup.id) === sourceGroup) {
+								this.groups.removeGroup(sourceGroup);
+							}
+						}
+					}
 				}
 			}
 		} catch (error) {

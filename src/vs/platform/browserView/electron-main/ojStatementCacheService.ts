@@ -40,6 +40,7 @@ export class OjStatementCacheService extends Disposable implements IProblemState
 	merge(windowId: number, document: StatementContent) { this.check(windowId); return this.owner.merge(document); }
 	publishAcquired(windowId: number, document: StatementContent) { this.check(windowId); return this.owner.publishAcquired(document); }
 	acquireTranslation(windowId: number, source: StatementRead, target: StatementLanguage) { this.check(windowId); return this.owner.acquireTranslation(windowId, source, target); }
+	async validateTranslation(windowId: number, ticketId: string): Promise<void> { this.check(windowId); this.owner.validateTranslation(windowId, ticketId); }
 	publishTranslation(windowId: number, ticketId: string, version: StatementVersion) { this.check(windowId); return this.owner.publishTranslation(windowId, ticketId, version); }
 	async releaseTranslation(windowId: number, ticketId: string): Promise<void> { this.owner.releaseTranslation(windowId, ticketId); }
 	override dispose(): void { for (const id of this.windows.keys()) { this.owner.resetWindow(id); } super.dispose(); }

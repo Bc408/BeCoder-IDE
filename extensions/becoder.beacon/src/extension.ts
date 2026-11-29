@@ -13,7 +13,7 @@ import type { SettingsCommand } from './modelConfiguration';
 import { createFileTools } from './workspaceFiles';
 import { BeaconContextClient, withPdfPages, type PdfPageApi, type BeaconHistoryBinding } from './context';
 import type { ProblemRef, ProblemDocument, StatementTranslationTicket, StatementLanguage, StatementRead } from 'becoder-oj-connect';
-import { translateStatement } from './translation';
+import { translateStatement, TranslationRetryGate } from './translation';
 import { ContextTools, redactContext } from './contextTools';
 import { createBeCoderInfoReader } from './productInfo';
 import { isFilePermission, type FilePermission } from './fileTools';
@@ -105,6 +105,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	context.subscriptions.push(connectionLog);
 	const connections = new Connections(context, schedule, event => connectionLog.appendLine(JSON.stringify(event)));
 	const translationJobs = new Map<string, AbortController>();
+	const translationRetries = new TranslationRetryGate(() => connections.translationConnection(), async ticketId => { await vscode.commands.executeCommand('_becoder.ojConnect.statementCache', 'validateTranslation', { ticketId }); });
 	context.subscriptions.push({ dispose: () => { for (const job of translationJobs.values()) { job.abort(); } translationJobs.clear(); } });
 	let permission = native.permission;
 	const readWebEnabled = () => vscode.workspace.getConfiguration('beacon').get<boolean>('webEnabled', true) !== false;
@@ -711,11 +712,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			try {
 				const connection = connections.translationConnection();
 				return await translateStatement(ticket, connection, controller.signal, (completed, total, phase) => { void vscode.commands.executeCommand('_becoder.ojConnect.translationProgress', { requestId, completed, total, phase }); }, {
-					diagnostic: event => connectionLog.appendLine(JSON.stringify({ type: 'translation', requestId, provider: connection.provider, ...event }))
+					diagnostic: event => connectionLog.appendLine(JSON.stringify({ type: 'translation', requestId, provider: connection.provider, ...event })),
+					retry: signal => translationRetries.wait(requestId, connection, signal)
 				});
 			}
 			finally { translationJobs.delete(requestId); }
 		}),
+		vscode.commands.registerCommand('_becoder.beacon.retryProblemTranslation', (requestId: string) => { translationRetries.resume(requestId); }),
 		vscode.commands.registerCommand('_becoder.beacon.cancelProblemTranslation', (requestId: string) => { translationJobs.get(requestId)?.abort(); }),
 		vscode.commands.registerCommand('_becoder.beacon.contextChanged', refreshContext),
 		vscode.commands.registerCommand('_becoder.beacon.shutdown', () => shutdown?.()),

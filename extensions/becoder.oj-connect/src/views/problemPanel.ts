@@ -22,6 +22,7 @@ export interface ProblemActions {
 	loadLanguages?(problem: ProblemRef, signal: AbortSignal): Promise<LanguageCatalogue>;
 	mergeStatement?(document: StatementContent): Promise<StatementContent>;
 	translateStatement?(source: StatementRead, target: StatementLanguage, signal: AbortSignal, progress: (completed: number, total: number, phase?: StatementTranslationPhase) => void): Promise<StatementContent>;
+	retryTranslation?(ref: ProblemRef, target: StatementLanguage): Promise<void>;
 }
 interface ProblemPanelEntry {
 	panel: Panel;
@@ -96,6 +97,19 @@ export class ProblemPanel implements vscode.Disposable {
 						finally { if (entry.translation === request) { entry.translation = undefined; panel.update({ translation: undefined }); } }
 					}
 					break;
+				case 'retryTranslation': {
+					const entry = this.panels.get(key), translation = panel.state.translation;
+					if (entry?.translation && !entry.translation.signal.aborted && translation?.phase === 'retry' && this.actions.retryTranslation) {
+						const request = entry.translation, waiting = { ...translation, phase: 'waiting' as const };
+						panel.update({ translation: waiting });
+						try { await this.actions.retryTranslation(document.ref, translation.target); }
+						catch (error) {
+							if (this.panels.get(key) === entry && entry.translation === request && !request.signal.aborted && panel.state.translation === waiting) { panel.update({ translation }); }
+							throw error;
+						}
+					}
+					break;
+				}
 				case 'cancelTranslation': this.panels.get(key)?.translation?.abort(); panel.update({ translation: undefined }); break;
 				case 'selectLanguage': await this.updateLanguage(document.ref, panel.state.languages ?? [], value.languageId); break;
 				case 'submit': binding.assertCurrent(); await this.actions.submit(source, document); break;

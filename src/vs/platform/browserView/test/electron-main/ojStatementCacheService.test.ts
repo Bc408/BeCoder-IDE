@@ -36,8 +36,11 @@ suite('OJ statement application cache service', () => {
 			const source = (await client.read(2, ref, 'en'))!;
 			assert.strictEqual(source.version.sections[0].content, 'Add integers.');
 			const ticket = await client.acquireTranslation(1, source, 'zh-CN');
+			await client.validateTranslation(1, ticket.id);
+			await assert.rejects(client.validateTranslation(2, ticket.id), /statement-translation-owner/);
 			await assert.rejects(client.acquireTranslation(2, source, 'zh-CN'), /statement-translation-busy/);
 			reload.fire();
+			await assert.rejects(client.validateTranslation(1, ticket.id), /statement-translation-owner/);
 			await assert.rejects(client.publishTranslation(1, ticket.id, { ...source.version, language: 'zh-CN', origin: 'translation' }), /statement-translation-owner/);
 			const second = await client.acquireTranslation(2, source, 'zh-CN');
 			await client.publishTranslation(2, second.id, { ...source.version, language: 'zh-CN', origin: 'translation' });

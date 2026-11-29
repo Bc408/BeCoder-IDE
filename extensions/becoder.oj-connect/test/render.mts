@@ -112,6 +112,12 @@ try {
 				state.translation.phase = phase; await updateAcmState();
 				await page.getByRole('status').filter({ hasText: localLabels[label] }).waitFor();
 			}
+			state.translation.phase = 'retry'; await updateAcmState();
+			await page.getByRole('button', { name: localLabels.retryTranslation, exact: true }).waitFor();
+			assert.equal(await page.locator('.statement-translation-progress .spinner').count(), 0, 'waiting for a user decision is not generation activity');
+			assert.equal(state.locale, sourceLocale, 'failed partial output does not replace the original');
+			await page.getByRole('button', { name: localLabels.retryTranslation, exact: true }).click();
+			assert.deepEqual(await page.evaluate(() => window.__messages.at(-1).data), { action: 'retryTranslation' });
 			if (sourceLocale === 'en') {
 				for (const theme of ['light', 'dark']) {
 					await page.evaluate(theme => { document.body.className = 'vscode-' + theme; document.documentElement.style.setProperty('--vscode-foreground', theme === 'light' ? '#24292e' : '#d4d5d8'); document.documentElement.style.setProperty('--vscode-editor-foreground', theme === 'light' ? '#24292e' : '#d4d5d8'); document.documentElement.style.setProperty('--vscode-editor-background', theme === 'light' ? '#fff' : '#282c34'); }, theme);
@@ -119,7 +125,7 @@ try {
 					assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Translation progress fits a narrow view');
 					const progressTitle = await page.locator('.statement-translation-copy > strong').boundingBox();
 					assert.ok(progressTitle && progressTitle.height <= 19, 'Translation target stays on one line at narrow widths');
-					await page.screenshot({ path: path.join(output, `translation-progress-${localLabels === labels ? 'zh' : 'en'}-${theme}-360.png`), fullPage: true });
+					await page.screenshot({ path: path.join(output, `translation-retry-${localLabels === labels ? 'zh' : 'en'}-${theme}-360.png`), fullPage: true });
 				}
 			}
 			await page.getByRole('button', { name: localLabels.cancelTranslation, exact: true }).waitFor();

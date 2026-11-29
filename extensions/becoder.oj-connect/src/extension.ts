@@ -67,17 +67,20 @@ export async function activate(context: vscode.ExtensionContext) {
 		void vscode.window.showWarningMessage(vscode.l10n.t('OJ Connect could not migrate saved preferences. Unmigrated choices are kept; check your user settings and reload to retry.'));
 	}
 	const execute = async (command: string, ...args: unknown[]) => vscode.commands.executeCommand(command, ...args);
-	const translationProgress = new Map<string, (completed: number, total: number, phase?: 'waiting' | 'receiving' | 'validating' | 'saving') => void>();
+	const translationProgress = new Map<string, (completed: number, total: number, phase?: 'waiting' | 'receiving' | 'validating' | 'saving' | 'retry') => void>();
+	const translationRequests = new Map<string, { id: string; signal: AbortSignal }>();
+	const translationKey = (ref: ProblemRef, target: string) => JSON.stringify([ref.site, ref.nativeId, target]);
 	let translationLog: vscode.OutputChannel | undefined;
 	const logTranslation = (value: object) => {
 		if (!translationLog) { translationLog = vscode.window.createOutputChannel(vscode.l10n.t('OJ Connect Translation')); context.subscriptions.push(translationLog); }
 		translationLog.appendLine(JSON.stringify(value));
 	};
-	context.subscriptions.push(vscode.commands.registerCommand('_becoder.ojConnect.translationProgress', (value: { requestId: string; completed: number; total: number; phase?: 'waiting' | 'receiving' | 'validating' | 'saving' }) => {
-		if (value && Number.isSafeInteger(value.completed) && Number.isSafeInteger(value.total) && value.completed >= 0 && value.total >= value.completed && (value.phase === undefined || ['waiting', 'receiving', 'validating', 'saving'].includes(value.phase))) { translationProgress.get(value.requestId)?.(value.completed, value.total, value.phase); }
+	context.subscriptions.push(vscode.commands.registerCommand('_becoder.ojConnect.translationProgress', (value: { requestId: string; completed: number; total: number; phase?: 'waiting' | 'receiving' | 'validating' | 'saving' | 'retry' }) => {
+		if (value && Number.isSafeInteger(value.completed) && Number.isSafeInteger(value.total) && value.completed >= 0 && value.total >= value.completed && (value.phase === undefined || ['waiting', 'receiving', 'validating', 'saving', 'retry'].includes(value.phase))) { translationProgress.get(value.requestId)?.(value.completed, value.total, value.phase); }
 	}));
 	const statements = new StatementCacheClient((operation, input) => execute('_becoder.ojConnect.statementCache', operation, input), async (ticket: StatementTranslationTicket, signal, progress) => {
 		const requestId = ticket.id, started = performance.now(); translationProgress.set(requestId, progress);
+		const key = translationKey(ticket.source.ref, ticket.targetLanguage); translationRequests.set(key, { id: requestId, signal });
 		const cancel = () => { void execute('_becoder.beacon.cancelProblemTranslation', requestId).catch(() => { }); };
 		signal.addEventListener('abort', cancel, { once: true });
 		try {
@@ -86,7 +89,7 @@ export async function activate(context: vscode.ExtensionContext) {
 			await beacon.activate(); signal.throwIfAborted();
 			logTranslation({ ticketId: requestId, stage: 'activated', elapsedMs: Math.round(performance.now() - started) });
 			return await vscode.commands.executeCommand<StatementVersion>('_becoder.beacon.translateProblem', ticket, requestId) as StatementVersion;
-		} finally { signal.removeEventListener('abort', cancel); translationProgress.delete(requestId); }
+		} finally { signal.removeEventListener('abort', cancel); translationProgress.delete(requestId); if (translationRequests.get(key)?.id === requestId) { translationRequests.delete(key); } }
 	}, logTranslation);
 	const collectionScope = async (): Promise<IBeaconCollectionScope | undefined> => {
 		try { return await vscode.commands.executeCommand<IBeaconCollectionScope>('_becoder.beacon.context', 'captureCollectionScope'); }
@@ -284,6 +287,10 @@ export async function activate(context: vscode.ExtensionContext) {
 		loadLanguages: readProblemLanguages,
 		mergeStatement: document => statements.merge(document),
 		translateStatement: (source, target, signal, progress) => statements.translate(source, target, signal, progress),
+		retryTranslation: async (ref, target) => {
+			const request = translationRequests.get(translationKey(ref, target));
+			if (request && !request.signal.aborted) { await execute('_becoder.beacon.retryProblemTranslation', request.id); }
+		},
 		preferredLanguage: (site, family) => controller!.preferredLanguage(site, family),
 		selectLanguage: (site, family, languageId) => controller!.selectLanguage(site, family, languageId),
 		submit: async (source, document) => submitDocument(source, document.ref),

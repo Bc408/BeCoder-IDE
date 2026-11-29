@@ -4,6 +4,14 @@
 
 Translation prefers thinking off without changing chat settings; models that require reasoning can Keep model settings, while custom services retain their defaults. Long statements use at most two concurrent batches. Waiting, generation, validation and saving are shown separately; only the complete published result becomes visible. Timeouts, interrupted streams, rate limits, credentials and balance errors remain distinct, with no automatic retry. Output diagnostics contain only random task IDs, timings and counts.
 
+可恢复的首次失败会显示“重试失败片段”，用户点击后才补发未完成片段，同一任务最多一次；通过校验的片段只在当前任务中暂存，不会显示或保存半篇译文。等待选择计入180秒任务期限，可随时取消。重试前模型或设置已变化时丢弃暂存并提示重新开始。截断、空响应、格式、正文遗漏及保护／结构问题分别解释，诊断记录片段数量、结束原因及用量，不记录题面内容。完整JSON围栏与普通软换行会作确定性处理，公式、代码、数字、样例及原文结构保护继续保留。
+
+A recoverable first failure offers **Retry failed parts** once per task. Requests resume only after that click; verified parts stay in memory within the active task and partial translations are never published. The 180-second deadline includes the user decision, and cancellation remains available. Changed model settings discard retained parts before recovery. Truncated, empty, malformed, missing-prose and protected-content failures remain distinct. Complete JSON fences and ordinary soft line wrapping are handled before full validation.
+
+公式／代码可在原容器内随译文语序整体换位，内容与ID精确保留；段落、列表项、原换行与链接／强调归属仍受保护。片段内容校验失败时收集本轮其他有效结果，显式重试附具体纠错信息；取消和致命连接故障仍立即停止。内容校验不能保证所有译意正确。
+
+Whole formulas/code may follow translated word order within their source container, retaining exact content and IDs. Paragraphs, list items, source line breaks and link/emphasis ownership remain protected. Content-validation failures retain other valid batch results before the explicit correction; cancellation and fatal connection errors still stop promptly. Validation cannot guarantee semantic accuracy.
+
 题面语言栏常驻 `zh-CN`／`en`。站点已有版本直接切换，缺失项显示“原题未提供，点击翻译”；用户选择后使用“Beacon 设置 → 题面翻译”独立配置的模型翻译，可取消。完整校验并写入应用缓存后标为“译文”并展示，失败／取消保留原题面；公式、代码和样例保持原样。缓存默认30题，同题双语合并，跨工作区及无Beacon根可用；Get仍重新读取站点，原文变化使旧译文失效。单纯fetchProblem读缓存或联网均不更新该缓存。
 
 “译文”来源标记独立显示在语种框下，进度分层显示目标语种、阶段和批次，窄屏取消按钮单独一行。AtCoder首次翻译成功会保存题面语种偏好；偏好保存失败单独提示，已完成译文保留，编译器设置刷新不会重置当前语种。

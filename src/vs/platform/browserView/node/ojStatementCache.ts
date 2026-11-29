@@ -175,6 +175,9 @@ export class OjStatementCacheOwner {
 			this.tickets.set(ticket.id, { windowId, ticket }); return structuredClone(ticket);
 		} finally { this.acquiring.delete(key); }
 	}
+	validateTranslation(windowId: number, id: string): void {
+		if (this.tickets.get(id)?.windowId !== windowId) { throw new Error('statement-translation-owner'); }
+	}
 	async publishTranslation(windowId: number, id: string, version: StatementVersion): Promise<StatementContent> {
 		const current = this.tickets.get(id);
 		const verify = () => { if (!current || current.windowId !== windowId || this.tickets.get(id) !== current || version.language !== current.ticket.targetLanguage) { throw new Error('statement-translation-owner'); } };

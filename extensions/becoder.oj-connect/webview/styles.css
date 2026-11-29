@@ -73,9 +73,9 @@ pre.markdown-code .copyButton [data-copied='true'] {
 .statement-translation-copy strong { font-size: 13px; font-weight: 500; line-height: 18px; }
 .statement-translation-copy > span { color: var(--vscode-descriptionForeground); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
 .statement-translation-count { padding-left: 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.statement-translation-progress > .vscode-button { flex-shrink: 0; }
+.statement-translation-actions { display: flex; flex-shrink: 0; flex-wrap: wrap; gap: 8px; }
 @media (max-width: 480px) {
 	.statement-translation-progress { display: grid; grid-template-columns: 16px minmax(0, 1fr); row-gap: 8px; align-items: start; }
 	.statement-translation-indicator { padding-top: 2px; }
-	.statement-translation-progress > .vscode-button { grid-column: 2; justify-self: start; }
+	.statement-translation-actions { grid-column: 2; justify-self: start; min-width: 0; }
 }

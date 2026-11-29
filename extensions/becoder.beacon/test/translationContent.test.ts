@@ -10,6 +10,7 @@ import type { Element, Nodes, Root } from 'hast';
 import type { StatementRead } from 'becoder-oj-connect';
 import * as translation from '../src/translationContent';
 import { translationSystemPrompt } from '../src/translationPrompts';
+import { translationRealCases } from './translationRealCases';
 
 declare module 'becoder-content' {
 	export function parseMarkdown(source: string, options?: { dialect: 'luogu' | 'beacon' }): Root;
@@ -121,6 +122,20 @@ test('normal translated punctuation negative bounds and protected formulas remai
 	assert.ok(content.includes('10'));
 	assert.ok(content.includes('$n+1$'));
 	assert.match(renderedText(parseMarkdown(content)), /下界为-5，上界为10。保留/);
+});
+
+test('ordinary model line wrapping is normalized while source hard breaks stay protected', () => {
+	for (const newline of ['\n', '\r\n', '\r']) {
+		assert.equal(translatedContent('Return $k$ items.', text => text.includes('Return') ? '返回' + newline + '__BC1__ 个项目。' : text), '返回 $k$ 个项目。');
+	}
+	const original = 'Return $k$ items.  \nKeep the order.';
+	const result = translatedContent(original, text => text.replace('Return', '返回').replace('items.', '项。').replace('Keep the order.', '保持顺序。'));
+	assert.ok(result.includes('  \n'));
+});
+
+test('preserving only protected markers cannot silently omit source prose', () => {
+	assert.throws(() => translatedContent('Return $k$ items from $a$.', text => text.includes('Return') ? (text.match(/__BC\d+__/g) ?? []).join(' ') : text), /translation-missing-prose/);
+	assert.equal(translatedContent('$a$ + $b$', text => text), '$a$ \\+ $b$');
 });
 test('GFM automatic links preserve their original address as protected source', () => {
 	for (const original of ['See www.example.com for details.', 'Contact <help@example.com>.']) {
@@ -311,4 +326,231 @@ test('formula-dense content has a compact complete payload', context => {
 	context.diagnostic(JSON.stringify({ parts: prepared.parts.length, protectedTokens: Object.keys(prepared.protected).length, batches: batches.length, payloadBytes }));
 	assert.ok(payloadBytes < 10000, 'compact complete payload bytes: ' + payloadBytes);
 	assert.deepStrictEqual(batches.flatMap(batch => batch.parts), prepared.parts);
+});
+
+function rewritePart(content: string, format: 'html' | 'markdown', translate: (part: translation.TranslationPart, protectedContent: Record<string, string>) => string): string {
+	const prepared = translation.prepareStatementTranslation(source(content, format), 'zh-CN');
+	const result = translation.applyStatementTranslation(prepared, [{ id: 'complete', parts: prepared.parts.map(part => ({ id: part.id, text: translate(part, prepared.protected) })) }]);
+	return result.sections[0].content;
+}
+const tokenFor = (protectedContent: Record<string, string>, value: string) => {
+	const token = Object.keys(protectedContent).find(key => protectedContent[key] === value);
+	assert.ok(token, 'missing protected source value: ' + value); return token;
+};
+
+test('Ice Baby formulas may move intact within their original paragraph', () => {
+	const content = '<p>Consider arrays <var>a</var> of length <var>k</var>.</p>';
+	const result = rewritePart(content, 'html', (part, values) => part.text.includes('Consider') ? '考虑长度为 ' + tokenFor(values, '<var>k</var>') + ' 的数组 ' + tokenFor(values, '<var>a</var>') + '。' : part.text);
+	assert.equal(result, '<p>考虑长度为 <var>k</var> 的数组 <var>a</var>。</p>');
+});
+
+test('inline code and formulas may change relative order without changing document structure', () => {
+	const result = rewritePart('<p>Print <code>Yes</code> if <var>C</var> holds.</p>', 'html', (part, values) => part.text.includes('Print') ? '若 ' + tokenFor(values, '<var>C</var>') + ' 成立，输出 ' + tokenFor(values, '<code>Yes</code>') + '。' : part.text);
+	assert.equal(result, '<p>若 <var>C</var> 成立，输出 <code>Yes</code>。</p>');
+});
+
+test('complete emphasis can move within a paragraph while preserving its protected children', () => {
+	for (const format of ['html', 'markdown'] as const) {
+		const original = format === 'html' ? '<p><strong>Score <var>s</var></strong> is the value for <var>a</var>.</p>' : '**Score $s$** is the value for $a$.';
+		const result = rewritePart(original, format, (part, values) => {
+			if (!part.text.includes('Score')) { return part.text; }
+			const closing = Object.keys(values).filter(key => values[key] === (format === 'html' ? '</strong>' : '**')).at(-1)!;
+			return '对于 ' + tokenFor(values, format === 'html' ? '<var>a</var>' : '$a$') + '，值为 ' + tokenFor(values, format === 'html' ? '<strong>' : '**') + '得分 ' + tokenFor(values, format === 'html' ? '<var>s</var>' : '$s$') + closing + '。';
+		});
+		assert.equal(elements(parseMarkdown(result), 'strong').length, 1);
+	}
+});
+
+test('mixed list content is one complete inline run before a nested block', () => {
+	const original = '<ul><li>Climb tower <var>i</var> and cut to tower <var>j</var>.<p>Then stop.</p>Keep <var>k</var>.</li></ul>';
+	const prepared = translation.prepareStatementTranslation(source(original, 'html'), 'zh-CN');
+	const climb = prepared.parts.filter(part => part.text.includes('Climb') || part.text.includes('and cut'));
+	assert.equal(climb.length, 1);
+	assert.match(climb[0].text, /Climb tower __BC\d+__ and cut to tower __BC\d+__\./);
+	assert.ok(!prepared.parts.some(part => part.text === '.'));
+	assert.equal(translation.applyStatementTranslation(prepared, [{ id: 'all', parts: prepared.parts }]).sections[0].content, original);
+});
+
+test('numeric atoms can follow natural word order while retaining identity and signs', () => {
+	const result = rewritePart('Ball 1 has value 3.', 'markdown', (part, values) => part.text.includes('Ball') ? '数值为 ' + tokenFor(values, '3') + ' 的球 ' + Object.keys(values).filter(key => values[key] === '1').at(-1)! + '。' : part.text);
+	assert.equal(result, '数值为 3 的球 1。');
+});
+
+test('reordering cannot move atoms across paired containers or source line breaks', () => {
+	for (const [content, format, first, second] of [
+		['<p><strong>Keep <var>a</var></strong> beside <var>b</var>.</p>', 'html', '<var>a</var>', '<var>b</var>'],
+		['<p><a href="https://example.org">Keep <var>a</var></a> beside <var>b</var>.</p>', 'html', '<var>a</var>', '<var>b</var>'],
+		['Keep [$a$ here](https://example.org) beside $b$.', 'markdown', '$a$', '$b$'],
+		['<p>Keep <var>a</var><br>beside <var>b</var>.</p>', 'html', '<var>a</var>', '<var>b</var>'],
+		['Keep $a$ here.\nKeep $b$ there.', 'markdown', '$a$', '$b$']
+	] as const) {
+		assert.throws(() => rewritePart(content, format, (part, values) => {
+			const a = tokenFor(values, first), b = tokenFor(values, second);
+			return part.text.includes(a) && part.text.includes(b) ? part.text.replace(a, '@swap@').replace(b, a).replace('@swap@', b) : part.text;
+		}), /translation-protected-content/, content);
+	}
+});
+
+test('crossed tag pairs remain invalid even when every token appears once', () => {
+	assert.throws(() => rewritePart('<p><strong>Keep <em>important</em></strong> text.</p>', 'html', (part, values) => {
+		const a = tokenFor(values, '</strong>'), b = tokenFor(values, '</em>');
+		return part.text.includes(a) ? part.text.replace(a, '@swap@').replace(b, a).replace('@swap@', b) : part.text;
+	}), /translation-protected-content/);
+});
+
+test('distinct numeric identities cannot be joined or acquire a different sign or exponent', () => {
+	for (const mutation of ['joined', 'sign', 'fraction', 'exponent']) {
+		assert.throws(() => rewritePart('Keep -5 and 10 separate.', 'markdown', (part, values) => {
+			if (!part.text.includes('Keep')) { return part.text; }
+			const a = tokenFor(values, '-5'), b = tokenFor(values, '10');
+			return mutation === 'joined' ? '保留 ' + a + b : mutation === 'sign' ? '保留 ' + a + ' 和 -' + b : mutation === 'fraction' ? '保留 ' + a + '.' + b : '保留 ' + a + 'e+' + b;
+		}), /translation-protected-content/, mutation);
+	}
+});
+
+test('raw mapping values and pronouns do not replace required formula IDs', () => {
+	for (const replacement of ['<var>a</var>', '其']) {
+		assert.throws(() => rewritePart('<p>Keep <var>a</var> intact.</p>', 'html', (part, values) => part.text.includes('Keep') ? '保留 ' + replacement + '。' : part.text.replace(tokenFor(values, '<var>a</var>'), replacement)), /translation-protected-content:missing-token/);
+	}
+});
+
+test('inline containers with block descendants retain separate host-owned paragraphs', () => {
+	const input = source('<a href="#"><p>First <var>a</var>.</p><p>Second <var>b</var>.</p></a>', 'html');
+	const prepared = translation.prepareStatementTranslation(input, 'zh-CN');
+	assert.notEqual(prepared.parts.find(part => part.text.includes('First'))?.id, prepared.parts.find(part => part.text.includes('Second'))?.id);
+	assert.deepStrictEqual(translation.applyStatementTranslation(prepared, [{ id: 'all', parts: prepared.parts }]).sections, input.version.sections);
+});
+
+test('numeric formulas cannot acquire signs or decimal prefixes outside their markers', () => {
+	for (const [original, format, value] of [['<p>The bound is <var>10</var>.</p>', 'html', '<var>10</var>'], ['The bound is $10$.', 'markdown', '$10$']] as const) {
+		for (const prefix of ['-', '+', '.', '−']) {
+			assert.throws(() => rewritePart(original, format, (part, values) => part.text.replace(tokenFor(values, value), prefix + tokenFor(values, value))), /translation-protected-content/, prefix + original);
+		}
+	}
+});
+
+test('reference-style links can move as whole containers', () => {
+	const original = 'Read [the guide][ref] beside $n$.\n\n[ref]: https://example.org';
+	const result = rewritePart(original, 'markdown', (part, values) => {
+		if (!part.text.includes('Read')) { return part.text; }
+		return '对于 ' + tokenFor(values, '$n$') + '，阅读 ' + tokenFor(values, '[') + '指南' + tokenFor(values, '][ref]') + '。';
+	});
+	assert.equal(elements(parseMarkdown(result), 'a').length, 1);
+	assert.match(result, /\[ref\]: https:\/\/example.org/);
+});
+
+test('marker-like literals inside destinations stay inside the immutable delimiter', () => {
+	for (const [content, format] of [
+		['See [the guide](https://example.org/__BC0__).', 'markdown'],
+		['<p><a href="https://example.org/__BC0__">Keep <var>a</var></a> with <var>b</var>.</p>', 'html']
+	] as const) {
+		const translated = translatedContent(content, text => text, format);
+		if (format === 'html') { assert.equal(translated, content); }
+		else { assert.equal(elements(parseMarkdown(translated), 'a')[0].properties.href, 'https://example.org/__BC0__'); }
+	}
+	assert.throws(() => rewritePart('<p><a href="/__BC0__">Keep <var>a</var></a> with <var>b</var>.</p>', 'html', (part, values) => {
+		const a = tokenFor(values, '<var>a</var>'), b = tokenFor(values, '<var>b</var>');
+		return part.text.replace(a, '@swap@').replace(b, a).replace('@swap@', b);
+	}), /translation-protected-content/);
+});
+
+test('actual rejected Flash translations restore with immutable IDs under the new contract', () => {
+	for (const fixture of translationRealCases) {
+		const prepared = translation.prepareStatementTranslation(source(fixture.source, 'html'), 'zh-CN');
+		const contentSlots = prepared.slots.filter(slot => slot.field === 'content');
+		assert.equal(contentSlots.length, 1, fixture.problem);
+		const available = contentSlots[0].tokens.slice(), renamed = new Map<string, string>();
+		for (const [oldToken, value] of Object.entries(fixture.originalMapping)) {
+			if (value === '<p>' || value === '</p>') { renamed.set(oldToken, ''); continue; }
+			const index = available.findIndex(key => prepared.protected[key] === value);
+			assert.ok(index >= 0, fixture.problem + ' missing ' + value);
+			renamed.set(oldToken, available.splice(index, 1)[0]);
+		}
+		assert.equal(available.length, 0, fixture.problem);
+		const translated = fixture.actualResponse.replace(/__BC\d+__/g, key => renamed.get(key)!);
+		const result = translation.applyStatementTranslation(prepared, [{ id: 'actual', parts: prepared.parts.map(part => part.id === contentSlots[0].partId ? { ...part, text: translated } : part) }]);
+		const expected = fixture.actualResponse.replace(/__BC\d+__/g, key => fixture.originalMapping[key as keyof typeof fixture.originalMapping]!);
+		assert.equal(result.sections[0].content, expected, fixture.problem);
+	}
+});
+
+test('English word hyphens before a formula are not a numeric minus sign', () => {
+	const original = '<p>Given a length-<var>N</var> sequence <var>A</var>.</p>';
+	assert.equal(rewritePart(original, 'html', (part, values) => part.text.includes('Given') ? '给定序列 ' + tokenFor(values, '<var>A</var>') + '，长度为 ' + tokenFor(values, '<var>N</var>') + '。' : part.text), '<p>给定序列 <var>A</var>，长度为 <var>N</var>。</p>');
+	assert.throws(() => rewritePart(original, 'html', (part, values) => part.text.includes('Given') ? '给定长度为 -' + tokenFor(values, '<var>N</var>') + ' 的序列 ' + tokenFor(values, '<var>A</var>') + '。' : part.text), /translation-protected-content:numeric/);
+	assert.throws(() => rewritePart(original, 'html', (part, values) => part.text.includes('Given') ? 'Output-' + tokenFor(values, '<var>N</var>') + ' and ' + tokenFor(values, '<var>A</var>') : part.text), /translation-protected-content:numeric/);
+});
+
+test('identical title and HTML text do not share Markdown-only protected ranges', () => {
+	const content = 'Read `the answer`.';
+	const base = source(content, 'html'), input = { ...base, version: { ...base.version, title: content } };
+	const prepared = translation.prepareStatementTranslation(input, 'zh-CN');
+	const result = translation.applyStatementTranslation(prepared, [{ id: 'complete', parts: prepared.parts.map(part => ({ ...part, text: part.text.replace('the answer', '答案') })) }]);
+	assert.equal(result.sections[0].content, 'Read `答案`.');
+});
+
+test('transparent markup cannot hide numeric joins or signs on inline code', () => {
+	for (const [content, format] of [['Read **3** and 10.', 'markdown'], ['<p>Read <b>3</b> and 10.</p>', 'html']] as const) {
+		assert.throws(() => rewritePart(content, format, part => part.text.replace(' and ', '')), /translation-protected-content:numeric/);
+	}
+	assert.throws(() => rewritePart('The bound is `10`.', 'markdown', (part, values) => part.text.replace(tokenFor(values, '`10`'), '-' + tokenFor(values, '`10`'))), /translation-protected-content:numeric/);
+	const entity = translatedContent('Read 10.', text => text.replace('Read ', 'Read &minus;'));
+	assert.equal(renderedText(parseMarkdown(entity)), 'Read &minus;10.');
+});
+
+test('numeric character entities cannot join other numeric atoms or acquire signs', () => {
+	for (const format of ['html', 'markdown'] as const) {
+		for (const entity of ['&#49;', '&#x31;']) {
+			const prose = 'Keep 10 and ' + entity + ' separate.', content = format === 'html' ? '<p>' + prose + '</p>' : prose;
+			for (const mutation of ['joined', 'sign', 'fraction', 'exponent']) {
+				assert.throws(() => rewritePart(content, format, (part, values) => {
+					if (!part.text.includes('Keep')) { return part.text; }
+					const first = tokenFor(values, '10'), second = tokenFor(values, entity);
+					return '保留 ' + first + (mutation === 'joined' ? '' : mutation === 'sign' ? ' 和 -' : mutation === 'fraction' ? '.' : 'e+') + second + '。';
+				}), /translation-protected-content:numeric/, format + ':' + entity + ':' + mutation);
+			}
+			const translated = rewritePart(content, format, (part, values) => part.text.includes('Keep') ? '分别保留 ' + tokenFor(values, entity) + ' 和 ' + tokenFor(values, '10') + '。' : part.text);
+			assert.equal(renderedText(parseMarkdown(translated)), '分别保留 1 和 10。');
+		}
+	}
+});
+
+test('shortcut and collapsed references preserve escaped and entity-encoded label identities', () => {
+	for (const label of ['a\\]b', 'a&amp;b', 'a\\*b']) {
+		for (const suffix of ['', '[]']) {
+			const content = 'Read [' + label + ']' + suffix + '.\n\n[' + label + ']: https://example.org';
+			const translated = translatedContent(content, text => text.replace('Read', '阅读').replace('a', '甲'));
+			const links = elements(parseMarkdown(translated), 'a');
+			assert.equal(links.length, 1, label + suffix);
+			assert.equal(links[0].properties.href, 'https://example.org/');
+			assert.match(renderedText(links[0]), /^甲/);
+		}
+	}
+});
+
+test('inline HTML spanning Markdown paragraphs stays fixed while both paragraphs translate', () => {
+	const content = translatedContent('Read <span>first\n\nsecond</span>.', text => text.replace('Read', '阅读').replace('first', '第一段').replace('second', '第二段'));
+	assert.equal(content, '阅读 <span>第一段\n\n第二段</span>\\.');
+	assert.match(renderedText(parseMarkdown(content)), /阅读 第一段[\s\S]*第二段/);
+});
+
+test('mixed block siblings do not freeze the order of a preceding inline run', () => {
+	const result = rewritePart('<div>Read <var>a</var> with <code>b</code> here.<p>Next.</p></div>', 'html', (part, values) => part.text.includes('Read') ? '先读 ' + tokenFor(values, '<code>b</code>') + '，再读 ' + tokenFor(values, '<var>a</var>') + '。' : part.text);
+	assert.equal(result, '<div>先读 <code>b</code>，再读 <var>a</var>。<p>Next.</p></div>');
+});
+
+test('translated shorthand and collapsed reference labels keep their original destination', () => {
+	for (const label of ['[guide]', '[guide][]']) {
+		const content = 'Read ' + label + '.\n\n[guide]: https://one.example\n[指南]: https://two.example';
+		const result = translatedContent(content, text => text.replace('guide', '指南'));
+		assert.equal(elements(parseMarkdown(result), 'a')[0].properties.href, 'https://one.example/');
+	}
+});
+
+test('literal HTML tags inside Markdown code cannot hide the trailing sentence', () => {
+	for (const code of ['`<code>`', '`<var>`', '`<style>`']) {
+		const content = 'Print ' + code + ' before reading the next line.';
+		const result = translatedContent(content, text => text.replace('Print ', '输出 ').replace(' before reading the next line.', ' 后读取下一行。'));
+		assert.equal(renderedText(parseMarkdown(result)), '输出 ' + code.slice(1, -1) + ' 后读取下一行。');
+	}
 });

@@ -1,5 +1,13 @@
 # Beacon
 
+题面翻译的首轮可恢复失败支持用户主动“重试失败片段”，同任务至多一次，沿用原模型并复用当前任务内已验证的片段；没有自动重试或半篇缓存。180秒总期限包含等待选择，取消、关闭或模型配置变化后的恢复会清理暂存。官方DeepSeek翻译使用JSON模式及非思考任务独立采样策略；其他兼容端点按已确认能力处理，不修改聊天参数。格式包装／软换行容错、纯保护符漏译拦截与分类诊断已接入，真实模型成功率单独验收。
+
+Problem translation can retry failed parts once after an explicit user action, keeping verified parts only within the active task. It retains the original model and publishes only the complete validated result. The 180-second deadline includes the user decision. Official DeepSeek translation uses JSON mode and independent non-thinking sampling; unknown endpoints and chat parameters retain their behavior. Actual model success rates require separate evaluation.
+
+公式、代码和数值保持原样，允许在同一合法容器内随中文语序整体换位；段落／列表项、原换行、链接与强调配对及受保护内容归属继续检查。混合列表按连续行内内容分段。可恢复的内容错误先保留其他独立批次结果；用户重试时附带具体错误纠正信息，不反复生成已验证片段。技术校验通过不等于题意一定翻译正确。
+
+Formulas, code and numbers remain immutable while whole atoms may follow natural word order within their original container. Paragraphs, list items, source line breaks, paired links/emphasis and protected child ownership remain checked. Mixed lists preserve complete inline runs. Recoverable content errors retain independent batch results; an explicit retry includes local correction details and excludes verified parts. Technical validation does not certify semantic accuracy.
+
 题面翻译在 Beacon 设置的“模型配置”下方独立配置模型，共用已有服务商连接与密钥，切换聊天模型不改变翻译选择。题面页常驻 zh-CN／en，缺失项标“原题未提供，点击翻译”，已生成版本标“译文”。用户选择缺失项才产生翻译请求，不带聊天历史或人格，可取消；完整校验并保存后切换，失败保留原文。应用缓存默认30题，跨工作区／重启共用，原文变化失效对应译文；fetchProblem只读指定题目与语种，不列目录、不翻译或写缓存。
 
 Problem translation has an independent model selection below Model configuration in Beacon Settings, sharing the saved provider connection and key. It sends only the problem with a task-specific prompt. A missing zh-CN/en option explicitly offers translation; generated versions are marked Translation. Completion is validated and persisted before display; cancellation or failure retains the original. The shared 30-problem cache is independent of activity records, and fetchProblem performs exact read-only language lookup.

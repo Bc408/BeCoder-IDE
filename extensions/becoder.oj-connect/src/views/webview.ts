@@ -21,6 +21,7 @@ export function labels(): Record<string, string> {
 		statementMissing: vscode.l10n.t('Not provided by source; click to translate'), statementTranslated: vscode.l10n.t('Translation'),
 		translatingChinese: vscode.l10n.t('Translating to Chinese…'), translatingEnglish: vscode.l10n.t('Translating to English…'), cancelTranslation: vscode.l10n.t('Cancel translation'),
 		translationWaiting: vscode.l10n.t('Waiting for the translation model…'), translationReceiving: vscode.l10n.t('The model is generating the translation…'), translationValidating: vscode.l10n.t('Checking the complete translation…'), translationSaving: vscode.l10n.t('Saving the translation…'),
+		translationRetry: vscode.l10n.t('Some parts failed. Verified parts are kept until you retry, cancel or the task expires.'), retryTranslation: vscode.l10n.t('Retry failed parts'),
 		chooseLanguage: vscode.l10n.t('Choose a compiler'), languagesLoading: vscode.l10n.t('Loading compiler options…'), languagesUnavailable: vscode.l10n.t('Compiler options unavailable'), languagesLoginRequired: vscode.l10n.t('Sign in to load compiler options'), statementLanguage: vscode.l10n.t('Statement language'), problem: vscode.l10n.t('Problem'), verdict: vscode.l10n.t('Verdict'), resources: vscode.l10n.t('Time / Memory'),
 		'Time Limit': vscode.l10n.t('Time Limit'), 'Memory Limit': vscode.l10n.t('Memory Limit'),
 		difficulty: vscode.l10n.t('Problem Difficulty'), tags: vscode.l10n.t('Problem Tags'),

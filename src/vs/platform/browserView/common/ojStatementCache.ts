@@ -17,6 +17,7 @@ export interface IProblemStatementCacheService {
 	merge(windowId: number, document: StatementContent): Promise<StatementContent>;
 	publishAcquired(windowId: number, document: StatementContent): Promise<StatementContent>;
 	acquireTranslation(windowId: number, source: StatementRead, target: StatementLanguage): Promise<StatementTranslationTicket>;
+	validateTranslation(windowId: number, ticketId: string): Promise<void>;
 	publishTranslation(windowId: number, ticketId: string, version: StatementVersion): Promise<StatementContent>;
 	releaseTranslation(windowId: number, ticketId: string): Promise<void>;
 }

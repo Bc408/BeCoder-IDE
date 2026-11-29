@@ -12,17 +12,19 @@ import { MenuId, MenuRegistry, isIMenuItem, isISubmenuItem, MenuItemAction, Subm
 import { BrowserViewCommandId } from '../../../../../platform/browserView/common/browserView.js';
 import { ContextKeyExpression } from '../../../../../platform/contextkey/common/contextkey.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { GroupDirection, IEditorGroup, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { browserProblemMenu, BrowserProblemContribution } from '../../electron-browser/features/browserProblemFeature.js';
 
 const taskUrl = 'https://atcoder.jp/contests/abc086/tasks/abc086_a';
 
-function fixture(store: Pick<DisposableStore, 'add'>) {
+function fixture(store: Pick<DisposableStore, 'add'>, layout?: { groups: IEditorGroupsService; browserGroup: IEditorGroup; browserInput: unknown }) {
 	const attached = store.add(new Emitter<unknown>()), navigating = store.add(new Emitter<void>()), navigated = store.add(new Emitter<void>()), loading = store.add(new Emitter<void>());
 	const context = new MockContextKeyService();
 	context.createKey('activeEditor', 'workbench.editor.browser');
 	context.contextMatchesRules = (rule: ContextKeyExpression) => rule.evaluate({ getValue: key => context.getContextKeyValue(key) });
 	const model = { id: 'browser-fixture', url: taskUrl, loading: false, onWillNavigate: navigating.event, onDidNavigate: navigated.event, onDidChangeLoadingState: loading.event };
-	const editor = { model, onDidChangeModel: attached.event, group: { id: 1 }, input: undefined };
+	const editor = { model, onDidChangeModel: attached.event, group: layout?.browserGroup ?? { id: 1 }, input: layout?.browserInput };
 	const commands: { id: string; args: unknown[] }[] = [];
 	const errors: unknown[] = [];
 	const serviceCalls: { name: string; args: unknown[] }[] = [];
@@ -49,7 +51,7 @@ function fixture(store: Pick<DisposableStore, 'add'>) {
 	};
 	const contribution = store.add(new BrowserProblemContribution(editor as never, context, service as never,
 		{ executeCommand: async (id: string, ...args: unknown[]) => { commands.push({ id, args }); return execute(id, args); } } as never,
-		{ info: () => undefined, error: (error: unknown) => errors.push(error) } as never, { groups: [] } as never));
+		{ info: () => undefined, error: (error: unknown) => errors.push(error) } as never, layout?.groups ?? { groups: [] } as never));
 	attached.fire({ model });
 	const settled = async () => { for (let index = 0; index < 10; index++) { await Promise.resolve(); } };
 	return {
@@ -134,4 +136,66 @@ suite('Browser problem actions', () => {
 		assert.deepStrictEqual(imported.args[4], { scope: originalScope, trigger: 'import-cph' });
 		assert.equal(f.commands.filter(command => command.id === '_becoder.beacon.context').length, 1);
 	});
+
+	for (const scenario of ['new group', 'reused right group', 'existing left group', 'source already on the left', 'new group with other tabs'] as const) {
+		test(`CPH import keeps the source left of the browser: ${scenario}`, async () => {
+			const source = { resource: URI.file('C:/practice/atcoder/abc086_a.cpp') };
+			const browserInput = { resource: URI.parse('vscode-browser://problem') };
+			const other = { resource: URI.file('C:/practice/other.cpp') };
+			type Input = typeof source;
+			const groups: ReturnType<typeof group>[] = [];
+			function group(id: number, editors: Input[]) {
+				return {
+					id, editors, get count() { return editors.length; },
+					contains: (input: Input) => editors.some(editor => editor.resource.toString() === input.resource.toString()),
+					findEditors: (resource: URI) => editors.filter(editor => editor.resource.toString() === resource.toString()),
+					moveEditor: (input: Input, target: { editors: Input[] }) => {
+						if (!target.editors.includes(input)) { target.editors.push(input); }
+						editors.splice(editors.indexOf(input), 1);
+						return true;
+					}
+				};
+			}
+			const browserGroup = group(1, [browserInput]);
+			const sourceGroup = group(2, scenario === 'reused right group' || scenario === 'new group with other tabs' ? [other] : []);
+			const leftGroup = scenario === 'existing left group' ? group(3, [other]) : undefined;
+			if (leftGroup) { groups.push(leftGroup); }
+			if (scenario === 'source already on the left') { groups.push(sourceGroup); }
+			groups.push(browserGroup);
+			if (scenario === 'reused right group') { groups.push(sourceGroup); }
+			const service = {
+				groups, activeGroup: sourceGroup,
+				getGroup: (id: number) => groups.find(group => group.id === id),
+				findGroup: (scope: { direction: GroupDirection }, from: typeof browserGroup) => {
+					assert.strictEqual(scope.direction, GroupDirection.LEFT);
+					return groups[groups.indexOf(from) - 1];
+				},
+				addGroup: (from: typeof browserGroup, direction: GroupDirection) => {
+					assert.strictEqual(direction, GroupDirection.LEFT);
+					const added = group(4, []); groups.splice(groups.indexOf(from), 0, added); return added;
+				},
+				moveGroup: (moved: typeof sourceGroup, from: typeof browserGroup, direction: GroupDirection) => {
+					assert.strictEqual(direction, GroupDirection.LEFT);
+					groups.splice(groups.indexOf(moved), 1); groups.splice(groups.indexOf(from), 0, moved); return moved;
+				},
+				removeGroup: (removed: typeof sourceGroup) => { groups.splice(groups.indexOf(removed), 1); }
+			};
+			const f = fixture(store, { groups: service as never, browserGroup: browserGroup as never, browserInput }); await f.settled();
+			f.setExecute(async id => {
+				if (id !== '_becoder.cph.importProblem') { return undefined; }
+				if (!groups.includes(sourceGroup)) { groups.push(sourceGroup); }
+				sourceGroup.editors.push(source);
+				return { problem: { srcPath: source.resource.fsPath } };
+			});
+			await f.contribution.run('cph');
+			assert.deepStrictEqual(f.errors, []);
+			const sourceIndex = groups.findIndex(group => group.editors.includes(source));
+			assert.strictEqual(sourceIndex, groups.indexOf(browserGroup) - 1);
+			assert.deepStrictEqual(browserGroup.editors, [browserInput]);
+			if (leftGroup) { assert.deepStrictEqual(leftGroup.editors, [other, source]); assert.strictEqual(groups.length, 2); }
+			if (scenario === 'reused right group' || scenario === 'new group with other tabs') {
+				assert.deepStrictEqual(sourceGroup.editors, [other], 'Unrelated tabs keep their original group');
+			}
+		});
+	}
 });

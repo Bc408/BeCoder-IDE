@@ -7,7 +7,8 @@ import * as vscode from 'vscode';
 export function userError(error: unknown): string {
 	const message = error instanceof Error ? error.message : String(error);
 	if (message === 'translation-model-unavailable') { return vscode.l10n.t('Choose an available translation model in Beacon Settings → Problem translation.'); }
-	if (message === 'translation-response-timeout' || message === 'translation-timeout') { return vscode.l10n.t('The translation model did not respond in time. The original statement is retained. Try again or choose a faster model.'); }
+	if (message === 'translation-response-timeout') { return vscode.l10n.t('The translation model did not respond in time. The original statement is retained. Try again or choose a faster model.'); }
+	if (message === 'translation-timeout') { return vscode.l10n.t('The translation task expired, including any wait for a retry decision. The original statement is retained. Select the language to start again.'); }
 	if (message === 'translation-stream-timeout') { return vscode.l10n.t('The translation stream stopped responding. The original statement is retained. Check the connection and try again.'); }
 	if (message === 'translation-authentication') { return vscode.l10n.t('The translation provider rejected the credentials or model access. Check the connection in Beacon settings.'); }
 	if (message === 'translation-quota') { return vscode.l10n.t('The translation provider account has insufficient balance. The original statement is retained.'); }
@@ -19,7 +20,17 @@ export function userError(error: unknown): string {
 	if (message === 'statement-translation-busy') { return vscode.l10n.t('This problem is already being translated.'); }
 	if (message === 'statement-source-changed' || message === 'statement-translation-owner') { return vscode.l10n.t('The problem changed or the translation was cancelled. Select the language again to start a new translation.'); }
 	if (message === 'translation-capacity' || message === 'translation-too-large') { return vscode.l10n.t('The problem exceeds this model\u2019s translation capacity. Choose a model with a larger context or output limit. The original statement is retained.'); }
-	if (['translation-incomplete', 'translation-invalid-output', 'translation-invalid-structure', 'translation-protected-content'].includes(message)) { return vscode.l10n.t('The translation is incomplete or changed protected content. The original statement is retained. Try again or choose another translation model.'); }
+	if (message === 'translation-truncated') { return vscode.l10n.t('The model reached its output limit before finishing the translation. The original statement is retained. Check the output limit or choose another model.'); }
+	if (message === 'translation-empty-response') { return vscode.l10n.t('The model returned an empty translation. The original statement is retained. Retry or check the selected model.'); }
+	if (message === 'translation-incomplete') { return vscode.l10n.t('The provider did not confirm a complete response. The original statement is retained. Check the connection or retry.'); }
+	if (message === 'translation-invalid-output') { return vscode.l10n.t('The model returned an invalid translation format or missing parts. The original statement is retained.'); }
+	if (message === 'translation-protected-content:missing-token') { return vscode.l10n.t('The translation omitted protected content. The original statement is retained.'); }
+	if (message === 'translation-protected-content:duplicate-token') { return vscode.l10n.t('The translation duplicated protected content. The original statement is retained.'); }
+	if (message === 'translation-protected-content:token-order') { return vscode.l10n.t('The translation reordered protected content. The original statement is retained.'); }
+	if (message.startsWith('translation-protected-content')) { return vscode.l10n.t('The translation changed protected content or numeric values. The original statement is retained.'); }
+	if (message === 'translation-invalid-structure') { return vscode.l10n.t('The translation changed the document structure. The original statement is retained.'); }
+	if (message === 'translation-missing-prose') { return vscode.l10n.t('The translation omitted text while retaining only symbols or formulas. The original statement is retained.'); }
+	if (message === 'translation-model-changed') { return vscode.l10n.t('The translation model or settings changed. Retained parts were discarded. Select the language to start again.'); }
 	if (message === 'statement-cache-publication-uncertain') { return vscode.l10n.t('The translation save could not be confirmed. The original statement is retained. Reopen the problem to check before translating again.'); }
 	if (message.startsWith('statement-cache-')) { return vscode.l10n.t('The translation could not be saved. The original statement is retained. Check available storage and reopen the problem before trying again.'); }
 	if (message.startsWith('statement-')) { return vscode.l10n.t('The statement is unavailable for translation. Reopen the problem and select the language again.'); }

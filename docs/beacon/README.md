@@ -6,6 +6,9 @@
 
 | 文档 | 职责 |
 | --- | --- |
+| [翻译代码审查与清理](review/2026-11-29-translation-code-review.md) | 数字实体、原始引用身份、跨段HTML、过期恢复与失败界面修复；清理不可达分支及无消费者状态，离线回放和交付边界单列 |
+| [真实题库驱动的翻译修复](../superpowers/plans/2026-11-29-translation-real-corpus-fixes.md) | 内容原子与结构边界分开验证、完整行内分段、局部纠错及独立批次保留；40题重复实测与源码检查／stage／负责人验收分别记录 |
+| [翻译稳定性收敛](../superpowers/specs/2026-11-29-translation-stability-design.md) · [实施计划](../superpowers/plans/2026-11-29-translation-stability.md) | 分类诊断、确定性包装／软换行处理、空正文拦截、官方DeepSeek JSON模式与一次用户主动失败片段恢复；保持整题原子发布，实际成功率单独验收 |
 | [翻译审查修复与视觉收敛](../superpowers/specs/2026-11-29-translation-review-fixes-design.md) · [实施计划](../superpowers/plans/2026-11-29-translation-review-fixes.md) | 内容保真、思考参数省略、结构化错误、AtCoder语种偏好及设置请求竞态；窄屏布局、独立译文标记和分层进度；验证边界见实施状态与本轮台账 |
 | [翻译速度与稳定性优化](../superpowers/specs/2026-11-28-statement-translation-performance-design.md) · [实施计划](../superpowers/plans/2026-11-28-statement-translation-performance.md) | 翻译独立思考策略、短保护标记、Token估算、长题2并发和分阶段超时／诊断；完整校验与发布保持，真实服务速度单独验收 |
 | [题面缓存与中英翻译设计](../superpowers/specs/2026-11-28-problem-statement-translation-design.md) · [实施计划](../superpowers/plans/2026-11-28-problem-statement-translation.md) | 应用级30题缓存、中英语种、独立翻译模型与fetchProblem本地路由；负责人已确认 Native；源码已接入，源码验证与真实模型／stage／负责人验收分开记录 |

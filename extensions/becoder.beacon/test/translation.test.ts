@@ -5,6 +5,8 @@ import * as provider from '../src/provider';
 import { responsesStream } from './responsesFixture';
 import type { ProviderId } from '../src/connection';
 import * as translation from '../src/translation';
+import { estimateTranslationTokens, prepareStatementTranslation, translationBatches, translationPayload } from '../src/translationContent';
+import { translationSystemPrompt } from '../src/translationPrompts';
 import type { StatementTranslationTicket } from 'becoder-oj-connect';
 
 function completion(content: string): Response {
@@ -16,6 +18,280 @@ const ticket = (): StatementTranslationTicket => ({ id: 'fixture', targetLanguag
 	version: { language: 'en', origin: 'site', title: 'Segments', sections: [{ format: 'markdown', content: Array.from({ length: 12 }, () => 'Find the smallest valid segment. '.repeat(15)).join('\n\n') }] }, samples: [], limits: [], interactive: false
 } });
 const taskConnection = { provider: 'deepseek' as const, baseURL: 'https://fixture.invalid/v1', model: 'fixture', apiKey: 'fixture-key', parameters: { maxOutputTokens: 1000 }, capabilities: { purpose: 'chat' as const, reasoning: true, tools: false, vision: false, source: 'manual' as const, contextWindow: 16000, maxInputTokens: 12000, maxOutputTokens: 4000 } };
+
+test('complete fenced JSON is accepted but malformed wrappers and extra prose remain rejected', async () => {
+	const base = ticket(), input: StatementTranslationTicket = { ...base, source: { ...base.source, version: { ...base.source.version, sections: [{ format: 'markdown', content: 'Return the answer.' }] } } };
+	for (const [before, after, accepted] of [['```json\n', '\n```', true], ['```\r\n', '\r\n```', true], ['Here is the translation:\n', '', false], ['```json\n', '', false]] as const) {
+		const pending = translation.translateStatement(input, taskConnection, new AbortController().signal, () => {}, {
+			generate: async (_connection, _system, payload) => before + JSON.stringify({ parts: JSON.parse(payload).parts }) + after
+		});
+		if (accepted) { assert.equal((await pending).language, 'zh-CN'); } else { await assert.rejects(pending, /translation-invalid-output/); }
+	}
+});
+
+test('manual recovery waits for a user decision and regenerates only failed parts once', async () => {
+	const base = ticket(), input: StatementTranslationTicket = { ...base, source: { ...base.source, version: { ...base.source.version, sections: [{ format: 'markdown', content: 'Return $k$ items.\n\nKeep their order.' }] } } };
+	const payloads: { parts: { id: string; text: string }[]; repair?: { previous: string; failures: { code: string; issue: string; partId?: string }[] } }[] = [];
+	let decide!: (retry: boolean) => void, decisions = 0;
+	const options: translation.TranslationOptions & { retry(signal: AbortSignal): Promise<boolean> } = {
+		retry: async () => { decisions++; return new Promise(resolve => { decide = resolve; }); },
+		generate: async (_connection, _system, payload) => {
+			const value = JSON.parse(payload); payloads.push(value);
+			return JSON.stringify({ parts: value.parts.map((part: { id: string; text: string }) => ({ ...part, text: payloads.length === 1 && part.id === '2' ? part.text.replace(/__BC\d+__/, '') : part.text })) });
+		}
+	};
+	const pending = translation.translateStatement(input, taskConnection, new AbortController().signal, () => {}, options);
+	void pending.catch(() => {}); await flush();
+	assert.equal(decisions, 1); assert.equal(payloads.length, 1, 'no automatic retry');
+	decide(true);
+	const result = await pending;
+	assert.deepEqual(payloads[1].parts.map(part => part.id), ['2']);
+	assert.equal(payloads[0].repair, undefined);
+	assert.equal(payloads[1].repair?.failures[0].issue, 'missing-token');
+	assert.equal(payloads[1].repair?.failures[0].partId, '2');
+	assert.deepEqual(JSON.parse(payloads[1].repair!.previous).parts.map((part: { id: string }) => part.id), ['2'], 'already verified text is not replayed as failed output');
+	assert.equal(decisions, 1); assert.ok(result.sections[0].content.includes('$k$'));
+});
+
+test('a recoverable content error lets siblings and remaining batches finish before requesting recovery', async () => {
+	const controller = new AbortController();
+	let calls = 0, decisions = 0, siblingSignal: AbortSignal | undefined, finishSibling!: () => void;
+	const payloads: { parts: { id: string; text: string }[]; repair?: { previous: string; failures: { issue: string }[] } }[] = [];
+	const pending = translation.translateStatement(ticket(), taskConnection, controller.signal, () => {}, {
+		retry: async () => { decisions++; return true; },
+		generate: async (_connection, _system, payload, signal) => {
+			const value = JSON.parse(payload); payloads.push(value); calls++;
+			if (calls === 1) { return 'invalid-json'; }
+			if (calls === 2) {
+				siblingSignal = signal;
+				return new Promise<string>((resolve, reject) => {
+					finishSibling = () => resolve(JSON.stringify({ parts: value.parts }));
+					signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+				});
+			}
+			return JSON.stringify({ parts: value.parts });
+		}
+	});
+	void pending.catch(() => {});
+	try {
+		await flush();
+		assert.equal(siblingSignal?.aborted, false, 'a bad translation is not user cancellation');
+		assert.ok(calls > 2, 'the worker continues independent batches after a content failure');
+		assert.equal(decisions, 0, 'recovery does not race still-running sibling work');
+		const completedRoundRequests = payloads.length;
+		finishSibling();
+		assert.equal((await pending).language, 'zh-CN');
+		assert.equal(decisions, 1);
+		assert.equal(payloads.length, completedRoundRequests + 1);
+		assert.deepEqual(payloads.at(-1)!.parts.map(part => part.id), payloads[0].parts.map(part => part.id));
+		assert.equal(payloads.at(-1)!.repair?.previous, 'invalid-json');
+		assert.equal(payloads.at(-1)!.repair?.failures[0].issue, 'json');
+	} finally { controller.abort(); await pending.catch(() => {}); }
+});
+
+test('oversized rejected output is omitted from a capacity-bounded correction request', async () => {
+	const base = ticket(), input: StatementTranslationTicket = { ...base, source: { ...base.source, version: { ...base.source.version, sections: [{ format: 'markdown', content: 'Return $k$ items.' }] } } };
+	const connection = { ...taskConnection, capabilities: { ...taskConnection.capabilities, maxInputTokens: 2500, contextWindow: 4500 } };
+	let calls = 0;
+	await translation.translateStatement(input, connection, new AbortController().signal, () => {}, {
+		retry: async () => true,
+		generate: async (_connection, _system, payload) => {
+			const value = JSON.parse(payload); calls++;
+			if (calls === 1) { return 'rejected '.repeat(3000); }
+			assert.equal(value.repair.previous, '');
+			assert.equal(value.repair.failures[0].issue, 'json');
+			assert.ok(payload.length < 3000);
+			return JSON.stringify({ parts: value.parts });
+		}
+	});
+	assert.equal(calls, 2);
+});
+
+test('part validation failures retain independently completed batches for the one correction', async () => {
+	const base = ticket(), input: StatementTranslationTicket = { ...base, source: { ...base.source, version: { ...base.source.version, sections: [{ format: 'markdown', content: Array.from({ length: 12 }, () => 'Find the smallest segment containing $x$. '.repeat(15)).join('\n\n') }] } } };
+	const controller = new AbortController();
+	const payloads: { parts: { id: string; text: string }[]; repair?: { previous: string; failures: { issue: string; partId?: string }[] } }[] = [];
+	let failedId = '', finishSibling!: () => void, siblingSignal: AbortSignal | undefined, decisions = 0;
+	const pending = translation.translateStatement(input, taskConnection, controller.signal, () => {}, {
+		retry: async () => { decisions++; return true; },
+		generate: async (_connection, _system, payload, signal) => {
+			const value = JSON.parse(payload); payloads.push(value);
+			if (payloads.length === 1) {
+				failedId = value.parts.find((part: { text: string }) => /__BC(?:\d+_)*\d+__/.test(part.text)).id;
+				return JSON.stringify({ parts: value.parts.map((part: { id: string; text: string }) => ({ ...part, text: part.id === failedId ? part.text.replace(/__BC(?:\d+_)*\d+__/, '') : part.text })) });
+			}
+			if (payloads.length === 2) {
+				siblingSignal = signal;
+				return new Promise<string>((resolve, reject) => {
+					finishSibling = () => resolve(JSON.stringify({ parts: value.parts }));
+					signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+				});
+			}
+			return JSON.stringify({ parts: value.parts });
+		}
+	});
+	void pending.catch(() => {});
+	try {
+		await flush();
+		assert.equal(siblingSignal?.aborted, false);
+		assert.equal(decisions, 0);
+		finishSibling();
+		assert.equal((await pending).language, 'zh-CN');
+		assert.equal(decisions, 1);
+		assert.deepEqual(payloads.at(-1)!.parts.map(part => part.id), [failedId]);
+		assert.deepEqual(payloads.at(-1)!.repair?.failures.map(failure => failure.partId), [failedId]);
+		assert.equal(payloads.at(-1)!.repair?.failures[0].issue, 'missing-token');
+	} finally { controller.abort(); await pending.catch(() => {}); }
+});
+
+test('a correction that cannot fit even its failure reasons sends no over-capacity request', async () => {
+	const base = ticket(), input: StatementTranslationTicket = { ...base, source: { ...base.source, version: { ...base.source.version, sections: [{ format: 'markdown', content: Array.from({ length: 20 }, () => 'Keep $x$.').join('\n\n') }] } } };
+	const prepared = prepareStatementTranslation(input.source, input.targetLanguage), batches = translationBatches(prepared, taskConnection);
+	assert.equal(batches.length, 1);
+	const maxInputTokens = estimateTranslationTokens(translationSystemPrompt + translationPayload(batches[0], input.source)) + 256;
+	const connection = { ...taskConnection, capabilities: { ...taskConnection.capabilities, maxInputTokens, contextWindow: maxInputTokens + batches[0].maxOutputTokens + 256 } };
+	let calls = 0, decisions = 0;
+	await assert.rejects(translation.translateStatement(input, connection, new AbortController().signal, () => {}, {
+		retry: async () => { decisions++; return true; },
+		generate: async (_connection, _system, payload) => {
+			calls++;
+			return JSON.stringify({ parts: JSON.parse(payload).parts.map((part: { id: string; text: string }) => ({ ...part, text: part.text.replace(/__BC(?:\d+_)*\d+__/g, '') })) });
+		}
+	}), /translation-capacity/);
+	assert.equal(calls, 1, 'the original request fits, but the correction must not exceed the same cap');
+	assert.equal(decisions, 1);
+});
+
+test('a cancelled user-retry wait cannot start a request after a late click', async () => {
+	const controller = new AbortController(); let calls = 0, decide!: (value: boolean) => void;
+	const options: translation.TranslationOptions & { retry(signal: AbortSignal): Promise<boolean> } = {
+		retry: async () => new Promise(resolve => { decide = resolve; }),
+		generate: async () => { calls++; throw new Error('translation-invalid-output'); }
+	};
+	const pending = translation.translateStatement(ticket(), taskConnection, controller.signal, () => {}, options);
+	void pending.catch(() => {}); await flush(); controller.abort();
+	await assert.rejects(pending, error => error instanceof Error && error.name === 'AbortError');
+	decide(true); await flush(); assert.equal(calls, 2, 'only the original parallel requests ran');
+});
+
+test('manual recovery is bounded and authentication failures never offer it', async () => {
+	for (const code of ['translation-invalid-output', 'translation-authentication']) {
+		let decisions = 0;
+		const options: translation.TranslationOptions & { retry(signal: AbortSignal): Promise<boolean> } = {
+			retry: async () => { decisions++; return true; }, generate: async () => { throw new Error(code); }
+		};
+		await assert.rejects(translation.translateStatement(ticket(), taskConnection, new AbortController().signal, () => {}, options), new RegExp(code));
+		assert.equal(decisions, code === 'translation-invalid-output' ? 1 : 0);
+	}
+});
+
+test('the retry gate rejects changed connections and ignores duplicate or cancelled clicks', async () => {
+	for (const outcome of ['success', 'changed', 'cancelled', 'unavailable']) {
+		let current = structuredClone(taskConnection);
+		let unavailable = false;
+		const gate = new translation.TranslationRetryGate(() => { if (unavailable) { throw new Error('translation-model-unavailable'); } return current; }), controller = new AbortController();
+		const pending = gate.wait('one', taskConnection, controller.signal); void pending.catch(() => {});
+		gate.resume('other');
+		if (outcome === 'changed') { current = { ...current, apiKey: 'changed-key' }; }
+		if (outcome === 'cancelled') { controller.abort(); }
+		if (outcome === 'unavailable') { unavailable = true; }
+		gate.resume('one'); gate.resume('one');
+		if (outcome === 'success') { assert.equal(await pending, true); }
+		if (outcome === 'changed' || outcome === 'unavailable') { await assert.rejects(pending, /translation-model-changed/); }
+		if (outcome === 'cancelled') { await assert.rejects(pending, error => error instanceof Error && error.name === 'AbortError'); }
+	}
+});
+
+test('the task deadline cancels an unanswered retry decision and discards retained parts', async context => {
+	context.mock.timers.enable({ apis: ['setTimeout'] });
+	let awaiting = false, calls = 0;
+	const pending = translation.translateStatement(ticket(), taskConnection, new AbortController().signal, () => {}, {
+		generate: async () => { calls++; throw new Error('translation-invalid-output'); },
+		retry: async () => { awaiting = true; return new Promise<boolean>(() => {}); }
+	});
+	void pending.catch(() => {}); await flush(); assert.equal(awaiting, true);
+	context.mock.timers.tick(180000);
+	await assert.rejects(pending, /translation-timeout/); assert.equal(calls, 2);
+});
+
+test('retry validates the native task before requesting an obsolete source again', async () => {
+	let current = true, calls = 0, checks = 0;
+	const gate = new translation.TranslationRetryGate(() => taskConnection, async () => {
+		checks++; if (!current) { throw new Error('statement-translation-owner'); }
+	});
+	const input = ticket(), controller = new AbortController();
+	const pending = translation.translateStatement(input, taskConnection, controller.signal, () => {}, {
+		generate: async () => { calls++; throw new Error('translation-invalid-output'); },
+		retry: signal => gate.wait(input.id, taskConnection, signal)
+	});
+	void pending.catch(() => {}); await flush(); const initialCalls = calls;
+	current = false; gate.resume(input.id); gate.resume(input.id);
+	await assert.rejects(pending, /statement-translation-owner/);
+	assert.equal(checks, 1); assert.equal(calls, initialCalls, 'a revoked native ticket never generates another batch');
+});
+
+test('cancellation during native retry validation cannot resume a task', async () => {
+	let finish!: () => void, checks = 0;
+	const gate = new translation.TranslationRetryGate(() => taskConnection, () => {
+		checks++; return new Promise<void>(resolve => { finish = resolve; });
+	});
+	const controller = new AbortController(), pending = gate.wait('one', taskConnection, controller.signal);
+	void pending.catch(() => {}); gate.resume('one'); gate.resume('one'); await flush();
+	assert.equal(checks, 1); controller.abort();
+	await assert.rejects(pending, error => error instanceof Error && error.name === 'AbortError');
+	finish(); await flush();
+});
+
+test('a cancelled validation cannot remove a later wait for the same gate ID', async () => {
+	const checks: (() => void)[] = [], firstController = new AbortController(), secondController = new AbortController();
+	const gate = new translation.TranslationRetryGate(() => taskConnection, () => new Promise<void>(resolve => { checks.push(resolve); }));
+	const first = gate.wait('one', taskConnection, firstController.signal); void first.catch(() => {});
+	gate.resume('one'); await flush(); firstController.abort();
+	await assert.rejects(first, error => error instanceof Error && error.name === 'AbortError');
+	const second = gate.wait('one', taskConnection, secondController.signal); void second.catch(() => {});
+	try {
+		checks[0](); await flush(); gate.resume('one'); await flush();
+		assert.equal(checks.length, 2, 'late cleanup belongs only to the cancelled wait');
+		checks[1](); assert.equal(await second, true);
+	} finally { secondController.abort(); await second.catch(() => {}); }
+});
+
+test('validation diagnostics locate missing protected content without logging source text', async () => {
+	const base = ticket(), input: StatementTranslationTicket = { ...base, source: { ...base.source, version: { ...base.source.version, sections: [{ format: 'markdown', content: 'Return $private$ items.' }] } } };
+	const diagnostics: translation.TranslationDiagnostic[] = [];
+	await assert.rejects(translation.translateStatement(input, taskConnection, new AbortController().signal, () => {}, {
+		diagnostic: event => diagnostics.push(event),
+		generate: async (_connection, _system, payload) => JSON.stringify({ parts: JSON.parse(payload).parts.map((part: { id: string; text: string }) => ({ ...part, text: part.text.replace(/__BC\d+__/, '') })) })
+	}), /translation-protected-content/);
+	const failed = diagnostics.find(event => event.stage === 'failed') as translation.TranslationDiagnostic & { failure?: { code: string; issue: string; partId: string; expectedTokens: number; actualTokens: number } };
+	assert.deepEqual(failed.failure, { code: 'translation-protected-content', issue: 'missing-token', partId: '2', expectedTokens: 1, actualTokens: 0, missingTokens: ['__BC0__'] });
+	assert.doesNotMatch(JSON.stringify(diagnostics), /private|fixture-key|fixture\.invalid|Return/);
+});
+
+test('official DeepSeek translation uses JSON output and task-only sampling; compatible endpoints stay unchanged', async () => {
+	for (const baseURL of ['https://api.deepseek.com', 'https://fixture.invalid/v1']) {
+		const connection = { ...taskConnection, baseURL, model: 'deepseek-chat', parameters: { temperature: 1.8, topP: 0.8 } };
+		const before = structuredClone(connection);
+		await provider.generateTranslationBatch(connection, 'Return JSON', 'Source', new AbortController().signal, async (_url, init) => {
+			const body = JSON.parse(String(init?.body));
+			assert.deepEqual(body.response_format, baseURL.includes('api.deepseek.com') ? { type: 'json_object' } : undefined);
+			assert.equal(body.temperature, baseURL.includes('api.deepseek.com') ? 0 : 1.8);
+			return completion('{"parts":[]}');
+		});
+		assert.deepEqual(connection, before);
+	}
+});
+
+test('translation finish diagnostics preserve usage and distinguish truncated empty and missing finish signals', async () => {
+	for (const [finish, content, code] of [['length', 'partial', 'translation-truncated'], ['stop', '   ', 'translation-empty-response'], [undefined, '{"parts":[]}', 'translation-incomplete']] as const) {
+		const diagnostics: provider.TranslationRequestDiagnostic[] = [];
+		await assert.rejects(provider.generateTranslationBatch(taskConnection, 'Return JSON', 'Source', new AbortController().signal, async () => new Response(
+			'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content }, finish_reason: finish ?? null }] , usage: { prompt_tokens: 12, completion_tokens: 7, total_tokens: 19 } }) + '\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } }
+		), { diagnostic: event => diagnostics.push(event) }), new RegExp(code));
+		assert.equal(diagnostics[0].inputTokens, 12); assert.equal(diagnostics[0].outputTokens, 7);
+		assert.equal((diagnostics[0] as provider.TranslationRequestDiagnostic & { finishReason?: string }).finishReason, finish ?? 'other');
+	}
+});
 
 test('translation requests disable thinking independently without mutating the shared model', async () => {
 	for (const id of ['deepseek', 'bailian', 'moonshot', 'ollama', 'custom'] as ProviderId[]) {
@@ -162,16 +438,16 @@ test('long statement runs at most two batches concurrently and accepts reordered
 	assert.equal(result.language, 'zh-CN'); assert.ok(phases.includes('validating'));
 });
 
-test('a failed parallel batch aborts its sibling and never starts remaining work', async () => {
+test('a fatal provider failure aborts its sibling and never starts remaining work', async () => {
 	assert.equal(translation.translationConcurrency, 2);
 	let calls = 0, siblingAborted = false;
 	await assert.rejects(translation.translateStatement(ticket(), taskConnection, new AbortController().signal, () => {}, {
 		generate: async (_connection, _system, _payload, signal) => {
 			calls++;
-			if (calls === 1) { await flush(); throw new Error('translation-invalid-output'); }
+			if (calls === 1) { await flush(); throw new Error('translation-authentication'); }
 			return await new Promise<string>((_resolve, reject) => signal.addEventListener('abort', () => { siblingAborted = true; reject(signal.reason); }, { once: true }));
 		}
-	}), /translation-invalid-output/);
+	}), /translation-authentication/);
 	assert.equal(calls, 2); assert.equal(siblingAborted, true);
 });
 
@@ -227,7 +503,7 @@ test('translation uses a task-only request without tools and never accepts trunc
 			return new Response('data: ' + JSON.stringify({ id: 'one', object: 'chat.completion.chunk', created: 0, model: 'fixture', choices: [{ index: 0, delta: { content: '{"parts":[]}' }, finish_reason: null }] }) + '\n\ndata: ' + JSON.stringify({ id: 'one', object: 'chat.completion.chunk', created: 0, model: 'fixture', choices: [{ index: 0, delta: {}, finish_reason: finish }] }) + '\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
 		};
 		const result = provider.generateTranslationBatch(connection, 'Task system', 'Only this problem', new AbortController().signal, request);
-		if (finish === 'length') { await assert.rejects(result, /translation-incomplete/); } else { assert.equal(await result, '{"parts":[]}'); }
+		if (finish === 'length') { await assert.rejects(result, /translation-truncated/); } else { assert.equal(await result, '{"parts":[]}'); }
 	}
 });
 

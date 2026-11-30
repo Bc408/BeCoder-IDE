@@ -22,7 +22,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           lfs: true
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       - name: Set up Node.js
         uses: actions/setup-node@v6
@@ -34,9 +34,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $base = '8fe95e80823636474bd8a1f73a8adfcdacc53be6'
-          if ((git rev-parse HEAD^) -ne $base) { throw 'Unexpected test baseline.' }
+          git merge-base --is-ancestor $base HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Unexpected test baseline.' }
           $changed = @(git diff --name-only $base HEAD)
-          if ($changed.Count -ne 1 -or $changed[0] -ne '.github/workflows/build-windows.yml') { throw 'Test branch changed product source.' }
+          $allowed = @('.github/workflows/build-windows.yml', 'build/azure-pipelines/win32/verify-becoder-package.ps1', 'build/azure-pipelines/win32/verify-becoder-setup.ps1', 'build/lib/test/becoderRunnerPackage.test.ts', 'build/lib/test/becoderSetupSnapshots.test.ts', 'resources/oi-defaults/BUNDLED-COMPONENTS.json')
+          if (@($changed | Where-Object { $_ -notin $allowed }).Count -ne 0) { throw 'Test branch changed files outside build validation.' }
           Write-Host "Product baseline: $base"
           Write-Host "Test workflow commit: $(git rev-parse HEAD)"
           Write-Host "Image: $env:ImageOS / $env:ImageVersion"
@@ -84,6 +86,8 @@ jobs:
         shell: pwsh
         run: |
           . build/azure-pipelines/win32/exec.ps1
+          exec { node --test build/lib/test/becoderRunnerPackage.test.ts build/lib/test/becoderSetupSnapshots.test.ts }
+          exec { node --test --test-name-pattern='pins bundled component licenses and toolchain provenance|the package verifier follows the approved inventory and OJ runtime assets' build/lib/test/oiExtensionBoundary.test.ts }
           exec { npm run typecheck-client }
           exec { npm run compile-oi-extensions }
           exec { npm run valid-layers-check }

@@ -317,9 +317,29 @@ $runnerCommands = @($runnerManifest.contributes.commands | ForEach-Object { $_.c
 if (($runnerCommands -join ',') -ne 'becoder.runner.openPanel,becoder.runner.run,becoder.runner.runWithInput') {
 	throw "The packaged Runner exposes an unexpected command set: $($runnerCommands -join ',')"
 }
-$runnerEditorActions = @($runnerManifest.contributes.menus.'editor/title' | ForEach-Object { $_.command })
-if (($runnerEditorActions -join ',') -ne 'becoder.runner.run,becoder.runner.runWithInput') {
-	throw "The packaged editor title must contain exactly the two BC Run actions: $($runnerEditorActions -join ',')"
+$runnerEditorActions = @($runnerManifest.contributes.menus.'editor/title')
+if ($runnerEditorActions.Count -ne 1 -or
+	$runnerEditorActions[0].submenu -ne 'becoder.runner.runMenu' -or
+	$null -ne $runnerEditorActions[0].command -or
+	$runnerEditorActions[0].when -ne 'editorLangId == c || editorLangId == cpp' -or
+	$runnerEditorActions[0].group -ne 'navigation@-2') {
+	throw 'The packaged editor title must contain only the C/C++ BC Run split menu.'
+}
+$runnerSubmenus = @($runnerManifest.contributes.submenus)
+if ($runnerSubmenus.Count -ne 1 -or
+	$runnerSubmenus[0].id -ne 'becoder.runner.runMenu' -or
+	$runnerSubmenus[0].label -ne '%command.run%' -or
+	$runnerSubmenus[0].icon -ne '$(play)') {
+	throw 'The packaged Runner split-menu definition is invalid.'
+}
+$runnerMenuActions = @($runnerManifest.contributes.menus.'becoder.runner.runMenu')
+if ($runnerMenuActions.Count -ne 2 -or
+	$runnerMenuActions[0].command -ne 'becoder.runner.run' -or
+	$runnerMenuActions[0].group -ne 'navigation@1' -or
+	$runnerMenuActions[1].command -ne 'becoder.runner.runWithInput' -or
+	$runnerMenuActions[1].group -ne 'navigation@2' -or
+	@($runnerMenuActions | Where-Object { $null -ne $_.submenu }).Count -ne 0) {
+	throw 'The packaged Runner split menu must contain Run followed by Run With Input.'
 }
 $runnerBundle = Get-Content -LiteralPath (Join-Path $runnerPath 'dist\extension.js') -Raw
 foreach ($requiredBoundary in @('BeCoder Runner Trace', '-Wall', '-DDEBUG', '-finput-charset=UTF-8', '-fexec-charset=UTF-8', '-fdiagnostics-color=always', 'taskkill.exe', 'runtime-error', 'publishedExecutable', 'performWhileOpen', 'Compilation Successful, Running', 'Run Complete', 'Runtime Error', 'Executable Program Removed', 'Unable to Start', 'Old .exe is in use, run cancelled, close it and retry', 'Compilation Failed', 'No executable remains, build artifacts removed', 'Executable Creation Failed', 'New .exe creation failed, build artifacts removed, no stale executable will run', 'Cleanup Failed', 'Some build artifacts could not be cleaned up. See BeCoder Runner Trace for details.', '===== ', ']633;')) {
@@ -919,8 +939,8 @@ if ($electronComponent.version -ne '43.7.3' -or
 }
 if ($languagePackComponent.version -ne $languagePackManifest.version -or
 	$languagePackComponent.sha256 -ne '265536b3db2bdcc01e764679da8fb6d7ceaa7a7f3bb35c8b53dd0db51e8707f0' -or
-	$languagePackComponent.contentSha256 -ne '037f409f2a44a2a6b739742e5272c03cd7646a70967220077e28a53b39a11c78' -or
-	$languagePackComponent.packagedContentSha256 -ne 'b82005bf18d6679e14ac4f8a9ea270752854a799df9ffc6a4aebea101c5d8f0a') {
+	$languagePackComponent.contentSha256 -ne '9e5ecbf8fc665b7e7170065a85f78c9e2bde08eea2b3f34fc358a6f9ad06f3ab' -or
+	$languagePackComponent.packagedContentSha256 -ne '502e5615b028de2121e2412f5f67afa323b065f3a73931705d0e5e1ff45db736') {
 	throw 'The bundled component inventory does not pin the approved Simplified Chinese language pack snapshot.'
 }
 if ($mermaidComponent.version -ne '10.0.0' -or

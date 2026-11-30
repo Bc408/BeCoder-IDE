@@ -281,9 +281,9 @@ function Get-BeCoderNamedRegistrySnapshot {
 	return @($lines | Sort-Object -Unique)
 }
 
-$shortcutsBefore = Get-ShortcutSnapshot
-$registryBefore = Get-RegistryIntegrationSnapshot
-$namedRegistryBefore = Get-BeCoderNamedRegistrySnapshot
+$shortcutsBefore = @(Get-ShortcutSnapshot)
+$registryBefore = @(Get-RegistryIntegrationSnapshot)
+$namedRegistryBefore = @(Get-BeCoderNamedRegistrySnapshot)
 
 $stagedProduct = Get-Content -LiteralPath (Join-Path $StagedPackagePath 'resources\app\product.json') -Raw -Encoding utf8 | ConvertFrom-Json
 $nativeDesktopShortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) ($stagedProduct.nameLong + '.lnk')
@@ -416,9 +416,9 @@ if (-not (Test-Path -LiteralPath $externalProject -PathType Leaf) -or -not (Test
 	throw 'BeCoder Setup modified external user files.'
 }
 
-$shortcutsAfter = Get-ShortcutSnapshot
-$registryAfter = Get-RegistryIntegrationSnapshot
-$namedRegistryAfter = Get-BeCoderNamedRegistrySnapshot
+$shortcutsAfter = @(Get-ShortcutSnapshot)
+$registryAfter = @(Get-RegistryIntegrationSnapshot)
+$namedRegistryAfter = @(Get-BeCoderNamedRegistrySnapshot)
 if (Compare-Object $shortcutsBefore $shortcutsAfter) {
 	throw 'BeCoder Setup changed a desktop or Start-menu shortcut after default-shortcut verification and explicit opt-out installs.'
 }
@@ -438,15 +438,15 @@ if ((Test-Path -LiteralPath $movedInstallRoot) -or (Test-Path -LiteralPath $seco
 if (Test-Path -LiteralPath $nativeStartMenuShortcut) {
 	throw 'Existing Native integration appeared during verification; refusing to overwrite it.'
 }
-$nativeRegistryBefore = Get-RegistryIntegrationSnapshot
-$nativeNamedRegistryBefore = Get-BeCoderNamedRegistrySnapshot
-$nativeShortcutsBefore = Get-ShortcutSnapshot
+$nativeRegistryBefore = @(Get-RegistryIntegrationSnapshot)
+$nativeNamedRegistryBefore = @(Get-BeCoderNamedRegistrySnapshot)
+$nativeShortcutsBefore = @(Get-ShortcutSnapshot)
 if ((Test-Path -LiteralPath $nativeRegistrationPath) -or (Test-Path -LiteralPath $nativeDesktopShortcut)) {
 	throw 'Setup verification requires no existing native registration or BeCoder desktop shortcut; existing integration is never backed up or overwritten.'
 }
 $nativeUninstalled = $false
 try {
-	$nativeRegistryDuringTest = Get-RegistryIntegrationSnapshot
+	$nativeRegistryDuringTest = @(Get-RegistryIntegrationSnapshot)
 	if ((Invoke-Setup -Target $nativeInstallRoot -LogName 'native-install.log' -UseDefaultTasks) -ne 0) {
 		throw 'BeCoder Setup failed to install Native application mode.'
 	}
@@ -481,7 +481,7 @@ try {
 	if (Test-Path -LiteralPath (Join-Path $nativeInstallRoot 'tools\becoder-shortcuts.exe')) {
 		throw 'BeCoder Setup still installs the obsolete shortcut helper.'
 	}
-	$nativeRegistryAfterInstall = Get-RegistryIntegrationSnapshot
+	$nativeRegistryAfterInstall = @(Get-RegistryIntegrationSnapshot)
 	$nativeRegistryChanges = @(Compare-Object $nativeRegistryDuringTest $nativeRegistryAfterInstall)
 	$unexpectedNativeRegistryChanges = @($nativeRegistryChanges | Where-Object { $_.InputObject -notlike '*\Software\Microsoft\Windows\CurrentVersion\Uninstall\BeCoder_is1|*' })
 	if ($unexpectedNativeRegistryChanges.Count -gt 0) {
@@ -517,9 +517,9 @@ try {
 		if ($cleanup.ExitCode -ne 0) { throw 'Unable to uninstall the isolated native verification instance.' }
 	}
 }
-$nativeShortcutChanges = @(Compare-Object $nativeShortcutsBefore (Get-ShortcutSnapshot))
-$nativeRegistryChangesAfterUninstall = @(Compare-Object $nativeRegistryBefore (Get-RegistryIntegrationSnapshot))
-$nativeNamedRegistryChangesAfterUninstall = @(Compare-Object $nativeNamedRegistryBefore (Get-BeCoderNamedRegistrySnapshot))
+$nativeShortcutChanges = @(Compare-Object $nativeShortcutsBefore @(Get-ShortcutSnapshot))
+$nativeRegistryChangesAfterUninstall = @(Compare-Object $nativeRegistryBefore @(Get-RegistryIntegrationSnapshot))
+$nativeNamedRegistryChangesAfterUninstall = @(Compare-Object $nativeNamedRegistryBefore @(Get-BeCoderNamedRegistrySnapshot))
 if ($nativeShortcutChanges.Count -gt 0 -or $nativeRegistryChangesAfterUninstall.Count -gt 0 -or $nativeNamedRegistryChangesAfterUninstall.Count -gt 0) {
 	$diagnostics = foreach ($category in @(
 		@{ Name = 'Shortcuts'; Changes = $nativeShortcutChanges; IdentityFields = 1 },

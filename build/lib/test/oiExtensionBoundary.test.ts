@@ -1996,7 +1996,8 @@ suite('OI extension boundary', () => {
 		assert.doesNotMatch(shortcutFunction, /-Filter '\*BeCoder\*'/);
 		assert.match(verifierSource, /if \(Compare-Object \$shortcutsBefore \$shortcutsAfter\)/);
 
-		const testRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-shortcut-snapshot-'));
+		// PowerShell expands Windows 8.3 paths while os.tmpdir() may retain them.
+		const testRoot = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-shortcut-snapshot-')));
 		const desktopRoot = path.join(testRoot, 'Desktop');
 		const startMenuRoot = path.join(testRoot, 'Start Menu');
 		fs.mkdirSync(path.join(desktopRoot, 'BeCoder B'), { recursive: true });

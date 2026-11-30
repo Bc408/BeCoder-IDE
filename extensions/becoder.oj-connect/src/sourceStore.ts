@@ -56,13 +56,14 @@ export class SourceStore {
 			catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') { throw error; } }
 			check(); const source = ordinary(sourcePath, false);
 			if (descriptor !== undefined) { const opened = fs.fstatSync(descriptor, { bigint: true }); if (source.dev !== opened.dev || source.ino !== opened.ino) { throw new Error('The source file changed during import.'); } }
-			const actualPath = fs.realpathSync.native(sourcePath);
-			const matchesTarget = process.platform === 'win32' ? actualPath.toLowerCase() === sourcePath.toLowerCase() : actualPath === sourcePath;
-			if (!matchesTarget || path.dirname(actualPath) !== fs.realpathSync.native(target)) { throw new Error('The source file escaped the import directory.'); }
+			const actualPath = fs.realpathSync.native(sourcePath), actualTarget = fs.realpathSync.native(target);
+			// Compare native spellings together: Windows may expand a short workspace path.
+			const matchesTarget = process.platform === 'win32' ? actualPath.toLowerCase() === path.join(actualTarget, fileName).toLowerCase() : actualPath === sourcePath;
+			if (!matchesTarget || path.dirname(actualPath) !== actualTarget) { throw new Error('The source file escaped the import directory.'); }
 			const actual = ordinary(actualPath, false);
 			if (actual.dev !== source.dev || actual.ino !== source.ino) { throw new Error('The source file changed during import.'); }
 			check(); same(sourcePath, source, false);
-			return { sourcePath: actualPath, created };
+			return { sourcePath: path.join(target, path.basename(actualPath)), created };
 		} finally { if (descriptor !== undefined) { fs.closeSync(descriptor); } }
 	}
 }

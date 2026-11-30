@@ -10,8 +10,26 @@ import * as path from 'path';
 import { test } from 'node:test';
 import { SourceStore } from '../src/sourceStore';
 
+test('Windows native path expansion retains the selected directory spelling and existing filename', { skip: process.platform !== 'win32' }, async t => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-source-native-alias-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const site = path.join(root, 'nowcoder'); fs.mkdirSync(site);
+	const source = path.join(site, '5657_A.cpp'); fs.writeFileSync(source, 'retained source\r\n');
+	const identity = fs.lstatSync(source, { bigint: true });
+	const native = fs.realpathSync.native;
+	const mocked = t.mock.method(require('fs').realpathSync, 'native', (input: fs.PathLike) => path.toNamespacedPath(native(input)));
+	t.after(() => mocked.mock.restore());
+	const result = await new SourceStore().openOrCreate(root, 'nowcoder', '5657_a.cpp', new AbortController().signal);
+	assert.deepStrictEqual(result, { sourcePath: source, created: false });
+	assert.strictEqual(fs.readFileSync(result.sourcePath, 'utf8'), 'retained source\r\n');
+	const retained = fs.lstatSync(result.sourcePath, { bigint: true });
+	assert.strictEqual(retained.dev, identity.dev); assert.strictEqual(retained.ino, identity.ino);
+	const created = await new SourceStore().openOrCreate(root, 'nowcoder', '5657_b.cpp', new AbortController().signal);
+	assert.deepStrictEqual(created, { sourcePath: path.join(site, '5657_b.cpp'), created: true });
+	assert.deepStrictEqual(fs.readdirSync(site).sort(), ['5657_A.cpp', '5657_b.cpp']);
+});
+
 test('Windows case-only source targets return the existing file casing without creating a copy', { skip: process.platform !== 'win32' }, async t => {
-	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oj-source-case-'))); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'oj-source-case-'))); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	const site = path.join(root, 'nowcoder'); fs.mkdirSync(site);
 	const source = path.join(site, '5657_A.cpp'); fs.writeFileSync(source, 'retained user code\r\n');
 	const identity = fs.lstatSync(source, { bigint: true });
@@ -24,7 +42,7 @@ test('Windows case-only source targets return the existing file casing without c
 });
 
 test('Windows source canonicalization rejects a changed file identity before returning its casing', { skip: process.platform !== 'win32' }, async t => {
-	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oj-source-case-identity-'))); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'oj-source-case-identity-'))); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	const site = path.join(root, 'nowcoder'); fs.mkdirSync(site);
 	const source = path.join(site, '5657_A.cpp'); fs.writeFileSync(source, 'retained');
 	const lstatSync = fs.lstatSync;

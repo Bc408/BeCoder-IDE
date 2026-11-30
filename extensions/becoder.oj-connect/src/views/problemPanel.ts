@@ -38,6 +38,8 @@ export class ProblemPanel implements vscode.Disposable {
 	constructor(private readonly context: vscode.ExtensionContext, private readonly actions: ProblemActions, private readonly preferences?: OjPreferences) { }
 	async open(input: ProblemDocument, sourceUri: string, sourceDocument?: vscode.TextDocument, isCurrent: () => boolean = () => true, suppliedPresentation?: ImportPresentation): Promise<void> {
 		if (!isCurrent()) { return; }
+		// Browser imports use Node file URLs; editor bindings use VS Code's URI encoding.
+		sourceUri = vscode.Uri.parse(sourceUri).toString();
 		const presentation = readPresentation(suppliedPresentation);
 		let document = validateProblem(input);
 		if (this.actions.mergeStatement) { try { document = validateProblem({ ...document, ...await this.actions.mergeStatement(document) }); } catch { /* Fresh official content remains usable after cache failure. */ } }

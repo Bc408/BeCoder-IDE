@@ -8,11 +8,79 @@ import { test } from 'node:test';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { fileURLToPath, pathToFileURL } from 'url';
+import { pathToFileURL } from 'url';
+import { URI } from 'vscode-uri';
 import { safeState, panelMessage, type PanelState, type PanelAction } from '../src/views/model';
 import { OjPreferences } from '../src/preferences';
 import type { RecordRef, RecordSnapshot } from '../src/domain';
 import { RecordController } from '../src/recordController';
+import { ImportController, type ImportHost } from '../src/importController';
+import { AtCoderAdapter } from '../src/adapters/atcoder/adapter';
+import { defaultDirectories } from '../src/settings';
+
+test('browser Get opens its editor URI, reuses the shortcut panel and retains CPH source identity', async t => {
+	const Module = require('module'), original = Module._load;
+	const entry = require.resolve('../src/views/problemPanel'); delete require.cache[entry];
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-get-panel-'));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const captures: { state: PanelState; action: (value: PanelAction) => Promise<void>; reveals: number[] }[] = [];
+	const event = () => ({ dispose() { } });
+	const sources = new Map<string, { uri: URI; languageId: string; isClosed: boolean; getText(): string }>();
+	const openTextDocument = async (uri: URI) => {
+		const key = uri.toString();
+		if (!sources.has(key)) { sources.set(key, { uri, languageId: 'cpp', isClosed: false, getText: () => 'unsaved solution' }); }
+		return sources.get(key)!;
+	};
+	Module._load = function (id: string, ...args: unknown[]) {
+		if (id === 'vscode') { return { env: { language: 'en' }, Uri: URI, l10n: { t: (value: string) => value }, workspace: { openTextDocument, onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event } }; }
+		if (id === './webview') { return { labels: () => ({}), Panel: class {
+			private readonly capture: typeof captures[number];
+			constructor(_context: unknown, readonly state: PanelState, action: (value: PanelAction) => Promise<void>, private close: () => void) { this.capture = { state, action, reveals: [] }; captures.push(this.capture); }
+			update(value: Partial<PanelState>) { Object.assign(this.state, value); } reveal(column: number) { this.capture.reveals.push(column); } dispose() { this.close(); }
+		} }; }
+		return original.call(this, id, ...args);
+	};
+	try {
+		const { ProblemPanel } = require('../src/views/problemPanel');
+		const adapter = new AtCoderAdapter({} as ConstructorParameters<typeof AtCoderAdapter>[0]);
+		const problem = { ref: adapter.resolve('https://atcoder.jp/contests/abc485/tasks/abc485_a')!, title: 'Same Side', bodies: [{ locale: 'en', sections: [] }], limits: [], samples: [], interactive: false };
+		for (const [directory, byContest] of [['plain', false], ['practice % # 中文', true]] as const) {
+			const workspace = path.join(root, directory); fs.mkdirSync(workspace);
+			const layouts: string[] = [], imports: string[] = [];
+			const panels = new ProblemPanel({}, { preferredLanguage: () => undefined,
+				preparePresentation: async (uri: string) => { layouts.push(uri); return { sourceColumn: 1, readingColumn: 2 }; },
+				importCph: async (uri: string) => { imports.push(uri); return { sourceColumn: 1, readingColumn: 2 }; }
+			});
+			const host: ImportHost = { folders: () => [workspace], selectFolder: async () => workspace, directories: () => defaultDirectories, byContest: () => byContest,
+				open: async (uri, document, signal, presentation) => { await panels.open(document, uri, await openTextDocument(URI.parse(uri)), () => !signal.aborted, presentation); }
+			};
+			const importer = new ImportController([adapter], host);
+			try {
+				const result = (await importer.import(problem))!;
+				const source = await openTextDocument(URI.parse(result.sourceUri));
+				const canonical = source.uri.toString(), capture = captures.at(-1)!;
+				assert.deepStrictEqual(layouts, [canonical]);
+				assert.strictEqual(capture.state.problem?.ref.nativeId, 'abc485/abc485_a');
+				fs.writeFileSync(source.uri.fsPath, 'saved solution');
+				const count = captures.length;
+				await importer.import(problem);
+				await panels.open(problem, canonical, source);
+				assert.strictEqual(captures.length, count, 'browser and source shortcuts share one panel');
+				await capture.action({ action: 'importCph' });
+				assert.deepStrictEqual(imports, [canonical], 'CPH receives the same editor URI for its layout restoration');
+				assert.ok(capture.reveals.every(column => column === 2));
+				assert.strictEqual(fs.readFileSync(source.uri.fsPath, 'utf8'), 'saved solution');
+				assert.strictEqual(source.getText(), 'unsaved solution');
+				const other = path.join(workspace, 'other.cpp'); fs.writeFileSync(other, 'other solution');
+				await assert.rejects(panels.open(problem, result.sourceUri, await openTextDocument(URI.file(other))), /original source is unavailable/i);
+				const variants = [pathToFileURL(source.uri.fsPath).href, canonical];
+				if (process.platform === 'win32') { variants.push(result.sourceUri.replace(/^file:\/\/\/([a-z]):/i, (_: string, drive: string) => 'file:///' + drive.toLowerCase() + ':')); }
+				for (const uri of variants) { await panels.open(problem, uri, source); }
+				assert.strictEqual(captures.length, count);
+			} finally { importer.dispose(); panels.dispose(); }
+		}
+	} finally { Module._load = original; delete require.cache[entry]; }
+});
 
 test('cancelled problem cache merge cannot create a late bound panel', async () => {
 	const Module = require('module'), original = Module._load;
@@ -21,7 +89,7 @@ test('cancelled problem cache merge cannot create a late bound panel', async () 
 	const merge = new Promise<void>(resolve => { merged = resolve; });
 	let created = 0;
 	Module._load = function (id: string, ...args: unknown[]) {
-		if (id === 'vscode') { const event = () => ({ dispose() { } }); return { env: { language: 'en' }, l10n: { t: (value: string) => value }, workspace: { onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event } }; }
+		if (id === 'vscode') { const event = () => ({ dispose() { } }); return { env: { language: 'en' }, Uri: URI, l10n: { t: (value: string) => value }, workspace: { onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event } }; }
 		if (id === './webview') { return { labels: () => ({}), Panel: class { constructor(_context: unknown, readonly state: PanelState) { created++; } update() { } dispose() { } } }; }
 		return original.call(this, id, ...args);
 	};
@@ -33,7 +101,7 @@ test('cancelled problem cache merge cannot create a late bound panel', async () 
 			const document = { ref, title: 'A+B', bodies: [{ locale: 'en', sections: [] }], limits: [], samples: [], interactive: false };
 			const panels = new ProblemPanel({}, { mergeStatement: async () => { await merge; return document; }, preferredLanguage: () => undefined });
 			const signal = new AbortController();
-			const source = { uri: { fsPath: file, toString: () => pathToFileURL(file).href }, isClosed: false, languageId: 'cpp' };
+			const source = { uri: URI.file(file), isClosed: false, languageId: 'cpp' };
 			const pending = panels.open(document, source.uri.toString(), source, () => !signal.signal.aborted);
 			signal.abort(); merged(); await pending;
 			assert.strictEqual(created, 0);
@@ -254,8 +322,8 @@ test('AtCoder statement displays a default compiler without storing it and resto
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-locale-'));
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	const file = path.join(root, 'abc086_a.cpp'); fs.writeFileSync(file, 'int main() {}');
-	const uri = pathToFileURL(file).href;
-	const source = { uri: { fsPath: file, toString: () => uri }, languageId: 'cpp', isClosed: false };
+	const uri = URI.file(file).toString();
+	const source = { uri: URI.file(file), languageId: 'cpp', isClosed: false };
 	const Module = require('module'), original = Module._load;
 	const captures: { state: PanelState; action: (value: PanelAction) => Promise<void> }[] = [];
 	let selected = 0;
@@ -264,7 +332,7 @@ test('AtCoder statement displays a default compiler without storing it and resto
 	const event = () => ({ dispose() { } });
 	const modulePath = require.resolve('../src/views/problemPanel'); delete require.cache[modulePath];
 	Module._load = function (id: string, ...args: unknown[]) {
-		if (id === 'vscode') { return { env: { language: 'zh-cn' }, Uri: { parse: (value: string) => ({ fsPath: fileURLToPath(value) }) }, workspace: { onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event } }; }
+		if (id === 'vscode') { return { env: { language: 'zh-cn' }, Uri: URI, workspace: { onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event } }; }
 		if (id === './webview') {
 			return {
 				labels: () => ({}), Panel: class {
@@ -309,8 +377,8 @@ test('AtCoder statement displays a default compiler without storing it and resto
 		]) {
 			for (const family of ['c', 'cpp']) {
 				const filePath = path.join(root, ref.site + '.' + family); fs.writeFileSync(filePath, 'int main() {}');
-				const sourceUri = pathToFileURL(filePath).href;
-				const sourceDocument = { uri: { fsPath: filePath, toString: () => sourceUri }, languageId: family, isClosed: false };
+				const sourceUri = URI.file(filePath).toString();
+				const sourceDocument = { uri: URI.file(filePath), languageId: family, isClosed: false };
 				const languages = [{ id: '23', label: 'C++23 (GCC 15.2)', family: 'cpp' }, { id: '17', label: 'C17 (GCC 12)', family: 'c' }];
 				const input = { ...document, ref, languages };
 				panels = new ProblemPanel({}, actions, preferences);
@@ -340,8 +408,8 @@ test('statement compiler reads are asynchronous, cancellable, and cannot replace
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-catalogue-'));
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	const file = path.join(root, 'a.cpp'); fs.writeFileSync(file, 'int main() {}');
-	const uri = pathToFileURL(file).href;
-	const source = { uri: { fsPath: file, toString: () => uri }, languageId: 'cpp', isClosed: false };
+	const uri = URI.file(file).toString();
+	const source = { uri: URI.file(file), languageId: 'cpp', isClosed: false };
 	const Module = require('module'), original = Module._load;
 	const modulePath = require.resolve('../src/views/problemPanel'); delete require.cache[modulePath];
 	const captures: { state: PanelState; action: (value: PanelAction) => Promise<void>; close: () => void }[] = [];
@@ -349,7 +417,7 @@ test('statement compiler reads are asynchronous, cancellable, and cannot replace
 	const event = () => ({ dispose() { } });
 	let selected = 0, saved: string | undefined;
 	Module._load = function (id: string, ...args: unknown[]) {
-		if (id === 'vscode') { return { env: { language: 'zh-cn' }, Uri: { parse: (value: string) => ({ fsPath: fileURLToPath(value) }) }, workspace: { onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event } }; }
+		if (id === 'vscode') { return { env: { language: 'zh-cn' }, Uri: URI, workspace: { onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event } }; }
 		if (id === './webview') {
 			return {
 				labels: () => ({}), Panel: class {
@@ -494,7 +562,7 @@ test('actual problem and result panels create and reuse the supplied reading sid
 	const entries = ['../src/views/webview', '../src/views/problemPanel', '../src/views/recordPanel'].map(value => require.resolve(value));
 	entries.forEach(entry => { delete require.cache[entry]; });
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-reading-panels-')), file = path.join(root, 'p1001.cpp'); fs.writeFileSync(file, 'dirty source stays');
-	const source = { uri: { fsPath: file, toString: () => pathToFileURL(file).href }, isClosed: false, languageId: 'cpp' };
+	const source = { uri: URI.file(file), isClosed: false, languageId: 'cpp' };
 	const native: { viewColumn: number; closed: boolean; revealCount: number }[] = [];
 	const receivers: ((value: unknown) => void)[] = [];
 	const event = () => ({ dispose() { } });
@@ -502,7 +570,7 @@ test('actual problem and result panels create and reuse the supplied reading sid
 	const merged = new Promise<void>(resolve => { merge = resolve; });
 	const vscode = {
 		env: { language: 'en' }, l10n: { t: (value: string) => value }, ViewColumn: { Beside: -2 },
-		Uri: { parse: () => source.uri, joinPath: (...parts: unknown[]) => parts.join('/') },
+		Uri: { parse: URI.parse, joinPath: (...parts: unknown[]) => parts.join('/') },
 		workspace: { getConfiguration: () => ({ get: () => false }), onDidChangeConfiguration: event, onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event },
 		window: {
 			activeTextEditor: { document: source, viewColumn: 9 },
@@ -557,8 +625,8 @@ test('reopening a statement replaces content and action data while retaining sou
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-refresh-'));
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	const file = path.join(root, 'a.cpp'); fs.writeFileSync(file, 'int main() {}');
-	const uri = pathToFileURL(file).href;
-	const source = { uri: { fsPath: file, toString: () => uri }, languageId: 'cpp', isClosed: false };
+	const uri = URI.file(file).toString();
+	const source = { uri: URI.file(file), languageId: 'cpp', isClosed: false };
 	const Module = require('module'), original = Module._load;
 	const modulePath = require.resolve('../src/views/problemPanel'); delete require.cache[modulePath];
 	const captures: { state: PanelState; action: (value: PanelAction) => Promise<void> }[] = [];
@@ -569,7 +637,7 @@ test('reopening a statement replaces content and action data while retaining sou
 	const preferences = new OjPreferences({ get: <T>(key: string) => values.get(key) as T | undefined, update: async (key, value) => { if (deferSetting) { await new Promise<void>(resolve => { finishSetting = resolve; }); } values.set(key, value); } });
 	const event = () => ({ dispose() { } });
 	Module._load = function (id: string, ...args: unknown[]) {
-		if (id === 'vscode') { return { env: { language: 'zh-cn' }, Uri: { parse: (value: string) => ({ fsPath: fileURLToPath(value) }) }, workspace: { onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event } }; }
+		if (id === 'vscode') { return { env: { language: 'zh-cn' }, Uri: URI, workspace: { onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event } }; }
 		if (id === './webview') {
 			return { labels: () => ({}), Panel: class {
 				constructor(_context: unknown, readonly state: PanelState, action: (value: PanelAction) => Promise<void>, private close: () => void) { captures.push({ state, action }); }
@@ -693,7 +761,7 @@ test('open statement panels and the first submission picker keep the language di
 	let preferred: string | undefined;
 	const mock = {
 		l10n: { t: (value: string) => value }, env: { language: 'zh-cn' }, ViewColumn: { Beside: 2 },
-		Uri: { parse: (value: string) => ({ fsPath: fileURLToPath(value) }), joinPath: (...parts: unknown[]) => parts.join('/') },
+		Uri: { parse: URI.parse, joinPath: (...parts: unknown[]) => parts.join('/') },
 		workspace: { getConfiguration: () => ({ get: () => undefined }), onDidChangeConfiguration: event, onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event },
 		window: {
 			createWebviewPanel: () => {
@@ -713,7 +781,7 @@ test('open statement panels and the first submission picker keep the language di
 			const ref = { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' };
 			for (const name of ['a', 'b']) {
 				const file = path.join(root, name + '.cpp'); fs.writeFileSync(file, 'int main() {}');
-				const uri = pathToFileURL(file).href, source = { uri: { fsPath: file, toString: () => uri }, languageId: 'cpp', isClosed: false };
+				const uri = URI.file(file).toString(), source = { uri: URI.file(file), languageId: 'cpp', isClosed: false };
 				await panels.open({ ref, title: 'A+B', languages: options, bodies: [], samples: [], limits: [], interactive: false }, uri, source);
 			}
 			receives[0]({ action: 'selectLanguage', languageId: '23' }); await new Promise(resolve => setImmediate(resolve));

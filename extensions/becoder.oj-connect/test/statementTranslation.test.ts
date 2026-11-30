@@ -8,20 +8,20 @@ import { test } from 'node:test';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { fileURLToPath, pathToFileURL } from 'url';
+import { URI } from 'vscode-uri';
 import type { PanelState, PanelAction } from '../src/views/model';
 import type { StatementContent, StatementRead } from 'becoder-oj-connect';
 
 test('problem panel keeps original until publication and suppresses cancelled closed or replaced translations', async () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'statement-panel-')), file = path.join(root, 'a.cpp'); fs.writeFileSync(file, 'int main(){}');
-	const uri = pathToFileURL(file).href, source = { uri: { fsPath: file, toString: () => uri }, languageId: 'cpp', isClosed: false };
+	const uri = URI.file(file).toString(), source = { uri: URI.file(file), languageId: 'cpp', isClosed: false };
 	const Module = require('module'), original = Module._load;
 	const captures: { state: PanelState; action: (value: PanelAction) => Promise<void>; close(): void }[] = [];
 	const notices: string[] = [];
 	const modulePath = require.resolve('../src/views/problemPanel'); delete require.cache[modulePath];
 	const event = () => ({ dispose() {} });
 	Module._load = function (id: string, ...args: unknown[]) {
-		if (id === 'vscode') { return { l10n: { t: (value: string) => value }, window: { showInformationMessage: async (value: string) => notices.push(value), showWarningMessage: async (value: string) => notices.push(value) }, env: { language: 'zh-cn' }, Uri: { parse: (value: string) => ({ fsPath: fileURLToPath(value) }) }, workspace: { onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event } }; }
+		if (id === 'vscode') { return { l10n: { t: (value: string) => value }, window: { showInformationMessage: async (value: string) => notices.push(value), showWarningMessage: async (value: string) => notices.push(value) }, env: { language: 'zh-cn' }, Uri: URI, workspace: { onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event } }; }
 		if (id === './webview') { return { labels: () => ({}), Panel: class {
 			constructor(_context: unknown, readonly state: PanelState, action: (value: PanelAction) => Promise<void>, readonly close: () => void) { captures.push({ state, action, close }); }
 			update(value: Partial<PanelState>) { Object.assign(this.state, value); } reveal() {} dispose() { this.close(); }
@@ -137,13 +137,13 @@ test('problem panel keeps original until publication and suppresses cancelled cl
 
 test('retranslation uses the official source and retains the old translation until a current complete result replaces it', async () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'statement-retranslate-')), file = path.join(root, 'a.cpp'); fs.writeFileSync(file, 'int main(){}');
-	const uri = pathToFileURL(file).href, source = { uri: { fsPath: file, toString: () => uri }, languageId: 'cpp', isClosed: false };
+	const uri = URI.file(file).toString(), source = { uri: URI.file(file), languageId: 'cpp', isClosed: false };
 	const Module = require('module'), original = Module._load;
 	const captures: { state: PanelState; action: (value: unknown) => Promise<void>; close(): void }[] = [];
 	const modulePath = require.resolve('../src/views/problemPanel'); delete require.cache[modulePath];
 	const event = () => ({ dispose() {} });
 	Module._load = function (id: string, ...args: unknown[]) {
-		if (id === 'vscode') { return { l10n: { t: (value: string) => value }, env: { language: 'zh-cn' }, Uri: { parse: (value: string) => ({ fsPath: fileURLToPath(value) }) }, workspace: { onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event } }; }
+		if (id === 'vscode') { return { l10n: { t: (value: string) => value }, env: { language: 'zh-cn' }, Uri: URI, workspace: { onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event } }; }
 		if (id === './webview') { return { labels: () => ({}), Panel: class {
 			constructor(_context: unknown, readonly state: PanelState, action: (value: unknown) => Promise<void>, readonly close: () => void) { captures.push({ state, action, close }); }
 			update(value: Partial<PanelState>) { Object.assign(this.state, value); } reveal() {} dispose() { this.close(); }

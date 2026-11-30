@@ -42,8 +42,13 @@ export const takeSnap = async (config) => {
     const array = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) array[i] = binary.charCodeAt(i);
     const blob = new Blob([array], { type: 'image/png' });
-    navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-    cameraFlashAnimation();
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      vscode.postMessage({ type: 'copied' });
+      cameraFlashAnimation();
+    } catch (error) {
+      vscode.postMessage({ type: 'copyFailed' });
+    }
   } else {
     vscode.postMessage({ type: config.shutterAction, data });
   }

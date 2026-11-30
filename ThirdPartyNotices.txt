@@ -120,6 +120,12 @@ License texts: extensions/becoder.beacon/licenses/ai-elements.txt and
 extensions/becoder.beacon/licenses/captain-who.txt
 LobeHub provider marks: MIT; Copyright (c) 2023 LobeHub.
 License text: extensions/becoder.beacon/licenses/lobe-icons.txt
+Codicons OpenAI icon: CC-BY-4.0; Copyright (c) Microsoft Corporation.
+License text: extensions/becoder.beacon/licenses/codicons.txt
+Lucide Languages and shared heading icons: ISC, with retained Feather MIT portions.
+Source license texts: extensions/becoder.beacon/licenses/lucide-languages.txt and
+extensions/becoder.shared/content/LICENSE.lucide.txt
+Packaged full texts: extensions/becoder.beacon/dist/ThirdPartyNotices.txt
 Pinned sources and modification records: extensions/becoder.beacon/UPSTREAM.md
 The extension build generates dist/ThirdPartyNotices.txt with bundled npm,
 grammar, font, and other dependency notices; component licenses remain separate.
@@ -169,6 +175,10 @@ MIT License
 Copyright (c) 2019 Adrien Pyke
 Source snapshot: https://github.com/kufii/CodeSnap/commit/8ddd3c51090a4a6e2475b08cb9fada3079288287
 License text: extensions/aadityanarayan.code-snap/LICENSE
+BeCoder modifications: default PNG clipboard copying, awaited write completion,
+localized success/error notifications and preview restoration after a rejected write.
+Modified source: https://github.com/Bc408/BeCoder-IDE
+Source path: extensions/aadityanarayan.code-snap
 
 ---------------------------------------------------------
 

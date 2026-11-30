@@ -112,6 +112,7 @@ jobs:
           . build/azure-pipelines/win32/exec.ps1
           exec { npm run typecheck-client }
           exec { npm run compile-oi-extensions }
+          exec { node --test build/lib/test/codeSnapClipboard.test.ts build/lib/test/hygieneJavascript.test.ts build/lib/test/oiExtensionBoundary.test.ts build/lib/test/becoderPackage.test.ts build/lib/test/becoderRunnerPackage.test.ts build/lib/test/becoderSetupSnapshots.test.ts }
           exec { npm run valid-layers-check }
           exec { npm run gulp vscode-win32-x64-min }
         env:

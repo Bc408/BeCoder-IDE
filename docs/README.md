@@ -25,7 +25,8 @@
 - [OJ 接入技术可行性审查](oj-connect-feasibility.md)：候选路线、源码接点、证据范围和真实账号验证缺口；不代表已实现。
 - [AtCoder MVP 过程与验收](oj-connect-basic-flow.md)：早期核心侧增量、失败修正与真实旅程证据，按各节时点阅读。
 - [发行与安装维护](distribution.md)：安装模式、数据所有权与打包约束。
-- [2.1.0 交付与验收](oj-connect/release-2.1.0-regression.md)：源码、stage、包与 Setup 检查已通过，负责人已确认本次 Setup 验收通过；正式 Release 尚未发布。[执行审查](oj-connect/release-2.1.0-review.md)、[性能复核](oj-connect/release-2.1.0-performance.md)及[原检查规划](superpowers/plans/2026-11-20-v2.1.0-release-readiness.md)保留各层证据。
+- [2.2.0 发布准备](release-2.2.0-readiness-2026-11-30.md)：版本变化、文档／许可检查、固定提交的云构建和当前候选的交付边界。
+- [2.1.0 交付与验收（历史）](oj-connect/release-2.1.0-regression.md)：记录当轮源码、stage、包与 Setup 检查及负责人验收；其中发布状态按当时记录阅读。[执行审查](oj-connect/release-2.1.0-review.md)、[性能复核](oj-connect/release-2.1.0-performance.md)及[原检查规划](superpowers/plans/2026-11-20-v2.1.0-release-readiness.md)保留各层证据。
 - [产品方向](../VISION.md)：目的与模块职责。
 - [仓库工作规则](../AGENTS.md)：开发授权、验证与交付边界。
 - [许可与来源](../licenses/README.md)：主产品、内置组件与对应源码。

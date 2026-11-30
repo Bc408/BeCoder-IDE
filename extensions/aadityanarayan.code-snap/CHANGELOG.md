@@ -4,6 +4,12 @@ All notable changes to the "codesnap" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## BeCoder 2.2.0 adaptation
+
+- Default the shutter to `copy`, preserving explicit user settings.
+- Wait for the clipboard image write before showing a localized success notification; report rejected writes and restore the preview.
+- These are BeCoder changes to the bundled 1.3.4 snapshot, not a new upstream CodeSnap release.
+
 ## [1.3.4]
 
 - Fix issue where extension didn't work with `editor.copyWithSyntaxHighlighting: false`

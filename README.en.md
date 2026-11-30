@@ -21,9 +21,11 @@ BeCoder brings problem reading, coding, local sample testing, submission and jud
 | Ready to use | Bundled GCC 16.2.0 and clangd, local C17 / C++20 defaults, completion, navigation, formatting and compiler diagnostics |
 | Compile and run | Run / Run With Input, a dedicated BC panel and the native terminal; a same-directory `input` file can supply stdin |
 | OJ Connect | Luogu, AtCoder, Codeforces, Nowcoder ACM and public Lanqiao practice; read problems, select a site compiler, submit on your command and follow the resulting judge record from the current source |
+| Problem translation | New configurations use keyless Microsoft Translator by default, with configured models also available; retain the original, formulas and code, cancel requests or retranslate |
 | Local sample testing | Explicitly import problem samples into CPH for the same source; import more problem sources from the browser, edit samples, run them in batches and compare output |
 | Home and browser | Search, open an OJ or create C/C++ files and NoteBooks from Home; switch between website login, problems and source in one workbench |
 | Reading and notes | Offline PDF reading, Markdown / Mermaid and BeCoder NoteBook with user-run C/C++ code blocks |
+| Code screenshots | CodeSnap's shutter copies a PNG image to the system clipboard by default and confirms success; saving to a chosen location remains configurable |
 | Beacon | DeepSeek, Alibaba Cloud Bailian, Moonshot, Ollama and custom Responses services; streamed responses, formulas, image input and controllable file access and web search |
 | Familiar editing | Simplified Chinese / English, One Monokai, Modern UI and compact layout; extensions through Open VSX or local VSIX files |
 
@@ -35,7 +37,7 @@ Supports **64-bit Windows 10 and later**. Download Setup from [GitHub Releases](
 
 1. Choose a dedicated installation folder containing ASCII characters only, no longer than 70 characters, and not a drive root.
 2. The first launch opens the bundled `coding/helloCoder.cpp`.
-3. Open and trust your practice workspace. Open an OJ from Home and click **Get Problem** on a supported problem page to open its source and a dedicated problem panel. For an existing source, press **Ctrl+Alt+P** to read its problem.
+3. Open and trust your practice workspace. Open an OJ from Home and click **Get Problem** on a supported problem page to open its source and a dedicated problem panel. Contest subfolders are enabled by default; source opens on the left, the statement on the right, and focus returns to the source. OJ Connect settings control the folder rule and reading side. For an existing source, press **Ctrl+Alt+P** to read its problem.
 4. Write your solution and use the editor's upper-right run actions. After importing samples with the problem panel's CPH icon, press **Ctrl+Alt+B** to run local samples.
 5. Sign in through the integrated browser. Focus the source and press **Ctrl+Alt+S**, or click the problem panel's submit icon, to submit the current draft and view its judge result. See the [OJ Connect reference (Chinese)](extensions/becoder.oj-connect/README.md) for supported scopes and verification that requires manual action.
 
@@ -47,6 +49,7 @@ Reinstallation deletes and replaces the entire existing installation directory, 
 
 - [User guide (Chinese)](docs/getting-started.md): installation, importing problems, running code, layout and data management.
 - [Development guide (Chinese)](docs/development.md): dependencies, source checks, builds and contributions.
+- [2.2.0 release preparation (Chinese)](docs/release-2.2.0-readiness-2026-11-30.md): changes, license checks and current delivery boundaries.
 - [Beacon requirements and architecture (Chinese)](docs/beacon/README.md): capability requirements, current tool contracts, foundation architecture and implementation/validation status; future requirements are not delivered features.
 - [Product direction (Chinese)](VISION.md): experience goals, module responsibilities and long-term boundaries.
 - [Documentation index (Chinese)](docs/README.md): feature references, confirmed requirements and implementation status.

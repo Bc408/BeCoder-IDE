@@ -9,7 +9,27 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { test } from 'node:test';
+import VinylFile from 'vinyl';
+import { all, copyrightFilter, indentationFilter, unicodeFilter } from '../../filters.ts';
 import { checkNoNewJavaScriptFiles, hasAcceptedCopyrightHeader } from '../../hygiene.ts';
+import { filter } from '../gulp/facade.ts';
+
+test('CodeSnap retains upstream attribution and style without excluding application source from hygiene', async () => {
+	const root = path.resolve(import.meta.dirname, '../../..');
+	const files = ['extensions/aadityanarayan.code-snap/src/extension.js', 'extensions/aadityanarayan.code-snap/webview/src/snap.js', 'src/vs/base/common/event.ts', 'src/vs/base/common/marked/ordinary.js'];
+	for (const patterns of [all, unicodeFilter, indentationFilter, copyrightFilter]) {
+		const selected = filter(Array.from(patterns));
+		const result = new Promise<string[]>((resolve, reject) => {
+			const paths: string[] = [];
+			selected.on('data', (file: VinylFile) => paths.push(file.relative.replace(/\\/g, '/')));
+			selected.once('error', reject);
+			selected.once('end', () => resolve(paths));
+		});
+		for (const file of files) { selected.write(new VinylFile({ cwd: root, base: root, path: path.join(root, file) })); }
+		selected.end();
+		assert.deepStrictEqual(await result, patterns === all ? files : ['src/vs/base/common/event.ts', 'src/vs/base/common/marked/ordinary.js']);
+	}
+});
 
 test('shared MIT source retains its own copyright and requires the complete license header', () => {
 	const header = [

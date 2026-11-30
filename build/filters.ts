@@ -65,6 +65,8 @@ export const unicodeFilter = Object.freeze<string[]>([
 	'!extensions/becoder.setup/src/simpleSettings.ts',
 
 	// These bundled upstream extensions have their own code style
+	// CodeSnap retains its upstream JavaScript style and localized UI text.
+	'!extensions/aadityanarayan.code-snap/{src,webview/src}/**/*.js',
 	// CPH/Companion retain upstream formatting and multilingual parser selectors.
 	'!extensions/becoder.cph/**',
 	// Beacon validates its isolated React/Webview sources with its own lint and build.
@@ -136,6 +138,7 @@ export const indentationFilter = Object.freeze<string[]>([
 	'!extensions/**/colorize-fixtures/**',
 
 	// These bundled upstream extensions have their own code style
+	'!extensions/aadityanarayan.code-snap/{src,webview/src}/**/*.js',
 	// CPH has dedicated type, parser, UI and executor checks; preserve GPL/MIT sources.
 	'!extensions/becoder.cph/**',
 	// Beacon validates its isolated React/Webview sources with its own lint and build.
@@ -225,6 +228,8 @@ export const copyrightFilter = Object.freeze<string[]>([
 	'!src/vs/base/common/signals-core/**',
 
 	// These bundled upstream extensions have their own code style
+	// Preserve CodeSnap's MIT attribution instead of requiring a Microsoft header.
+	'!extensions/aadityanarayan.code-snap/{src,webview/src}/**/*.js',
 	'!extensions/llvm-vs-code-extensions.vscode-clangd/**',
 ]);
 

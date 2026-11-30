@@ -1,8 +1,8 @@
 # Beacon
 
-使用大模型翻译时，首轮可恢复失败支持用户主动“重试失败片段”，同任务至多一次，沿用原模型并复用当前任务内已验证的片段；没有自动重试或半篇缓存。180秒总期限包含等待选择，取消、关闭或模型配置变化后的恢复会清理暂存。官方DeepSeek翻译使用JSON模式及非思考任务独立采样策略；其他兼容端点按已确认能力处理，不修改聊天参数。格式包装／软换行容错、纯保护符漏译拦截与分类诊断已接入，真实模型成功率单独验收。
+使用大模型翻译时，首轮可恢复失败支持用户主动“重试失败片段”，同任务至多一次，沿用原模型并复用当前任务内已验证的片段；没有自动重试或半篇缓存。180秒总期限包含等待选择，取消、关闭或模型配置变化后的恢复会清理暂存。官方DeepSeek翻译使用JSON模式，默认优先关闭思考并对非思考任务采用独立采样策略，选择“沿用模型设置”时保留原思考配置；其他兼容端点按已确认能力处理，不修改聊天参数。格式包装／软换行容错、纯保护符漏译拦截与分类诊断已接入，真实模型成功率单独验收。
 
-Model-based translation can retry failed parts once after an explicit user action, keeping verified parts only within the active task. It retains the original model and publishes only the complete validated result. The 180-second deadline includes the user decision. Official DeepSeek translation uses JSON mode and independent non-thinking sampling; unknown endpoints and chat parameters retain their behavior. Actual model success rates require separate evaluation.
+Model-based translation can retry failed parts once after an explicit user action, keeping verified parts only within the active task. It retains the original model and publishes only the complete validated result. The 180-second deadline includes the user decision. Official DeepSeek translation uses JSON mode, prefers thinking off by default and applies independent sampling to non-thinking tasks; Keep model settings preserves the model's reasoning configuration. Unknown endpoints and chat parameters retain their behavior. Actual model success rates require separate evaluation.
 
 大模型翻译中，公式、代码和数值保持原样，允许在同一合法容器内随中文语序整体换位；段落／列表项、原换行、链接与强调配对及受保护内容归属继续检查。混合列表按连续行内内容分段。可恢复的内容错误先保留其他独立批次结果；用户重试时附带具体错误纠正信息，不反复生成已验证片段。微软使用传统正文片段翻译，公式等保护原子及分隔符保持本地位置，不跨原子重排整句。技术校验通过不等于题意一定翻译正确。
 
@@ -18,7 +18,7 @@ Translation preserves supported Luogu directives, mixed HTML, escaped text and e
 
 BeCoder 内置的算法与编程学习助手。点击编辑器右上角 Beacon 按钮，或运行 **Beacon: 打开/关闭 Beacon 侧边栏**；聊天设置按钮、**Beacon: 打开设置**和扩展“功能”页打开同一个独立设置标签页。
 
-本说明对应2026-11-29的当前源码；源码检查、模型观察、staged应用与负责人运行验收分别成立。[设计入口](../../docs/beacon/README.md)、[能力需求](../../docs/beacon/prd.md)和[实现状态](../../docs/beacon/implementation-status.md)分别维护，后续记忆／dream和完整视觉仍未交付。
+本说明对应当前 2.2.0 源码；源码检查、模型观察、staged 应用与负责人运行验收分别成立。[设计入口](../../docs/beacon/README.md)、[能力需求](../../docs/beacon/prd.md)和[实现状态](../../docs/beacon/implementation-status.md)分别维护，后续记忆／dream 和完整视觉仍未交付。
 
 当前接入负责人审定的18岁天才少女与算法竞赛导师人格：将BeCoder作为工位，傲娇、闲聊随性，教学直接简洁。system使用英文，回答跟随用户语言；人格效果待实际体验，不增加工具或操作权限。
 

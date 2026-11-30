@@ -132,7 +132,7 @@
             "save",
             "copy"
           ],
-          "default": "save",
+          "default": "copy",
           "description": "%becoder.012%"
         }
       }

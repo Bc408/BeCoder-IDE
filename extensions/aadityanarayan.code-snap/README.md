@@ -2,6 +2,8 @@
 
 📸 Take beautiful screenshots of your code in VS Code!
 
+This is BeCoder's bundled adaptation of CodeSnap 1.3.4. The shutter defaults to copying a PNG image; an existing explicit `codesnap.shutterAction` setting is retained. Upstream attribution and the MIT license remain in [LICENSE](LICENSE).
+
 ## Features
 
 - Quickly save screenshots of your code
@@ -14,13 +16,17 @@
 1. Open the command palette (Ctrl+Shift+P on Windows and Linux, Cmd+Shift+P on OS X) and search for `CodeSnap`.
 2. Select the code you'd like to screenshot.
 3. Adjust the width of the screenshot if desired.
-4. Click the shutter button to save the screenshot to your disk.
+4. Click the shutter button to copy the screenshot as a PNG image to the system clipboard. BeCoder confirms a successful write with **Code screenshot copied to clipboard. Ready to paste.** A failed copy displays an error instead.
 
 **Tips**:
 
 - You can also start CodeSnap by selecting code, right clicking, and clicking CodeSnap
 - If you'd like to bind CodeSnap to a hotkey, open up your keyboard shortcut settings and bind `codesnap.start` to a custom keybinding.
-- If you'd like to copy to clipboard instead of saving, click the image and press the copy keyboard shortcut (defaults are Ctrl+C on Windows and Linux, Cmd+C on OS X), or bind `codesnap.shutterAction` to `copy` in your settings
+- To choose a location and save `code.png`, set `codesnap.shutterAction` to `save`. You can also click the image and use the copy keyboard shortcut (Ctrl+C on Windows and Linux, Cmd+C on OS X).
+
+## BeCoder 简体中文说明
+
+选中代码，从右键菜单或命令面板打开 CodeSnap，调整预览后点击摄像头。默认将 PNG 图片复制到系统剪贴板，成功后右下角提示“代码截图已复制到剪贴板，可直接粘贴。”；失败显示错误，不提示成功。将 `codesnap.shutterAction` 改为 `save` 后，摄像头会打开保存位置选择窗口。已有显式设置保持不变。
 
 ## Examples
 
@@ -60,7 +66,7 @@ CodeSnap is highly configurable. Here's a list of settings you can change to tun
 
 **`codesnap.target`:** Either `container` to take the screenshot with the container, or `window` to only take the window.
 
-**`codesnap.shutterAction`:** Either `save` to save the screenshot into a file, or `copy` to copy the screenshot into the clipboard.
+**`codesnap.shutterAction`:** `copy` (BeCoder default) copies the PNG image to the system clipboard; `save` opens a dialog to choose its file location.
 
 ## Acknowledgements
 

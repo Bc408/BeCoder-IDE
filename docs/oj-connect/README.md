@@ -2,11 +2,13 @@
 
 [文档目录](../README.md) · [技术架构](architecture.md) · [产品方向](../../VISION.md)
 
+当前 2.2.0 候选的交付状态见[发布准备](../release-2.2.0-readiness-2026-11-30.md)：后续固定提交已通过云端独立构建，本地另有包含 CodeSnap 改动的 stage。下方各轮报告的“没有新 stage”等结论仅指该轮执行时点，不表示当前仍缺少那些修复。
+
 2026-11-30 第二轮发布前复审已补齐跨窗口解析前的导入占用：提前选择实际工作区根、复用 CPH 规范根 pipe，后续 Get／Import 接续同一 permit，取消／关闭不允许旧请求晚回写入。检查和交付边界见[第二轮报告](../release-2.2.0-review-round2-2026-11-30.md)。第一轮移除旧 Beacon 页面桥、同窗口跨标签门禁及中间产物清单保留在[第一轮记录](../release-2.2.0-review-2026-11-30.md)，其中的跨窗口缺口已由本轮源码闭环。
 
 2026-11-30，本轮调试修复导入后 CPH 展示和源码快捷键共用的原生服务调用期错误，并消除自动关联与显式导入的样例保存握手竞争；同时修复翻译重试身份、迟到语种选择及并发失败，清理无消费者实现。源码与离线回归证据见[清理与调试记录](review-2026-11-30-cleanup-debug.md)；本轮没有新 stage，旧构建不包含这些修复。
 
-2026-11-20，负责人确认本次 **2.1.0 Setup 验收通过**。当前五站均已具备核心闭环，内置浏览器、统一主页及本轮边界修复随包交付；正式 Release 尚未发布。[回归与交付](release-2.1.0-regression.md)、[修复审查](release-2.1.0-review.md)和[性能复核](release-2.1.0-performance.md)分别记录证据，[原检查规划](../superpowers/plans/2026-11-20-v2.1.0-release-readiness.md)保留执行范围。
+2026-11-20，负责人确认当轮 **2.1.0 Setup 验收通过**。当轮五站核心闭环、内置浏览器、统一主页及边界修复随包交付，报告记录的正式 Release 状态仅指当时。[回归与交付](release-2.1.0-regression.md)、[修复审查](release-2.1.0-review.md)和[性能复核](release-2.1.0-performance.md)分别保留证据，[原检查规划](../superpowers/plans/2026-11-20-v2.1.0-release-readiness.md)保留执行范围。
 
 使用方式见[扩展说明](../../extensions/becoder.oj-connect/README.md)，蓝桥设计、协议采证及各轮性能工作见下方[开发文档与证据](#开发文档与证据)。
 

@@ -86,6 +86,18 @@ const runCommand = async (context) => {
     if (type === 'save') {
       flash();
       await saveImage(data);
+    } else if (type === 'copied') {
+      vscode.window.showInformationMessage(
+        vscode.env.language.toLowerCase().startsWith('zh')
+          ? '代码截图已复制到剪贴板，可直接粘贴。'
+          : 'Code screenshot copied to clipboard. Ready to paste.'
+      );
+    } else if (type === 'copyFailed') {
+      vscode.window.showErrorMessage(
+        vscode.env.language.toLowerCase().startsWith('zh')
+          ? '未能将代码截图复制到剪贴板，请重试。'
+          : 'Could not copy the code screenshot to the clipboard. Please try again.'
+      );
     } else {
       vscode.window.showErrorMessage(`CodeSnap 📸: Unknown shutterAction "${type}"`);
     }

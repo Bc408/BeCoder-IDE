@@ -6,7 +6,11 @@
 
 ## v2.2.0 构建与交付
 
-2026-11-30 的 [OJ Connect、翻译及 Beacon 发布前审查](release-2.2.0-review-2026-11-30.md)包含源码修复、死代码清理和本地中间产物清单；[第二轮审查](release-2.2.0-review-round2-2026-11-30.md)继续闭环跨窗口导入门禁与文件过滤问题。两轮均没有新 stage／Setup 或正式发布；此前构建不作为新增修改的发布包证据。
+版本变化、许可核对与各轮验证边界见 [2.2.0 发布准备快照](release-2.2.0-readiness-2026-11-30.md)。准备阶段基线 `ffd5c358f8f10d35aa0ef268f73dc183c19f6d22` 已完成云端独立构建、包及 Setup 检查，运行号为 `46379050885`，该次未发布产物或 Release。后续本地 stage 包含 CodeSnap 默认复制和结果通知，但不包含本轮文档、清单与检查修正；不能作为最终完整候选的发行证据。
+
+负责人已授权走云端正式发布路径：最终提交同步 `main` 后，以完整提交号触发 `Release BeCoder Setup`，从干净 runner 构建、验证并在成功后发布 [v2.2.0 Release](https://github.com/Bc408/BeCoder-IDE/releases/tag/v2.2.0)。实际发行提交、安装包与发布状态以该页面和对应工作流结果为准。
+
+以下按各轮执行时点保留历史：2026-11-30 的 [OJ Connect、翻译及 Beacon 发布前审查](release-2.2.0-review-2026-11-30.md)包含源码修复、死代码清理和本地中间产物清单；[第二轮审查](release-2.2.0-review-round2-2026-11-30.md)继续闭环跨窗口导入门禁与文件过滤问题。两轮审查自身未构建新 stage／Setup 或正式发布；后续构建见上方当前记录。
 
 2026-11-27，负责人确认将应用源码版本更新为`2.2.0`，本轮接入已审定的Beacon上下文提示词：旧观察与新活动、共享队列及latest、Notebook输入配对、Runner／CPH编译稿来源、CPH配置路径与长文本截断取舍。提示内部版本为`2026-11-27.1`，具体接入和验证见[记录](beacon/review/2026-11-27-product-context-prompts-installed.md)。
 
@@ -75,4 +79,4 @@ Setup 只接受未运行的发行 stage。构建前的只读纯净检查拒绝�
 
 发布工作流 [release.yml](../.github/workflows/release.yml)仅手动触发；构建工作流 [build-windows.yml](../.github/workflows/build-windows.yml)也是手动入口。发布条件、负责人授权及稳定版本标签规则统一由 [develop-becoder](../.agents/skills/develop-becoder/SKILL.md)维护，更新 main 或创建标签不会自动授权云端重建。
 
-两个云工作流的原生绑定补建命令从 [.npmrc](../.npmrc) 读取 Electron 目标版本，并通过 `exec.ps1` 传播各验证与原生命令的失败；当前版本为 `43.7.3`。这修正了 workflow 内容，不等于已经完成云端构建、安装包或运行验收。
+两个云工作流的原生绑定补建命令从 [.npmrc](../.npmrc) 读取 Electron 目标版本，并通过 `exec.ps1` 传播各验证与原生命令的失败；当前版本为 `43.7.3`。已完成的云端独立构建只对应上述固定基线，不包含后续未提交修改，也不替代运行验收。

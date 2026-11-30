@@ -1,5 +1,9 @@
 # OJ Connect
 
+源码与阅读内容统一并排：默认源码在左，结构化题面、官网浏览器或评测页在右。侧栏“题面显示在左侧”（`becoder.ojConnect.statementOnLeft`）可翻转左右，默认关闭，作为个人应用设置跨项目和重启保留；修改后下次主动打开时生效，不立即移动当前页面。Get Problem 打开结构化题面并保留原官网标签，浏览器 Import to CPH 保留当前官网网页；看题快捷键按支持范围选择题面或浏览器。重复打开会复用并调整对应页面，其他标签与未保存源码保留；完成后键盘焦点回到关联源码，后台内容和评测更新不切换焦点。旧 `panelLocation` 位置设置已移除。
+
+Source and reading content share a horizontal pair: source on the left by default, with the structured statement, integrated browser or verdict on the right. **Show Statement on the Left** (`becoder.ojConnect.statementOnLeft`) reverses this pair, defaults off, and persists across workspaces and restarts. Changes apply on the next explicit action. Get Problem opens the structured statement and retains the original website tab; browser Import to CPH retains the current website. Reopened panels reuse the selected reading side, other tabs and unsaved source remain, and keyboard focus finishes on the associated source. Background updates do not change focus. The former `panelLocation` setting has been removed.
+
 “按比赛创建子文件夹”（`becoder.ojConnect.groupByContest`）默认开启，位于登录侧栏 ACM 模式下方，并与原生设置双向同步；已有显式关闭保持不变。浏览器 Get Problem 与 Import to CPH 按本次触发时的设置使用唯一目标：开启时为站点下的比赛目录，关闭时为站点平铺目录。其他路径的同名源码不参与认领，不移动、复制或迁移旧文件；普通题库题保持平铺。设置在导入途中改变只影响下一次。
 
 新建题目文件统一小写，例如 `p1001.cpp`、`abc086_a.cpp`、`2121_h.cpp`、`5657_a.cpp`；纯数字题号保持纯数字，洛谷比赛保留 `p1001@123.cpp`。目标存在时保留源码和未保存编辑稿，样例替换仍需确认；Windows 上同一文件的大小写别名沿用实际源码及 CPH 关联。不同路径的同名源码拥有独立样例；旧题面的 CPH／提交动作及源码快捷键仍操作原绑定，不受开关影响。
@@ -10,13 +14,15 @@
 
 两种 OJ 导入在同一工作区（包括多个窗口）共用导入占用；已有导入期间的新请求立即提示忙，不排队或自动重放，结束或失败后可重新发起。
 
-聚焦 C/C++ 源码按 **Ctrl+Alt+P**，优先使用 CPH 保存的官网链接，再根据站点目录（含一层比赛目录）与文件名识别。五站优先打开独立题面，明确不支持时在源码右侧打开内置浏览器；仅支持 CPH 的其他题源直接打开已保存的官网链接。网络、登录等临时读取失败会说明原因并提供“在内置浏览器打开”，不自动跳转。该读取独立于 Beacon；本地自建样例不作为官网链接。
+导入在读取题面或解析网页前确定本次工作区根并取得占用。多根工作区只选择一次保存位置，后续沿用；取消选根不读取网页、不创建文件。不同根的操作各自独立。
+
+聚焦 C/C++ 源码按 **Ctrl+Alt+P**，优先使用 CPH 保存的官网链接，再根据站点目录（含一层比赛目录）与文件名识别。五站优先打开独立题面，明确不支持时在设置的阅读侧打开内置浏览器；仅支持 CPH 的其他题源直接打开已保存的官网链接。网络、登录等临时读取失败会说明原因并提供“在内置浏览器打开”，不自动跳转。该读取独立于 Beacon；本地自建样例不作为官网链接。
 
 **Ctrl+Alt+S** 同样优先使用该源码保存的 CPH 题目关联；关联无效或暂不支持交题时明确停止。仅打开站点／比赛文件夹且目录名对应多个站点、无法确认归属时，快捷键要求输入官网链接，避免猜测站点。已打开题面的提交仍使用该题面的明确绑定。
 
 **Create Subfolders for Contests** (`becoder.ojConnect.groupByContest`) defaults on, preserves explicit off preferences, and appears below ACM Mode. Both browser import actions snapshot the setting and use only that mode's exact target. Files at other paths remain independent. Compact CF, AtCoder and LGR names and cleaned custom contest names are fixed on first import in the site's `.oj-connect/contests.json`; missing names use the site's ID fallback. Existing source and unsaved edits at the exact target remain; Windows case aliases retain the existing association. Source shortcuts and actions inside an already bound statement retain their source regardless of the setting.
 
-**Ctrl+Alt+P** prefers the URL associated by CPH, including other CPH-supported sites, before inferring a task from its site/contest directory and filename. Supported statements open normally; explicitly unsupported statements open in the integrated browser to the source's right. Temporary read failures retain their cause and offer a manual browser action. This association lookup is independent of Beacon.
+**Ctrl+Alt+P** prefers the URL associated by CPH, including other CPH-supported sites, before inferring a task from its site/contest directory and filename. Supported statements open normally; explicitly unsupported statements open in the integrated browser on the configured reading side. Temporary read failures retain their cause and offer a manual browser action. This association lookup is independent of Beacon.
 
 **Ctrl+Alt+S** also prefers the source's saved CPH association and stops if it is invalid or unsupported for submission. If a reopened site/contest folder has conflicting site names and no clear owner, shortcuts request an official URL. Submission from an open statement retains that statement's explicit binding.
 
@@ -82,7 +88,7 @@ Beacon协作将用户Get Problem／支持的CPH导入／提交事实与模型只
 | `nowcoder.cCompiler`、`nowcoder.cppCompiler` | 分别保存牛客 ACM 的数字语言 ID，题面与快捷键使用实际目录 |
 | `lanqiao.cCompiler`、`lanqiao.cppCompiler` | 分别保存蓝桥本站 `c`／`cpp` token；首次使用官网唯一 C／C++17 选项 |
 | `atcoder.statementLanguage` | 默认英文 `en`，可选中文 `zh-CN`；缺失时不自动翻译 |
-| `panelLocation` | 新题面／评测页的位置；默认 `auto` 复用源码右侧编辑组，否则并排；已有面板不移动 |
+| `statementOnLeft` | 默认关闭，源码在左；开启后题面、浏览器与评测页在左，下次主动打开时按新方向排列，完成后聚焦源码 |
 
 AtCoder、CF 题面先显示，编译器目录后台只读各自官方提交页，不建立提交事务或读取本人提交列表；关闭或重开面板会取消旧目录请求。未登录或目录暂不可读时仍显示已采证选项，登录后自动读取当前目录。CF 的采证选项来自此前官方表单，AtCoder C++23 来自实交采证，C23 名称来自官方规则页；尚未核实的 C23 数字 ID 不猜测，预选在登录后按名称及语言族唯一匹配真实 ID，匹配失败必须明确重新选择，内部预选标识绝不发送。牛客看题只读题页引用的实际语言资源，目录失败仍保留题面。重新打开题面、准备提交取得新目录时也同步刷新同题面板，提交前仍重新校验。建议从实际目录选择版本；清空编译器设置后恢复当前默认选择。旧版 AtCoder 本机偏好首次激活时迁入设置，不覆盖已有显式值，迁移成功才删除旧键。迁移写入失败会提示并保留未迁移项，扩展仍可使用。
 

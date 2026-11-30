@@ -186,6 +186,24 @@ test('contest folders default on and preserve an explicit personal false', async
 	}
 });
 
+test('contest and reading-side preference writes remain independent while one setting is pending', async () => {
+	await withAcmSettings(false, async fixture => {
+		const view = fixture.resolve(), held = fixture.delay();
+		view.send({ action: 'setGroupByContest', enabled: false });
+		await held.started;
+		view.send({ action: 'setStatementOnLeft', enabled: true });
+		await new Promise(resolve => setImmediate(resolve));
+		assert.deepStrictEqual(fixture.writes.map(({ key, value }) => ({ key, value })), [{ key: 'groupByContest', value: false }, { key: 'statementOnLeft', value: true }]);
+		view.send({ action: 'setGroupByContest', enabled: true });
+		held.release();
+		await new Promise(resolve => setImmediate(resolve));
+		assert.deepStrictEqual(fixture.writes.map(({ key, value }) => ({ key, value })), [{ key: 'groupByContest', value: false }, { key: 'statementOnLeft', value: true }, { key: 'groupByContest', value: true }]);
+		assert.strictEqual((view.document.querySelector('.group-by-contest input') as HTMLInputElement).checked, true);
+		assert.strictEqual((view.document.querySelector('.statement-on-left input') as HTMLInputElement).checked, true);
+		assert.deepStrictEqual(fixture.errors, []);
+	});
+});
+
 test('contest selection saves globally and native changes update both controls without replacing focus', async () => {
 	await withAcmSettings(false, async fixture => {
 		const view = fixture.resolve(), checkbox = view.document.querySelector('.group-by-contest input') as HTMLInputElement | null;
@@ -258,6 +276,102 @@ test('rapid setting toggles cannot let an older asynchronous write overwrite the
 		assert.deepStrictEqual(fixture.writes.map(write => write.value), [false, true]);
 		assert.strictEqual(view.posts.at(-1).groupByContest, true);
 		assert.strictEqual((view.document.querySelector('.group-by-contest input') as HTMLInputElement).checked, true);
+	});
+});
+
+test('statement side defaults off, follows contest folders, and never infers a preference from the old panel location', async () => {
+	for (const value of [undefined, false, true, 'true', 1]) {
+		await withAcmSettings(false, async fixture => {
+			fixture.change('one', 'becoder.ojConnect.panelLocation');
+			if (value !== undefined) { fixture.change(value, 'becoder.ojConnect.statementOnLeft'); }
+			const view = fixture.resolve(), checkbox = view.document.querySelector('.statement-on-left input') as HTMLInputElement | null;
+			assert.ok(checkbox, 'the sidebar exposes the statement-side preference');
+			assert.strictEqual(checkbox.checked, value === true);
+			assert.strictEqual(checkbox.closest('label')?.textContent, 'Show Statement on the Left');
+			assert.strictEqual(view.document.querySelector('.group-by-contest')?.nextElementSibling, checkbox.closest('label'));
+			assert.strictEqual(view.document.defaultView!.getComputedStyle(checkbox.closest('label')!).display, 'flex');
+			view.send({ ready: true });
+			assert.strictEqual(view.posts.at(-1).statementOnLeft, value === true);
+			assert.deepStrictEqual(fixture.writes, [], 'reading a preference does not migrate or rewrite settings');
+		});
+	}
+});
+
+test('statement side saves globally and native changes synchronize open controls without navigation or focus changes', async () => {
+	await withAcmSettings(false, async fixture => {
+		const view = fixture.resolve(), checkbox = view.document.querySelector('.statement-on-left input') as HTMLInputElement | null;
+		assert.ok(checkbox);
+		const peer = fixture.resolve(true), peerCheckbox = peer.document.querySelector('.statement-on-left input') as HTMLInputElement;
+		checkbox.focus(); checkbox.click();
+		await new Promise(resolve => setImmediate(resolve));
+		assert.deepStrictEqual(fixture.writes, [{ section: 'becoder.ojConnect', key: 'statementOnLeft', value: true, target: 1 }]);
+		assert.strictEqual(checkbox.checked, true);
+		assert.strictEqual(peerCheckbox.checked, true);
+		fixture.change(false, 'becoder.ojConnect.statementOnLeft');
+		assert.strictEqual(checkbox.checked, false);
+		assert.strictEqual(peerCheckbox.checked, false);
+		assert.strictEqual(view.document.activeElement, checkbox);
+		assert.strictEqual(view.document.querySelector('.statement-on-left input'), checkbox, 'synchronization preserves the actual control');
+		assert.deepStrictEqual(fixture.commands, [], 'changing the preference never performs an editor action');
+		assert.strictEqual(fixture.writes.length, 1, 'native synchronization never echoes another write');
+		fixture.change(true, 'becoder.ojConnect.statementOnLeft');
+		view.dispose();
+		const recreated = fixture.resolve();
+		assert.strictEqual((recreated.document.querySelector('.statement-on-left input') as HTMLInputElement).checked, true);
+		assert.deepStrictEqual(fixture.errors, []);
+	});
+});
+
+test('statement-side messages accept only the exact action with a boolean value', async () => {
+	await withAcmSettings(false, async fixture => {
+		const view = fixture.resolve();
+		for (const message of [null, [], { action: 'setStatementOnLeft' }, { enabled: true }, { action: 'setStatementOnLeft', enabled: 'true' }, { action: 'setStatementOnLeft', enabled: 1 }, { action: 'setStatementOnLeft', enabled: true, site: 'luogu' }, { action: 'setStatementOnLeft', enabled: true, ready: true }, { action: 'setStatementOnLeft', enabled: true, extra: false }]) { view.send(message); }
+		await new Promise(resolve => setImmediate(resolve));
+		assert.deepStrictEqual(fixture.writes, []);
+		assert.deepStrictEqual(fixture.commands, []);
+		view.send({ action: 'setStatementOnLeft', enabled: true });
+		await new Promise(resolve => setImmediate(resolve));
+		assert.deepStrictEqual(fixture.writes, [{ section: 'becoder.ojConnect', key: 'statementOnLeft', value: true, target: 1 }]);
+	});
+});
+
+test('failed statement-side persistence restores the current host value and reports the existing error', async () => {
+	await withAcmSettings(false, async fixture => {
+		const view = fixture.resolve(), checkbox = view.document.querySelector('.statement-on-left input') as HTMLInputElement | null;
+		assert.ok(checkbox);
+		const held = fixture.delay();
+		fixture.fail(new Error('atcoder-login-required'));
+		checkbox.focus(); checkbox.click();
+		await held.started;
+		fixture.change(true, 'becoder.ojConnect.statementOnLeft');
+		held.release();
+		await new Promise(resolve => setImmediate(resolve));
+		assert.strictEqual(checkbox.checked, true);
+		assert.strictEqual(view.posts.at(-1).statementOnLeft, true);
+		assert.strictEqual(view.document.activeElement, checkbox);
+		assert.deepStrictEqual(fixture.errors, ['OJ Connect: Sign in to AtCoder from the OJ Connect sidebar.']);
+	});
+});
+
+test('rapid statement-side clicks persist the latest intent after the active write settles', async () => {
+	await withAcmSettings(false, async fixture => {
+		const view = fixture.resolve(), checkbox = view.document.querySelector('.statement-on-left input') as HTMLInputElement | null;
+		assert.ok(checkbox);
+		const held = fixture.delay();
+		checkbox.focus(); checkbox.click();
+		await held.started;
+		checkbox.click(); checkbox.click(); checkbox.click();
+		await new Promise(resolve => setImmediate(resolve));
+		try { assert.strictEqual(fixture.writes.length, 1, 'configuration writes cannot overlap'); }
+		finally { held.release(); }
+		await new Promise(resolve => setImmediate(resolve));
+		assert.deepStrictEqual(fixture.writes, [
+			{ section: 'becoder.ojConnect', key: 'statementOnLeft', value: true, target: 1 },
+			{ section: 'becoder.ojConnect', key: 'statementOnLeft', value: false, target: 1 }
+		]);
+		assert.strictEqual(checkbox.checked, false);
+		assert.strictEqual(view.posts.at(-1).statementOnLeft, false);
+		assert.strictEqual(view.document.activeElement, checkbox);
 	});
 });
 

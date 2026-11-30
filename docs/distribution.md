@@ -6,6 +6,8 @@
 
 ## v2.2.0 构建与交付
 
+2026-11-30 的 [OJ Connect、翻译及 Beacon 发布前审查](release-2.2.0-review-2026-11-30.md)包含源码修复、死代码清理和本地中间产物清单；[第二轮审查](release-2.2.0-review-round2-2026-11-30.md)继续闭环跨窗口导入门禁与文件过滤问题。两轮均没有新 stage／Setup 或正式发布；此前构建不作为新增修改的发布包证据。
+
 2026-11-27，负责人确认将应用源码版本更新为`2.2.0`，本轮接入已审定的Beacon上下文提示词：旧观察与新活动、共享队列及latest、Notebook输入配对、Runner／CPH编译稿来源、CPH配置路径与长文本截断取舍。提示内部版本为`2026-11-27.1`，具体接入和验证见[记录](beacon/review/2026-11-27-product-context-prompts-installed.md)。
 
 以上产品上下文提示接入阶段只进行离线工程验证和源码提交／推送。后续Beacon_Persona分支已接入审定人格提示`2026-11-27.2`和Responses容量误判修复，负责人授权从该工作树构建全新2.2.0 Setup。客户端类型检查、OI扩展编译、stage、完整包及管理员隔离Setup验证均通过；产物、哈希和验证边界见[交付记录](beacon/implementation-status.md#2026-11-27-220-setup交付)。本轮未调用真实模型、启动产品GUI或取得相关体验验收；源码分支推送不等于GitHub Release发布。

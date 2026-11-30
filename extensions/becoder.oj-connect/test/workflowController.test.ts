@@ -100,6 +100,25 @@ test('a closed submission preview suppresses reopening on a late formal receipt'
 	assert.deepStrictEqual(f.records, [], 'closing a preview does not cancel delivery but does suppress a late reopen');
 });
 
+test('submission result presentation retains the invocation layout through asynchronous delivery', async () => {
+	const f = fixture(), layouts: unknown[] = [], opened: unknown[][] = [];
+	const layout = { statementOnLeft: true };
+	f.host.beginEvaluation = (...args: unknown[]) => { layouts.push(args[3]); return { update() { }, finish() { } }; };
+	f.host.openRecord = async (...args: unknown[]) => { opened.push(args); };
+	const prepare = f.luogu.prepare;
+	f.luogu.prepare = async (...args) => {
+		const session = await prepare(...args), send = session.send;
+		session.send = async (input, progress, signal) => {
+			progress({ phase: 'confirming', message: 'pending', evaluation: { problem: args[0], phase: 'judging', codeLength: '1 B' } });
+			return send(input, progress, signal);
+		};
+		return session;
+	};
+	await Reflect.apply(f.controller.submit, f.controller, [snapshot, undefined, undefined, layout]);
+	assert.deepStrictEqual(layouts, [{ statementOnLeft: true }]);
+	assert.deepStrictEqual(opened[0][4], { statementOnLeft: true });
+});
+
 test('a formal receipt is observed before a closed preview releases it without another query', async () => {
 	const f = fixture(), problem = { site: 'lanqiao' as const, nativeId: '254', url: 'https://www.lanqiao.cn/problems/254/learning/' };
 	const record = { problem, id: '6aff1ff717e87398a15a4abf', url: 'https://www.lanqiao.cn/problems/254/submissions/6aff1ff717e87398a15a4abf/' };

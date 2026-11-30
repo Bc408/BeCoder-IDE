@@ -9,6 +9,7 @@ import { createHash, randomUUID } from 'crypto';
 import { ImportedProblem, parseImportedProblem, problemIdentity, sourceProblemIdentity, sampleProblem, CphSampleProblem } from './problem';
 import { acquireWorkspaceLease } from './workspaceLease';
 import { SourcePreferences } from './importPreferences';
+import type { BrowserImportLease } from 'becoder-oj-connect';
 
 export interface StoredProblem extends ImportedProblem {
 	readonly localLimitDefaults?: readonly ('time' | 'memory')[];
@@ -284,11 +285,17 @@ export class ProblemStore {
 		confirmReplacement: (existing: StoredProblem) => Promise<boolean>,
 		signal?: AbortSignal,
 		sourcePreferences?: SourcePreferences,
-		target?: { source: string; defaults?: readonly ('time' | 'memory')[]; create?: boolean }
+		target?: { source: string; defaults?: readonly ('time' | 'memory')[]; create?: boolean },
+		browserLease?: BrowserImportLease
 	): Promise<ImportResult> {
 		// Revalidate even if invoked from a future internal command rather than browser.
 		const problem = parseImportedProblem(JSON.stringify({ ...input, name: sourcePreferences?.name ?? input.name }), input.url);
 		this.checkRoot();
+		if (browserLease) {
+			browserLease.assertCurrent();
+			const root = fs.realpathSync(browserLease.root);
+			if ((process.platform === 'win32' ? root.toLowerCase() !== this.root.toLowerCase() : root !== this.root) || signal?.aborted) { throw new ProblemStoreError('changed', 'The selected workspace changed.'); }
+		}
 		if (target && (path.dirname(target.source) !== this.root || !/\.(?:c|cpp|cc|cxx)$/i.test(target.source))) { throw new ProblemStoreError('unsafe-path', 'Invalid import destination.'); }
 		try {
 			fs.mkdirSync(this.dataDirectory);
@@ -300,9 +307,10 @@ export class ProblemStore {
 		this.checkDataDirectory();
 		const directoryIdentity = ordinary(this.dataDirectory, true);
 		const token = randomUUID();
-		const release = await acquireWorkspaceLease(this.root);
+		const release = browserLease ? undefined : await acquireWorkspaceLease(this.root);
 		const check = () => {
 			signal?.throwIfAborted();
+			browserLease?.assertCurrent();
 			this.checkDataDirectory();
 			const current = ordinary(this.dataDirectory, true);
 			if (current.dev !== directoryIdentity.dev || current.ino !== directoryIdentity.ino) {
@@ -386,7 +394,7 @@ export class ProblemStore {
 			}
 			return { kind: previous === undefined ? 'created' : 'replaced', problem: stored, ...(sourceCreated ? { sourceCreated } : {}) };
 		} finally {
-			await release();
+			await release?.();
 		}
 	}
 

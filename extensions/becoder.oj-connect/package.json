@@ -64,6 +64,13 @@
 					"scope": "application",
 					"description": "%groupByContest%"
 				},
+				"becoder.ojConnect.statementOnLeft": {
+					"title": "%becoder.ojConnect.statementOnLeft.title%",
+					"type": "boolean",
+					"default": false,
+					"scope": "application",
+					"description": "%statementOnLeft%"
+				},
 				"becoder.ojConnect.acmMode": {
 					"title": "%becoder.ojConnect.acmMode.title%",
 					"type": "boolean",
@@ -156,37 +163,6 @@
 					"default": "en",
 					"scope": "application",
 					"description": "%statementLanguage%"
-				},
-				"becoder.ojConnect.panelLocation": {
-					"title": "%becoder.ojConnect.panelLocation.title%",
-					"enumItemLabels": [
-						"%settings.enum.auto%",
-						"%settings.enum.active%",
-						"%settings.enum.beside%",
-						"%settings.enum.one%",
-						"%settings.enum.two%",
-						"%settings.enum.three%"
-					],
-					"type": "string",
-					"enum": [
-						"auto",
-						"active",
-						"beside",
-						"one",
-						"two",
-						"three"
-					],
-					"enumDescriptions": [
-						"%panelAuto%",
-						"%panelActive%",
-						"%panelBeside%",
-						"%panelOne%",
-						"%panelTwo%",
-						"%panelThree%"
-					],
-					"default": "auto",
-					"scope": "window",
-					"description": "%panelLocation%"
 				},
 				"becoder.ojConnect.codeforces.cCompiler": {
 					"title": "%becoder.ojConnect.codeforces.cCompiler.title%",

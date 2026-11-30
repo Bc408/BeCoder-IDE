@@ -32,7 +32,7 @@ test('problem panel keeps original until publication and suppresses cancelled cl
 		const { ProblemPanel } = require('../src/views/problemPanel');
 		let calls = 0, retries = 0, finish!: (value: StatementContent) => void, pendingSignal!: AbortSignal, progress!: (completed: number, total: number, phase?: string) => void;
 		const panels = new ProblemPanel({}, { preferredLanguage: () => undefined, selectLanguage: () => {},
-			retryTranslation: async () => { retries++; },
+			retryTranslation: async (_ref: unknown, _target: unknown, signal: AbortSignal) => { assert.strictEqual(signal, pendingSignal, 'retry must retain the panel request identity'); retries++; },
 			translateStatement: (_source: unknown, _target: unknown, signal: AbortSignal, report: typeof progress) => { calls++; pendingSignal = signal; progress = report; return new Promise<StatementContent>(resolve => { finish = resolve; }); } });
 		const document = { ref: { site: 'luogu' as const, nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' }, title: 'Original', bodies: [{ locale: 'en', sections: [{ format: 'markdown' as const, content: 'Original text' }] }], samples: [], limits: [], interactive: false };
 		for (const afterFailure of ['retry', 'receiving', 'cancel']) {
@@ -84,6 +84,22 @@ test('problem panel keeps original until publication and suppresses cancelled cl
 			panels.dispose();
 		}
 		const { OjPreferences } = require('../src/preferences');
+		for (const outcome of ['newer-selection', 'reopen']) {
+			const writes: { locale: string; finish(): void }[] = [];
+			const preferences = new OjPreferences({ get: () => 'en', update: (_key: string, locale: string) => new Promise<void>(resolve => writes.push({ locale, finish: resolve })) });
+			const atcoder = { ...document, ref: { site: 'atcoder', nativeId: 'abc086/abc086_a', url: 'https://atcoder.jp/contests/abc086/tasks/abc086_a' }, bodies: ['en', 'zh-CN'].map(locale => ({ locale, origin: 'site', sections: [{ format: 'markdown', content: locale + ' original' }] })) };
+			const selectionPanels = new ProblemPanel({}, { preferredLanguage: () => undefined, selectLanguage: () => {} }, preferences);
+			await selectionPanels.open(atcoder, uri, source); const capture = captures.at(-1)!;
+			const oldSelection = capture.action({ action: 'selectLocale', locale: 'zh-CN' });
+			if (outcome === 'newer-selection') {
+				const newSelection = capture.action({ action: 'selectLocale', locale: 'en' });
+				writes[1].finish(); await newSelection;
+			} else { await selectionPanels.open({ ...atcoder, title: 'Reopened' }, uri, source); }
+			writes[0].finish(); await oldSelection;
+			assert.strictEqual(capture.state.locale, 'en', 'late preference completion cannot override the current selection or reopened panel');
+			assert.deepStrictEqual(writes.map(write => write.locale), outcome === 'newer-selection' ? ['zh-CN', 'en'] : ['zh-CN']);
+			selectionPanels.dispose();
+		}
 		for (const outcome of ['success', 'preference-failure']) {
 			let savedLocale = 'en', preferenceWrites = 0;
 			const preferences = new OjPreferences({ get: () => savedLocale, update: async (_key: string, value: string) => { preferenceWrites++; if (outcome === 'preference-failure') { throw new Error('settings-write-failed'); } savedLocale = value; } });

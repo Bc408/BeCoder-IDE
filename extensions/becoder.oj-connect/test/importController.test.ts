@@ -16,6 +16,50 @@ import { NowcoderAdapter } from '../src/adapters/nowcoder/adapter';
 import { defaultDirectories } from '../src/settings';
 import { companionContestTitle } from '../src/importTarget';
 import type { OjAdapter } from '../src/adapters/adapter';
+import type { BrowserImportLease } from 'becoder-oj-connect';
+
+test('Get adopts its early browser lease without selecting or locking the root again', async t => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-import-reserved-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const signal = new AbortController().signal;
+	let released = 0, checked = 0;
+	const host: ImportHost & { claimBrowserImport(request: string): Promise<BrowserImportLease> } = {
+		folders: () => [root, 'other'], selectFolder: async () => assert.fail('the root was selected before reading'), directories: () => defaultDirectories,
+		acquireLease: async () => assert.fail('the browser already holds the workspace lease'),
+		claimBrowserImport: async request => { assert.strictEqual(request, 'early-get'); return { root, signal, assertCurrent: () => { checked++; }, release: async () => { released++; } }; },
+		open: async (source, _problem, actualSignal) => { assert.strictEqual(fileURLToPath(source), path.join(root, 'luogu', 'p1001.cpp')); assert.strictEqual(actualSignal.aborted, false); }
+	};
+	const importer = new ImportController([{ site: 'luogu', fileName: () => 'p1001.cpp' }] as unknown as OjAdapter[], host);
+	const result = await importer.import({ ref: { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' }, title: 'A+B', bodies: [], samples: [], limits: [], interactive: false }, 'early-get');
+	assert.ok(result); assert.ok(checked > 0); assert.strictEqual(released, 1);
+});
+
+test('a cancelled early browser lease cannot publish a source or be silently reacquired', async t => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-import-retired-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const controller = new AbortController(); controller.abort(); let released = 0;
+	const host: ImportHost & { claimBrowserImport(request: string): Promise<BrowserImportLease> } = {
+		folders: () => [root], selectFolder: async () => assert.fail(), directories: () => defaultDirectories, acquireLease: async () => assert.fail('a cancelled reservation cannot be replaced'),
+		claimBrowserImport: async () => ({ root, signal: controller.signal, assertCurrent: () => controller.signal.throwIfAborted(), release: async () => { released++; } }), open: async () => assert.fail()
+	};
+	const importer = new ImportController([{ site: 'luogu', fileName: () => 'p1001.cpp' }] as unknown as OjAdapter[], host);
+	await assert.rejects(importer.import({ ref: { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' }, title: 'A+B', bodies: [], samples: [], limits: [], interactive: false }, 'retired'), { name: 'AbortError' });
+	assert.strictEqual(released, 1); assert.deepStrictEqual(fs.readdirSync(root), []);
+});
+
+test('cancellation while claiming the early lease releases its late permit without writing', async t => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-import-late-permit-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	let deliver!: (lease: BrowserImportLease) => void, released = 0;
+	const permit = new Promise<BrowserImportLease>(resolve => { deliver = resolve; });
+	const host: ImportHost & { claimBrowserImport(request: string): Promise<BrowserImportLease> } = {
+		folders: () => [root], selectFolder: async () => assert.fail(), directories: () => defaultDirectories,
+		claimBrowserImport: async () => permit, open: async () => assert.fail('a retired Get cannot show a panel')
+	};
+	const importer = new ImportController([{ site: 'luogu', fileName: () => 'p1001.cpp' }] as unknown as OjAdapter[], host);
+	const pending = importer.import({ ref: { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' }, title: 'A+B', bodies: [], samples: [], limits: [], interactive: false }, 'late-permit');
+	importer.cancel('late-permit');
+	deliver({ root, signal: new AbortController().signal, assertCurrent: () => {}, release: async () => { released++; } });
+	await assert.rejects(pending, { name: 'AbortError' });
+	assert.strictEqual(released, 1); assert.deepStrictEqual(fs.readdirSync(root), []);
+});
 test('browser targets use actual adapters and settings without accepting unsupported same-site entries', () => {
 	const adapters = [new LuoguAdapter({} as ConstructorParameters<typeof LuoguAdapter>[0]), new AtCoderAdapter({} as ConstructorParameters<typeof AtCoderAdapter>[0]), new NowcoderAdapter({} as ConstructorParameters<typeof NowcoderAdapter>[0])];
 	for (const [url, expected] of [
@@ -92,6 +136,19 @@ test('Get snapshots the mode and directories before awaiting workspace selection
 	assert.strictEqual(fs.existsSync(path.join(root, 'changed')), false);
 });
 
+test('Get retains its reading group and side snapshot while choosing a workspace', async t => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-presentation-snapshot-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	let select!: (root: string) => void;
+	const opened: unknown[][] = [];
+	const importer = new ImportController([{ site: 'luogu', fileName: () => 'P1001.cpp' }] as unknown as OjAdapter[], { folders: () => [root, 'other'], directories: () => defaultDirectories, selectFolder: () => new Promise(resolve => { select = resolve; }), open: async (...args: unknown[]) => { opened.push(args); } });
+	const document = { ref: { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' }, title: 'A+B', bodies: [{ locale: 'en', sections: [] }], samples: [], limits: [], interactive: false };
+	const presentation = { readingGroupId: 7, statementOnLeft: true };
+	const pending = Reflect.apply(importer.import, importer, [document, undefined, undefined, undefined, presentation]);
+	presentation.readingGroupId = 9; presentation.statementOnLeft = false; select(root);
+	await pending;
+	assert.deepStrictEqual(opened[0][3], { readingGroupId: 7, statementOnLeft: true }, 'late settings and navigation changes cannot redirect the original import');
+});
+
 test('Get rejects a selected workspace replaced while the folder picker is open', async t => {
 	const base = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-picker-replaced-')); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
 	const root = path.join(base, 'workspace'); fs.mkdirSync(root);
@@ -124,6 +181,18 @@ test('cancellation delivered before extension activation cannot publish an old p
 	const importer = new ImportController([], { folders: () => assert.fail(), directories: () => assert.fail(), selectFolder: async () => assert.fail(), open: async () => assert.fail() });
 	importer.cancel('pending-activation');
 	await assert.rejects(importer.import({}, 'pending-activation'), { name: 'AbortError' });
+});
+
+test('cancellation during layout preparation cannot publish an acquisition or report import success', async t => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-layout-cancel-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	let entered!: () => void, finish!: () => void, acquired = 0;
+	const opening = new Promise<void>(resolve => { entered = resolve; }), prepared = new Promise<void>(resolve => { finish = resolve; });
+	const importer = new ImportController([{ site: 'luogu', fileName: () => 'P1001.cpp' }] as unknown as OjAdapter[], { folders: () => [root], directories: () => defaultDirectories, selectFolder: async () => undefined, open: async () => { entered(); await prepared; }, acquired: async () => { acquired++; } });
+	const document = { ref: { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' }, title: 'A+B', bodies: [{ locale: 'en', sections: [] }], samples: [], limits: [], interactive: false };
+	const pending = importer.import(document, 'cancel-layout'); await opening;
+	importer.cancel('cancel-layout'); finish();
+	await assert.rejects(pending, { name: 'AbortError' });
+	assert.strictEqual(acquired, 0);
 });
 
 test('successful import publishes the original acquisition and full statement without failing the user import', async t => {

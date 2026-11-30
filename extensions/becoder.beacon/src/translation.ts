@@ -24,7 +24,7 @@ export interface TranslationDiagnostic {
 }
 export interface TranslationOptions {
 	generate?: typeof generateTranslationBatch;
-	microsoft?: MicrosoftTranslationOptions;
+	microsoft?: Pick<MicrosoftTranslationOptions, 'fetch'>;
 	diagnostic?(value: TranslationDiagnostic): void;
 	retry?(signal: AbortSignal): Promise<boolean>;
 }
@@ -163,7 +163,7 @@ export async function translateStatement(ticket: StatementTranslationTicket, con
 							// Finish this round before offering the one user-owned recovery.
 							continue;
 						}
-						failedAt ??= { stage, batch: Number(batch.id) }; throw error;
+						failedAt ??= { stage, batch: Number(batch.id) }; round.abort(error); throw error;
 					}
 				}
 			};
@@ -182,7 +182,7 @@ export async function translateStatement(ticket: StatementTranslationTicket, con
 				requestSignal.throwIfAborted(); progress(completed(), batches.length, 'waiting'); continue;
 			} finally { round.abort(); }
 			requestSignal.throwIfAborted(); progress(completed(), batches.length, 'validating'); failureStage = 'document';
-			const translated = applyStatementTranslation(prepared, [{ id: 'complete', parts: [...verified.values()] }]); diagnostic({ stage: 'validated' }); return translated;
+			const translated = applyStatementTranslation(prepared, [...verified.values()]); diagnostic({ stage: 'validated' }); return translated;
 		}
 	} catch (error) {
 		diagnostic({ stage: 'failed', failure: failureDetail(error), failureStage }); signal.throwIfAborted();

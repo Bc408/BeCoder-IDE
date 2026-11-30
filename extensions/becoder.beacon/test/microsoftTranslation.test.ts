@@ -259,12 +259,12 @@ test('batching uses at most two requests and reports complete batch progress', a
 	assert.equal(result.language, 'zh-CN'); assert.equal(maximum, 2); assert.ok(calls > 2); assert.equal(progress.at(-1), calls);
 });
 
-test('long spaced parts split at source whitespace without splitting opaque tokens', async () => {
-	const input = ticket('Read value '.repeat(500) + '$x$ and 2 values.'); let count = 0;
+test('long prose preserves Unicode and source whitespace while opaque tokens stay local', async () => {
+	const input = ticket('Read 𐐀 value \t '.repeat(500) + '$x$ and 2 values.'); let count = 0;
 	const result = await translateMicrosoftStatement(input, new AbortController().signal, () => {}, {
 		fetch: async (_url, init) => {
 			const texts = inputTexts(init); count += texts.length;
-			for (const text of texts) { assert.ok(text.length <= 4000); assert.doesNotMatch(text, /__BC|\d/); }
+			for (const text of texts) { assert.ok(text.length <= 4000); assert.equal(text.isWellFormed(), true); assert.doesNotMatch(text, /__BC|\d/); }
 			return response(texts);
 		}
 	});

@@ -8,6 +8,10 @@ Beacon材料接入的现行合同见[Beacon架构](../beacon/architecture.md)及
 
 ## 当前五站如何组织
 
+源码与阅读内容的左右位置由原生编辑组单一负责：`_becoder.ojConnect.prepareLayout` 根据本次冻结的 `statementOnLeft` 和可选浏览器组准备水平配对、返回源码与阅读列；OJ Connect 在精确阅读列创建或重新显示题面／评测，CPH 保留原网页并在展示样例后归还源码焦点。源码快捷键的官网回退使用 `_becoder.ojConnect.openBrowserForSource`，不依赖全局并排方向。只操作本次配对标签，不整体重排其他编辑组；页面异步刷新不重新聚焦。浏览器导入请求持有原始 input／model 的导航、关闭与会话监听，正常发布替换可见浏览器 pane 不等于用户取消。
+
+浏览器 Get／Import 在网页读取前经 `_becoder.cph.beginBrowserImport` 提前选择一次实际工作区根并持有既有规范根 pipe。CPH 的 `BrowserImports` 独占 requestId、根身份、取消及 permit 领取；OJ／CPH 导入控制器仅领取一次并在 finally 释放，不重复选根或竞争已持根锁。原生 finally 的 end 及导航取消按同 requestId 退役，领取后的占用须等消费者收尾，旧动作不能清理新动作；不同根独立。额外 CPH 题源的根 store 只可借用与自身规范根相同的真实 permit，子目录和普通导入保持原租约。源码验证与真实多窗口 GUI 验收分别见[第二轮审查](../release-2.2.0-review-round2-2026-11-30.md)。
+
 2026-11-20 负责人确认第五站蓝桥核心闭环验收通过，四站既有协议保持各自所有者。蓝桥专属 `lanqiaoProtocol.ts` 静态读取当前官方语言目录、核对题型和投影记录，`lanqiaoTransport.ts` 只允许固定官方请求，`lanqiaoSessionClient.ts` 绑定窗口／Session／账号及一次发送权；`lanqiaoBridge.ts` 交付 opaque handle、活跃发送的本地阶段投影与经原生核对的正式记录。source → 有限执行 GET → 一次 report → 正式详情及本人列表核对，受理不明、取消和超时后只 GET。进度页从准备阶段展示，同一页面等待正式核验后升级；扩展按活跃句柄读取本地投影，受窗口、Session、生命周期与凭据版本约束，不增加官网请求或授予未确认记录权限。浏览器存储范围／工作区信任变化会先取消旧客户端，再使桥接及迟到响应失效。浏览器 Get 仍使用原网页 Session，包括临时会话；快捷键和提交沿用持久 Session。实现、核心验收与后续候选边界见[蓝桥实施记录](lanqiao-implementation-2026-11-20.md)。
 
 2026-11-19 负责人已确认四站核心能力闭环。随后批准的第一阶段维护仅调整共同 Webview 导航和确定无消费者的旧翻译：标题、记录题目与正文链接由 OJ Webview 根节点统一处理，阻止进入通用外部 opener，再通过受校验的 openLink 消息汇入现有内置浏览器命令；前端和面板共用 HTTPS、长度、凭据与控制字符校验。页内片段保留原有 Webview 滚动，查看源码独立停止传播。没有改动全局 Webview 链接桥、共享清洗器、站点认证／提交／回执协议。实现检查与产品验收分别见[维护记录](review-2026-11-19-maintenance.md#第一阶段实施补记)。

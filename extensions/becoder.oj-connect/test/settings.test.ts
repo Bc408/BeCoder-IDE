@@ -47,6 +47,25 @@ test('ACM mode is a default-off application setting with translated personal-pre
 	assert.strictEqual(strings['ACM Mode'], 'ACM 模式');
 });
 
+test('statement side is a default-off personal boolean with localized labels and replaces panel location choices', () => {
+	const root = join(__dirname, '..', '..');
+	const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+	const properties = manifest.contributes.configuration.properties;
+	const setting = properties['becoder.ojConnect.statementOnLeft'];
+	assert.ok(setting, 'the native configuration service owns persistence for the statement-side checkbox');
+	assert.strictEqual(setting.type, 'boolean');
+	assert.strictEqual(setting.default, false);
+	assert.strictEqual(setting.scope, 'application');
+	assert.strictEqual(properties['becoder.ojConnect.panelLocation'], undefined, 'a competing layout preference is no longer contributed');
+	for (const [file, title] of [['package.nls.json', 'Show Statement on the Left'], ['package.nls.zh-cn.json', '题面显示在左侧']]) {
+		const strings = JSON.parse(readFileSync(join(root, file), 'utf8'));
+		assert.strictEqual(strings[setting.title.slice(1, -1)], title);
+		assert.ok(strings[setting.description.slice(1, -1)]);
+	}
+	const strings = JSON.parse(readFileSync(join(root, 'l10n', 'bundle.l10n.zh-cn.json'), 'utf8'));
+	assert.strictEqual(strings['Show Statement on the Left'], '题面显示在左侧');
+});
+
 test('defaults are the five confirmed site directory names', () => {
 	assert.deepStrictEqual(readDirectories(undefined), { luogu: 'luogu', codeforces: 'codeforces', atcoder: 'atcoder', lanqiao: 'lanqiao', nowcoder: 'nowcoder' });
 });

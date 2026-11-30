@@ -5,9 +5,6 @@
 
 import type { StatementContent, StatementLanguage, StatementRead } from 'becoder-oj-connect';
 
-export function statementLanguages(document: StatementContent): readonly StatementLanguage[] {
-	return (['zh-CN', 'en'] as const).filter(language => document.bodies.some(body => body.locale === language && body.sections.some(section => section.content.trim())));
-}
 export function selectStatement(document: StatementContent, language: StatementLanguage): StatementRead | undefined {
 	if (language !== 'zh-CN' && language !== 'en') { throw new Error('statement-invalid-language'); }
 	const body = document.bodies.find(body => body.locale === language && body.sections.some(section => section.content.trim()));

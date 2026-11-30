@@ -19,6 +19,9 @@ test('extension command binds imports to trusted local workspace and disposes re
 	const commands = new Map<string, (...args: any[]) => any>();
 	const opened: string[] = [];
 	const revealed: string[] = [];
+	const revealOptions: unknown[] = [];
+	const layouts: unknown[] = [];
+	const judgeFocusRequests: string[] = [];
 	const delivered: unknown[] = [];
 	const settings: Record<string, unknown> = {};
 	const errors: string[] = [];
@@ -27,7 +30,7 @@ test('extension command binds imports to trusted local workspace and disposes re
 	let provider: any;
 	let cursor = -1;
 	let edits = 0, cursorReveals = 0;
-	let beforeOpen: (() => Promise<void>) | undefined, beforeReveal: (() => Promise<void>) | undefined, beforeEdit: (() => Promise<void>) | undefined;
+	let beforeOpen: (() => Promise<void>) | undefined, beforeReveal: (() => Promise<void>) | undefined, beforeEdit: (() => Promise<void>) | undefined, beforeLayout: (() => Promise<void>) | undefined;
 	const subscriptions: { dispose(): void }[] = [];
 	const workspace = {
 		onDidCloseTextDocument: (listener: (document: any) => void) => { documentClose = listener; return { dispose() { } }; },
@@ -49,12 +52,17 @@ test('extension command binds imports to trusted local workspace and disposes re
 				commands.set(id, handler);
 				return { dispose: () => { commands.delete(id); } };
 			},
-			executeCommand: async (id: string) => assert.strictEqual(id, 'becoder.cph.judge.focus')
+			executeCommand: async (id: string, value?: unknown) => {
+				if (id === '_becoder.ojConnect.prepareLayout') { layouts.push(value); await beforeLayout?.(); return { sourceColumn: 3, readingColumn: 2 }; }
+				assert.strictEqual(id, 'becoder.cph.judge.focus');
+				judgeFocusRequests.push(id);
+				return undefined;
+			}
 		},
 		window: {
 			onDidChangeActiveTextEditor: (listener: (editor: unknown) => void) => { editorChange = listener; return { dispose() { } }; },
 			registerWebviewViewProvider: (_id: string, value: unknown) => { provider = value; return { dispose() { } }; },
-			showTextDocument: async (document: any) => { revealed.push(document.uri.fsPath); await beforeReveal?.(); return { edit: async (callback: any) => {
+			showTextDocument: async (document: any, options: unknown) => { revealed.push(document.uri.fsPath); revealOptions.push(options); await beforeReveal?.(); return { edit: async (callback: any) => {
 				edits++;
 				callback({ delete: (range: any) => fs.writeFileSync(document.uri.fsPath, document.getText().slice(0, range.start) + document.getText().slice(range.end)) });
 				await beforeEdit?.();
@@ -65,7 +73,7 @@ test('extension command binds imports to trusted local workspace and disposes re
 			showQuickPick: async () => assert.fail('single root must not prompt'),
 			showInformationMessage: async () => assert.fail('workspace already open')
 		},
-		Uri: { file: (fsPath: string) => ({ fsPath }), parse: (value: string) => ({ scheme: value.startsWith('file:') ? 'file' : 'https', fsPath: value.replace(/^file:\/\//, '') }) },
+		Uri: { file: (fsPath: string) => ({ fsPath, toString: () => require('url').pathToFileURL(fsPath).href }), parse: (value: string) => ({ scheme: value.startsWith('file:') ? 'file' : 'https', fsPath: value.replace(/^file:\/\//, '') }) },
 		ViewColumn: { Beside: -2 },
 		Range: class { constructor(public start: number, public end: number) { } },
 		Selection: class { constructor(public start: number, public end: number) { } },
@@ -88,15 +96,28 @@ test('extension command binds imports to trusted local workspace and disposes re
 	};
 	wrapper(mockRequire, exports);
 	const extension = exports.activate!({ subscriptions, extensionPath: path.resolve('extensions/becoder.cph'), globalStorageUri: { fsPath: path.join(root, 'storage') } }) as { readProblemAssociation?: (sourceUri: string) => Promise<{ url: string } | undefined>; acquireImportLease(folder: string): Promise<() => Promise<void>> };
-	const command = commands.get('_becoder.cph.importProblem')!;
+	const importCommand = commands.get('_becoder.cph.importProblem')!;
+	const command = async (...args: any[]) => {
+		const requestId = args[3];
+		if (requestId) { assert.strictEqual(await commands.get('_becoder.cph.beginBrowserImport')!(requestId), true); }
+		try { return await importCommand(...args); }
+		finally { if (requestId) { await commands.get('_becoder.cph.endBrowserImport')!(requestId); } }
+	};
+	const beginBrowserImport = commands.get('_becoder.cph.beginBrowserImport');
+	assert.strictEqual(typeof beginBrowserImport, 'function', 'browser entry must reserve its actual root before parsing');
+	assert.strictEqual(await beginBrowserImport!('early-browser'), true);
+	await assert.rejects(extension.acquireImportLease(root), { code: 'busy' });
+	await commands.get('_becoder.cph.endBrowserImport')!('early-browser');
 	const url = 'https://codeforces.com/problemset/problem/1/A';
 	const json = JSON.stringify({ name: 'A', group: 'CF', url, timeLimit: 1000, memoryLimit: 256, interactive: false,
 		tests: [], input: { type: 'stdin' }, output: { type: 'stdout' }, testType: 'single', batch: { id: 'one', size: 1 } });
 	workspace.isTrusted = false;
+	await assert.rejects(beginBrowserImport!('untrusted'), /Trust this workspace/);
 	await assert.rejects(command(json, url), /Trust this workspace/);
 	await assert.rejects(extension.acquireImportLease(root));
 	assert.deepStrictEqual(fs.readdirSync(root), []);
 	workspace.isTrusted = true;
+	await assert.rejects(importCommand(json, url, undefined, 'orphaned-request', { scope: undefined, trigger: 'import-cph' }), /no longer available/i);
 	const releaseImport = await extension.acquireImportLease(root);
 	await assert.rejects(extension.acquireImportLease(root), { code: 'busy' });
 	await releaseImport();
@@ -107,6 +128,15 @@ test('extension command binds imports to trusted local workspace and disposes re
 	assert.strictEqual(delivered.length, 1);
 	assert.strictEqual(path.dirname(opened[0]), fs.realpathSync(root));
 	assert.strictEqual(typeof extension.readProblemAssociation, 'function');
+	const layoutsBeforeLoad = layouts.length;
+	const judgeFocusBeforeImport = judgeFocusRequests.length;
+	beforeOpen = async () => { assert.strictEqual(layouts.length, layoutsBeforeLoad, 'load the source document before capturing current editor columns'); };
+	try { await command(JSON.stringify({ ...JSON.parse(json), name: 'Browser Pair', url: 'https://example.com/pair' }), 'https://example.com/pair', undefined, 'paired-browser', { scope: undefined, trigger: 'import-cph' }, { readingGroupId: 7, statementOnLeft: true }); }
+	finally { beforeOpen = undefined; }
+	const expectedLayout = { sourceUri: require('url').pathToFileURL(opened.at(-1)!).href, readingGroupId: 7, statementOnLeft: true };
+	assert.deepStrictEqual(layouts, [expectedLayout, expectedLayout], 'browser imports prepare their pair before display and revalidate it after opening the judge');
+	assert.strictEqual(judgeFocusRequests.length, judgeFocusBeforeImport + 1, 'successful browser import explicitly opens the CPH sidebar before restoring source focus');
+	assert.deepStrictEqual(revealOptions.at(-1), { preview: false, viewColumn: 3, preserveFocus: true });
 	assert.strictEqual((await extension.readProblemAssociation!('file://' + opened[0]))?.url, url, 'source URL is available without Beacon');
 	workspace.isTrusted = false;
 	assert.strictEqual(await extension.readProblemAssociation!('file://' + opened[0]), undefined);
@@ -179,6 +209,41 @@ test('extension command binds imports to trusted local workspace and disposes re
 			} finally { beforeOpen = undefined; beforeReveal = undefined; beforeEdit = undefined; }
 		});
 	}
+	await t.test('browser import owns sample presentation while focusing the new source and closing the old source', async () => {
+		await provider.openSource(source, false);
+		const previousAutoShow = settings['autoShowJudge']; settings['autoShowJudge'] = true;
+		const messages: any[] = [], previousFocusRequests = judgeFocusRequests.length;
+		provider.view = { webview: { postMessage: async (message: unknown) => { messages.push(message); return true; } } };
+		const problem = { ...JSON.parse(json), name: 'Owned Presentation', url: 'https://example.com/owned-presentation' };
+		let focusedSource = '';
+		beforeReveal = async () => {
+			focusedSource = opened.at(-1)!;
+			editorChange({ document: { uri: { scheme: 'file', fsPath: focusedSource }, languageId: 'cpp' } });
+			documentClose({ uri: { scheme: 'file', fsPath: source } });
+			await new Promise(resolve => setImmediate(resolve));
+		};
+		try {
+			await command(JSON.stringify(problem), problem.url, undefined, 'owned-presentation', { scope: undefined, trigger: 'import-cph' }, { readingGroupId: 7, statementOnLeft: false });
+			assert.strictEqual(provider.source, focusedSource);
+			assert.strictEqual(provider.hasUnsavedEdits, false, 'the import cannot create its own pending sample-flush guard');
+			assert.strictEqual(messages.some(message => message.command === 'requestSave'), false);
+			assert.strictEqual(judgeFocusRequests.length, previousFocusRequests + 1);
+		} finally { beforeReveal = undefined; provider.view = undefined; settings['autoShowJudge'] = previousAutoShow; }
+	});
+	await t.test('cancelling the final paired source focus cannot report browser import success', async () => {
+		let entered!: () => void, release!: () => void;
+		const started = new Promise<void>(resolve => { entered = resolve; });
+		const barrier = new Promise<void>(resolve => { release = resolve; });
+		const priorLayouts = layouts.length;
+		beforeLayout = async () => { if (layouts.length === priorLayouts + 2) { entered(); await barrier; } };
+		const problem = { ...JSON.parse(json), name: 'Final Reveal', url: 'https://example.com/final-reveal' };
+		const pending = command(JSON.stringify(problem), problem.url, undefined, 'final-reveal', { scope: undefined, trigger: 'import-cph' }, { readingGroupId: 7, statementOnLeft: true });
+		const cancelled = assert.rejects(pending, { name: 'AbortError' });
+		await started;
+		commands.get('_becoder.cph.cancelBrowserImport')!('final-reveal');
+		release();
+		try { await cancelled; } finally { beforeLayout = undefined; }
+	});
 	for (const disposable of subscriptions) { disposable.dispose(); }
 	assert.strictEqual(commands.size, 0);
 });

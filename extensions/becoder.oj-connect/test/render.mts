@@ -50,7 +50,7 @@ const server = createServer(async (req, res) => {
 			const rows = Object.keys(names).map(site => ({ site, state: site === 'luogu' ? 'signed-in' : site === 'lanqiao' ? 'unavailable' : site === 'codeforces' ? 'unknown' : 'signed-out' }));
 			const icons = Object.fromEntries(Object.keys(names).map(site => [site, '/' + site + (site === 'luogu' || site === 'codeforces' ? '.svg' : '.png')]));
 			res.setHeader('Content-Type', 'text/html; charset=utf-8');
-			res.end(loginContent(rows, names, { 'signed-in': '已登录', 'signed-out': '未登录', unknown: '未检查', unavailable: '未接入' }, icons, '\'self\'', 'fixture', { enabled: false, label: translations['ACM Mode'] }, { enabled: true, label: translations['Create Subfolders for Contests'] }).replace('<script nonce="fixture">', '<script nonce="fixture">window.__messages=[];window.acquireVsCodeApi=()=>({postMessage:m=>window.__messages.push(m)});'));
+			res.end(loginContent(rows, names, { 'signed-in': '已登录', 'signed-out': '未登录', unknown: '未检查', unavailable: '未接入' }, icons, '\'self\'', 'fixture', { enabled: false, label: translations['ACM Mode'] }, { enabled: true, label: translations['Create Subfolders for Contests'] }, { enabled: false, label: translations['Show Statement on the Left'] }).replace('<script nonce="fixture">', '<script nonce="fixture">window.__messages=[];window.acquireVsCodeApi=()=>({postMessage:m=>window.__messages.push(m)});'));
 		} else if (/^\/((luogu|codeforces)\.svg|(atcoder|nowcoder|lanqiao)\.png)$/.test(req.url)) {
 			res.setHeader('Content-Type', req.url.endsWith('.svg') ? 'image/svg+xml' : 'image/png');
 			res.end(await readFile(path.resolve('resources', req.url.slice(1))));
@@ -1080,7 +1080,7 @@ try {
 	await page.evaluate(() => { const style = document.createElement('style'); style.nonce = 'fixture'; style.textContent = 'body { background:#1e1e1e;--vscode-foreground:#ddd;--vscode-font-size:13px;--vscode-font-family:Segoe UI,sans-serif;--vscode-textLink-foreground:#4daafc;--vscode-descriptionForeground:#aaa;--vscode-disabledForeground:#777; }'; document.head.append(style); });
 	const modeSwitch = page.getByRole('checkbox', { name: 'ACM 模式', exact: true });
 	assert.equal(await modeSwitch.isChecked(), false);
-	const modeGap = await page.locator('.acm-mode:not(.group-by-contest)').evaluate(element => element.getBoundingClientRect().top - document.querySelector('[data-site="lanqiao"]').getBoundingClientRect().bottom);
+	const modeGap = await page.locator('.acm-mode:not(.group-by-contest):not(.statement-on-left)').evaluate(element => element.getBoundingClientRect().top - document.querySelector('[data-site="lanqiao"]').getBoundingClientRect().bottom);
 	assert.equal(modeGap, 30, 'the mode switch sits one account row below Lanqiao');
 	await modeSwitch.check();
 	assert.deepEqual(await page.evaluate(() => window.__messages.splice(0)), [{ action: 'setAcmMode', enabled: true }]);
@@ -1089,12 +1089,20 @@ try {
 	await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: { acmMode: true } })));
 	const contestSwitch = page.getByRole('checkbox', { name: '按比赛创建子文件夹', exact: true });
 	assert.equal(await contestSwitch.isChecked(), true);
-	const contestGap = await page.locator('.group-by-contest').evaluate(element => element.getBoundingClientRect().top - document.querySelector('.acm-mode:not(.group-by-contest)').getBoundingClientRect().bottom);
+	const contestGap = await page.locator('.group-by-contest').evaluate(element => element.getBoundingClientRect().top - document.querySelector('.acm-mode:not(.group-by-contest):not(.statement-on-left)').getBoundingClientRect().bottom);
 	assert.equal(contestGap, 0, 'contest folders follow ACM in the same row style');
 	await contestSwitch.uncheck();
 	assert.deepEqual(await page.evaluate(() => window.__messages.splice(0)), [{ action: 'setGroupByContest', enabled: false }]);
 	await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: { groupByContest: true } })));
 	assert.equal(await contestSwitch.isChecked(), true, 'external settings update the existing contest checkbox');
+	const placementSwitch = page.getByRole('checkbox', { name: '题面显示在左侧', exact: true });
+	assert.equal(await placementSwitch.isChecked(), false);
+	const placementGap = await page.locator('.statement-on-left').evaluate(element => element.getBoundingClientRect().top - document.querySelector('.group-by-contest').getBoundingClientRect().bottom);
+	assert.equal(placementGap, 0, 'reading position follows contest folders in the same row style');
+	await placementSwitch.check();
+	assert.deepEqual(await page.evaluate(() => window.__messages.splice(0)), [{ action: 'setStatementOnLeft', enabled: true }]);
+	await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: { statementOnLeft: false } })));
+	assert.equal(await placementSwitch.isChecked(), false, 'external settings update the reading-side checkbox');
 	for (const selector of ['.status', '.account img']) { for (const element of await page.locator(selector).all()) { await element.click(); } }
 	assert.deepEqual(await page.evaluate(() => window.__messages), [], 'status text and logos remain inert');
 	assert.equal(await page.locator('[data-site="codeforces"] button').isDisabled(), false);

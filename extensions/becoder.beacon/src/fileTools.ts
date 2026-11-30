@@ -6,6 +6,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { toolErrorCode, type ToolError } from './toolFeedback';
+import { ContextTextRedactor } from './contextRedaction';
 
 export type FilePermission = 'none' | 'workspace' | 'computer';
 export const isFilePermission = (value: unknown): value is FilePermission => value === 'none' || value === 'workspace' || value === 'computer';
@@ -79,7 +80,7 @@ class CharacterWindow {
 	}
 }
 
-const knownFileErrors = new Set(['files-disabled', 'no-workspace', 'beacon-assets', 'not-supplied-file', 'invalid-file-path', 'workspace-folder-required', 'outside-workspace', 'protected-file', 'file-changed', 'file-budget', 'image-too-large', 'invalid-file-input', 'not-ordinary-file', 'not-directory', 'file-not-found', 'file-permission-denied', 'image-range']);
+const knownFileErrors = new Set(['files-disabled', 'no-workspace', 'beacon-assets', 'not-supplied-file', 'invalid-file-path', 'workspace-folder-required', 'outside-workspace', 'protected-file', 'file-changed', 'file-budget', 'file-redaction-capacity', 'image-too-large', 'invalid-file-input', 'not-ordinary-file', 'not-directory', 'file-not-found', 'file-permission-denied', 'image-range']);
 
 export function safeFileError(error: unknown): string {
 	const code = fileErrorName(error);
@@ -94,6 +95,7 @@ export function safeFileError(error: unknown): string {
 		'protected-file': 'This private or credential file is excluded in every permission mode.',
 		'file-changed': 'The file changed during access. Request it again.',
 		'file-budget': 'The file result budget for this response has been reached.',
+		'file-redaction-capacity': 'A text unit exceeds the safe credential-redaction capacity. No file contents were returned.',
 		'image-too-large': 'This image exceeds the 4 MiB limit. Use a smaller image.',
 		'invalid-file-input': 'Use only parameters for this operation: read takes character offset/limit (default 32768, maximum 131072); directory operations take limit (default 100, maximum 200); find/search require query.',
 		'not-ordinary-file': 'Reading requires an ordinary file, not a directory or special file.',
@@ -169,10 +171,10 @@ export class FileTools {
 		} catch (error) {
 			if (signal.aborted) { throw error; }
 			const name = fileErrorName(error);
-			return { ok: false, path: input?.path, code: name === 'file-not-found' ? 'material-missing' : name === 'file-permission-denied' ? 'protected' : ['not-directory', 'image-range'].includes(name) ? 'invalid-input' : toolErrorCode(name), failureCode: knownFileErrors.has(name) ? name : 'read_failed', error: safeFileError(error) };
+			return { ok: false, path: input?.path, code: name === 'file-not-found' ? 'material-missing' : name === 'file-permission-denied' ? 'protected' : name === 'file-redaction-capacity' ? 'too-large' : ['not-directory', 'image-range'].includes(name) ? 'invalid-input' : toolErrorCode(name), failureCode: knownFileErrors.has(name) ? name : 'read_failed', error: safeFileError(error) };
 		}
 	};
-	private async read(file: string, input: FileInput, signal: AbortSignal): Promise<FileOutput> {
+	private async read(file: string, input: FileInput, signal: AbortSignal, preserveLineBreaks = false): Promise<FileOutput> {
 		const offset = input.offset ?? 0;
 		const limit = input.limit ?? defaultCharacters;
 		const byteLimit = Math.min(chunkBytes, responseBytes - this.used);
@@ -189,7 +191,12 @@ export class FileTools {
 			const owner = representation ?? await this.openText(file);
 			const text = typeof owner === 'string' ? owner : owner?.contents;
 			if (text !== undefined) {
-				const window = new CharacterWindow(offset, limit, byteLimit); window.append(text);
+				const window = new CharacterWindow(offset, limit, byteLimit), redactor = new ContextTextRedactor(chunkBytes, preserveLineBreaks);
+				for (let start = 0; start < text.length; start += 16384) {
+					signal.throwIfAborted();
+					if (window.append(redactor.append(text.slice(start, start + 16384)))) { break; }
+					if (start + 16384 >= text.length) { window.append(redactor.append('', true)); }
+				}
 				signal.throwIfAborted();
 				await this.verify(file, stat, signal);
 				if (typeof owner !== 'string') { verifyOwner = owner?.verify; }
@@ -205,7 +212,7 @@ export class FileTools {
 				await this.verify(file, stat, signal);
 				return { ...base, kind: 'image', contents: buffer.subarray(0, position).toString('base64'), mediaType };
 			}
-			const window = new CharacterWindow(offset, limit, byteLimit), decoder = new TextDecoder('utf-8', { fatal: true });
+			const window = new CharacterWindow(offset, limit, byteLimit), decoder = new TextDecoder('utf-8', { fatal: true }), redactor = new ContextTextRedactor(chunkBytes, preserveLineBreaks);
 			const buffer = Buffer.alloc(64 * 1024); let position = 0, binary = false;
 			while (true) {
 				signal.throwIfAborted();
@@ -213,15 +220,33 @@ export class FileTools {
 				let decoded: string;
 				try { decoded = decoder.decode(buffer.subarray(0, bytesRead), { stream: bytesRead > 0 }); } catch { binary = true; break; }
 				if (decoded.includes('\0')) { binary = true; break; }
-				if (window.append(decoded) || !bytesRead) { break; }
+				if (window.append(redactor.append(decoded, !bytesRead)) || !bytesRead) { break; }
 			}
 			if (!binary) { await this.verify(file, stat, signal); return { ...base, kind: 'text', ...window.result() }; }
 			const bytes = Buffer.alloc(Math.min(limit, 8192, Math.floor(byteLimit / 2), Math.max(0, stat.size - offset)));
 			if (!bytes.length && offset < stat.size) { throw new Error('file-budget'); }
+			if (bytes.length) { await this.verifyBinaryText(handle, buffer, offset + bytes.length, signal); }
 			const { bytesRead } = await handle.read(bytes, 0, bytes.length, offset);
 			await this.verify(file, stat, signal);
 			return { ...base, kind: 'binary', offsetUnit: 'byte', contents: bytes.subarray(0, bytesRead).toString('hex'), ...(offset + bytesRead < stat.size ? { nextOffset: offset + bytesRead } : {}) };
 		} finally { await handle.close(); verifyOwner?.(); }
+	}
+	private async verifyBinaryText(handle: fs.FileHandle, buffer: Buffer, end: number, signal: AbortSignal): Promise<void> {
+		// Latin1 gives each byte one character without interpreting another file
+		// format. Inspect from the start so an offset inside a secret cannot bypass
+		// its prefix; retain only the same bounded undecided tail as the redactor.
+		const redactor = new ContextTextRedactor(chunkBytes);
+		let position = 0, stable = 0, pending = '';
+		while (stable < end) {
+			signal.throwIfAborted();
+			const { bytesRead } = await handle.read(buffer, 0, buffer.length, position); position += bytesRead;
+			signal.throwIfAborted();
+			const raw = buffer.subarray(0, bytesRead).toString('latin1'); pending += raw;
+			const filtered = redactor.append(raw, !bytesRead);
+			if (redactor.redacted || filtered !== pending.slice(0, filtered.length)) { throw new Error('protected-file'); }
+			pending = pending.slice(filtered.length); stable += filtered.length;
+			if (!bytesRead) { if (pending) { throw new Error('protected-file'); } break; }
+		}
 	}
 	private async verify(file: string, original: { ino: number; dev: number; size: number; mtimeMs: number }, signal: AbortSignal): Promise<void> {
 		try {
@@ -268,7 +293,7 @@ export class FileTools {
 					if (input.operation === 'find' && entry.name.toLowerCase().includes(input.query!.toLowerCase())) { append(file); }
 					if (input.operation === 'search' && stat.isFile()) {
 						let output: FileOutput;
-						try { output = await this.read(file, { operation: 'read', path: file, limit: chunkBytes }, signal); } catch (error) { if (signal.aborted || fileErrorName(error) === 'file-budget') { throw error; } partial = true; continue; }
+						try { output = await this.read(file, { operation: 'read', path: file, limit: chunkBytes }, signal, true); } catch (error) { if (signal.aborted || fileErrorName(error) === 'file-budget') { throw error; } partial = true; continue; }
 						this.charge(Buffer.byteLength(output.contents ?? '', 'utf8'));
 						if (output.kind !== 'text') { continue; }
 						if (output.nextOffset !== undefined) { partial = true; }

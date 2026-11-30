@@ -6,8 +6,9 @@
 import { suite, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { BeaconContextClient, withOjPages, withPdfPages } from '../src/context';
+import { BeaconContextClient, withPdfPages } from '../src/context';
 import { ContextTools, redactContext, redactValues } from '../src/contextTools';
+import { ContextTextRedactor } from '../src/contextRedaction';
 import { createGenerator } from '../src/provider';
 import { ChatSession } from '../src/session';
 import { readHistory } from '../src/history';
@@ -18,6 +19,33 @@ import type { IBeaconContext } from '../../../src/vs/platform/beacon/common/beac
 const selected = (): IBeaconContext => ({ slot: 'one', root: 'C:\\chosen', usable: true, workspaceState: 'ready', mode: 'spot', epoch: 2, busy: false, runtimeBusy: false, collectionPending: false, activeId: 'conversation-one', recent: ['C:\\chosen'] });
 
 suite('Beacon native context consumer', () => {
+	test('streamed quoted Cookie headers preserve whitespace and escaped quote context', () => {
+		const spaces = ' '.repeat(100);
+		for (const [raw, expected] of [
+			['const s="' + spaces + 'Cookie: sid=fixture\\nAccept: plain";\nTAIL', 'const s="' + spaces + 'Cookie: [redacted]\\nAccept: plain";\nTAIL'],
+			['const s="ordinary\\n' + spaces + 'Cookie: sid=fixture\\nAccept: plain";\nTAIL', 'const s="ordinary\\n' + spaces + 'Cookie: [redacted]\\nAccept: plain";\nTAIL'],
+			['const s="ordinary\\\"\\nCookie: sid=fixture\\nAccept: plain";\nTAIL', 'const s="ordinary\\\"\\nCookie: [redacted]\\nAccept: plain";\nTAIL'],
+			['const s="Cookie: sid=fixture; next=fixture\\r\\nAccept: plain";\nTAIL', 'const s="Cookie: [redacted]\\r\\nAccept: plain";\nTAIL'],
+			['https://password:fixture@host/' + 'x'.repeat(100) + '\nTAIL', 'https://[redacted]@host/' + 'x'.repeat(100) + '\nTAIL']
+		]) {
+			for (let split = 0; split <= raw.length; split++) {
+				const filter = new ContextTextRedactor(131072);
+				assert.equal(filter.append(raw.slice(0, split)) + filter.append(raw.slice(split)) + filter.append('', true), expected);
+			}
+			const filter = new ContextTextRedactor(131072); let actual = '';
+			for (const character of raw) { actual += filter.append(character); }
+			assert.equal(actual + filter.append('', true), expected);
+		}
+	});
+	test('physical-line publication retains overlapping URL and wrapped credential dependencies', () => {
+		const raw = 'https://password:' + 'x'.repeat(64) + '@host/Authorization:\nBearer\nfixture\n";TAIL\n';
+		const expected = 'https://[redacted]@host/Authorization:\n[redacted]\n[redacted]\n";TAIL\n';
+		for (const size of [1, 7, 31, 64]) {
+			const filter = new ContextTextRedactor(131072); let actual = '';
+			for (let start = 0; start < raw.length; start += size) { actual += filter.append(raw.slice(start, start + size)); }
+			assert.equal(actual + filter.append('', true), expected);
+		}
+	});
 	test('redacted page fragments preserve character limits and continuation coordinates', async () => {
 		const page = { id: 'page', kind: 'text', title: 'password=metadata-secret', version: '1' };
 		const client = new BeaconContextClient(async operation => operation === 'context' ? selected() : operation === 'pages' ? [page] : { ...page, contents: 'password=secret\nNEXT', totalCharacters: 20 });
@@ -87,32 +115,6 @@ suite('Beacon native context consumer', () => {
 		assert.equal(reads, 0);
 	});
 
-	test('OJ pages use only a current, authorized publication', async () => {
-		const page = { id: 'oj:one', kind: 'oj-record' as const, title: 'WA', version: '1', sourceUri: 'file:///C:/chosen/main.cpp' };
-		let pages = [page];
-		let blocked = false;
-		let reads = 0;
-		const api = {
-			listBeaconPages: () => pages,
-			readBeaconPage: () => { reads++; return { ...page, contents: 'WA', totalCharacters: 2 }; }
-		};
-		const transport = withOjPages(async op => {
-			if (op === 'pages') { return []; }
-			assert.equal(op, 'checkPageAccess');
-			if (blocked) { throw new Error('beacon-protected-page'); }
-			return undefined;
-		}, () => api);
-		assert.deepEqual(await transport('pages'), [page]);
-		await assert.rejects(transport('page', { id: page.id, version: '0' }), /beacon-page-changed/);
-		blocked = true;
-		assert.deepEqual(await transport('pages'), []);
-		await assert.rejects(transport('page', { id: page.id, version: '1' }), /beacon-protected-page/);
-		blocked = false;
-		await transport('page', { id: page.id, version: '1' });
-		pages = [];
-		await assert.rejects(transport('page', { id: page.id, version: '1' }), /beacon-page-closed/);
-		assert.equal(reads, 1);
-	});
 	test('request admission refreshes runtime activity without mistaking its own preparation for a run', async () => {
 		let running = false;
 		const client = new BeaconContextClient(async () => ({ ...selected(), busy: true, runtimeBusy: running }));

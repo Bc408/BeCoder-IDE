@@ -6,11 +6,21 @@
 import { ImportedProblem, parseImportedProblem } from './problem';
 import { ImportResult, ProblemStore, ProblemStoreError, StoredProblem } from './problemStore';
 import { SourcePreferences } from './importPreferences';
-import * as fs from 'fs';
 import * as path from 'path';
 import { acquireWorkspaceLease } from './workspaceLease';
+import type { BrowserImportLease } from 'becoder-oj-connect';
+import { captureBrowserRoot } from './browserImport';
 
 export interface ImportDestination { directory: string; fileName: string; subdirectory?: string; settings?: { readonly byContest: boolean; readonly directories: Readonly<Record<string, string>> } }
+export interface ImportPresentation { readonly readingGroupId: number; readonly statementOnLeft: boolean }
+
+function snapshotPresentation(value: ImportPresentation | undefined): ImportPresentation | undefined {
+	if (value === undefined) { return undefined; }
+	if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 2 || !Object.hasOwn(value, 'readingGroupId') || !Object.hasOwn(value, 'statementOnLeft') || !Number.isSafeInteger(value.readingGroupId) || value.readingGroupId < 0 || typeof value.statementOnLeft !== 'boolean') {
+		throw new ProblemStoreError('invalid-data', 'Invalid browser presentation.');
+	}
+	return Object.freeze({ readingGroupId: value.readingGroupId, statementOnLeft: value.statementOnLeft });
+}
 
 function validateDestination(destination: ImportDestination): void {
 	const validDirectory = (value: unknown) => typeof value === 'string' && !!value && value !== '.' && value !== '..' && value.length <= 255 && value.trim() === value && !/[<>:"/\\|?*\x00-\x1f]/.test(value) && !/[. ]$/.test(value) && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value);
@@ -25,25 +35,14 @@ function snapshotDestination(destination: ImportDestination): ImportDestination 
 	return { ...destination, settings: Object.freeze({ byContest: settings.byContest, directories: Object.freeze({ ...settings.directories }) }) };
 }
 
-/** Browser imports retain the offered path before ProblemStore resolves its canonical root. */
-function captureBrowserRoot(root: string): () => void {
-	root = path.resolve(root);
-	const identity = fs.lstatSync(root, { bigint: true }), canonical = fs.realpathSync(root);
-	const samePath = (left: string, right: string) => process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
-	if (identity.isSymbolicLink() || !identity.isDirectory() || !samePath(canonical, root)) { throw new ProblemStoreError('unsafe-path', 'The workspace path is redirected.'); }
-	return () => {
-		const current = fs.lstatSync(root, { bigint: true });
-		if (current.isSymbolicLink() || !current.isDirectory() || current.dev !== identity.dev || current.ino !== identity.ino || !samePath(fs.realpathSync(root), canonical)) { throw new ProblemStoreError('changed', 'The selected workspace changed.'); }
-	};
-}
-
 /** UI adapter supplies only folders from this window, never paths from the page. */
 export interface ImportHost {
 	workspaceFolders(): readonly string[];
 	selectFolder(folders: readonly string[]): Promise<string | undefined>;
 	requestWorkspace(): Promise<void>;
+	claimBrowserImport?(requestId: string): BrowserImportLease;
 	confirmReplacement(existing: StoredProblem): Promise<boolean>;
-	showProblem(result: ImportResult, signal: AbortSignal): Promise<void>;
+	showProblem(result: ImportResult, signal: AbortSignal, presentation?: ImportPresentation): Promise<void>;
 	sourcePreferences?(problem: ImportedProblem, folder: string, language?: 'cpp'): Promise<SourcePreferences | undefined>;
 	resolveDestination?(folder: string, problem: ImportedProblem, destination: ImportDestination, signal: AbortSignal, assertCurrent: () => void): Promise<ImportDestination>;
 }
@@ -57,7 +56,7 @@ export class ImportController {
 	constructor(private readonly host: ImportHost) { }
 	get isBusy(): boolean { return !!this.active; }
 
-	async import(json: string, pageUrl: string, destination?: ImportDestination, requestId?: string): Promise<ImportResult | undefined> {
+	async import(json: string, pageUrl: string, destination?: ImportDestination, requestId?: string, presentation?: ImportPresentation): Promise<ImportResult | undefined> {
 		if (requestId && this.cancelledRequests.delete(requestId)) { throw new DOMException('Import cancelled.', 'AbortError'); }
 		if (this.disposed || this.active) {
 			throw new ProblemStoreError('busy', 'An import is already active or this window is closed.');
@@ -66,7 +65,16 @@ export class ImportController {
 		this.active = controller;
 		this.requestId = requestId;
 		let release: (() => Promise<void>) | undefined;
+		let lease: BrowserImportLease | undefined;
+		const abort = () => controller.abort();
 		try {
+			presentation = snapshotPresentation(presentation);
+			if (requestId) {
+				lease = this.host.claimBrowserImport?.(requestId);
+				if (!lease) { throw new ProblemStoreError('changed', 'The browser import is no longer available.'); }
+				lease.assertCurrent();
+				lease.signal.addEventListener('abort', abort, { once: true });
+			}
 			const problem = parseImportedProblem(json, pageUrl);
 			if (destination) { destination = snapshotDestination(destination); }
 			const folders = [...this.host.workspaceFolders()];
@@ -75,7 +83,7 @@ export class ImportController {
 				return undefined;
 			}
 			const rootStores = new Map(folders.map(folder => { try { const assertOriginal = destination ? captureBrowserRoot(folder) : undefined; return [folder, { store: new ProblemStore(folder), assertOriginal }] as const; } catch { return [folder, undefined] as const; } }));
-			const folder = folders.length === 1 ? folders[0] : await this.host.selectFolder(folders);
+			const folder = lease?.root ?? (folders.length === 1 ? folders[0] : await this.host.selectFolder(folders));
 			controller.signal.throwIfAborted();
 			if (!folder) {
 				return undefined;
@@ -85,12 +93,13 @@ export class ImportController {
 			}
 			const selected = rootStores.get(folder);
 			if (!selected) { throw new ProblemStoreError('changed', 'The selected workspace changed.'); }
-			const { store: rootStore, assertOriginal } = selected;
+			const { store: rootStore } = selected;
+			const assertOriginal = () => { lease?.assertCurrent(); selected.assertOriginal?.(); };
 			assertOriginal?.();
 			rootStore.assertCurrent();
 			// Both OJ entry points share this root lease before choosing or publishing a destination.
 			// Ordinary CPH imports already hold the same lease in their root ProblemStore.
-			if (destination) { release = await acquireWorkspaceLease(rootStore.root); }
+			if (destination && !lease) { release = await acquireWorkspaceLease(rootStore.root); }
 			controller.signal.throwIfAborted();
 			assertOriginal?.();
 			const preferences = await this.host.sourcePreferences?.(problem, folder, destination ? 'cpp' : undefined);
@@ -113,13 +122,16 @@ export class ImportController {
 				}
 				return accepted;
 			}, controller.signal, destination && preferences ? { ...preferences, language: 'cpp' } : preferences,
-				destination ? { source: path.join(store.root, destination.fileName), create: true } : undefined);
+				destination ? { source: path.join(store.root, destination.fileName), create: true } : undefined, lease && !destination ? lease : undefined);
 			controller.signal.throwIfAborted();
 			assertOriginal?.();
-			await this.host.showProblem(result, controller.signal);
+			await this.host.showProblem(result, controller.signal, presentation);
+			controller.signal.throwIfAborted();
+			assertOriginal?.();
 			return result;
 		} finally {
-			try { await release?.(); }
+			lease?.signal.removeEventListener('abort', abort);
+			try { try { await release?.(); } finally { await lease?.release(); } }
 			finally { this.active = undefined; this.requestId = undefined; }
 		}
 	}

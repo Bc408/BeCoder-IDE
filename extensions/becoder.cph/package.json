@@ -8,7 +8,7 @@
 	"license": "GPL-3.0-or-later",
 	"engines": { "vscode": "^1.130.0" },
 	"categories": ["Programming Languages"],
-	"activationEvents": ["onCommand:_becoder.cph.importProblem", "onCommand:_becoder.cph.cancelBrowserImport", "onLanguage:c", "onLanguage:cpp"],
+	"activationEvents": ["onCommand:_becoder.cph.importProblem", "onCommand:_becoder.cph.beginBrowserImport", "onCommand:_becoder.cph.endBrowserImport", "onCommand:_becoder.cph.cancelBrowserImport", "onLanguage:c", "onLanguage:cpp"],
 	"extensionDependencies": ["becoder.becoder-setup", "becoder.runner"],
 	"capabilities": {
 		"untrustedWorkspaces": { "supported": false },

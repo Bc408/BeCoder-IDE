@@ -22,7 +22,7 @@ export interface MicrosoftTranslationOptions {
 	fetch?: typeof globalThis.fetch;
 	diagnostic?(value: MicrosoftTranslationDiagnostic): void;
 }
-interface Piece { partId: string; index: number; text: string; separator: string }
+interface Piece { partId: string; text: string; separator: string }
 interface ProseRun { prefix: string; suffix: string; pieces: Piece[] }
 interface PartPlan { id: string; spans: (string | ProseRun)[] }
 interface Batch { id: number; pieces: Piece[] }
@@ -41,18 +41,17 @@ function safeFailure(error: unknown): NonNullable<MicrosoftTranslationDiagnostic
 	const code = error instanceof Error ? error.message.split(':', 1)[0] : '';
 	return { code: knownFailures.has(code) ? code : error instanceof Error && error.name === 'AbortError' ? 'cancelled' : 'translation-service-failed' };
 }
-/** Whitespace cuts retain the source separator, and never cut a token or a Unicode point. */
+/** Prose-only whitespace cuts retain the source separator and never cut a Unicode point. */
 function splitPart(part: TranslationPart): Piece[] {
-	const pieces: Piece[] = [], tokenAt = /__BC(?:\d+_)*\d+__/y;
+	const pieces: Piece[] = [];
 	let start = 0;
 	while (start < part.text.length) {
 		let cursor = start, size = 0, boundary: { start: number; end: number } | undefined;
 		while (cursor < part.text.length) {
-			tokenAt.lastIndex = cursor;
-			const token = tokenAt.exec(part.text)?.[0], character = token ?? String.fromCodePoint(part.text.codePointAt(cursor)!);
+			const character = String.fromCodePoint(part.text.codePointAt(cursor)!);
 			const cost = character.length;
 			if (size + cost > maximumItemCharacters) { break; }
-			if (!token && /[ \t]/.test(character) && cursor > start) {
+			if (/[ \t]/.test(character) && cursor > start) {
 				let end = cursor + 1;
 				while (end < part.text.length && /[ \t]/.test(part.text[end])) { end++; }
 				if (!boundary || boundary.end <= cursor) { boundary = { start: cursor, end }; }
@@ -62,7 +61,7 @@ function splitPart(part: TranslationPart): Piece[] {
 		if (cursor < part.text.length && (!boundary || !part.text.slice(start, boundary.start).trim())) { throw new Error('translation-capacity'); }
 		const end = cursor === part.text.length ? cursor : boundary!.start, next = cursor === part.text.length ? cursor : boundary!.end;
 		const text = part.text.slice(start, end);
-		pieces.push({ partId: part.id, index: pieces.length, text, separator: part.text.slice(end, next) });
+		pieces.push({ partId: part.id, text, separator: part.text.slice(end, next) });
 		if (pieces.length > maximumPieces) { throw new Error('translation-capacity'); }
 		start = next;
 	}
@@ -203,7 +202,7 @@ export async function translateMicrosoftStatement(ticket: StatementTranslationTi
 		finally { round.abort(); }
 		taskSignal.throwIfAborted(); progress(completed, batches.length, 'validating'); failureStage = 'part';
 		const verified = plans.map(plan => validateTranslationPart(prepared, { id: plan.id, text: plan.spans.map(span => typeof span === 'string' ? span : span.prefix + span.pieces.map(piece => values.get(piece)! + piece.separator).join('') + span.suffix).join('') }));
-		failureStage = 'document'; const translated = applyStatementTranslation(prepared, [{ id: 'complete', parts: verified }]);
+		failureStage = 'document'; const translated = applyStatementTranslation(prepared, verified);
 		taskSignal.throwIfAborted(); diagnostic({ stage: 'validated' }); return translated;
 	} catch (error) {
 		const failure = taskSignal.aborted ? taskSignal.reason : error;

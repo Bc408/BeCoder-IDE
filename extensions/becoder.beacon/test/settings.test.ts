@@ -167,6 +167,11 @@ suite('Beacon settings', () => {
 		assert.equal(connections.translationConnection().apiKey, 'new-secret');
 		await apply(connections, { type: 'removeModel', provider: 'custom', id: 'translate' });
 		assert.throws(() => connections.translationConnection(), /translation-model-unavailable/);
+		assert.match(connections.settings.translationError ?? '', /selected translation model is unavailable/i);
+		await apply(connections, { type: 'setTranslationService', service: 'microsoft' });
+		assert.equal(connections.settings.translationError, undefined);
+		assert.deepStrictEqual(connections.settings.translationSelection, { provider: 'custom', model: 'translate' });
+		assert.equal(connections.translationConnection().provider, 'microsoft');
 	}));
 	test('custom defaults preserve a valid four-provider document and its selected model', () => {
 		const data = emptyConfiguration();

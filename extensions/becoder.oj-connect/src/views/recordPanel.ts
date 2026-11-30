@@ -12,25 +12,31 @@ import { RecordController } from '../recordController';
 import { Panel, labels } from './webview';
 import { userError } from '../messages';
 import type { PanelState } from './model';
+import { readPresentation, type ImportPresentation, type SourceLayout } from '../presentation';
 
 type PendingOutcome = Extract<SubmissionOutcome, { kind: 'unconfirmed' }>;
-interface RecordView { panel: Panel; sourceUri: string; attemptId?: string; stop(): void; track(): Promise<void>; update(value: Partial<PanelState>): void; closed: boolean; started: boolean; retry?: () => Promise<void> }
+interface RecordView { panel?: Panel; attemptId?: string; stop(): void; track(): Promise<void>; update(value: Partial<PanelState>): void; present(layout?: SourceLayout): void; presentationVersion: number; closed: boolean; retry?: () => Promise<void> }
 export interface RecordCapture { accept(snapshot: RecordSnapshot): void; finish(): Promise<void> }
 
 export class RecordPanel implements vscode.Disposable {
 	private readonly panels = new Map<string, RecordView>();
 	private readonly views = new Set<RecordView>();
-	constructor(private readonly context: vscode.ExtensionContext, private readonly adapters: readonly OjAdapter[], private readonly openLink: (url: string) => Promise<void>, private readonly release: (record: RecordRef) => Promise<void>, private readonly queryPending?: (outcome: PendingOutcome, sourceUri: string, adopt: (record: RecordRef) => void, isOpen: () => boolean, scope?: IBeaconCollectionScope) => () => Promise<void>, private readonly capture?: (ref: RecordRef, sourceUri: string, scope: IBeaconCollectionScope | undefined, attemptId?: string) => RecordCapture) { }
-	async open(input: RecordRef, sourceUri = '', scope?: IBeaconCollectionScope, attemptId?: string): Promise<void> {
+	private disposed = false;
+	constructor(private readonly context: vscode.ExtensionContext, private readonly adapters: readonly OjAdapter[], private readonly openLink: (url: string) => Promise<void>, private readonly release: (record: RecordRef) => Promise<void>, private readonly queryPending?: (outcome: PendingOutcome, sourceUri: string, adopt: (record: RecordRef) => void, isOpen: () => boolean, scope?: IBeaconCollectionScope, onPresentation?: (layout: SourceLayout) => void) => () => Promise<void>, private readonly capture?: (ref: RecordRef, sourceUri: string, scope: IBeaconCollectionScope | undefined, attemptId?: string) => RecordCapture, private readonly preparePresentation?: (sourceUri: string, presentation?: ImportPresentation) => Promise<SourceLayout | undefined>) { }
+	async open(input: RecordRef, sourceUri = '', scope?: IBeaconCollectionScope, attemptId?: string, presentation?: ImportPresentation): Promise<void> {
 		const ref = validateRecordRef(input), existing = this.panels.get(ref.url);
-		if (existing) { existing.panel.reveal(); if (!existing.started) { void existing.track(); } return; }
+		const version = existing ? ++existing.presentationVersion : undefined;
+		const display = readPresentation(presentation);
+		const layout = sourceUri && this.preparePresentation ? await this.preparePresentation(sourceUri, display).catch(() => undefined) : undefined;
+		if (this.disposed || existing?.closed || existing && existing.presentationVersion !== version) { return; }
+		if (existing) { existing.present(layout); return; }
 		if (!this.adapters.some(item => item.site === ref.problem.site)) { throw new Error(vscode.l10n.t('This site is not available yet.')); }
-		const view = this.create({ kind: 'record', labels: labels(), record: ref, sourceName: this.sourceName(sourceUri, ref.problem.nativeId) }, sourceUri, scope);
+		const view = this.create({ kind: 'record', labels: labels(), record: ref, sourceName: this.sourceName(sourceUri, ref.problem.nativeId) }, sourceUri, scope, layout);
 		view.attemptId = attemptId;
 		this.panels.set(ref.url, view); void view.track();
 	}
-	beginEvaluation(value: SubmissionEvaluation, sourceUri: string, scope?: IBeaconCollectionScope) {
-		const view = this.create({ kind: 'record', labels: labels(), submission: value, sourceName: this.sourceName(sourceUri, value.problem.nativeId), tracking: true }, sourceUri, scope);
+	beginEvaluation(value: SubmissionEvaluation, sourceUri: string, scope?: IBeaconCollectionScope, presentation?: ImportPresentation) {
+		const view = this.create({ kind: 'record', labels: labels(), submission: value, sourceName: this.sourceName(sourceUri, value.problem.nativeId), tracking: true }, sourceUri, scope, undefined, readPresentation(presentation));
 		view.attemptId = value.attemptId;
 		let settled = false;
 		const adopt = (input: RecordRef) => {
@@ -54,7 +60,7 @@ export class RecordPanel implements vscode.Disposable {
 				if (view.closed) { return false; }
 				if (outcome?.kind === 'unconfirmed') {
 					view.attemptId = outcome.attemptId;
-					view.retry = this.queryPending?.(outcome, sourceUri, adopt, () => !view.closed, scope);
+					view.retry = this.queryPending?.(outcome, sourceUri, adopt, () => !view.closed, scope, layout => { if (!view.closed) { view.presentationVersion++; view.present(layout); } });
 					view.update({ tracking: false, canRetry: !!view.retry, message: vscode.l10n.t('The submission receipt is still unconfirmed. Continue querying; no code will be resent.') });
 				} else {
 					view.update({ tracking: false, canRetry: false, message: outcome ? userError(outcome.reason) : vscode.l10n.t('No confirmed submission result is available.') });
@@ -64,15 +70,15 @@ export class RecordPanel implements vscode.Disposable {
 		};
 	}
 	private sourceName(sourceUri: string, fallback: string): string { return sourceUri ? path.basename(vscode.Uri.parse(sourceUri).fsPath) : fallback; }
-	private create(state: PanelState, sourceUri: string, scope?: IBeaconCollectionScope): RecordView {
+	private create(state: PanelState, sourceUri: string, scope?: IBeaconCollectionScope, layout?: SourceLayout, deferredPresentation?: ImportPresentation): RecordView {
 		let active: AbortController | undefined;
 		const stop = () => { active?.abort(); active = undefined; };
-		const update = (value: Partial<PanelState>) => { if (!view.closed) { Object.assign(state, value); panel.update(value); } };
+		const update = (value: Partial<PanelState>) => { if (!view.closed) { Object.assign(state, value); view.panel?.update(value); } };
 		const track = async () => {
 			const ref = state.record;
 			if (!ref || view.closed) { return; }
 			const adapter = this.adapters.find(item => item.site === ref.problem.site)!;
-			stop(); const controller = new AbortController(); active = controller; view.started = true;
+			stop(); const controller = new AbortController(); active = controller;
 			update({ tracking: true, message: undefined, canRetry: false });
 			const evidence = this.capture?.(ref, sourceUri, scope, view.attemptId);
 			try {
@@ -86,26 +92,36 @@ export class RecordPanel implements vscode.Disposable {
 			catch (error) { if (active === controller && !controller.signal.aborted) { update({ canRetry: true, message: vscode.l10n.t('Could not update this record: {0} Continue querying this record; no code will be resent.', userError(error)) }); } }
 			finally { try { await evidence?.finish(); } finally { if (active === controller) { active = undefined; update({ tracking: false }); } } }
 		};
-		const panel = new Panel(this.context, state, async value => {
-			if (value.action === 'continueQuery') { if (view.retry) { await view.retry(); } else { await track(); } }
-			else if (value.action === 'openLink') { await this.openLink(value.url); }
-			else if (value.action === 'viewSource' && state.snapshot?.source !== undefined) {
-				const snapshot = state.snapshot;
-				const document = await vscode.workspace.openTextDocument({ content: snapshot.source, language: /C\+\+/.test(snapshot.language ?? '') ? 'cpp' : 'c' });
-				await vscode.window.showTextDocument(document, { preview: false });
-			}
-		}, () => {
-			view.closed = true; stop(); this.views.delete(view);
-			if (state.record) { this.panels.delete(state.record.url); void this.release(state.record).catch(() => undefined); }
-		});
-		const view: RecordView = { panel, sourceUri, stop, track, update, closed: false, started: false };
-		this.views.add(view); return view;
+		const view: RecordView = { stop, track, update, present: value => { if (!view.closed) { if (view.panel) { view.panel.reveal(value?.readingColumn); } else { mount(value); } } }, presentationVersion: 0, closed: this.disposed };
+		const mount = (layout?: SourceLayout) => {
+			if (view.closed || this.disposed) { return; }
+			const panel = new Panel(this.context, state, async value => {
+				if (value.action === 'continueQuery') {
+					const version = ++view.presentationVersion;
+					const layout = this.preparePresentation ? await this.preparePresentation(sourceUri).catch(() => undefined) : undefined;
+					if (view.closed || view.presentationVersion !== version) { return; }
+					if (layout) { view.present(layout); }
+					if (view.retry) { await view.retry(); } else { await track(); }
+				}
+				else if (value.action === 'openLink') { await this.openLink(value.url); }
+				else if (value.action === 'viewSource' && state.snapshot?.source !== undefined) {
+					const snapshot = state.snapshot;
+					const document = await vscode.workspace.openTextDocument({ content: snapshot.source, language: /C\+\+/.test(snapshot.language ?? '') ? 'cpp' : 'c' });
+					await vscode.window.showTextDocument(document, { preview: false });
+				}
+			}, () => {
+				view.closed = true; stop(); this.views.delete(view);
+				if (state.record) { if (this.panels.get(state.record.url) === view) { this.panels.delete(state.record.url); } void this.release(state.record).catch(() => undefined); }
+			}, layout?.readingColumn);
+			view.panel = panel;
+		};
+		this.views.add(view);
+		if (deferredPresentation && sourceUri && this.preparePresentation) {
+			const version = view.presentationVersion;
+			const present = (value?: SourceLayout) => { if (view.presentationVersion === version) { view.present(value); } };
+			void this.preparePresentation(sourceUri, deferredPresentation).then(present, () => present());
+		} else { mount(layout); }
+		return view;
 	}
-	beaconRecords() {
-		return [...this.views].flatMap(view => {
-			const identity: object = view.panel.panel;
-			return view.panel.state.snapshot && !view.closed ? [{ identity, snapshot: view.panel.state.snapshot, sourceUri: view.sourceUri || undefined, active: view.panel.panel.active }] : [];
-		});
-	}
-	dispose(): void { for (const view of this.views) { view.stop(); view.panel.dispose(); } this.views.clear(); this.panels.clear(); }
+	dispose(): void { this.disposed = true; for (const view of this.views) { view.closed = true; view.stop(); view.panel?.dispose(); } this.views.clear(); this.panels.clear(); }
 }

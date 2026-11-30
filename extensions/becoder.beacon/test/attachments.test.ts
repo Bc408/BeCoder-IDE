@@ -884,6 +884,72 @@ suite('Beacon attachments', () => {
 			await assert.rejects(fs.stat(path.join(directory, 'storage/history.json')), { code: 'ENOENT' });
 		} finally { await deactivate(); for (const item of context.subscriptions) { item.dispose(); } globalThis.fetch = originalFetch; }
 	}));
+	for (const limited of [false, true]) {
+		test(`queued pasted images ${limited ? 'share the cumulative attachment budget' : 'append to the latest persistent draft'}`, async () => fixture(async directory => {
+			const context = mock.reset(directory), view = mock.makeView();
+			const native = mock.commandHandlers.get('_becoder.beacon.context')!;
+			let release!: () => void, entered!: () => void, hold = false;
+			const held = new Promise<void>(resolve => { release = resolve; });
+			const started = new Promise<void>(resolve => { entered = resolve; });
+			mock.commandHandlers.set('_becoder.beacon.context', async (operation, input) => {
+				const value = await native(operation, input);
+				if (operation === 'view' && hold) { entered(); await held; }
+				return value;
+			});
+			const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { viewKey: string; activeId: string; draftText: string; attachments: Attachment[]; context: { mode: string }; requestNotice?: { text: string } };
+			try {
+				await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+				view.receive({ type: 'selectWorkspace', root: directory }); await until(() => snapshot()?.context.mode === 'spot' && !snapshot().busy);
+				view.receive({ type: 'draft', text: 'existing draft', viewKey: snapshot().viewKey }); await until(() => !!snapshot().activeId && snapshot().draftText === 'existing draft');
+				hold = true;
+				view.receive({ type: 'draft', text: 'updated draft', viewKey: snapshot().viewKey }); await started;
+				const contents = limited ? Buffer.concat([Buffer.from(png, 'base64'), Buffer.alloc(3 * 1024 * 1024)]).toString('base64') : png;
+				for (const name of ['first.png', 'second.png']) { view.receive({ type: 'pasteImages', activeId: snapshot().activeId, images: [{ name, mediaType: 'image/png', contents }] }); }
+				hold = false; release();
+				await mock.commands.executeCommand('_becoder.beacon.flush'); view.receive({ type: 'ready' });
+				assert.deepStrictEqual(snapshot().attachments.map(item => item.name), limited ? ['first.png'] : ['first.png', 'second.png']);
+				assert.equal(snapshot().draftText, 'updated draft');
+				if (limited) { assert.match(snapshot().requestNotice?.text ?? '', /8 MiB/); }
+				const saved = readHistory({ version: 1, activeId: snapshot().activeId, conversations: [...mock.beaconConversations.values()].map(item => item.data) });
+				assert.deepStrictEqual(saved.conversations[0].draft?.attachments.map(item => item.name), limited ? ['first.png'] : ['first.png', 'second.png']);
+			} finally { release(); await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
+		}));
+	}
+	for (const action of ['clear', 'workspace'] as const) {
+		test(`pending pasted images remain in their original draft across ${action}`, async () => fixture(async directory => {
+			const context = mock.reset(directory), view = mock.makeView();
+			const native = mock.commandHandlers.get('_becoder.beacon.context')!;
+			let release!: () => void, entered!: () => void, hold = false;
+			const held = new Promise<void>(resolve => { release = resolve; });
+			const started = new Promise<void>(resolve => { entered = resolve; });
+			mock.commandHandlers.set('_becoder.beacon.context', async (operation, input) => {
+				const value = await native(operation, input);
+				if (operation === 'view' && hold) { entered(); await held; }
+				return value;
+			});
+			const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { viewKey: string; activeId: string; draftText: string; attachments: Attachment[]; context: { mode: string; root?: string } };
+			try {
+				await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+				view.receive({ type: 'selectWorkspace', root: directory }); await until(() => snapshot()?.context.mode === 'spot' && !snapshot().busy);
+				view.receive({ type: 'draft', text: 'existing draft', viewKey: snapshot().viewKey }); await until(() => !!snapshot().activeId && snapshot().draftText === 'existing draft');
+				hold = true;
+				view.receive({ type: 'draft', text: 'updated draft', viewKey: snapshot().viewKey }); await started;
+				view.receive({ type: 'pasteImages', activeId: snapshot().activeId, images: [{ name: 'original.png', mediaType: 'image/png', contents: png }] });
+				const target = path.join(directory, 'other');
+				view.receive(action === 'clear' ? { type: 'newChat' } : { type: 'selectWorkspace', root: target });
+				assert.equal(snapshot().busy, true);
+				view.receive({ type: 'pasteImages', activeId: snapshot().activeId, images: [{ name: 'late.png', mediaType: 'image/png', contents: png }] });
+				hold = false; release(); await until(() => !snapshot().busy);
+				assert.equal(snapshot().draftText, ''); assert.deepStrictEqual(snapshot().attachments, []);
+				if (action === 'clear') { assert.equal(mock.beaconConversations.size, 0); }
+				else {
+					assert.equal(snapshot().context.root, target);
+					view.receive({ type: 'selectWorkspace', root: directory }); await until(() => snapshot().context.root === directory && !snapshot().busy);
+					assert.equal(snapshot().draftText, 'updated draft'); assert.deepStrictEqual(snapshot().attachments.map(item => item.name), ['original.png']);
+				}
+			} finally { release(); await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
+		}));
+	}
 	test('home owns workspace history and Blackout retains the displayed context until send', async () => fixture(async directory => {
 		const context = mock.reset(directory); const view = mock.makeView();
 		const originalFetch = globalThis.fetch;

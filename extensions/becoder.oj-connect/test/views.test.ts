@@ -42,6 +42,55 @@ test('cancelled problem cache merge cannot create a late bound panel', async () 
 	} finally { Module._load = original; delete require.cache[entry]; }
 });
 
+test('a synchronous evaluation owner retains early updates and suppresses a deferred panel after disposal', async () => {
+	const Module = require('module'), original = Module._load;
+	const entry = require.resolve('../src/views/recordPanel'); delete require.cache[entry];
+	const created: PanelState[] = [], resolve: ((value: { sourceColumn: number; readingColumn: number }) => void)[] = [];
+	Module._load = function (id: string, ...args: unknown[]) {
+		if (id === 'vscode') { return { l10n: { t: (value: string) => value }, Uri: { parse: () => ({ fsPath: 'C:/p.cpp' }) } }; }
+		if (id === './webview') { return { labels: () => ({}), Panel: class { constructor(_context: unknown, readonly state: PanelState) { created.push(structuredClone(state)); } update() { } dispose() { } } }; }
+		return original.call(this, id, ...args);
+	};
+	try {
+		const { RecordPanel } = require('../src/views/recordPanel');
+		const panels = new RecordPanel({}, [], async () => { }, async () => { }, undefined, undefined, async () => new Promise(accept => { resolve.push(accept); }));
+		const problem = { site: 'lanqiao', nativeId: '254', url: 'https://www.lanqiao.cn/problems/254/learning/' };
+		const owner = panels.beginEvaluation({ problem, phase: 'preparing', codeLength: '1 B' }, 'file:///C:/p.cpp', undefined, { statementOnLeft: true });
+		assert.strictEqual(created.length, 0, 'a preview cannot create in an obsolete column while native group preparation is pending');
+		owner.update({ problem, phase: 'judging', codeLength: '1 B' });
+		resolve[0]({ sourceColumn: 2, readingColumn: 1 }); await new Promise(done => setImmediate(done));
+		assert.strictEqual(created[0].submission?.phase, 'judging', 'early evaluation state survives deferred mounting');
+		panels.beginEvaluation({ problem, phase: 'preparing', codeLength: '1 B' }, 'file:///C:/p.cpp', undefined, { statementOnLeft: true });
+		panels.dispose(); resolve[1]({ sourceColumn: 2, readingColumn: 1 }); await new Promise(done => setImmediate(done));
+		assert.strictEqual(created.length, 1, 'disposal invalidates pending native presentation');
+	} finally { Module._load = original; delete require.cache[entry]; }
+});
+
+test('an explicit result reopen supersedes its older deferred evaluation placement', async () => {
+	const Module = require('module'), original = Module._load;
+	const entry = require.resolve('../src/views/recordPanel'); delete require.cache[entry];
+	const columns: number[] = [], resolve: ((value: { sourceColumn: number; readingColumn: number }) => void)[] = [];
+	Module._load = function (id: string, ...args: unknown[]) {
+		if (id === 'vscode') { return { l10n: { t: (value: string) => value }, Uri: { parse: () => ({ fsPath: 'C:/p.cpp' }) } }; }
+		if (id === './webview') { return { labels: () => ({}), Panel: class { constructor(_context: unknown, readonly state: PanelState, _action: unknown, _close: unknown, column: number) { columns.push(column); } update() { } reveal(column: number) { columns.push(column); } dispose() { } } }; }
+		return original.call(this, id, ...args);
+	};
+	try {
+		const { RecordPanel } = require('../src/views/recordPanel');
+		const problem = { site: 'lanqiao', nativeId: '254', url: 'https://www.lanqiao.cn/problems/254/learning/' };
+		const record = { problem, id: '6aff1ff717e87398a15a4abf', url: 'https://www.lanqiao.cn/problems/254/submissions/6aff1ff717e87398a15a4abf/' };
+		const panels = new RecordPanel({}, [{ site: 'lanqiao', readRecord: async () => ({ ref: record, phase: 'finished', rawStatus: 'AC', sourceVerification: 'unavailable' }) }], async () => { }, async () => { }, undefined, undefined, async () => new Promise(accept => { resolve.push(accept); }));
+		const owner = panels.beginEvaluation({ problem, phase: 'preparing', codeLength: '1 B' }, 'file:///C:/p.cpp', undefined, { statementOnLeft: true });
+		owner.finish({ kind: 'record', record });
+		const reopening = panels.open(record, 'file:///C:/p.cpp', undefined, undefined, { statementOnLeft: false });
+		resolve[1]({ sourceColumn: 1, readingColumn: 2 }); await reopening;
+		assert.deepStrictEqual(columns, [2], 'the newer explicit action can mount the pending result immediately');
+		resolve[0]({ sourceColumn: 2, readingColumn: 1 }); await new Promise(done => setImmediate(done));
+		assert.deepStrictEqual(columns, [2], 'an older native response cannot move or recreate the current result');
+		panels.dispose();
+	} finally { Module._load = original; delete require.cache[entry]; }
+});
+
 test('the AtCoder record panel respects the official polling interval', async () => {
 	const Module = require('module'), original = Module._load;
 	const modulePath = require.resolve('../src/views/recordPanel'); delete require.cache[modulePath];
@@ -389,24 +438,25 @@ test('a reconstructed webview receives the latest host state after ready', async
 	const Module = require('module'), original = Module._load;
 	let receive!: (value: unknown) => void;
 	const posted: unknown[] = []; let calls = 0;
-	let location = 'auto';
 	const columns: number[] = [];
+	const focusOptions: boolean[] = [], reveals: { column?: number; preserveFocus?: boolean }[] = [];
 	const nativePanels: { title: string }[] = [];
 	const mock = {
 		l10n: { t: (value: string) => value }, ViewColumn: { Beside: -2, Active: -1, One: 1, Two: 2, Three: 3 }, Uri: { joinPath: (...parts: unknown[]) => parts.join('/') },
-		workspace: { getConfiguration: () => ({ get: (key: string) => key === 'panelLocation' ? location : undefined }), onDidChangeConfiguration: () => ({ dispose() { } }) }, window: {
+		workspace: { getConfiguration: () => ({ get: () => undefined }), onDidChangeConfiguration: () => ({ dispose() { } }) }, window: {
 			activeTextEditor: { viewColumn: 1 }, tabGroups: { all: [{ viewColumn: 1 }, { viewColumn: 3 }] },
-			createWebviewPanel: (_type: string, title: string, options: { viewColumn: number }) => {
+			createWebviewPanel: (_type: string, title: string, options: { viewColumn: number; preserveFocus: boolean }) => {
 				const panel = { title,
-					webview: { cspSource: 'self', asWebviewUri: (value: string) => value, postMessage: (value: unknown) => { posted.push(structuredClone(value)); }, onDidReceiveMessage: (listener: typeof receive) => { receive = listener; return { dispose() { } }; } }, onDidDispose: () => ({ dispose() { } }), dispose() { }
-				}; columns.push(options.viewColumn); nativePanels.push(panel); return panel;
+					webview: { cspSource: 'self', asWebviewUri: (value: string) => value, postMessage: (value: unknown) => { posted.push(structuredClone(value)); }, onDidReceiveMessage: (listener: typeof receive) => { receive = listener; return { dispose() { } }; } }, onDidDispose: () => ({ dispose() { } }), dispose() { },
+					reveal: (column?: number, preserveFocus?: boolean) => { reveals.push({ column, preserveFocus }); }
+				}; columns.push(options.viewColumn); focusOptions.push(options.preserveFocus); nativePanels.push(panel); return panel;
 			}
 		}
 	};
 	Module._load = function (id: string, ...args: unknown[]) { return id === 'vscode' ? mock : original.call(this, id, ...args); };
 	try {
 		const { Panel } = require('../src/views/webview');
-		const panel = new Panel({ extensionUri: 'extension' }, { kind: 'record', labels: {}, sourceName: 'a.cpp', record: { id: '22' } }, async () => { calls++; }, () => undefined);
+		const panel = new Panel({ extensionUri: 'extension' }, { kind: 'record', labels: {}, sourceName: 'a.cpp', record: { id: '22' } }, async () => { calls++; }, () => undefined, 2);
 		panel.update({ message: 'AC latest', tracking: false }); posted.length = 0;
 		receive({ action: 'ready' });
 		assert.strictEqual((posted[0] as { state: { message: string } })?.state.message, 'AC latest');
@@ -416,11 +466,10 @@ test('a reconstructed webview receives the latest host state after ready', async
 		receive({ type: 'ojAction', uuid, data: { action: 'submit' } });
 		await Promise.resolve();
 		assert.strictEqual(calls, 1); assert.deepStrictEqual(posted.at(-1), { uuid, data: undefined, error: undefined });
-		panel.dispose();
-		for (location of ['active', 'beside', 'one', 'two', 'three', 'invalid']) {
-			new Panel({ extensionUri: 'extension' }, { kind: 'record', labels: {}, record: { id: '22' } }, async () => undefined, () => undefined).dispose();
-		}
-		assert.deepStrictEqual(columns, [3, -1, -2, 1, 2, 3, 3], 'only new panels follow the configured location; auto reuses the nearest right group');
+		panel.reveal(1); panel.dispose();
+		assert.deepStrictEqual(columns, [2], 'the prepared reading column controls creation despite another active editor group');
+		assert.deepStrictEqual(focusOptions, [true], 'creating the reading panel retains source focus');
+		assert.deepStrictEqual(reveals, [{ column: 1, preserveFocus: true }], 'an existing panel moves to the prepared reading side without focus');
 		assert.strictEqual(nativePanels[0].title, '#22', 'record updates keep the official record tab identity');
 		const statement = new Panel({ extensionUri: 'extension' }, { kind: 'problem', labels: {}, sourceName: 'a.cpp', problem: { title: 'Old' } }, async () => undefined, () => undefined);
 		statement.update({ problem: { title: 'New' } });
@@ -438,6 +487,70 @@ test('panel navigation only accepts a bounded HTTPS link without credentials or 
 	assert.strictEqual(panelMessage({ action: 'openLink', url, external: true }), undefined);
 	assert.strictEqual(panelMessage({ action: 'openLink', url: 1 }), undefined);
 	assert.strictEqual(panelMessage({ action: 'openOriginal' }), undefined, 'the replaced navigation action must not remain as a second route');
+});
+
+test('actual problem and result panels create and reuse the supplied reading side without taking focus', async () => {
+	const Module = require('module'), original = Module._load;
+	const entries = ['../src/views/webview', '../src/views/problemPanel', '../src/views/recordPanel'].map(value => require.resolve(value));
+	entries.forEach(entry => { delete require.cache[entry]; });
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-reading-panels-')), file = path.join(root, 'p1001.cpp'); fs.writeFileSync(file, 'dirty source stays');
+	const source = { uri: { fsPath: file, toString: () => pathToFileURL(file).href }, isClosed: false, languageId: 'cpp' };
+	const native: { viewColumn: number; closed: boolean; revealCount: number }[] = [];
+	const receivers: ((value: unknown) => void)[] = [];
+	const event = () => ({ dispose() { } });
+	let focused = 'source', merge!: () => void;
+	const merged = new Promise<void>(resolve => { merge = resolve; });
+	const vscode = {
+		env: { language: 'en' }, l10n: { t: (value: string) => value }, ViewColumn: { Beside: -2 },
+		Uri: { parse: () => source.uri, joinPath: (...parts: unknown[]) => parts.join('/') },
+		workspace: { getConfiguration: () => ({ get: () => false }), onDidChangeConfiguration: event, onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event },
+		window: {
+			activeTextEditor: { document: source, viewColumn: 9 },
+			createWebviewPanel: (_type: string, title: string, options: { viewColumn: number; preserveFocus: boolean }) => {
+				if (!options.preserveFocus) { focused = 'reading'; }
+				let close = () => { };
+				const panel = { title, viewColumn: options.viewColumn, closed: false, revealCount: 0, active: false,
+					webview: { cspSource: 'self', asWebviewUri: (value: string) => value, postMessage: async () => true, onDidReceiveMessage: (listener: (value: unknown) => void) => { receivers.push(listener); return event(); } },
+					onDidDispose: (listener: () => void) => { close = listener; return event(); },
+					reveal(column?: number, preserveFocus?: boolean) { panel.viewColumn = column ?? panel.viewColumn; panel.revealCount++; if (!preserveFocus) { focused = 'reading'; } },
+					dispose() { if (!panel.closed) { panel.closed = true; close(); } }
+				}; native.push(panel); return panel;
+			}
+		}
+	};
+	Module._load = function (id: string, ...args: unknown[]) { return id === 'vscode' ? vscode : original.call(this, id, ...args); };
+	try {
+		const { ProblemPanel } = require('../src/views/problemPanel'), { RecordPanel } = require('../src/views/recordPanel');
+		const ref = { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' };
+		const document = { ref, title: 'A+B', bodies: [{ locale: 'en', sections: [] }], samples: [], limits: [], interactive: false };
+		const prepare = async (_sourceUri: string, value?: { statementOnLeft?: boolean }) => value?.statementOnLeft === false ? { sourceColumn: 1, readingColumn: 2 } : { sourceColumn: 2, readingColumn: 1 };
+		const problems = new ProblemPanel({ extensionUri: 'extension' }, { preferredLanguage: () => undefined, preparePresentation: prepare, mergeStatement: async () => { await merged; return document; }, importCph: async () => ({ sourceColumn: 2, readingColumn: 1 }) });
+		const opening = problems.open(document, source.uri.toString(), source, () => true, { statementOnLeft: true });
+		merge(); await opening;
+		assert.strictEqual(native[0].viewColumn, 1, 'cache merging must not replace the explicit reading column with the active editor group');
+		assert.strictEqual(focused, 'source', 'creating the statement preserves source focus');
+		focused = 'source';
+		await problems.open(document, source.uri.toString(), source, () => true, { statementOnLeft: false });
+		assert.strictEqual(native.length, 1); assert.strictEqual(native[0].viewColumn, 2); assert.strictEqual(native[0].revealCount, 1);
+		receivers[0]({ action: 'importCph' }); await new Promise(resolve => setImmediate(resolve));
+		assert.strictEqual(native[0].viewColumn, 1, 'an explicit sample import reapplies the captured reading preference to its existing statement');
+		const record = { problem: ref, id: '11', url: 'https://www.luogu.com.cn/record/11' };
+		const records = new RecordPanel({ extensionUri: 'extension' }, [{ site: 'luogu', readRecord: async () => ({ ref: record, phase: 'finished', rawStatus: 'AC', sourceVerification: 'unavailable' }) }], async () => { }, async () => { }, undefined, undefined, prepare);
+		await records.open(record, source.uri.toString(), undefined, undefined, { statementOnLeft: false });
+		await records.open(record, source.uri.toString(), undefined, undefined, { statementOnLeft: true });
+		assert.strictEqual(native[1].viewColumn, 1); assert.strictEqual(native[1].revealCount, 1);
+		await records.open(record, source.uri.toString(), undefined, undefined, { statementOnLeft: false });
+		receivers[1]({ action: 'continueQuery' }); await new Promise(resolve => setImmediate(resolve));
+		assert.strictEqual(native[1].viewColumn, 1, 'explicit result querying reapplies the reading preference');
+		const evaluation = records.beginEvaluation({ problem: ref, phase: 'preparing', codeLength: '1 B' }, source.uri.toString(), undefined, { statementOnLeft: true });
+		await new Promise(resolve => setImmediate(resolve));
+		assert.strictEqual(native[2].viewColumn, 1, 'the synchronous submission preview starts in the prepared reading side');
+		focused = 'another source'; evaluation.update({ problem: ref, phase: 'judging', codeLength: '1 B' });
+		evaluation.finish({ kind: 'record', record }); await new Promise(resolve => setImmediate(resolve));
+		assert.strictEqual(focused, 'another source', 'evaluation and polling updates never refocus the source or reading panel');
+		assert.strictEqual(native[2].revealCount, 0);
+		problems.dispose(); records.dispose();
+	} finally { Module._load = original; entries.forEach(entry => { delete require.cache[entry]; }); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('reopening a statement replaces content and action data while retaining source and compiler boundaries', async t => {

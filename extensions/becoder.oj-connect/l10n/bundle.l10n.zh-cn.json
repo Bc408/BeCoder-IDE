@@ -15,6 +15,7 @@
 	"Invalid reserved contest directory name.": "比赛目录名占用了内部记录目录名称。",
 	"The staged contest registry changed.": "待保存的比赛目录记录发生变化，已停止导入。",
 	"Create Subfolders for Contests": "按比赛创建子文件夹",
+	"Show Statement on the Left": "题面显示在左侧",
 	"The selected source is already associated with a different problem.": "目标源码已关联另一道题，请先检查该文件的 CPH 关联。",
 	"The problem import destination is no longer available.": "题目的导入目标已不可用，请重新导入。",
 	"Another import or sample save is active in this workspace.": "此工作区正在导入题目或保存样例，请等待当前操作完成后再试。",
@@ -224,5 +225,6 @@
 	"The translation changed protected content or numeric values. The original statement is retained.": "译文改动了受保护内容或数值，已保留原题面。",
 	"The translation changed the document structure. The original statement is retained.": "译文改变了题面结构，已保留原题面。",
 	"The translation omitted text while retaining only symbols or formulas. The original statement is retained.": "译文遗漏正文、仅保留了符号或公式，已保留原题面。",
-	"The translation model or settings changed. Retained parts were discarded. Select the language to start again.": "翻译模型或设置已变化，暂存片段已丢弃。请选择语种重新开始。"
+	"The translation model or settings changed. Retained parts were discarded. Select the language to start again.": "翻译模型或设置已变化，暂存片段已丢弃。请选择语种重新开始。",
+	"The problem was opened, but its statement cache save could not be confirmed. Reopen the problem to check before trying again.": "题目已打开，但无法确认题面缓存是否保存成功。请重新打开题目核对后再尝试。"
 }

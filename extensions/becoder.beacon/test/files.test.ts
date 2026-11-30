@@ -22,6 +22,258 @@ async function fixture(run: (directory: string) => Promise<void>) {
 }
 
 suite('Beacon read-only permissions', () => {
+	test('ordinary file reads and search exclude recognized credentials from model results', async () => fixture(async directory => {
+		const file = path.join(directory, 'main.cpp');
+		await fs.writeFile(file, 'api_key="fixture-key";\nAuthorization: Bearer fixture-bearer\nCookie: sid=fixture-cookie; other=value\nint main() {}');
+		const reader = new FileTools('workspace', [{ name: 'root', path: directory }]);
+		const read = await reader.execute({ operation: 'read', path: file }, signal);
+		const search = await reader.execute({ operation: 'search', path: '.', query: 'api_key' }, signal);
+		assert.equal(read.ok, true); assert.match(read.contents!, /int main/);
+		assert.equal(search.ok, true); assert.match(search.contents!, /main\.cpp:1: api_key=/);
+		assert.doesNotMatch(JSON.stringify([fileModelOutput(read), fileModelOutput(search)]), /fixture-key|fixture-bearer|fixture-cookie/);
+	}));
+	test('search retains original line numbers after multiline credentials without changing ordinary reads', async () => fixture(async directory => {
+		const file = path.join(directory, 'main.cpp'), roots = [{ name: 'root', path: directory }];
+		for (const [raw, lineNumber, ordinary] of [
+			['HEAD\n-----BEGIN PRIVATE KEY-----\nneedle-private\n-----END PRIVATE KEY-----\nneedle\n', 5, 'HEAD\n[redacted private key]\nneedle\n'],
+			['HEAD\r\npassword="needle-private\r\nfixture-secret"\r\nneedle\r\n', 4, 'HEAD\r\npassword="[redacted]"\r\nneedle\r\n'],
+			['HEAD\nheaders={"Cookie":"needle-private\nfixture-secret"}\nneedle\n', 4, 'HEAD\nheaders={"Cookie":"[redacted]"}\nneedle\n']
+		] as const) {
+			await fs.writeFile(file, raw);
+			for (const reader of [new FileTools('workspace', roots), new FileTools('workspace', roots, () => raw), new FileTools('workspace', roots, undefined, { readRepresentation: async () => ({ contents: raw, representation: 'notebook-content' }) })]) {
+				const result = await reader.execute({ operation: 'search', path: '.', query: 'needle' }, signal);
+				assert.equal(result.ok, true); assert.equal(result.contents, file + ':' + lineNumber + ': needle' + (raw.includes('\r\n') ? '\r' : '')); assert.equal(result.truncated, false);
+				const hidden = await reader.execute({ operation: 'search', path: '.', query: 'fixture-secret' }, signal);
+				assert.equal(hidden.ok, true); assert.equal(hidden.contents, ''); assert.equal(hidden.truncated, false);
+				const read = await reader.execute({ operation: 'read', path: file }, signal);
+				assert.equal(read.ok, true); assert.equal(read.contents, ordinary); assert.equal(read.nextOffset, undefined);
+			}
+		}
+	}));
+	test('redaction crosses UTF-8 input chunks and multiline private-key blocks before choosing a window', async () => fixture(async directory => {
+		const file = path.join(directory, 'chunk.txt');
+		const prefix = 'a'.repeat(65532);
+		await fs.writeFile(file, prefix + 'api_key="fixture-cross-chunk";\n-----BEGIN PRIVATE KEY-----\nfixture-private\n-----END PRIVATE KEY-----\n尾😀');
+		const reader = new FileTools('workspace', [{ name: 'root', path: directory }]);
+		const result = await reader.execute({ operation: 'read', path: file, offset: prefix.length, limit: 100 }, signal);
+		assert.equal(result.ok, true); assert.equal(result.contents, 'api_key="[redacted]";\n[redacted private key]\n尾😀');
+		assert.equal(result.nextOffset, undefined);
+	}));
+	test('disk, dirty text and Notebook share redacted Unicode continuation coordinates', async () => fixture(async directory => {
+		const file = path.join(directory, 'unicode.txt'), notebook = path.join(directory, 'unicode.bcnb');
+		const raw = '你😀\napi_key="fixture-unicode";\n尾𐐷';
+		const wanted = '你😀\napi_key="[redacted]";\n尾𐐷';
+		await fs.writeFile(file, raw); await fs.writeFile(notebook, 'native Notebook data');
+		const roots = [{ name: 'root', path: directory }];
+		const readers = [new FileTools('workspace', roots), new FileTools('workspace', roots, () => raw), new FileTools('workspace', roots, undefined, { readRepresentation: async () => ({ contents: raw, representation: 'notebook-content' }) })];
+		for (const [index, reader] of readers.entries()) {
+			let offset = 0, contents = '';
+			do {
+				const part = await reader.execute({ operation: 'read', path: index === 2 ? notebook : file, offset, limit: 3 }, signal);
+				assert.equal(part.ok, true); assert.equal(part.offsetUnit, 'character'); contents += part.contents;
+				if (part.nextOffset === undefined) { break; }
+				assert.equal(part.nextOffset, offset + Array.from(part.contents!).length); offset = part.nextOffset;
+			} while (true);
+			assert.equal(contents, wanted);
+		}
+	}));
+	test('unfinished credential prefixes can cross physical lines without publishing their values', async () => fixture(async directory => {
+		const file = path.join(directory, 'wrapped.txt');
+		await fs.writeFile(file, 'api_key\n =\n "fixture-wrapped";\nBearer\nfixture-token\npassword="fixture phrase with spaces"\nsecret="fixture unclosed');
+		const result = await new FileTools('workspace', [{ name: 'root', path: directory }]).execute({ operation: 'read', path: file }, signal);
+		assert.equal(result.ok, true);
+		assert.equal(result.contents, 'api_key\n =\n "[redacted]";\nBearer\n[redacted]\npassword="[redacted]"\nsecret="[redacted]');
+	}));
+	test('quoted multiline credentials stay private until their closing quote or end of input', async () => fixture(async directory => {
+		const file = path.join(directory, 'multiline.txt');
+		const raw = 'api_key="fixture-first\nfixture-second"\npassword="fixture-third\r\nfixture-fourth';
+		await fs.writeFile(file, raw);
+		for (const reader of [new FileTools('workspace', [{ name: 'root', path: directory }]), new FileTools('workspace', [{ name: 'root', path: directory }], () => raw)]) {
+			const result = await reader.execute({ operation: 'read', path: file }, signal);
+			assert.equal(result.ok, true); assert.equal(result.contents, 'api_key="[redacted]"\npassword="[redacted]');
+		}
+	}));
+	test('quoted Cookie properties redact their full multiline value through a chunk boundary', async () => fixture(async directory => {
+		const file = path.join(directory, 'cookie-property.txt');
+		const prefix = 'a'.repeat(65520) + '\n';
+		await fs.writeFile(file, prefix + 'headers={"Cookie":\n"fixture-first\nfixture-second"}\nNEXT');
+		const result = await new FileTools('workspace', [{ name: 'root', path: directory }]).execute({ operation: 'read', path: file, offset: prefix.length }, signal);
+		assert.equal(result.ok, true); assert.equal(result.contents, 'headers={"Cookie":\n"[redacted]"}\nNEXT');
+	}));
+	test('overlapping wrapped credential prefixes use the same disk and owner coordinates', async () => fixture(async directory => {
+		const file = path.join(directory, 'wrapped-owner.txt');
+		const prefix = 'a'.repeat(16384 - 'Authorization:\nBearer\n'.length);
+		const raw = prefix + 'Authorization:\nBearer\nfixture-token\n尾'; await fs.writeFile(file, raw);
+		for (const reader of [new FileTools('workspace', [{ name: 'root', path: directory }]), new FileTools('workspace', [{ name: 'root', path: directory }], () => raw)]) {
+			const result = await reader.execute({ operation: 'read', path: file, offset: prefix.length }, signal);
+			assert.equal(result.ok, true); assert.equal(result.contents, 'Authorization:\n[redacted]\n[redacted]\n尾');
+		}
+	}));
+	test('a retained Bearer prefix keeps its actual word boundary after a stable prefix', async () => fixture(async directory => {
+		const file = path.join(directory, 'bearer-boundary.txt');
+		for (const size of [16384, 65536]) {
+			const prefix = 'a'.repeat(size - ' Bearer\n'.length) + ' ';
+			const raw = prefix + 'Bearer\nfixture-token\n尾'; await fs.writeFile(file, raw);
+			for (const reader of [new FileTools('workspace', [{ name: 'root', path: directory }]), new FileTools('workspace', [{ name: 'root', path: directory }], () => raw)]) {
+				const result = await reader.execute({ operation: 'read', path: file, offset: prefix.length }, signal);
+				assert.equal(result.ok, true); assert.equal(result.contents, 'Bearer\n[redacted]\n尾');
+			}
+		}
+	}));
+	test('dirty and supplied owner text do not split a surrogate pair at a processing boundary', async () => fixture(async directory => {
+		const file = path.join(directory, 'owner.txt'); await fs.writeFile(file, 'disk');
+		const raw = 'a'.repeat(16383) + '😀尾';
+		for (const suppliedFiles of [undefined, [file]]) {
+			const reader = new FileTools('computer', [], () => raw, { suppliedFiles });
+			const result = await reader.execute({ operation: 'read', path: file, offset: 16383, limit: 1 }, signal);
+			assert.equal(result.ok, true); assert.equal(result.contents, '😀'); assert.equal(result.nextOffset, 16384);
+		}
+	}));
+	test('a stable long-line prefix preserves credential boundaries and line-header identity', async () => fixture(async directory => {
+		const file = path.join(directory, 'prefix.txt');
+		const prefix = 'x'.repeat(65536) + ' '.repeat(80);
+		await fs.writeFile(file, prefix + 'api_key="fixture-after-prefix"; Cookie: ordinary text\nCookie: fixture-real-header\n尾');
+		const result = await new FileTools('workspace', [{ name: 'root', path: directory }]).execute({ operation: 'read', path: file, offset: prefix.length, limit: 100 }, signal);
+		assert.equal(result.ok, true); assert.equal(result.contents, 'api_key="[redacted]"; Cookie: ordinary text\nCookie: [redacted]\n尾');
+	}));
+	test('a sensitive unit larger than the text window fails safely without disclosing a partial secret', async () => fixture(async directory => {
+		const file = path.join(directory, 'large-key.txt');
+		await fs.writeFile(file, '-----BEGIN PRIVATE KEY-----\n' + 'x'.repeat(200000) + '\n-----END PRIVATE KEY-----');
+		const result = await new FileTools('workspace', [{ name: 'root', path: directory }]).execute({ operation: 'read', path: file, limit: 2 }, signal);
+		assert.equal(result.ok, false); assert.equal(result.failureCode, 'file-redaction-capacity');
+		assert.equal(result.contents, undefined); assert.match(result.error!, /credential|redact/i);
+	}));
+	test('ordinary long lines remain readable after closed quotes, URLs and noncredential words', async () => fixture(async directory => {
+		const file = path.join(directory, 'ordinary.cpp'), roots = [{ name: 'root', path: directory }];
+		for (const raw of ['"hello";' + 'x'.repeat(200000), '"' + 'x'.repeat(200000) + '";', 'https://example.test/path/' + 'x'.repeat(200000), 'secretary' + 'x'.repeat(200000)]) {
+			await fs.writeFile(file, raw);
+			for (const reader of [new FileTools('workspace', roots), new FileTools('workspace', roots, () => raw)]) {
+				const first = await reader.execute({ operation: 'read', path: file, limit: 1 }, signal);
+				assert.equal(first.ok, true); assert.equal(first.contents, raw[0]); assert.equal(first.nextOffset, 1);
+				const tail = await reader.execute({ operation: 'read', path: file, offset: raw.length - 2 }, signal);
+				assert.equal(tail.ok, true); assert.equal(tail.contents, raw.slice(-2)); assert.equal(tail.nextOffset, undefined);
+			}
+		}
+	}));
+	test('unclosed quoted credentials remain bounded even for explicitly supplied text', async () => fixture(async directory => {
+		const file = path.join(directory, 'unfinished.cpp'), raw = 'password="' + 'x'.repeat(200000); await fs.writeFile(file, raw);
+		for (const open of [undefined, () => raw]) {
+			const reader = new FileTools('computer', [], open, { suppliedFiles: [file] });
+			const result = await reader.execute({ operation: 'read', path: file, limit: 1 }, signal);
+			assert.equal(result.ok, false); assert.equal(result.failureCode, 'file-redaction-capacity'); assert.equal(result.contents, undefined);
+		}
+	}));
+	test('long ordinary strings retain escaped Cookie filtering after their emitted prefix', async () => fixture(async directory => {
+		const file = path.join(directory, 'string.cpp'), roots = [{ name: 'root', path: directory }];
+		const prefix = '"' + 'x'.repeat(150000);
+		const raw = prefix + '\\nCookie: sid=fixture-cookie\\nAccept: plain";\n尾';
+		await fs.writeFile(file, raw);
+		for (const reader of [new FileTools('workspace', roots), new FileTools('workspace', roots, () => raw)]) {
+			const result = await reader.execute({ operation: 'read', path: file, offset: prefix.length }, signal);
+			assert.equal(result.ok, true); assert.equal(result.contents, '\\nCookie: [redacted]\\nAccept: plain";\n尾');
+		}
+	}));
+	test('explicit supplied-file text filters credentials before capture and continuation', async () => fixture(async directory => {
+		const file = path.join(directory, 'provided.cpp'), contents = 'api_key="fixture-explicit";'; await fs.writeFile(file, contents);
+		for (const open of [undefined, () => contents]) {
+			const reader = new FileTools('computer', [], open, { suppliedFiles: [file] });
+			const first = await reader.execute({ operation: 'read', path: file, limit: 10 }, signal);
+			assert.equal(first.ok, true); assert.equal(first.contents, 'api_key="['); assert.equal(first.nextOffset, 10);
+			const last = await reader.execute({ operation: 'read', path: file, offset: first.nextOffset }, signal);
+			assert.equal(last.ok, true); assert.equal(last.contents, 'redacted]";'); assert.equal(last.nextOffset, undefined);
+		}
+	}));
+	test('binary excerpts cannot expose ASCII credentials by starting inside their values', async () => fixture(async directory => {
+		const file = path.join(directory, 'mixed.bin');
+		for (const marker of [Buffer.from([0]), Buffer.from([255])]) {
+			for (const raw of ['api_key="fixture-binary";', 'Bearer fixture-binary', '-----BEGIN PRIVATE KEY-----\nfixture-binary\n-----END PRIVATE KEY-----']) {
+				const bytes = Buffer.concat([marker, Buffer.from(raw)]); await fs.writeFile(file, bytes);
+				for (const offset of [0, bytes.indexOf('fixture') + 3]) {
+					const result = await new FileTools('computer', [], undefined, { suppliedFiles: [file] }).execute({ operation: 'read', path: file, offset, limit: 4 }, signal);
+					assert.equal(result.ok, false); assert.equal(result.failureCode, 'protected-file'); assert.equal(result.contents, undefined);
+				}
+			}
+		}
+	}));
+	test('binary credential recognition crosses the disk block before the requested byte window', async () => fixture(async directory => {
+		const file = path.join(directory, 'crossing.bin');
+		const bytes = Buffer.concat([Buffer.from([255]), Buffer.from('x'.repeat(65530) + 'api_key="fixture-crossing";\nTAIL')]);
+		await fs.writeFile(file, bytes);
+		const result = await new FileTools('computer', []).execute({ operation: 'read', path: file, offset: bytes.indexOf('fixture') + 3, limit: 4 }, signal);
+		assert.equal(result.ok, false); assert.equal(result.failureCode, 'protected-file'); assert.equal(result.contents, undefined);
+	}));
+	test('binary safety detects a replacement whose output is a literal prefix of the original bytes', async () => fixture(async directory => {
+		const file = path.join(directory, 'prefix.bin');
+		for (const key of ['api_key', 'secret']) {
+			const bytes = Buffer.concat([Buffer.from([0]), Buffer.from(key + '=[redacted]fixture-private')]); await fs.writeFile(file, bytes);
+			const result = await new FileTools('computer', []).execute({ operation: 'read', path: file, offset: bytes.indexOf('fixture') + 3, limit: 4 }, signal);
+			assert.equal(result.ok, false); assert.equal(result.failureCode, 'protected-file'); assert.equal(result.contents, undefined);
+		}
+	}));
+	test('binary credential inspection rejects an unresolved unit beyond its bounded capacity', async () => fixture(async directory => {
+		const file = path.join(directory, 'unfinished.bin'); await fs.writeFile(file, Buffer.concat([Buffer.from([255]), Buffer.from('password="' + 'x'.repeat(200000))]));
+		const result = await new FileTools('computer', []).execute({ operation: 'read', path: file, offset: 32, limit: 1 }, signal);
+		assert.equal(result.ok, false); assert.equal(result.failureCode, 'file-redaction-capacity'); assert.equal(result.contents, undefined);
+	}));
+	test('binary safety scanning keeps original byte coordinates and reuses bounded reads', async t => fixture(async directory => {
+		const file = path.join(directory, 'ordinary.bin'), size = 1024 * 1024;
+		const bytes = Buffer.concat([Buffer.from([255, 0, 3]), Buffer.alloc(size * 2, 97)]); await fs.writeFile(file, bytes);
+		const open = nativeFs.open; let readBytes = 0, maxRead = 0; const blocks = new Set<Buffer>();
+		t.mock.method(nativeFs, 'readFile', async () => { throw new Error('whole-file reads are forbidden'); });
+		t.mock.method(nativeFs, 'open', async (...args: Parameters<typeof fs.open>) => {
+			const handle = await open(...args), read = handle.read.bind(handle);
+			t.mock.method(handle, 'readFile', async () => { throw new Error('whole-file reads are forbidden'); });
+			t.mock.method(handle, 'read', async (buffer: Buffer, offset: number, length: number, position: number) => {
+				blocks.add(buffer); maxRead = Math.max(maxRead, length); const result = await read(buffer, offset, length, position); readBytes += result.bytesRead; return result;
+			});
+			return handle;
+		});
+		const reader = new FileTools('computer', []);
+		const first = await reader.execute({ operation: 'read', path: file, offset: size, limit: 3 }, signal);
+		assert.equal(first.ok, true); assert.equal(first.kind, 'binary'); assert.equal(first.offsetUnit, 'byte'); assert.equal(first.contents, '616161'); assert.equal(first.nextOffset, size + 3);
+		assert.ok(maxRead <= 65536); assert.ok(blocks.size <= 2); assert.ok(readBytes <= size + 3 * 65536);
+		const tail = await reader.execute({ operation: 'read', path: file, offset: bytes.length - 2, limit: 4 }, signal);
+		assert.equal(tail.contents, '6161'); assert.equal(tail.nextOffset, undefined);
+	}));
+	test('binary safety scanning observes cancellation before publishing bytes and closes its handle', async t => fixture(async directory => {
+		const file = path.join(directory, 'cancel.bin'); await fs.writeFile(file, Buffer.from([255, 0, 3]));
+		const controller = new AbortController(), reason = new Error('cancel during binary safety scan');
+		const open = nativeFs.open; let reads = 0, closed = false;
+		t.mock.method(nativeFs, 'open', async (...args: Parameters<typeof fs.open>) => {
+			const handle = await open(...args), read = handle.read.bind(handle), close = handle.close.bind(handle);
+			t.mock.method(handle, 'read', async (buffer: Buffer, offset: number, length: number, position: number) => {
+				const result = await read(buffer, offset, length, position); if (++reads === 2) { controller.abort(reason); } return result;
+			});
+			t.mock.method(handle, 'close', async () => { await close(); closed = true; });
+			return handle;
+		});
+		await assert.rejects(new FileTools('computer', []).execute({ operation: 'read', path: file }, controller.signal), error => error === reason);
+		assert.equal(closed, true);
+	}));
+	test('binary safety scanning still verifies the original file identity before publication', async t => fixture(async directory => {
+		const file = path.join(directory, 'changed.bin'); await fs.writeFile(file, Buffer.from([255, 0, 3]));
+		const open = nativeFs.open; let reads = 0;
+		t.mock.method(nativeFs, 'open', async (...args: Parameters<typeof fs.open>) => {
+			const handle = await open(...args), read = handle.read.bind(handle);
+			t.mock.method(handle, 'read', async (buffer: Buffer, offset: number, length: number, position: number) => {
+				const result = await read(buffer, offset, length, position); if (++reads === 2) { await fs.appendFile(file, Buffer.from([4])); } return result;
+			});
+			return handle;
+		});
+		const result = await new FileTools('computer', []).execute({ operation: 'read', path: file }, signal);
+		assert.equal(result.ok, false); assert.equal(result.failureCode, 'file-changed'); assert.equal(result.contents, undefined);
+	}));
+	test('disk and owner reads keep URL and wrapped Authorization dependencies across publication boundaries', async () => fixture(async directory => {
+		const file = path.join(directory, 'url.txt'), roots = [{ name: 'root', path: directory }];
+		const url = 'https://password:' + 'x'.repeat(64) + '@host/Authorization:';
+		for (const size of [16384, 65536]) {
+			const padding = 'P'.repeat(size - url.length - 2), raw = padding + '\n' + url + '\nBearer\nfixture\nTAIL\n'; await fs.writeFile(file, raw);
+			for (const reader of [new FileTools('workspace', roots), new FileTools('workspace', roots, () => raw)]) {
+				const result = await reader.execute({ operation: 'read', path: file, offset: padding.length, limit: 300 }, signal);
+				assert.equal(result.ok, true); assert.equal(result.contents, '\nhttps://[redacted]@host/Authorization:\n[redacted]\n[redacted]\nTAIL\n');
+			}
+		}
+	}));
 	test('continuation_uses_true_units_and_pdf_page', async () => fixture(async directory => {
 		await fs.writeFile(path.join(directory, 'unicode.txt'), '中😀xyz');
 		const tools = new FileTools('workspace', [{ name: 'root', path: directory }]);

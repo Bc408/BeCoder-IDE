@@ -15,6 +15,8 @@ import { contextToolNames, contextInputValid, type BeaconContextToolName, type B
 import type { BeCoderInfoReader } from './productInfo';
 import { availableVerdict, codeHash, projectRecord, recordDirectory } from './recordProjection';
 import { checkRunRecordSize } from '../../../src/vs/platform/beacon/common/beaconRunRecord';
+import { redactContext, redactValues } from './contextRedaction';
+export { redactContext, redactValues } from './contextRedaction';
 
 export interface ContextSource { kind: 'page' | 'runtime'; id: string; origin?: string; version?: string; pageNumber?: number; revision?: number; producer?: 'runner' | 'cph' | 'notebook'; capturedAt: number; contentSha256: string; sourceSha256?: string; partial?: boolean; representation: string }
 export interface ContextOutput { ok?: boolean; contents?: string; error?: string | { code: string; message: string }; source?: ContextSource; [key: string]: unknown }
@@ -31,31 +33,6 @@ export interface ContextToolOptions {
 	resolveProblemId?: (oj: BeaconToolInputs['fetchProblem']['oj'], problemId: string) => Promise<ProblemRef>;
 	readProblem?: (ref: ProblemRef, signal: AbortSignal, options?: { family?: 'c' | 'cpp' }) => Promise<ProblemDocument>;
 	readCachedProblem?: (ref: ProblemRef, language: StatementLanguage, signal: AbortSignal) => Promise<StatementRead | undefined>;
-}
-
-// Apply to the complete representation before pagination, including decoded bytes.
-export function redactContext(text: string): string {
-	// Keep string delimiters and following code; escaped HTTP line endings delimit header values too.
-	return text.replace(/(["'])((?:\\[^\r\n]|(?!\1)[^\\\r\n])*)\1/g, (literal, quote: string, value: string) => {
-		const filtered = value.replace(/(^|\\r\\n|\\n)([ \t]*(?:set-cookie|cookie)[ \t]*:[ \t]*)([\s\S]*?)(?=\\r\\n|\\n|$)/gi, '$1$2[redacted]');
-		return filtered === value ? literal : quote + filtered + quote;
-	})
-		.replace(/((["'])(?:set-cookie|cookie)\2[ \t]*:[ \t]*)(["'])((?:\\[^\r\n]|(?!\3)[^\\\r\n])*)\3/gi, (_literal, prefix: string, _keyQuote: string, quote: string) => prefix + quote + '[redacted]' + quote)
-		.replace(/^([ \t]*(?:(\/\/|\/\*|\*)[ \t]*)?(?:set-cookie|cookie)[ \t]*:[ \t]*)((?:(?!\\r\\n|\\n)[^\r\n])*)/gim, (_line, prefix: string, comment: string | undefined, value: string) => {
-			const end = comment === '/*' || comment === '*' ? /[ \t]*\*\//.exec(value)?.index : undefined;
-			return prefix + '[redacted]' + (end === undefined ? '' : value.slice(end));
-		})
-		.replace(/-----BEGIN (?:[A-Z ]*PRIVATE KEY)-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, '[redacted private key]')
-		.replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi, '$1[redacted]@')
-		.replace(/(\bBearer\s+)[A-Za-z0-9._~+\/-]+/gi, '$1[redacted]')
-		.replace(/(["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret|authorization)["']?\s*[:=]\s*["']?)([^\s"'&,;\\]+)/gi, '$1[redacted]');
-}
-
-export function redactValues(value: unknown): unknown {
-	if (typeof value === 'string') { return redactContext(value); }
-	if (Array.isArray(value)) { return value.map(redactValues); }
-	if (value && typeof value === 'object') { return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, /^(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret|authorization|cookie|set-cookie)$/i.test(key) ? '[redacted]' : redactValues(item)])); }
-	return value;
 }
 
 const recordKinds: Partial<Record<BeaconContextToolName, BeaconRecordKind>> = { readProblemRecord: 'problem', readRunRecord: 'run', readVerdictRecord: 'verdict' };

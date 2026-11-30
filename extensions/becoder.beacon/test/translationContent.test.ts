@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseMarkdown } from 'becoder-content';
+import { parseHtml, parseMarkdown } from 'becoder-content';
 import type { Element, Nodes, Root } from 'hast';
 import type { StatementRead } from 'becoder-oj-connect';
 import * as translation from '../src/translationContent';
@@ -14,6 +14,7 @@ import { translationRealCases } from './translationRealCases';
 
 declare module 'becoder-content' {
 	export function parseMarkdown(source: string, options?: { dialect: 'luogu' | 'beacon' }): Root;
+	export function parseHtml(source: string, baseURL: string): Root;
 }
 
 const source = (content: string, format: 'html' | 'markdown' = 'markdown'): StatementRead => ({
@@ -24,7 +25,7 @@ const source = (content: string, format: 'html' | 'markdown' = 'markdown'): Stat
 const connection = { provider: 'deepseek' as const, baseURL: 'https://api.deepseek.com', model: 'fixture', parameters: {}, capabilities: { purpose: 'chat' as const, tools: false, vision: false, reasoning: false, source: 'manual' as const, contextWindow: 32768, maxInputTokens: 24576, maxOutputTokens: 8192 } };
 function translatedContent(content: string, edit: (text: string) => string, format: 'html' | 'markdown' = 'markdown'): string {
 	const prepared = translation.prepareStatementTranslation(source(content, format), 'zh-CN');
-	return translation.applyStatementTranslation(prepared, translation.translationBatches(prepared, connection).map(batch => ({ id: batch.id, parts: batch.parts.map(part => ({ ...part, text: edit(part.text) })) }))).sections[0].content;
+	return translation.applyStatementTranslation(prepared, translation.translationBatches(prepared, connection).flatMap(batch => batch.parts.map(part => ({ ...part, text: edit(part.text) })))).sections[0].content;
 }
 function elements(node: Nodes, tag: string): Element[] {
 	return [...(node.type === 'element' && node.tagName === tag ? [node] : []), ...('children' in node ? node.children.flatMap(child => elements(child, tag)) : [])];
@@ -95,6 +96,59 @@ test('existing Markdown escapes retain their displayed identifiers', () => {
 	const content = translatedContent('Print a\\_b and a\\*b.', text => text.replace('Print', '输出').replace(' and ', ' 和 '));
 	assert.equal(renderedText(parseMarkdown(content)), '输出 a_b 和 a*b.');
 });
+test('Markdown quote continuation markers never become translated visible text', () => {
+	for (const [original, quotes, items] of [
+		['> First\n> Second', 1, 0],
+		['> > First\n> > Second', 2, 0],
+		['> - First\n>   Second', 1, 1],
+		['- First\n  Second', 0, 1],
+		['> <span>First\n> Second</span>', 1, 0]
+	] as const) {
+		const content = translatedContent(original, text => text.replace('First', '第一行').replace('Second', '第二行'));
+		const tree = parseMarkdown(content);
+		assert.equal(renderedText(tree).replace(/\s/g, ''), '第一行第二行', original);
+		assert.equal(elements(tree, 'blockquote').length, quotes, original);
+		assert.equal(elements(tree, 'li').length, items, original);
+	}
+});
+test('named entities containing digits retain their displayed characters', () => {
+	for (const format of ['html', 'markdown'] as const) {
+		for (const [entity, visible] of [['&frac12;', '½'], ['&sup2;', '²'], ['&#49;', '1'], ['&#x31;', '1'], ['&#X31;', '1'], ['&AMP;', '&'], ['&amp;', '&'], ['&FRAC12;', '&FRAC12;'], ['&invalid12;', '&invalid12;'], ['fraction12', 'fraction12']]) {
+			const prose = 'Return ' + entity + ' items.', original = format === 'html' ? '<p>' + prose + '</p>' : prose;
+			const content = translatedContent(original, text => text.replace('Return', '返回').replace('items.', '项。'), format);
+			assert.equal(renderedText(parseMarkdown(content)), '返回 ' + visible + ' 项。', format + ':' + entity);
+		}
+	}
+});
+test('semicolonless references follow HTML parsing while ordinary ampersand text stays editable', () => {
+	for (const format of ['html', 'markdown'] as const) {
+		const prose = 'Return &copy, &#49, &#x31, &copywriting and &ordinary items.', original = format === 'html' ? '<p>' + prose + '</p>' : prose;
+		const content = translatedContent(original, text => text.replace('Return', '返回').replace('writing', '写作').replace('ordinary', '普通').replace('items.', '项。'), format);
+		assert.equal(renderedText(parseMarkdown(content)), format === 'html' ? '返回 ©, 1, 1, ©写作 and &普通 项。' : '返回 &copy, &#49, &#x31, &copy写作 and &普通 项。');
+		if (format === 'html') { assert.ok(content.includes('&copy, &#49, &#x31, &copy写作')); }
+	}
+	for (const entity of ['&#49', '&#x31']) {
+		assert.throws(() => rewritePart('<p>Keep ' + entity + ' items.</p>', 'html', (part, values) => part.text.includes('Keep') ? part.text.replace(tokenFor(values, entity), '-' + tokenFor(values, entity)) : part.text), /translation-protected-content:numeric/);
+	}
+});
+test('translated suffixes cannot extend a restored HTML character reference', () => {
+	for (const format of ['html', 'markdown'] as const) {
+		for (const [entity, suffix] of [['&#x31', 'cm'], ['&#X31', 'f'], ['&not', 'in;']]) {
+			const original = '<p>Return ' + entity + ' items.</p>';
+			assert.throws(() => {
+				const content = rewritePart(original, format, (part, values) => part.text.includes('Return') ? '返回 ' + tokenFor(values, entity) + suffix + ' 项。' : part.text);
+				assert.fail('Accepted changed character reference: ' + renderedText(parseHtml(content, 'https://example.org')));
+			}, /translation-protected-content/, format + ':' + entity + suffix);
+		}
+	}
+	for (const [entity, suffix, visible] of [['&#49', 'cm', '1cm'], ['&copy', '写作', '©写作'], ['&not', '文字', '¬文字']]) {
+		const content = rewritePart('<p>Return ' + entity + ' items.</p>', 'html', (part, values) => part.text.includes('Return') ? '返回 ' + tokenFor(values, entity) + suffix + ' 项。' : part.text);
+		assert.equal(renderedText(parseHtml(content, 'https://example.org')), '返回 ' + visible + ' 项。');
+		assert.ok(content.includes(entity + suffix));
+	}
+	const adjacent = translatedContent('<p>Return &#x31&#50;<code>x</code> items.</p>', text => text.replace('Return', '返回').replace('items.', '项。'), 'html');
+	assert.equal(renderedText(parseHtml(adjacent, 'https://example.org')), '返回 12x 项。');
+});
 test('Chinese prose preserves emphasis when English surrounding spaces disappear', () => {
 	const content = translatedContent('Read _the answer_ now.', text => text.replace('Read ', '阅读').replace('the answer', '答案').replace(' now.', '现在。'));
 	const tree = parseMarkdown(content);
@@ -160,7 +214,7 @@ test('code math numbers links and trailing text remain complete after translatio
 	const input = source('Given $1 \\le n \\le 10^5$, read `n`.\n\n```cpp\nauto s="```";\n```\n\nPrint the answer. [Guide](https://example.org/1).');
 	const prepared = translation.prepareStatementTranslation(input, 'zh-CN');
 	const batches = translation.translationBatches(prepared, connection);
-	const result = translation.applyStatementTranslation(prepared, batches.map(batch => ({ id: batch.id, parts: batch.parts.map(part => ({ ...part, text: part.text.replace('Given', '给定').replace('Print the answer', '输出答案').replace('Guide', '指南') })) })));
+	const result = translation.applyStatementTranslation(prepared, batches.flatMap(batch => batch.parts.map(part => ({ ...part, text: part.text.replace('Given', '给定').replace('Print the answer', '输出答案').replace('Guide', '指南') }))));
 	assert.ok(result.sections[0].content.includes('$1 \\le n \\le 10^5$'));
 	assert.ok(result.sections[0].content.includes('```cpp\nauto s="```";\n```'));
 	assert.ok(result.sections[0].content.includes('输出答案'));
@@ -172,7 +226,7 @@ test('HTML markup attributes entities code and math are protected', () => {
 	const input = source('<p>Given <var>n &lt; 10</var>, print <strong>the answer</strong> &amp; 42.</p><pre> a\r\n</pre>', 'html');
 	const prepared = translation.prepareStatementTranslation(input, 'zh-CN');
 	const batches = translation.translationBatches(prepared, connection);
-	const result = translation.applyStatementTranslation(prepared, batches.map(batch => ({ id: batch.id, parts: batch.parts.map(part => ({ ...part, text: part.text.replace('Given', '给定').replace('the answer', '<script>evil()</script>') })) })));
+	const result = translation.applyStatementTranslation(prepared, batches.flatMap(batch => batch.parts.map(part => ({ ...part, text: part.text.replace('Given', '给定').replace('the answer', '<script>evil()</script>') }))));
 	assert.ok(result.sections[0].content.includes('<var>n &lt; 10</var>'));
 	assert.ok(result.sections[0].content.includes('<pre> a\r\n</pre>'));
 	assert.ok(!result.sections[0].content.includes('<script>'));
@@ -182,17 +236,29 @@ test('missing duplicate and extra IDs or mutated protection fail without a versi
 	const prepared = translation.prepareStatementTranslation(source('Keep $x$ and 12.'), 'zh-CN');
 	const batches = translation.translationBatches(prepared, connection);
 	assert.throws(() => translation.applyStatementTranslation(prepared, []));
-	assert.throws(() => translation.applyStatementTranslation(prepared, batches.map(batch => ({ id: batch.id, parts: [...batch.parts, batch.parts[0]] }))));
-	assert.throws(() => translation.applyStatementTranslation(prepared, batches.map(batch => ({ id: batch.id, parts: batch.parts.map(part => ({ ...part, text: 'Removed everything' })) }))));
+	assert.throws(() => translation.applyStatementTranslation(prepared, batches.flatMap(batch => [...batch.parts, batch.parts[0]])));
+	assert.throws(() => translation.applyStatementTranslation(prepared, batches.flatMap(batch => batch.parts.map(part => ({ ...part, text: 'Removed everything' })))));
+});
+
+test('complete parts publish without a batch wrapper and reject invalid part collections', () => {
+	const prepared = translation.prepareStatementTranslation(source('Keep $x$ and 12'), 'zh-CN');
+	const parts = prepared.parts.map(part => ({ ...part }));
+	assert.deepEqual(translation.applyStatementTranslation(prepared, parts.slice().reverse()).sections, prepared.source.version.sections);
+	assert.throws(() => translation.applyStatementTranslation(prepared, [...parts, parts[0]]), /translation-invalid-output/);
+	assert.throws(() => translation.applyStatementTranslation(prepared, [...parts, { id: 'unknown', text: 'Unknown' }]), /translation-invalid-output/);
+	assert.throws(() => translation.applyStatementTranslation(prepared, parts.slice(1)), /translation-incomplete/);
+	assert.throws(() => translation.applyStatementTranslation(prepared, parts.map((part, index) => index ? part : { ...part, text: '' })), /translation-invalid-output/);
+	assert.throws(() => translation.applyStatementTranslation(prepared, null as unknown as typeof parts), /translation-invalid-output/);
+	assert.throws(() => translation.applyStatementTranslation(prepared, [null] as unknown as typeof parts), /translation-invalid-output/);
 });
 
 test('reordered structural protection tokens cannot change the source document tree', () => {
 	const prepared = translation.prepareStatementTranslation(source('<p>Keep <strong>important</strong> terms.</p>', 'html'), 'zh-CN');
 	const batches = translation.translationBatches(prepared, connection);
-	assert.throws(() => translation.applyStatementTranslation(prepared, batches.map(batch => ({ id: batch.id, parts: batch.parts.map(part => {
+	assert.throws(() => translation.applyStatementTranslation(prepared, batches.flatMap(batch => batch.parts.map(part => {
 		const tokens = part.text.match(/__BC(?:\d+_)*\d+__|BC_[a-f0-9]+_\d+_END/g) ?? [];
 		return { ...part, text: tokens.length > 1 ? part.text.replace(tokens[0]!, 'TEMP').replace(tokens.at(-1)!, tokens[0]!).replace('TEMP', tokens.at(-1)!) : part.text };
-	}) }))), /translation-protected-content/);
+	}))), /translation-protected-content/);
 });
 test('normal statement is one batch while long content splits only between complete parts', () => {
 	const prepared = translation.prepareStatementTranslation(source('Paragraph one.\n\nParagraph two.'), 'zh-CN');
@@ -213,7 +279,7 @@ test('mixed Markdown HTML code, signed values and HTML dollar math are immutable
 		assert.ok(Object.values(prepared.protected).some(value => value.includes(protectedValue)), protectedValue + ' must be hidden behind protection');
 		assert.ok(!prepared.parts.some(part => part.text.includes(protectedValue)));
 		const batches = translation.translationBatches(prepared, connection);
-		const result = translation.applyStatementTranslation(prepared, batches.map(batch => ({ id: batch.id, parts: batch.parts.map(part => ({ ...part, text: part.text.replace('Keep', '保留').replace('Compute', '计算').replace('The bound is', '边界为') })) })));
+		const result = translation.applyStatementTranslation(prepared, batches.flatMap(batch => batch.parts.map(part => ({ ...part, text: part.text.replace('Keep', '保留').replace('Compute', '计算').replace('The bound is', '边界为') }))));
 		assert.ok(result.sections[0].content.includes(protectedValue));
 	}
 });
@@ -221,14 +287,14 @@ test('mixed Markdown HTML code, signed values and HTML dollar math are immutable
 test('a model cannot introduce new paragraphs or lists into a source text slot', () => {
 	const prepared = translation.prepareStatementTranslation(source('Print the answer.'), 'zh-CN');
 	const batches = translation.translationBatches(prepared, connection);
-	assert.throws(() => translation.applyStatementTranslation(prepared, batches.map(batch => ({ id: batch.id, parts: batch.parts.map(part => ({ ...part, text: part.text.replace('Print the answer.', 'Answer:\n\n- changed structure') })) }))), /translation-invalid-structure/);
+	assert.throws(() => translation.applyStatementTranslation(prepared, batches.flatMap(batch => batch.parts.map(part => ({ ...part, text: part.text.replace('Print the answer.', 'Answer:\n\n- changed structure') })))), /translation-invalid-structure/);
 });
 
 test('Chinese to English retains tables, formulas, code and exact sample bytes', () => {
 	const base = source('给定 $n$。\n\n| 条件 | 值 |\n| --- | --- |\n| 上界 | -5 |\n\n```cpp\n// 注释不翻译\nint n = 5;\n```\n\n参阅 [说明](https://example.org/guide)。');
 	const input: StatementRead = { ...base, version: { ...base.version, language: 'zh-CN', title: '求和' } };
 	const original = structuredClone(input), prepared = translation.prepareStatementTranslation(input, 'en');
-	const result = translation.applyStatementTranslation(prepared, translation.translationBatches(prepared, connection).map(batch => ({ id: batch.id, parts: batch.parts.map(part => ({ ...part, text: part.text.replaceAll('给定', 'Given').replaceAll('求和', 'Sum').replaceAll('条件', 'Condition').replaceAll('上界', 'Bound').replaceAll('参阅', 'See') })) })));
+	const result = translation.applyStatementTranslation(prepared, translation.translationBatches(prepared, connection).flatMap(batch => batch.parts.map(part => ({ ...part, text: part.text.replaceAll('给定', 'Given').replaceAll('求和', 'Sum').replaceAll('条件', 'Condition').replaceAll('上界', 'Bound').replaceAll('参阅', 'See') }))));
 	assert.strictEqual(result.language, 'en'); assert.strictEqual(result.title, 'Sum');
 	assert.match(result.sections[0].content, /\| Condition \|/); assert.match(result.sections[0].content, /-5/);
 	assert.ok(result.sections[0].content.includes('// 注释不翻译\nint n = 5;')); assert.ok(result.sections[0].content.includes('$n$'));
@@ -244,25 +310,25 @@ test('protection uses compact task-local tokens and keeps marker-like source tex
 		assert.ok(!prepared.parts.some(part => part.text.includes(literal)));
 	}
 	const batches = translation.translationBatches(prepared, connection);
-	const result = translation.applyStatementTranslation(prepared, batches.map(batch => ({ id: batch.id, parts: batch.parts })));
+	const result = translation.applyStatementTranslation(prepared, batches.flatMap(batch => batch.parts));
 	assert.equal(result.sections[0].content, prepared.source.version.sections[0].content);
 });
 
 test('unknown duplicate and cross-part protection tokens cannot become natural-language output', () => {
 	const prepared = translation.prepareStatementTranslation(source('Keep $x$ and 12.\n\nPrint $y$.'), 'zh-CN');
 	const batches = translation.translationBatches(prepared, connection);
-	const results = batches.map(batch => ({ id: batch.id, parts: batch.parts.map(part => ({ ...part })) }));
-	const content = results[0].parts.at(-1)!;
-	assert.throws(() => translation.applyStatementTranslation(prepared, results.map(batch => ({ ...batch, parts: batch.parts.map(part => part === content ? { ...part, text: part.text + ' __BC999999__' } : part) }))), /translation-protected-content/);
+	const results = batches.flatMap(batch => batch.parts.map(part => ({ ...part })));
+	const content = results.at(-1)!;
+	assert.throws(() => translation.applyStatementTranslation(prepared, results.map(part => part === content ? { ...part, text: part.text + ' __BC999999__' } : part)), /translation-protected-content/);
 	const token = prepared.slots.at(-1)!.tokens[0];
-	assert.throws(() => translation.applyStatementTranslation(prepared, results.map(batch => ({ ...batch, parts: batch.parts.map(part => part === content ? { ...part, text: part.text + token } : part) }))), /translation-protected-content/);
+	assert.throws(() => translation.applyStatementTranslation(prepared, results.map(part => part === content ? { ...part, text: part.text + token } : part)), /translation-protected-content/);
 	const otherToken = prepared.slots[0].tokens[0];
-	assert.throws(() => translation.applyStatementTranslation(prepared, results.map(batch => ({ ...batch, parts: batch.parts.map(part => part === content ? { ...part, text: part.text.replace(token, otherToken) } : part) }))), /translation-protected-content/);
+	assert.throws(() => translation.applyStatementTranslation(prepared, results.map(part => part === content ? { ...part, text: part.text.replace(token, otherToken) } : part)), /translation-protected-content/);
 });
 
 test('part IDs can arrive out of order without changing document order or protected content', () => {
 	const prepared = translation.prepareStatementTranslation(source('Keep $x$\n\nPrint $y$'), 'zh-CN');
-	const results = translation.translationBatches(prepared, connection).map(batch => ({ id: batch.id, parts: batch.parts.slice().reverse() }));
+	const results = translation.translationBatches(prepared, connection).flatMap(batch => batch.parts.slice().reverse());
 	assert.deepStrictEqual(translation.applyStatementTranslation(prepared, results).sections, prepared.source.version.sections);
 	assert.match(translationSystemPrompt, /IDs exactly once/);
 	assert.doesNotMatch(translationSystemPrompt, /IDs in the same order/);
@@ -330,7 +396,7 @@ test('formula-dense content has a compact complete payload', context => {
 
 function rewritePart(content: string, format: 'html' | 'markdown', translate: (part: translation.TranslationPart, protectedContent: Record<string, string>) => string): string {
 	const prepared = translation.prepareStatementTranslation(source(content, format), 'zh-CN');
-	const result = translation.applyStatementTranslation(prepared, [{ id: 'complete', parts: prepared.parts.map(part => ({ id: part.id, text: translate(part, prepared.protected) })) }]);
+	const result = translation.applyStatementTranslation(prepared, prepared.parts.map(part => ({ id: part.id, text: translate(part, prepared.protected) })));
 	return result.sections[0].content;
 }
 const tokenFor = (protectedContent: Record<string, string>, value: string) => {
@@ -368,7 +434,7 @@ test('mixed list content is one complete inline run before a nested block', () =
 	assert.equal(climb.length, 1);
 	assert.match(climb[0].text, /Climb tower __BC\d+__ and cut to tower __BC\d+__\./);
 	assert.ok(!prepared.parts.some(part => part.text === '.'));
-	assert.equal(translation.applyStatementTranslation(prepared, [{ id: 'all', parts: prepared.parts }]).sections[0].content, original);
+	assert.equal(translation.applyStatementTranslation(prepared, prepared.parts).sections[0].content, original);
 });
 
 test('numeric atoms can follow natural word order while retaining identity and signs', () => {
@@ -418,7 +484,7 @@ test('inline containers with block descendants retain separate host-owned paragr
 	const input = source('<a href="#"><p>First <var>a</var>.</p><p>Second <var>b</var>.</p></a>', 'html');
 	const prepared = translation.prepareStatementTranslation(input, 'zh-CN');
 	assert.notEqual(prepared.parts.find(part => part.text.includes('First'))?.id, prepared.parts.find(part => part.text.includes('Second'))?.id);
-	assert.deepStrictEqual(translation.applyStatementTranslation(prepared, [{ id: 'all', parts: prepared.parts }]).sections, input.version.sections);
+	assert.deepStrictEqual(translation.applyStatementTranslation(prepared, prepared.parts).sections, input.version.sections);
 });
 
 test('numeric formulas cannot acquire signs or decimal prefixes outside their markers', () => {
@@ -468,7 +534,7 @@ test('actual rejected Flash translations restore with immutable IDs under the ne
 		}
 		assert.equal(available.length, 0, fixture.problem);
 		const translated = fixture.actualResponse.replace(/__BC\d+__/g, key => renamed.get(key)!);
-		const result = translation.applyStatementTranslation(prepared, [{ id: 'actual', parts: prepared.parts.map(part => part.id === contentSlots[0].partId ? { ...part, text: translated } : part) }]);
+		const result = translation.applyStatementTranslation(prepared, prepared.parts.map(part => part.id === contentSlots[0].partId ? { ...part, text: translated } : part));
 		const expected = fixture.actualResponse.replace(/__BC\d+__/g, key => fixture.originalMapping[key as keyof typeof fixture.originalMapping]!);
 		assert.equal(result.sections[0].content, expected, fixture.problem);
 	}
@@ -485,7 +551,7 @@ test('identical title and HTML text do not share Markdown-only protected ranges'
 	const content = 'Read `the answer`.';
 	const base = source(content, 'html'), input = { ...base, version: { ...base.version, title: content } };
 	const prepared = translation.prepareStatementTranslation(input, 'zh-CN');
-	const result = translation.applyStatementTranslation(prepared, [{ id: 'complete', parts: prepared.parts.map(part => ({ ...part, text: part.text.replace('the answer', '答案') })) }]);
+	const result = translation.applyStatementTranslation(prepared, prepared.parts.map(part => ({ ...part, text: part.text.replace('the answer', '答案') })));
 	assert.equal(result.sections[0].content, 'Read `答案`.');
 });
 

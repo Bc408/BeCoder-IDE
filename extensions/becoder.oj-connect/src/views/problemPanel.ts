@@ -12,29 +12,33 @@ import { defaultLanguage, type OjPreferences } from '../preferences';
 import { compilerCatalogue, resolveCompiler, symbolicCompiler } from '../compilerCatalogue';
 import { selectStatement } from '../statementLanguages';
 import type { StatementRead, StatementLanguage, StatementContent, StatementTranslationPhase } from 'becoder-oj-connect';
+import { readPresentation, type ImportPresentation, type SourceLayout } from '../presentation';
 
 export interface ProblemActions {
+	preparePresentation?(sourceUri: string, presentation: ImportPresentation): Promise<SourceLayout>;
 	preferredLanguage(site: SiteId, family: 'c' | 'cpp'): string | undefined;
 	selectLanguage(site: SiteId, family: 'c' | 'cpp', languageId: string): void | Promise<void>;
 	submit(source: vscode.TextDocument, document: ProblemDocument): Promise<void>;
-	importCph(sourceUri: string, document: ProblemDocument): Promise<void>;
+	importCph(sourceUri: string, document: ProblemDocument): Promise<SourceLayout | void>;
 	openLink(url: string): Promise<void>;
 	loadLanguages?(problem: ProblemRef, signal: AbortSignal): Promise<LanguageCatalogue>;
 	mergeStatement?(document: StatementContent): Promise<StatementContent>;
 	translateStatement?(source: StatementRead, target: StatementLanguage, signal: AbortSignal, progress: (completed: number, total: number, phase?: StatementTranslationPhase) => void): Promise<StatementContent>;
-	retryTranslation?(ref: ProblemRef, target: StatementLanguage): Promise<void>;
+	retryTranslation?(ref: ProblemRef, target: StatementLanguage, signal: AbortSignal): Promise<void>;
 }
 interface ProblemPanelEntry {
 	panel: Panel;
 	binding: SourceBinding<vscode.TextDocument>;
 	languageRead?: AbortController;
 	translation?: AbortController;
+	localeSelection?: object;
 }
 export class ProblemPanel implements vscode.Disposable {
 	private readonly panels = new Map<string, ProblemPanelEntry>();
 	constructor(private readonly context: vscode.ExtensionContext, private readonly actions: ProblemActions, private readonly preferences?: OjPreferences) { }
-	async open(input: ProblemDocument, sourceUri: string, sourceDocument?: vscode.TextDocument, isCurrent: () => boolean = () => true): Promise<void> {
+	async open(input: ProblemDocument, sourceUri: string, sourceDocument?: vscode.TextDocument, isCurrent: () => boolean = () => true, suppliedPresentation?: ImportPresentation): Promise<void> {
 		if (!isCurrent()) { return; }
+		const presentation = readPresentation(suppliedPresentation);
 		let document = validateProblem(input);
 		if (this.actions.mergeStatement) { try { document = validateProblem({ ...document, ...await this.actions.mergeStatement(document) }); } catch { /* Fresh official content remains usable after cache failure. */ } }
 		if (!isCurrent()) { return; }
@@ -47,6 +51,8 @@ export class ProblemPanel implements vscode.Disposable {
 		const languages = (usingCompilerCatalogue ? compilerCatalogue(document.ref.site) : document.languages ?? []).filter(option => option.family === family);
 		if (binding.uri !== sourceUri) { throw new Error(vscode.l10n.t('The original source is unavailable. Reopen the problem from the source editor.')); }
 		const languageId = this.catalogueSelection(document.ref, family, languages, usingCompilerCatalogue);
+		const layout = await this.actions.preparePresentation?.(sourceUri, presentation);
+		if (!isCurrent()) { return; }
 		const existing = this.panels.get(key);
 		if (existing) {
 			let current = false;
@@ -54,12 +60,13 @@ export class ProblemPanel implements vscode.Disposable {
 			if (current) {
 				const oldLocale = existing.panel.state.locale;
 				const invalidated = existing.panel.state.problem?.bodies.some(body => body.locale === oldLocale && body.origin === 'translation') && !document.bodies.some(body => body.locale === oldLocale);
+				existing.localeSelection = undefined;
 				existing.translation?.abort(); existing.translation = undefined;
 				this.cancelLanguageRead(existing);
 				existing.panel.update({ problem: document, locale: this.statementLocale(document, existing.panel.state.locale), translation: undefined, languages, languageId, languagesLoading: false, usingCompilerCatalogue });
 				this.loadLanguages(key, existing);
 				if (invalidated) { void vscode.window.showInformationMessage(vscode.l10n.t('The original statement changed. Select the missing language to translate again.')); }
-				existing.panel.reveal(); return;
+				existing.panel.reveal(layout?.readingColumn); return;
 			}
 			existing.panel.dispose();
 		}
@@ -80,15 +87,18 @@ export class ProblemPanel implements vscode.Disposable {
 					const currentBody = document.bodies.find(body => body.locale === target);
 					if (value.action === 'retranslate' && currentBody?.origin !== 'translation') { break; }
 					if (value.action === 'selectLocale' && currentBody) {
-						this.panels.get(key)?.translation?.abort();
+						const entry = this.panels.get(key), selection = {};
+						if (!entry) { break; }
+						entry.localeSelection = selection; entry.translation?.abort();
 						if (document.ref.site === 'atcoder') { await this.preferences?.selectStatementLocale(target); }
-						if (panel.state.problem!.bodies.some(body => body.locale === target)) { panel.update({ locale: target }); }
+						if (this.panels.get(key) === entry && entry.localeSelection === selection && panel.state.problem!.bodies.some(body => body.locale === target)) { panel.update({ locale: target }); }
 					} else {
 						const entry = this.panels.get(key);
 						if (entry?.translation) { throw new Error('statement-translation-busy'); }
 						const body = document.bodies.find(body => body.origin !== 'translation' && (body.locale === 'en' || body.locale === 'zh-CN'));
 						const sourceStatement = body && selectStatement(document, body.locale as StatementLanguage);
 						if (!entry || !sourceStatement || !this.actions.translateStatement) { throw new Error('translation-model-unavailable'); }
+						entry.localeSelection = undefined;
 						const request = new AbortController(); entry.translation = request;
 						const current = () => this.panels.get(key) === entry && entry.translation === request && !request.signal.aborted;
 						panel.update({ translation: { target, completed: 0, total: 0, phase: 'waiting' } });
@@ -111,7 +121,7 @@ export class ProblemPanel implements vscode.Disposable {
 					if (entry?.translation && !entry.translation.signal.aborted && translation?.phase === 'retry' && this.actions.retryTranslation) {
 						const request = entry.translation, waiting = { ...translation, phase: 'waiting' as const };
 						panel.update({ translation: waiting });
-						try { await this.actions.retryTranslation(document.ref, translation.target); }
+						try { await this.actions.retryTranslation(document.ref, translation.target, request.signal); }
 						catch (error) {
 							if (this.panels.get(key) === entry && entry.translation === request && !request.signal.aborted && panel.state.translation === waiting) { panel.update({ translation }); }
 							throw error;
@@ -122,14 +132,19 @@ export class ProblemPanel implements vscode.Disposable {
 				case 'cancelTranslation': this.panels.get(key)?.translation?.abort(); panel.update({ translation: undefined }); break;
 				case 'selectLanguage': await this.updateLanguage(document.ref, panel.state.languages ?? [], value.languageId); break;
 				case 'submit': binding.assertCurrent(); await this.actions.submit(source, document); break;
-				case 'importCph': binding.assertCurrent(); await this.actions.importCph(sourceUri, document); break;
+				case 'importCph': {
+					binding.assertCurrent();
+					const layout = await this.actions.importCph(sourceUri, document);
+					if (layout) { try { binding.assertCurrent(); panel.reveal(layout.readingColumn); } catch { /* A successful import does not rebind a closed or replaced source. */ } }
+					break;
+				}
 				case 'openLink': await this.actions.openLink(value.url); break;
 			}
 		}, () => {
 			listeners.splice(0).forEach(listener => listener.dispose());
 			const entry = this.panels.get(key);
 			if (entry?.panel === panel) { entry.translation?.abort(); this.cancelLanguageRead(entry); this.panels.delete(key); }
-		});
+		}, layout?.readingColumn);
 		const entry = { panel, binding };
 		this.panels.set(key, entry);
 		this.loadLanguages(key, entry);
@@ -208,15 +223,6 @@ export class ProblemPanel implements vscode.Disposable {
 			const languageId = panel.state.languages?.find(option => option.id === saved)?.id ?? (saved === undefined && !this.preferences?.hasLanguagePreference(problem.ref.site, family) ? defaultLanguage(panel.state.languages ?? [], family, problem.ref.site)?.id : undefined);
 			panel.update({ languageId, ...(statementLanguageChanged && problem.ref.site === 'atcoder' ? { locale: this.preferences?.statementLocale(problem.bodies.map(body => body.locale)) } : {}) });
 		}
-	}
-	beaconProblems() {
-		return [...this.panels.values()].flatMap(({ panel, binding }) => {
-			if (!panel.state.problem) { return []; }
-			let sourceUri: string | undefined;
-			try { binding.assertCurrent(); sourceUri = binding.uri; } catch { /* The page remains usable without a source binding. */ }
-			const identity: object = panel.panel;
-			return [{ identity, document: panel.state.problem, locale: panel.state.locale, sourceUri, active: panel.panel.active }];
-		});
 	}
 	dispose(): void { for (const value of this.panels.values()) { value.panel.dispose(); } this.panels.clear(); }
 }

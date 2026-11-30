@@ -9,6 +9,8 @@ declare module 'becoder-oj-connect' {
 	export interface ISourceSnapshot { uri: string; fileName: string; version: number; family: 'c' | 'cpp'; source: string }
 	export interface ProblemRef { readonly site: SiteId; readonly nativeId: string; readonly url: string }
 	export interface ProblemImportSettings { readonly byContest: boolean; readonly directories: Readonly<Record<SiteId, string>> }
+	/** Extension-host-only ownership of a workspace lease acquired before browser parsing. */
+	export interface BrowserImportLease { readonly root: string; readonly signal: AbortSignal; assertCurrent(): void; release(): Promise<void> }
 	export type ProblemResolution = { kind: 'problem'; problem: ProblemRef } | { kind: 'inputRequired'; site?: SiteId } | { kind: 'unsupported'; site: SiteId };
 	export interface ProblemReadOptions { readonly family: 'c' | 'cpp' }
 	export interface ILanqiaoPrepared { readonly handle: string; readonly languages: readonly LanguageOption[]; readonly hasDraft: boolean }

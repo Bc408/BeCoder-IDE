@@ -1,4 +1,7 @@
 {
+	"Another problem import or sample save is active in this workspace.": "当前工作区已有题目导入或样例保存操作，请结束后重新发起。",
+	"The browser import is no longer available.": "本次浏览器导入已失效，请重新发起。",
+	"The selected workspace is unavailable or redirected. Reopen its original folder before importing.": "所选工作区不可用或路径已被重定向，请重新打开原文件夹后再导入。",
 	"The selected source is already associated with a different problem.": "目标源码已关联另一道题，请先检查该文件的 CPH 关联。",
 	"Invalid problem import settings.": "题目导入设置无效，请检查 OJ Connect 设置。",
 	"The selected workspace changed.": "所选工作区已发生变化。",

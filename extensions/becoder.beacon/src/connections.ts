@@ -87,7 +87,7 @@ export class Connections implements vscode.Disposable {
 		return structuredClone({
 			...this.data,
 			translationService: this.data.translationService ?? (this.data.translationSelection ? 'model' : 'microsoft'),
-			translationError: this.translationSnapshot.error,
+			translationError: this.translationError,
 			providers: Object.fromEntries(providerIds.map(id => [id, { ...this.data.providers[id], enabled: this.enabled(id) }])) as ModelConfiguration['providers'],
 			providerTest: this.tests.snapshot, discovery: this.discovery,
 			parameterIssues: Object.fromEntries(providerIds.map(id => [id, Object.fromEntries(this.data.providers[id].models.map(model => [model.id, modelParameterIssues(id, this.data.providers[id].baseURL, model)]))])),
@@ -306,10 +306,10 @@ export class Connections implements vscode.Disposable {
 		if (!['chat', 'unknown'].includes(capabilities.purpose)) { throw new Error('translation-model-unavailable'); }
 		return structuredClone({ provider: selected.provider, baseURL: profile.baseURL, model: model.id, parameters: model.parameters, modelSettings: effective.settings, capabilities, translationThinking: this.data.translationThinking ?? 'disabled', apiKey: this.keys[selected.provider] });
 	}
-	get translationSnapshot(): { selection?: ModelConfiguration['translationSelection']; error?: string } {
-		if ((this.data.translationService ?? (this.data.translationSelection ? 'model' : 'microsoft')) === 'microsoft') { return {}; }
-		try { this.translationConnection(); return { selection: this.data.translationSelection }; }
-		catch { return { selection: this.data.translationSelection, error: vscode.l10n.t('The selected translation model is unavailable. Check its connection, credentials and parameters in Model configuration.') }; }
+	private get translationError(): string | undefined {
+		if ((this.data.translationService ?? (this.data.translationSelection ? 'model' : 'microsoft')) === 'microsoft') { return undefined; }
+		try { this.translationConnection(); return undefined; }
+		catch { return vscode.l10n.t('The selected translation model is unavailable. Check its connection, credentials and parameters in Model configuration.'); }
 	}
 	request(files: FileTool, permission: FilePermission, roots: FileRoot[], webEnabled: boolean, context?: import('./contextTools').ContextAccess) {
 		if (this.testing) { throw new Error('settings-pending'); }

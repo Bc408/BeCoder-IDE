@@ -499,10 +499,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		if (historyUnreadable || activeId !== history.snapshot.activeId) { publish(); return; }
 		try {
 			const captured = captureClipboardImages(images);
-			const next = [...attachments(), ...captured];
-			if (next.length > 64 || next.reduce((size, item) => size + Buffer.byteLength(item.contents, 'utf8'), 0) > attachmentBudget) { throw new AttachmentError('budget'); }
-			if (temporary || modeDraft) { void setDraft(draft().text, next); publish(); }
-			else { draftTail = draftTail.then(async () => { await setDraft(draft().text, next); publish(); }).catch(attachmentNotice); await draftTail; }
+			const append = () => {
+				const next = [...attachments(), ...captured];
+				if (next.length > 64 || next.reduce((size, item) => size + Buffer.byteLength(item.contents, 'utf8'), 0) > attachmentBudget) { throw new AttachmentError('budget'); }
+				return setDraft(draft().text, next);
+			};
+			if (temporary || modeDraft) { const saved = append(); publish(); await saved; }
+			else { draftTail = draftTail.then(async () => { await append(); publish(); }).catch(attachmentNotice); await draftTail; }
 		} catch (error) { attachmentNotice(error); }
 	}
 	async function addResources(uris: readonly vscode.Uri[], source: AttachmentSource): Promise<void> {

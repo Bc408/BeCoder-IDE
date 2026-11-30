@@ -9,10 +9,38 @@ import * as os from 'os';
 import * as path from 'path';
 import { test } from 'node:test';
 import { ImportController, ImportHost } from '../src/importController';
+import { BrowserImports } from '../src/browserImport';
+import { acquireWorkspaceLease } from '../src/workspaceLease';
 
 const url = 'https://codeforces.com/problemset/problem/1/A';
 const json = JSON.stringify({ name: 'A', group: 'CF', url, timeLimit: 1000, memoryLimit: 256,
 	interactive: false, tests: [], batch: { id: 'one', size: 1 }, input: { type: 'stdin' }, output: { type: 'stdout' }, testType: 'single' });
+
+test('browser presentation is frozen before awaiting preferences and delivered only to the matching import', async t => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cph-presentation-')));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const presentation = { readingGroupId: 7, statementOnLeft: true };
+	const shown: unknown[] = [];
+	const controller = new ImportController({
+		workspaceFolders: () => [root], selectFolder: async () => assert.fail(), requestWorkspace: async () => assert.fail(), confirmReplacement: async () => true,
+		sourcePreferences: async () => { presentation.readingGroupId = 9; presentation.statementOnLeft = false; return { language: 'cpp', stem: 'a', contents: '' }; },
+		showProblem: async (...args: unknown[]) => { shown.push(args[2]); }
+	});
+	await Reflect.apply(controller.import, controller, [json, url, undefined, undefined, presentation]);
+	assert.deepStrictEqual(shown, [{ readingGroupId: 7, statementOnLeft: true }]);
+	await controller.import(json, url);
+	assert.deepStrictEqual(shown, [{ readingGroupId: 7, statementOnLeft: true }, undefined], 'ordinary imports cannot inherit another browser request');
+});
+
+test('invalid browser presentation is rejected before creating source or sample files', async t => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cph-invalid-presentation-')));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const controller = new ImportController({ workspaceFolders: () => [root], selectFolder: async () => assert.fail(), requestWorkspace: async () => assert.fail(), confirmReplacement: async () => true, showProblem: async () => { } });
+	for (const presentation of [{ readingGroupId: -1, statementOnLeft: true }, { readingGroupId: 1, statementOnLeft: 'false' }, { readingGroupId: 1, statementOnLeft: false, extra: true }]) {
+		await assert.rejects(Reflect.apply(controller.import, controller, [json, url, undefined, 'invalid', presentation]), /presentation/i);
+		assert.deepStrictEqual(fs.readdirSync(root), []);
+	}
+});
 
 test('contest destinations retain workspace template scope and reject escaping child paths', async t => {
 	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cph-contest-target-')));
@@ -206,11 +234,15 @@ test('cancelling a browser request during workspace selection prevents file publ
 	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cph-oj-abort-')));
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	let release!: (value: string) => void;
-	const controller = new ImportController({ workspaceFolders: () => [root, 'other'], selectFolder: () => new Promise(resolve => { release = resolve; }),
-		requestWorkspace: async () => assert.fail(), confirmReplacement: async () => assert.fail(), showProblem: async () => assert.fail() });
-	const pending = controller.import(json, url, { directory: 'atcoder', fileName: 'abc086_a.cpp' }, 'browser-one');
-	controller.cancel('unrelated'); controller.cancel('browser-one'); release(root);
+	const host: ImportHost = { workspaceFolders: () => [root, 'other'], selectFolder: () => new Promise(resolve => { release = resolve; }),
+		requestWorkspace: async () => assert.fail(), confirmReplacement: async () => assert.fail(), showProblem: async () => assert.fail() };
+	const imports = new BrowserImports({ ...host, assertAvailable: () => undefined });
+	t.after(() => imports.dispose());
+	const controller = new ImportController({ ...host, claimBrowserImport: requestId => imports.claim(requestId) });
+	const pending = imports.begin('browser-one');
+	controller.cancel('unrelated'); controller.cancel('browser-one'); imports.cancel('browser-one'); release(root);
 	await assert.rejects(pending, { name: 'AbortError' });
+	await assert.rejects(controller.import(json, url, { directory: 'atcoder', fileName: 'abc086_a.cpp' }, 'browser-one'), { name: 'AbortError' });
 	assert.deepStrictEqual(fs.readdirSync(root), []);
 });
 
@@ -219,6 +251,7 @@ test('cancellation delivered before extension activation cannot start an import'
 		requestWorkspace: async () => assert.fail(), confirmReplacement: async () => assert.fail(), showProblem: async () => assert.fail() });
 	controller.cancel('pending-activation');
 	await assert.rejects(controller.import(json, url, undefined, 'pending-activation'), { name: 'AbortError' });
+	await assert.rejects(controller.import(json, url, undefined, 'pending-activation'), /no longer available/i, 'consuming an early cancellation cannot revive the old browser request');
 });
 
 test('browser cancellation reaches an already pending problem presentation without deleting the imported source', async t => {
@@ -227,9 +260,13 @@ test('browser cancellation reaches an already pending problem presentation witho
 	let entered!: () => void, release!: () => void, signal: AbortSignal | undefined, shown = 0;
 	const opened = new Promise<void>(resolve => { entered = resolve; });
 	const barrier = new Promise<void>(resolve => { release = resolve; });
-	const controller = new ImportController({ workspaceFolders: () => [root], selectFolder: async () => assert.fail(), requestWorkspace: async () => assert.fail(), confirmReplacement: async () => assert.fail(),
+	const host: ImportHost = { workspaceFolders: () => [root], selectFolder: async () => assert.fail(), requestWorkspace: async () => assert.fail(), confirmReplacement: async () => assert.fail(),
 		showProblem: async (_result, current?: AbortSignal) => { signal = current; entered(); await barrier; assert.ok(current, 'presentation receives the active import signal'); current.throwIfAborted(); shown++; }
-	});
+	};
+	const imports = new BrowserImports({ ...host, assertAvailable: () => undefined });
+	t.after(() => imports.dispose());
+	const controller = new ImportController({ ...host, claimBrowserImport: requestId => imports.claim(requestId) });
+	await imports.begin('browser-presentation');
 	const pending = controller.import(json, url, { directory: 'codeforces', fileName: '1_a.cpp' }, 'browser-presentation');
 	const cancelled = assert.rejects(pending, { name: 'AbortError' });
 	await opened;
@@ -239,4 +276,35 @@ test('browser cancellation reaches an already pending problem presentation witho
 	assert.strictEqual(shown, 0);
 	assert.strictEqual(controller.isBusy, false, 'cancelled presentation retires the active import');
 	assert.ok(fs.existsSync(path.join(root, 'codeforces', '1_a.cpp')), 'a published source survives late cancellation');
+});
+
+test('a reserved extra CPH site borrows its root pipe and releases it after presentation', async t => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cph-extra-site-')));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const host: ImportHost = { workspaceFolders: () => [root], selectFolder: async () => assert.fail(), requestWorkspace: async () => assert.fail(), confirmReplacement: async () => true,
+		showProblem: async result => { assert.strictEqual(path.dirname(result.problem.srcPath), root); await assert.rejects(acquireWorkspaceLease(root), { code: 'busy' }); } };
+	const imports = new BrowserImports({ ...host, assertAvailable: () => undefined });
+	t.after(() => imports.dispose());
+	const controller = new ImportController({ ...host, claimBrowserImport: requestId => imports.claim(requestId) });
+	await imports.begin('extra-site');
+	const extra = { ...JSON.parse(json), url: 'https://example.com/extra-site' };
+	const result = await controller.import(JSON.stringify(extra), extra.url, undefined, 'extra-site');
+	assert.ok(result);
+	await (await acquireWorkspaceLease(root))();
+	await assert.rejects(controller.import(JSON.stringify(extra), extra.url, undefined, 'extra-site'), /no longer available/i, 'a consumed browser request cannot fall back to an ordinary import');
+});
+
+test('reserved imports retain the selected root when other roots are present', async t => {
+	const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cph-reserved-choice-')));
+	t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+	const first = path.join(base, 'one'), selected = path.join(base, 'two'); fs.mkdirSync(first); fs.mkdirSync(selected);
+	let picks = 0;
+	const host: ImportHost = { workspaceFolders: () => [first, selected], selectFolder: async () => { picks++; return selected; }, requestWorkspace: async () => assert.fail(), confirmReplacement: async () => true, showProblem: async () => undefined };
+	const imports = new BrowserImports({ ...host, assertAvailable: () => undefined }); t.after(() => imports.dispose());
+	const controller = new ImportController({ ...host, claimBrowserImport: requestId => imports.claim(requestId) });
+	await imports.begin('selected');
+	const result = await controller.import(json, url, { directory: 'codeforces', fileName: '1_a.cpp' }, 'selected');
+	assert.strictEqual(result?.problem.srcPath, path.join(selected, 'codeforces', '1_a.cpp'));
+	assert.strictEqual(picks, 1);
+	assert.deepStrictEqual(fs.readdirSync(first), []);
 });

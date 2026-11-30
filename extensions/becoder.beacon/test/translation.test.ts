@@ -468,6 +468,26 @@ test('a fatal provider failure aborts its sibling and never starts remaining wor
 	assert.equal(calls, 2); assert.equal(siblingAborted, true);
 });
 
+test('a failed request stops a sibling completing in the same turn from starting another batch', async () => {
+	const controller = new AbortController();
+	let calls = 0, rejectFirst!: () => void, finishSibling!: () => void;
+	const pending = translation.translateStatement(ticket(), taskConnection, controller.signal, () => {}, {
+		generate: async (_connection, _system, payload, signal) => {
+			calls++;
+			if (calls === 1) { return new Promise<string>((_resolve, reject) => { rejectFirst = () => reject(new Error('translation-authentication')); }); }
+			if (calls === 2) { return new Promise<string>(resolve => { finishSibling = () => resolve(JSON.stringify({ parts: JSON.parse(payload).parts })); }); }
+			return new Promise<string>((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+		}
+	});
+	void pending.catch(() => {});
+	try {
+		await flush(); assert.equal(calls, 2);
+		rejectFirst(); finishSibling();
+		await assert.rejects(pending, /translation-authentication/);
+		assert.equal(calls, 2, 'the rejected request must abort the round before a sibling takes the next batch');
+	} finally { controller.abort(); await pending.catch(() => {}); }
+});
+
 test('user cancellation stops both batch requests without starting queued work', async () => {
 	const controller = new AbortController(); let calls = 0, aborted = 0;
 	const pending = translation.translateStatement(ticket(), taskConnection, controller.signal, () => {}, {

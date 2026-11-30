@@ -12,6 +12,7 @@ import { OperationError } from './operationError';
 import { defaultLanguage, type OjPreferences } from './preferences';
 import { resolveCompiler } from './compilerCatalogue';
 import type { IBeaconCollectionScope } from 'becoder-beacon';
+import { readPresentation, type ImportPresentation } from './presentation';
 
 export interface SubmissionHost {
 	readonly adapters: readonly OjAdapter[];
@@ -22,9 +23,9 @@ export interface SubmissionHost {
 	onLanguages?(problem: ProblemRef, options: readonly LanguageOption[]): void;
 	confirmDraft(fileName: string): Promise<boolean>;
 	runWithProgress<T>(fileName: string, operation: (progress: (value: SubmissionProgress) => void) => Promise<T>): Promise<T>;
-	openRecord(record: RecordRef, sourceUri: string, scope?: IBeaconCollectionScope, attemptId?: string): Promise<void>;
+	openRecord(record: RecordRef, sourceUri: string, scope?: IBeaconCollectionScope, attemptId?: string, presentation?: ImportPresentation): Promise<void>;
 	/** Returning false from finish means the preview owns presentation; do not reopen it later. */
-	beginEvaluation?(value: SubmissionEvaluation, sourceUri: string, scope?: IBeaconCollectionScope): { update(value: SubmissionEvaluation): void; finish(outcome?: SubmissionOutcome): boolean | void };
+	beginEvaluation?(value: SubmissionEvaluation, sourceUri: string, scope?: IBeaconCollectionScope, presentation?: ImportPresentation): { update(value: SubmissionEvaluation): void; finish(outcome?: SubmissionOutcome): boolean | void };
 	onEvaluation?(attemptId: string, evaluation: SubmissionEvaluation, sourceUri: string, scope: IBeaconCollectionScope | undefined): void;
 	onRecord?(record: RecordSnapshot, sourceUri: string, scope: IBeaconCollectionScope | undefined, attemptId: string): Promise<void>;
 	onEvaluationEnd?(attemptId: string): Promise<void>;
@@ -37,10 +38,11 @@ export class SubmissionController {
 	constructor(private readonly host: SubmissionHost, private readonly preferences: OjPreferences) { }
 	preferredLanguage(site: SiteId, family: 'c' | 'cpp'): string | undefined { return this.preferences.language(site, family); }
 	async selectLanguage(site: SiteId, family: 'c' | 'cpp', languageId: string): Promise<void> { await this.preferences.selectLanguage(site, family, languageId); }
-	async submit(input: ISourceSnapshot, explicitProblem?: ProblemRef, scope?: IBeaconCollectionScope): Promise<SubmissionOutcome | undefined> {
+	async submit(input: ISourceSnapshot, explicitProblem?: ProblemRef, scope?: IBeaconCollectionScope, suppliedPresentation?: ImportPresentation): Promise<SubmissionOutcome | undefined> {
 		if (this.disposed) { throw new OperationError('prepare', 'not-sent', 'OJ Connect is stopped.'); }
 		if (this.active) { throw new OperationError('prepare', 'not-sent', 'A submission is already in progress.'); }
 		const snapshot = Object.freeze({ ...input, source: input.source.replace(/\r\n/g, '\n') });
+		const presentation = suppliedPresentation === undefined ? undefined : readPresentation(suppliedPresentation);
 		if (!['c', 'cpp'].includes(snapshot.family) || !snapshot.source.trim() || !Number.isSafeInteger(snapshot.version)) { throw new OperationError('prepare', 'not-sent', 'Select a nonempty C/C++ source document.'); }
 		const filePath = fileURLToPath(snapshot.uri);
 		const request: Request = { controller: new AbortController() };
@@ -59,7 +61,7 @@ export class SubmissionController {
 			if (!adapter) { throw new OperationError('prepare', 'not-sent', 'This site is not available: ' + problem.site); }
 			return await this.host.runWithProgress(snapshot.fileName, async progress => {
 				if (problem.site === 'lanqiao') {
-					try { evaluation = this.host.beginEvaluation?.({ problem, phase: 'preparing', codeLength: new TextEncoder().encode(snapshot.source).length + ' B' }, snapshot.uri, scope); }
+					try { evaluation = this.host.beginEvaluation?.({ problem, phase: 'preparing', codeLength: new TextEncoder().encode(snapshot.source).length + ' B' }, snapshot.uri, scope, presentation); }
 					catch { /* Submission remains available if its preview cannot open. */ }
 				}
 				request.session = await adapter.prepare(problem, snapshot.uri, progress, signal);
@@ -93,7 +95,7 @@ export class SubmissionController {
 						}
 						try {
 							if (evaluation) { evaluation.update(value.evaluation); }
-							else { evaluation = this.host.beginEvaluation?.(value.evaluation, snapshot.uri, scope); }
+							else { evaluation = this.host.beginEvaluation?.(value.evaluation, snapshot.uri, scope, presentation); }
 						} catch { /* A preview failure cannot interrupt an already dispatched submission. */ }
 					}, signal);
 					if (outcome.kind === 'record' && outcome.observed) {
@@ -119,7 +121,7 @@ export class SubmissionController {
 					await this.releaseSession(request);
 					if (this.active === request) { this.active = undefined; }
 					if (this.disposed || !revealRecord) { return outcome; }
-					try { await this.host.openRecord(record, snapshot.uri, scope, outcome.observed?.attemptId); }
+					try { await this.host.openRecord(record, snapshot.uri, scope, outcome.observed?.attemptId, ...(presentation ? [presentation] : [])); }
 					catch (error) { throw new OperationError('track', 'record', error instanceof Error ? error.message : String(error), record); }
 				} else if (outcome.kind === 'unconfirmed') {
 					if (validateProblemRef(outcome.problem).url !== problem.url || !outcome.attemptId) { throw new OperationError('confirm', 'unconfirmed', 'The submission receipt could not be confirmed.'); }

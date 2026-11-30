@@ -40,16 +40,11 @@ export class Panel implements vscode.Disposable {
 	readonly panel: vscode.WebviewPanel;
 	private readonly subscriptions: vscode.Disposable[] = [];
 	private closed = false;
-	constructor(context: vscode.ExtensionContext, readonly state: PanelState, action: (value: PanelAction) => Promise<void>, onClose: () => void) {
+	constructor(context: vscode.ExtensionContext, readonly state: PanelState, action: (value: PanelAction) => Promise<void>, onClose: () => void, readingColumn: vscode.ViewColumn = vscode.ViewColumn.Beside) {
 		const resources = vscode.Uri.joinPath(context.extensionUri, 'dist');
-		const sourceColumn = vscode.window.activeTextEditor?.viewColumn;
-		const side = sourceColumn === undefined ? undefined : vscode.window.tabGroups?.all.filter(group => group.viewColumn > sourceColumn).sort((a, b) => a.viewColumn - b.viewColumn)[0]?.viewColumn;
 		const configuration = vscode.workspace.getConfiguration('becoder.ojConnect');
 		state.acmMode = configuration.get<boolean>('acmMode', false) === true;
-		const location = configuration.get<string>('panelLocation');
-		const columns: Record<string, vscode.ViewColumn> = { active: vscode.ViewColumn.Active, beside: vscode.ViewColumn.Beside, one: vscode.ViewColumn.One, two: vscode.ViewColumn.Two, three: vscode.ViewColumn.Three };
-		const viewColumn = location && Object.hasOwn(columns, location) ? columns[location] : side ?? vscode.ViewColumn.Beside;
-		this.panel = vscode.window.createWebviewPanel('becoder.ojConnect.' + state.kind, state.kind === 'problem' ? state.problem!.title : state.record ? '#' + state.record.id : state.sourceName, { viewColumn, preserveFocus: false }, { enableScripts: true, localResourceRoots: [resources] });
+		this.panel = vscode.window.createWebviewPanel('becoder.ojConnect.' + state.kind, state.kind === 'problem' ? state.problem!.title : state.record ? '#' + state.record.id : state.sourceName, { viewColumn: readingColumn, preserveFocus: true }, { enableScripts: true, localResourceRoots: [resources] });
 		const webview = this.panel.webview, nonce = randomBytes(20).toString('hex');
 		const resource = (name: string) => webview.asWebviewUri(vscode.Uri.joinPath(resources, name));
 		webview.html = `<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: ${webview.cspSource}; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource}; script-src 'nonce-${nonce}' 'wasm-unsafe-eval'; connect-src ${webview.cspSource}; worker-src blob:;"><link rel="stylesheet" href="${resource('katex.min.css')}"><link rel="stylesheet" href="${resource('webview.css')}"></head><body><main id="app"></main><script nonce="${nonce}">window.__OJ_STATE__=${safeState(state)};</script><script nonce="${nonce}" src="${resource('webview.js')}"></script></body></html>`;
@@ -73,6 +68,6 @@ export class Panel implements vscode.Disposable {
 		if (this.state.kind === 'record' && value.record) { this.panel.title = '#' + value.record.id; }
 		void this.panel.webview.postMessage({ type: 'state', state: this.state });
 	}
-	reveal(): void { if (!this.closed) { this.panel.reveal(undefined, false); } }
+	reveal(readingColumn?: vscode.ViewColumn): void { if (!this.closed) { this.panel.reveal(readingColumn, true); } }
 	dispose(): void { this.panel.dispose(); }
 }

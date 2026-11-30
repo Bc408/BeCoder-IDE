@@ -5,33 +5,35 @@
 
 import assert from 'assert';
 import { DeferredPromise } from '../../../../../base/common/async.js';
-import { Emitter } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { MenuId, MenuRegistry, isIMenuItem, isISubmenuItem, MenuItemAction, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { BrowserViewCommandId } from '../../../../../platform/browserView/common/browserView.js';
 import { ContextKeyExpression } from '../../../../../platform/contextkey/common/contextkey.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
-import { URI } from '../../../../../base/common/uri.js';
-import { GroupDirection, IEditorGroup, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { browserProblemMenu, BrowserProblemContribution } from '../../electron-browser/features/browserProblemFeature.js';
 
 const taskUrl = 'https://atcoder.jp/contests/abc086/tasks/abc086_a';
 
-function fixture(store: Pick<DisposableStore, 'add'>, layout?: { groups: IEditorGroupsService; browserGroup: IEditorGroup; browserInput: unknown }) {
-	const attached = store.add(new Emitter<unknown>()), navigating = store.add(new Emitter<void>()), navigated = store.add(new Emitter<void>()), loading = store.add(new Emitter<void>());
+function fixture(store: Pick<DisposableStore, 'add'>, sharedCommands?: ConstructorParameters<typeof BrowserProblemContribution>[3]) {
+	const attached = store.add(new Emitter<unknown>()), navigating = store.add(new Emitter<void>()), navigated = store.add(new Emitter<void>()), loading = store.add(new Emitter<{ loading: boolean }>());
+	const closed = store.add(new Emitter<void>()), disposed = store.add(new Emitter<void>()), storage = store.add(new Emitter<void>());
 	const context = new MockContextKeyService();
 	context.createKey('activeEditor', 'workbench.editor.browser');
 	context.contextMatchesRules = (rule: ContextKeyExpression) => rule.evaluate({ getValue: key => context.getContextKeyValue(key) });
-	const model = { id: 'browser-fixture', url: taskUrl, loading: false, onWillNavigate: navigating.event, onDidNavigate: navigated.event, onDidChangeLoadingState: loading.event };
-	const editor = { model, onDidChangeModel: attached.event, group: layout?.browserGroup ?? { id: 1 }, input: layout?.browserInput };
+	const model = { id: 'browser-fixture', url: taskUrl, loading: false, storageScope: 'global', onWillNavigate: navigating.event, onDidNavigate: navigated.event, onDidChangeLoadingState: loading.event, onDidClose: closed.event, onWillDispose: disposed.event };
+	const input = { model, isDisposed: () => false, onWillDispose: Event.None };
+	const editor = { model: model as typeof model | undefined, onDidChangeModel: attached.event, group: { id: 1 }, input };
 	const commands: { id: string; args: unknown[] }[] = [];
+	const reservations: { id: string; args: unknown[] }[] = [];
 	const errors: unknown[] = [];
+	const messages: string[] = [];
 	const serviceCalls: { name: string; args: unknown[] }[] = [];
 	let resolve = async (_url: string): Promise<unknown> => ({ site: 'atcoder', nativeId: 'abc086/abc086_a', url: taskUrl });
 	let parse = async () => ({ url: taskUrl, json: '{}' });
 	let execute = async (_id: string, _args: unknown[]): Promise<unknown> => undefined;
-	const settings = { byContest: true, directories: { luogu: 'luogu', codeforces: 'codeforces', atcoder: 'atcoder', nowcoder: 'nowcoder', lanqiao: 'lanqiao' } };
+	const settings = { byContest: true, statementOnLeft: false, directories: { luogu: 'luogu', codeforces: 'codeforces', atcoder: 'atcoder', nowcoder: 'nowcoder', lanqiao: 'lanqiao' } };
 	const service = {
 		getChannel: () => ({
 			call: async (name: string, args: unknown[]) => {
@@ -50,21 +52,137 @@ function fixture(store: Pick<DisposableStore, 'add'>, layout?: { groups: IEditor
 			}
 		})
 	};
+	const commandService = sharedCommands ?? {
+		executeCommand: async (id: string, ...args: unknown[]) => {
+			if (id === '_becoder.cph.beginBrowserImport' || id === '_becoder.cph.endBrowserImport') { reservations.push({ id, args }); }
+			else { commands.push({ id, args }); }
+			const result = await execute(id, args);
+			return id === '_becoder.cph.beginBrowserImport' ? result ?? true : result;
+		}
+	} as never;
 	const contribution = store.add(new BrowserProblemContribution(editor as never, context, service as never,
-		{ executeCommand: async (id: string, ...args: unknown[]) => { commands.push({ id, args }); return execute(id, args); } } as never,
-		{ info: () => undefined, error: (error: unknown) => errors.push(error) } as never, layout?.groups ?? { groups: [] } as never,
-		{ getValue: (key: string) => key.endsWith('groupByContest') ? settings.byContest : settings.directories } as never));
+		commandService,
+		{ info: (message: string) => messages.push(message), error: (error: unknown) => errors.push(error) } as never,
+		{ getValue: (key: string) => key.endsWith('groupByContest') ? settings.byContest : key.endsWith('statementOnLeft') ? settings.statementOnLeft : settings.directories } as never,
+		{ onDidChangeStorageScope: storage.event } as never));
 	attached.fire({ model });
 	const settled = async () => { for (let index = 0; index < 10; index++) { await Promise.resolve(); } };
 	return {
-		context, model, contribution, commands, errors, serviceCalls, settled, settings,
+		context, model, contribution, commands, reservations, commandService, errors, messages, serviceCalls, settled, settings,
 		setResolve: (value: typeof resolve) => { resolve = value; }, setParse: (value: typeof parse) => { parse = value; }, setExecute: (value: typeof execute) => { execute = value; },
-		navigate: (url: string) => { navigating.fire(); model.url = url; navigated.fire(); }, startNavigation: () => navigating.fire(), loading: () => loading.fire()
+		detach: () => { editor.model = undefined; attached.fire({ model: undefined }); }, close: () => closed.fire(), disposeModel: () => disposed.fire(), changeStorage: () => storage.fire(),
+		navigate: (url: string) => { navigating.fire(); model.url = url; navigated.fire(); }, startNavigation: () => navigating.fire(), loading: () => loading.fire({ loading: model.loading }),
+		didNavigate: () => navigated.fire(), reload: () => { model.loading = true; loading.fire({ loading: true }); model.loading = false; loading.fire({ loading: false }); }
 	};
 }
 
 suite('Browser problem actions', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	for (const kind of ['get', 'cph'] as const) {
+		test(`${kind} obtains the shared workspace lease before any statement or parser work`, async () => {
+			const f = fixture(store); await f.settled();
+			const entered = new DeferredPromise<void>(), ready = new DeferredPromise<boolean>();
+			f.setExecute(async id => { if (id === '_becoder.cph.beginBrowserImport') { await entered.complete(); return ready.p; } return undefined; });
+			const run = f.contribution.run(kind); await Promise.race([entered.p, run]);
+			assert.strictEqual(f.reservations[0]?.id, '_becoder.cph.beginBrowserImport');
+			assert.strictEqual(f.commands.length, 0, 'even acquisition scope is captured only after workspace admission');
+			assert.strictEqual(f.serviceCalls.some(call => call.name === 'readOjProblem' || call.name === 'parseProblem'), false);
+			await ready.complete(true); await run;
+			assert.deepStrictEqual(f.reservations.map(value => value.id), ['_becoder.cph.beginBrowserImport', '_becoder.cph.endBrowserImport']);
+			assert.strictEqual(f.reservations[0].args[0], f.reservations[1].args[0]);
+		});
+		test(`${kind} never parses or replays a workspace reservation refused by another window`, async () => {
+			const f = fixture(store); await f.settled();
+			f.setExecute(async id => { if (id === '_becoder.cph.beginBrowserImport') { throw new Error('workspace busy'); } });
+			await f.contribution.run(kind);
+			assert.strictEqual(f.errors.length, 1);
+			assert.strictEqual(f.commands.length, 0);
+			assert.strictEqual(f.serviceCalls.some(call => call.name === 'readOjProblem' || call.name === 'parseProblem'), false);
+			assert.strictEqual(f.reservations.filter(value => value.id === '_becoder.cph.beginBrowserImport').length, 1);
+		});
+	}
+	test('navigation while waiting for workspace admission cancels the exact reservation and cannot read later', async () => {
+		const f = fixture(store); await f.settled();
+		const entered = new DeferredPromise<void>(), ready = new DeferredPromise<boolean>();
+		f.setExecute(async id => { if (id === '_becoder.cph.beginBrowserImport') { await entered.complete(); return ready.p; } return undefined; });
+		const run = f.contribution.run('get'); await Promise.race([entered.p, run]);
+		assert.strictEqual(f.reservations[0]?.id, '_becoder.cph.beginBrowserImport');
+		f.navigate('https://example.com/'); await ready.complete(true); await run;
+		assert.deepStrictEqual(f.commands.map(value => value.id), ['_becoder.cph.cancelBrowserImport']);
+		assert.strictEqual(f.commands[0].args[0], f.reservations[0].args[0]);
+		assert.strictEqual(f.reservations.at(-1)?.id, '_becoder.cph.endBrowserImport');
+		assert.deepStrictEqual(f.errors, []);
+	});
+	test('a dismissed workspace choice ends its reservation without reading or importing', async () => {
+		const f = fixture(store); await f.settled();
+		f.setExecute(async id => id === '_becoder.cph.beginBrowserImport' ? false : undefined);
+		await f.contribution.run('cph');
+		assert.deepStrictEqual(f.commands, []);
+		assert.deepStrictEqual(f.reservations.map(value => value.id), ['_becoder.cph.beginBrowserImport', '_becoder.cph.endBrowserImport']);
+		assert.strictEqual(f.serviceCalls.some(call => call.name === 'parseProblem' || call.name === 'readOjProblem'), false);
+		assert.strictEqual(f.context.getContextKeyValue('browserProblemImportBusy'), false);
+	});
+	test('a failed admission and failed cleanup report one import error and retire the local owner', async () => {
+		const f = fixture(store); await f.settled();
+		f.setExecute(async id => { if (id === '_becoder.cph.beginBrowserImport' || id === '_becoder.cph.endBrowserImport') { throw new Error('extension unavailable'); } });
+		await f.contribution.run('get');
+		assert.strictEqual(f.errors.length, 1);
+		assert.strictEqual(f.context.getContextKeyValue('browserProblemImportBusy'), false);
+		f.setExecute(async () => undefined); await f.contribution.run('get');
+		assert.strictEqual(f.commands.filter(value => value.id === '_becoder.ojConnect.importFromBrowser').length, 1);
+	});
+	for (const firstKind of ['get', 'cph'] as const) {
+		for (const secondKind of ['get', 'cph'] as const) {
+			test(`${firstKind} rejects another browser's ${secondKind} before parsing and never replays it`, async () => {
+				const first = fixture(store), second = fixture(store, first.commandService);
+				await Promise.all([first.settled(), second.settled()]);
+				const started = new DeferredPromise<void>(), pending = new DeferredPromise<void>();
+				first.setExecute(async id => { if (id === '_becoder.beacon.context') { await started.complete(); await pending.p; } });
+				const importing = first.contribution.run(firstKind); await started.p;
+				const rejected = second.contribution.run(secondKind); await second.settled();
+				await pending.complete(); await Promise.all([importing, rejected]);
+				assert.strictEqual(second.messages.length, 1, 'the second browser reports the shared import occupancy');
+				assert.strictEqual(second.serviceCalls.some(call => call.name === 'parseProblem' || call.name === 'readOjProblem'), false);
+				assert.strictEqual(first.commands.filter(command => command.id === '_becoder.beacon.context').length, 1, 'the rejected action is never queued');
+				assert.deepStrictEqual([...first.errors, ...second.errors], []);
+				await second.contribution.run(secondKind);
+				assert.strictEqual(first.commands.filter(command => command.id === '_becoder.beacon.context').length, 2, 'a new explicit action succeeds after release');
+			});
+		}
+	}
+	for (const ending of ['failure', 'cancellation'] as const) {
+		test(`another browser can import after the shared owner ends by ${ending}`, async () => {
+			const first = fixture(store), second = fixture(store, first.commandService);
+			await Promise.all([first.settled(), second.settled()]);
+			const started = new DeferredPromise<void>(), pending = new DeferredPromise<void>();
+			first.setExecute(async id => { if (id === '_becoder.beacon.context') { await started.complete(); await pending.p; if (ending === 'failure') { throw new Error('context unavailable'); } } });
+			if (ending === 'failure') { first.setParse(async () => { throw new Error('parse failed'); }); }
+			const importing = first.contribution.run('cph'); await started.p;
+			await second.contribution.run('get');
+			if (ending === 'cancellation') { first.close(); }
+			await pending.complete(); await importing;
+			first.setExecute(async () => undefined);
+			await second.contribution.run('get');
+			assert.strictEqual(second.messages.length, 1, 'only the action attempted before release is rejected');
+			assert.strictEqual(first.errors.length, ending === 'failure' ? 1 : 0);
+			assert.strictEqual(first.commands.filter(command => command.id === '_becoder.ojConnect.importFromBrowser').length, 1);
+			assert.deepStrictEqual(second.errors, []);
+		});
+	}
+	test('disposing a former browser owner cannot release another browser import', async () => {
+		const first = fixture(store), second = fixture(store, first.commandService), third = fixture(store, first.commandService);
+		await Promise.all([first.settled(), second.settled(), third.settled()]);
+		await first.contribution.run('get');
+		const started = new DeferredPromise<void>(), pending = new DeferredPromise<void>();
+		first.setExecute(async id => { if (id === '_becoder.beacon.context') { await started.complete(); await pending.p; } });
+		const importing = second.contribution.run('cph'); await started.p;
+		first.contribution.dispose();
+		const rejected = third.contribution.run('get'); await third.settled();
+		await pending.complete(); await Promise.all([importing, rejected]);
+		assert.strictEqual(third.messages.length, 1);
+		assert.strictEqual(third.serviceCalls.some(call => call.name === 'readOjProblem'), false);
+		assert.strictEqual(first.commands.filter(command => command.id === '_becoder.ojConnect.importFromBrowser').length, 1, 'only the first completed Get was published');
+	});
 	for (const kind of ['get', 'cph'] as const) {
 		test(`${kind} captures import settings before the first asynchronous preparation`, async () => {
 			const f = fixture(store); await f.settled();
@@ -119,9 +237,9 @@ suite('Browser problem actions', () => {
 	});
 	test('navigation during parsing prevents destination resolution and file import', async () => {
 		const f = fixture(store); await f.settled();
-		const parsed = new DeferredPromise<{ url: string; json: string }>(); f.setParse(() => parsed.p);
-		const run = f.contribution.run('cph'); f.navigate('https://example.com/'); await parsed.complete({ url: taskUrl, json: '{}' }); await run;
-		assert.deepStrictEqual(f.commands.map(command => command.id), ['_becoder.beacon.context']); assert.deepStrictEqual(f.errors, []);
+		const parsed = new DeferredPromise<{ url: string; json: string }>(), started = new DeferredPromise<void>(); f.setParse(() => { void started.complete(); return parsed.p; });
+		const run = f.contribution.run('cph'); await started.p; f.navigate('https://example.com/'); await parsed.complete({ url: taskUrl, json: '{}' }); await run;
+		assert.deepStrictEqual(f.commands.map(command => command.id).filter(id => id !== '_becoder.cph.cancelBrowserImport'), ['_becoder.beacon.context']); assert.deepStrictEqual(f.errors, []);
 	});
 	test('navigation cancels only the matching pending extension command; concurrent imports are rejected', async () => {
 		const f = fixture(store); await f.settled();
@@ -130,8 +248,8 @@ suite('Browser problem actions', () => {
 		const run = f.contribution.run('get'); await started.p;
 		await f.contribution.run('cph');
 		f.navigate('https://example.com/'); await pending.complete(); await run;
-		assert.deepStrictEqual(f.commands.map(command => command.id), ['_becoder.beacon.context', '_becoder.ojConnect.importFromBrowser', '_becoder.ojConnect.cancelBrowserImport']);
-		assert.strictEqual(f.commands[1].args[1], f.commands[2].args[0]);
+		assert.deepStrictEqual(f.commands.map(command => command.id), ['_becoder.beacon.context', '_becoder.ojConnect.importFromBrowser', '_becoder.cph.cancelBrowserImport', '_becoder.ojConnect.cancelBrowserImport']);
+		assert.strictEqual(f.commands[1].args[1], f.commands[3].args[0]);
 		assert.strictEqual(f.context.getContextKeyValue('browserProblemImportBusy'), false);
 		assert.deepStrictEqual(f.errors, []);
 	});
@@ -149,65 +267,61 @@ suite('Browser problem actions', () => {
 		assert.equal(f.commands.filter(command => command.id === '_becoder.beacon.context').length, 1);
 	});
 
-	for (const scenario of ['new group', 'reused right group', 'existing left group', 'source already on the left', 'new group with other tabs'] as const) {
-		test(`CPH import keeps the source left of the browser: ${scenario}`, async () => {
-			const source = { resource: URI.file('C:/practice/atcoder/abc086_a.cpp') };
-			const browserInput = { resource: URI.parse('vscode-browser://problem') };
-			const other = { resource: URI.file('C:/practice/other.cpp') };
-			type Input = typeof source;
-			const groups: ReturnType<typeof group>[] = [];
-			function group(id: number, editors: Input[]) {
-				return {
-					id, editors, get count() { return editors.length; },
-					contains: (input: Input) => editors.some(editor => editor.resource.toString() === input.resource.toString()),
-					findEditors: (resource: URI) => editors.filter(editor => editor.resource.toString() === resource.toString()),
-					moveEditor: (input: Input, target: { editors: Input[] }) => {
-						if (!target.editors.includes(input)) { target.editors.push(input); }
-						editors.splice(editors.indexOf(input), 1);
-						return true;
-					}
-				};
-			}
-			const browserGroup = group(1, [browserInput]);
-			const sourceGroup = group(2, scenario === 'reused right group' || scenario === 'new group with other tabs' ? [other] : []);
-			const leftGroup = scenario === 'existing left group' ? group(3, [other]) : undefined;
-			if (leftGroup) { groups.push(leftGroup); }
-			if (scenario === 'source already on the left') { groups.push(sourceGroup); }
-			groups.push(browserGroup);
-			if (scenario === 'reused right group') { groups.push(sourceGroup); }
-			const service = {
-				groups, activeGroup: sourceGroup,
-				getGroup: (id: number) => groups.find(group => group.id === id),
-				findGroup: (scope: { direction: GroupDirection }, from: typeof browserGroup) => {
-					assert.strictEqual(scope.direction, GroupDirection.LEFT);
-					return groups[groups.indexOf(from) - 1];
-				},
-				addGroup: (from: typeof browserGroup, direction: GroupDirection) => {
-					assert.strictEqual(direction, GroupDirection.LEFT);
-					const added = group(4, []); groups.splice(groups.indexOf(from), 0, added); return added;
-				},
-				moveGroup: (moved: typeof sourceGroup, from: typeof browserGroup, direction: GroupDirection) => {
-					assert.strictEqual(direction, GroupDirection.LEFT);
-					groups.splice(groups.indexOf(moved), 1); groups.splice(groups.indexOf(from), 0, moved); return moved;
-				},
-				removeGroup: (removed: typeof sourceGroup) => { groups.splice(groups.indexOf(removed), 1); }
-			};
-			const f = fixture(store, { groups: service as never, browserGroup: browserGroup as never, browserInput }); await f.settled();
-			f.setExecute(async id => {
-				if (id !== '_becoder.cph.importProblem') { return undefined; }
-				if (!groups.includes(sourceGroup)) { groups.push(sourceGroup); }
-				sourceGroup.editors.push(source);
-				return { problem: { srcPath: source.resource.fsPath } };
-			});
-			await f.contribution.run('cph');
+	for (const site of ['luogu', 'atcoder', 'codeforces', 'nowcoder', 'lanqiao']) {
+		test(`${site} Get survives the browser pane detaching while the statement is published`, async () => {
+			const f = fixture(store); await f.settled();
+			f.setResolve(async () => ({ site, nativeId: 'fixture', url: taskUrl }));
+			f.setExecute(async id => { if (id === '_becoder.ojConnect.importFromBrowser') { f.detach(); } });
+			await f.contribution.run('get');
+			assert.deepStrictEqual(f.commands.map(command => command.id), ['_becoder.beacon.context', '_becoder.ojConnect.importFromBrowser']);
 			assert.deepStrictEqual(f.errors, []);
-			const sourceIndex = groups.findIndex(group => group.editors.includes(source));
-			assert.strictEqual(sourceIndex, groups.indexOf(browserGroup) - 1);
-			assert.deepStrictEqual(browserGroup.editors, [browserInput]);
-			if (leftGroup) { assert.deepStrictEqual(leftGroup.editors, [other, source]); assert.strictEqual(groups.length, 2); }
-			if (scenario === 'reused right group' || scenario === 'new group with other tabs') {
-				assert.deepStrictEqual(sourceGroup.editors, [other], 'Unrelated tabs keep their original group');
-			}
+		});
+	}
+	for (const kind of ['get', 'cph'] as const) {
+		test(`${kind} freezes reading orientation and browser group before asynchronous preparation`, async () => {
+			const f = fixture(store); await f.settled();
+			f.settings.statementOnLeft = true;
+			f.setExecute(async id => { if (id === '_becoder.beacon.context') { f.settings.statementOnLeft = false; } });
+			await f.contribution.run(kind);
+			const command = f.commands.find(command => command.id === (kind === 'get' ? '_becoder.ojConnect.importFromBrowser' : '_becoder.cph.importProblem'))!;
+			assert.deepStrictEqual(command.args[kind === 'get' ? 4 : 5], { readingGroupId: 1, statementOnLeft: true });
+		});
+	}
+	for (const invalidation of ['navigate', 'close', 'disposeModel', 'changeStorage'] as const) {
+		test(`${invalidation} still cancels the import after an intended pane detach`, async () => {
+			const f = fixture(store); await f.settled();
+			const started = new DeferredPromise<void>(), pending = new DeferredPromise<void>();
+			f.setExecute(async id => { if (id === '_becoder.ojConnect.importFromBrowser') { f.detach(); await started.complete(); await pending.p; } });
+			const run = f.contribution.run('get'); await started.p;
+			assert.deepStrictEqual(f.commands.map(command => command.id), ['_becoder.beacon.context', '_becoder.ojConnect.importFromBrowser']);
+			if (invalidation === 'navigate') { f.navigate('https://example.com/'); } else { f[invalidation](); }
+			await pending.complete(); await run;
+			assert.strictEqual(f.commands.at(-1)?.id, '_becoder.ojConnect.cancelBrowserImport');
+			assert.strictEqual(f.commands[1].args[1], f.commands.at(-1)?.args[0]);
+			assert.deepStrictEqual(f.errors, []);
+		});
+	}
+	for (const kind of ['get', 'cph'] as const) {
+		for (const invalidation of ['didNavigate', 'reload'] as const) {
+			test(`${kind} publication cancels after native ${invalidation} without a will-navigate event`, async () => {
+				const f = fixture(store); await f.settled();
+				const started = new DeferredPromise<void>(), pending = new DeferredPromise<void>();
+				const importing = kind === 'get' ? '_becoder.ojConnect.importFromBrowser' : '_becoder.cph.importProblem';
+				f.setExecute(async id => { if (id === importing) { f.detach(); await started.complete(); await pending.p; } });
+				const run = f.contribution.run(kind); await started.p;
+				f[invalidation](); await pending.complete(); await run;
+				const imported = f.commands.find(command => command.id === importing)!;
+				assert.strictEqual(f.commands.at(-1)?.id, kind === 'get' ? '_becoder.ojConnect.cancelBrowserImport' : '_becoder.cph.cancelBrowserImport');
+				assert.strictEqual(f.commands.at(-1)?.args[0], imported.args[kind === 'get' ? 1 : 3]);
+				assert.deepStrictEqual(f.errors, []);
+			});
+		}
+		test(`${kind} publication is not cancelled by a loading-finished notification`, async () => {
+			const f = fixture(store); await f.settled();
+			f.setExecute(async id => { if (id === (kind === 'get' ? '_becoder.ojConnect.importFromBrowser' : '_becoder.cph.importProblem')) { f.detach(); f.loading(); } });
+			await f.contribution.run(kind);
+			assert.strictEqual(f.commands.some(command => command.id.endsWith('cancelBrowserImport')), false);
+			assert.deepStrictEqual(f.errors, []);
 		});
 	}
 });

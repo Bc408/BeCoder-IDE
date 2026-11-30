@@ -11,7 +11,7 @@ import type { IBeaconAcquisition, IBeaconCollectionScope, IBeaconOjCapture } fro
 import { toBeaconProblemRecord, toBeaconVerdictRecord } from './beaconRecords';
 import { resolveBeaconProblemId } from './browserProblem';
 import { StatementCacheClient } from './statementCache';
-import type { StatementTranslationTicket, StatementVersion } from 'becoder-oj-connect';
+import type { BrowserImportLease, StatementTranslationTicket, StatementVersion } from 'becoder-oj-connect';
 import { CommandBrowserHost, CommandLuoguHost, CommandNowcoderHost, CommandCodeforcesHost, CommandLanqiaoHost } from './browserHost';
 import { LanqiaoAdapter } from './adapters/lanqiao/adapter';
 import { AtCoderAdapter } from './adapters/atcoder/adapter';
@@ -31,6 +31,7 @@ import { companionContestTitle } from './importTarget';
 import { OperationError } from './operationError';
 import { userError } from './messages';
 import { OjPreferences } from './preferences';
+import { readPresentation, type ImportPresentation, type SourceLayout } from './presentation';
 import { validateLanguageCatalogue, validateProblemRef, type LanguageCatalogue, type ProblemRef, type ProblemDocument, type RecordRef, type RecordSnapshot, type SubmissionOutcome, type ISourceSnapshot } from './domain';
 
 export async function readProblemLanguages(problem: ProblemRef, signal: AbortSignal): Promise<LanguageCatalogue> {
@@ -69,8 +70,7 @@ export async function activate(context: vscode.ExtensionContext) {
 	}
 	const execute = async (command: string, ...args: unknown[]) => vscode.commands.executeCommand(command, ...args);
 	const translationProgress = new Map<string, (completed: number, total: number, phase?: 'waiting' | 'receiving' | 'validating' | 'saving' | 'retry') => void>();
-	const translationRequests = new Map<string, { id: string; signal: AbortSignal }>();
-	const translationKey = (ref: ProblemRef, target: string) => JSON.stringify([ref.site, ref.nativeId, target]);
+	const translationRequests = new Map<AbortSignal, string>();
 	let translationLog: vscode.OutputChannel | undefined;
 	const logTranslation = (value: object) => {
 		if (!translationLog) { translationLog = vscode.window.createOutputChannel(vscode.l10n.t('OJ Connect Translation')); context.subscriptions.push(translationLog); }
@@ -81,7 +81,7 @@ export async function activate(context: vscode.ExtensionContext) {
 	}));
 	const statements = new StatementCacheClient((operation, input) => execute('_becoder.ojConnect.statementCache', operation, input), async (ticket: StatementTranslationTicket, signal, progress) => {
 		const requestId = ticket.id, started = performance.now(); translationProgress.set(requestId, progress);
-		const key = translationKey(ticket.source.ref, ticket.targetLanguage); translationRequests.set(key, { id: requestId, signal });
+		translationRequests.set(signal, requestId);
 		const cancel = () => { void execute('_becoder.beacon.cancelProblemTranslation', requestId).catch(() => { }); };
 		signal.addEventListener('abort', cancel, { once: true });
 		try {
@@ -90,7 +90,7 @@ export async function activate(context: vscode.ExtensionContext) {
 			await beacon.activate(); signal.throwIfAborted();
 			logTranslation({ ticketId: requestId, stage: 'activated', elapsedMs: Math.round(performance.now() - started) });
 			return await vscode.commands.executeCommand<StatementVersion>('_becoder.beacon.translateProblem', ticket, requestId) as StatementVersion;
-		} finally { signal.removeEventListener('abort', cancel); translationProgress.delete(requestId); if (translationRequests.get(key)?.id === requestId) { translationRequests.delete(key); } }
+		} finally { signal.removeEventListener('abort', cancel); translationProgress.delete(requestId); if (translationRequests.get(signal) === requestId) { translationRequests.delete(signal); } }
 	}, logTranslation);
 	const collectionScope = async (): Promise<IBeaconCollectionScope | undefined> => {
 		try { return await vscode.commands.executeCommand<IBeaconCollectionScope>('_becoder.beacon.context', 'captureCollectionScope'); }
@@ -128,7 +128,11 @@ export async function activate(context: vscode.ExtensionContext) {
 		const behavior = scope ? completeCollection(beginCollection(scope, sourceUri), async () => execute('_becoder.beacon.context', 'captureProblemRecord', { record: toBeaconProblemRecord(document, sourceUri, viewedAt), collectionScope: scope })).catch(error => reportCollectionFailure('problem', error)) : Promise.resolve();
 		if (trigger === 'get-problem') {
 			try { await statements.publishAcquired(document); }
-			catch { void vscode.window.showWarningMessage(vscode.l10n.t('The problem was opened, but its statement could not be saved to the application cache.')); }
+			catch (error) {
+				void vscode.window.showWarningMessage(error instanceof Error && error.message === 'statement-cache-publication-uncertain'
+					? vscode.l10n.t('The problem was opened, but its statement cache save could not be confirmed. Reopen the problem to check before trying again.')
+					: vscode.l10n.t('The problem was opened, but its statement could not be saved to the application cache.'));
+			}
 		}
 		await behavior;
 	};
@@ -187,24 +191,21 @@ export async function activate(context: vscode.ExtensionContext) {
 	const openInBrowser = async (url: string) => { await vscode.commands.executeCommand('workbench.action.browser.open', { url, openToSide: true }); };
 	const login = new LoginView(context, adapters, execute, openInBrowser, site => problems?.refreshLanguages(site));
 	context.subscriptions.push(login, vscode.window.registerWebviewViewProvider('becoder.ojConnect.accounts', login));
-	const records = new RecordPanel(context, adapters, openInBrowser, async record => { await execute('_becoder.ojConnect.releaseRecord', record); }, (outcome, sourceUri, onRecord, isOpen, scope) => {
-		const value: Pending = { outcome, sourceUri, onRecord, isOpen, scope }; pending = value;
-		return () => continueQuery(value);
+	const records = new RecordPanel(context, adapters, openInBrowser, async record => { await execute('_becoder.ojConnect.releaseRecord', record); }, (outcome, sourceUri, onRecord, isOpen, scope, onPresentation) => {
+		const value: Pending = { outcome, sourceUri, onRecord, isOpen, scope, onPresentation }; pending = value;
+		return () => continueQuery(value, true);
 	}, (ref, sourceUri, scope, attemptId) => {
 		const capture = createOjCapture(sourceUri, scope, { attemptId, recordKey: JSON.stringify([ref.problem.site, ref.id, ref.url]) });
 		return { accept: record => capture.accept({ record, sourceUri: sourceUri || undefined, attemptId }), finish: capture.finish };
-	});
-	const columns = new Map<string, vscode.ViewColumn>();
-	const revealSource = async (sourceUri: string, isCurrent: () => boolean = () => true) => {
-		const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(sourceUri));
-		if (!isCurrent()) { return document; }
-		await vscode.window.showTextDocument(document, { preview: false, viewColumn: columns.get(sourceUri) ?? vscode.ViewColumn.One });
-		return document;
+	}, (sourceUri, value) => prepareLayout(sourceUri, presentation(value)));
+	const presentation = (input?: unknown): ImportPresentation => {
+		const value = readPresentation(input);
+		return { ...value, statementOnLeft: value.statementOnLeft ?? vscode.workspace.getConfiguration('becoder.ojConnect').get<boolean>('statementOnLeft', false) === true };
 	};
-	const openRecord = async (record: RecordRef, sourceUri: string, scope?: IBeaconCollectionScope, attemptId?: string) => {
+	const prepareLayout = async (sourceUri: string, value: ImportPresentation): Promise<SourceLayout> => vscode.commands.executeCommand<SourceLayout>('_becoder.ojConnect.prepareLayout', { sourceUri, ...value });
+	const openRecord = async (record: RecordRef, sourceUri: string, scope?: IBeaconCollectionScope, attemptId?: string, value?: ImportPresentation) => {
 		// The official receipt remains useful when its original local source was removed.
-		await revealSource(sourceUri).catch(() => undefined);
-		await records.open(record, sourceUri, scope, attemptId);
+		await records.open(record, sourceUri, scope, attemptId, presentation(value));
 	};
 	const requestProblem = async (fileName: string, site?: SiteId): Promise<ProblemRef | undefined> => {
 		const candidates = adapters.filter(adapter => !site || adapter.site === site);
@@ -232,7 +233,7 @@ export async function activate(context: vscode.ExtensionContext) {
 				status.show();
 				return await operation(value => { status.tooltip = value.phase === 'sending' || value.phase === 'interaction' ? vscode.l10n.t('Submitting code.') : value.evaluation ? vscode.l10n.t('Reading the current submission result…') : value.message; });
 			} finally { status.dispose(); }
-		}, openRecord, beginEvaluation: (value, sourceUri, scope) => records.beginEvaluation(value, sourceUri, scope),
+		}, openRecord, beginEvaluation: (value, sourceUri, scope, layout) => records.beginEvaluation(value, sourceUri, scope, layout),
 		onRecord: publishObservedRecord,
 		onEvaluation: (attemptId, evaluation, sourceUri, scope) => {
 			let capture = evaluationCaptures.get(attemptId);
@@ -245,23 +246,28 @@ export async function activate(context: vscode.ExtensionContext) {
 		if (!vscode.workspace.isTrusted || document.uri.scheme !== 'file' || !['c', 'cpp'].includes(document.languageId)) { throw new Error(vscode.l10n.t('Focus a C/C++ source in a trusted local workspace.')); }
 		return { uri: document.uri.toString(), fileName: path.basename(document.uri.fsPath), version: document.version, family: document.languageId as 'c' | 'cpp', source: document.getText() };
 	};
-	type Pending = { outcome: Extract<SubmissionOutcome, { kind: 'unconfirmed' }>; sourceUri: string; scope?: IBeaconCollectionScope; query?: Promise<void>; record?: RecordRef; resolved?: boolean; onRecord?: (record: RecordRef) => void; isOpen?: () => boolean };
+	type Pending = { outcome: Extract<SubmissionOutcome, { kind: 'unconfirmed' }>; sourceUri: string; scope?: IBeaconCollectionScope; query?: Promise<void>; record?: RecordRef; resolved?: boolean; onRecord?: (record: RecordRef) => void; isOpen?: () => boolean; onPresentation?: (layout: SourceLayout) => void };
 	let pending: Pending | undefined;
-	const continueQuery = async (value = pending): Promise<void> => {
+	const continueQuery = async (value = pending, presentationOwned = false): Promise<void> => {
 		if (!value || value.resolved) { return; }
 		if (value.query) { return value.query; }
 		// A query begun from a visible preview stays owned by it, even if closed while awaiting.
 		// A fresh explicit query after closure keeps the original command's open-record behavior.
 		const onRecord = value.isOpen?.() ? value.onRecord : undefined;
+		const display = presentation();
 		value.query = (async () => {
 			try {
+				if (!presentationOwned) {
+					const layout = await prepareLayout(value.sourceUri, display).catch(() => undefined);
+					if (layout && value.isOpen?.()) { value.onPresentation?.(layout); }
+				}
 				const adapter = adapters.find(item => item.site === value.outcome.problem.site)!;
 				const outcome: SubmissionOutcome = value.record ? { kind: 'record', record: value.record } : await adapter.reconcile(value.outcome.attemptId, new AbortController().signal);
 				if (outcome.kind === 'record') {
 					value.record = outcome.record;
 					if (outcome.observed) { try { await publishObservedRecord(outcome.observed.snapshot, value.sourceUri, value.scope, outcome.observed.attemptId); } catch { /* Storage cannot undo a confirmed query. */ } }
 					if (onRecord) { onRecord(outcome.record); }
-					else { await openRecord(outcome.record, value.sourceUri, value.scope, value.outcome.attemptId); }
+					else { await openRecord(outcome.record, value.sourceUri, value.scope, value.outcome.attemptId, display); }
 					value.resolved = true;
 					if (pending === value) { pending = undefined; }
 				} else { await vscode.window.showWarningMessage(vscode.l10n.t('The submission is still unconfirmed. Open its official record in the same browser and continue querying. No code was resent.')); }
@@ -270,7 +276,7 @@ export async function activate(context: vscode.ExtensionContext) {
 		return value.query;
 	};
 	const submitDocument = async (document: vscode.TextDocument, problem?: ProblemRef) => {
-		const input = snapshot(document);
+		const input = snapshot(document), value = presentation();
 		if (!problem) {
 			const cph = vscode.extensions.getExtension<{ readProblemAssociation?(sourceUri: string): Promise<{ url: string } | undefined> }>('becoder.cph');
 			const association = await (await cph?.activate())?.readProblemAssociation?.(input.uri);
@@ -282,8 +288,7 @@ export async function activate(context: vscode.ExtensionContext) {
 			}
 		}
 		const scope = await collectionScope();
-		if (vscode.window.activeTextEditor?.document === document && vscode.window.activeTextEditor.viewColumn) { columns.set(input.uri, vscode.window.activeTextEditor.viewColumn); }
-		const outcome = await controller!.submit(input, problem, scope);
+		const outcome = await controller!.submit(input, problem, scope, value);
 		void login.refresh();
 		if (outcome?.kind === 'not-sent') {
 			if (outcome.reason === 'luogu-browser-verification-required' || outcome.reason === 'nowcoder-browser-verification-required') { await vscode.window.showWarningMessage(userError(outcome.reason)); }
@@ -297,20 +302,26 @@ export async function activate(context: vscode.ExtensionContext) {
 		}
 	};
 	const problems = new ProblemPanel(context, {
+		preparePresentation: prepareLayout,
 		loadLanguages: readProblemLanguages,
 		mergeStatement: document => statements.merge(document),
 		translateStatement: (source, target, signal, progress) => statements.translate(source, target, signal, progress),
-		retryTranslation: async (ref, target) => {
-			const request = translationRequests.get(translationKey(ref, target));
-			if (request && !request.signal.aborted) { await execute('_becoder.beacon.retryProblemTranslation', request.id); }
+		retryTranslation: async (_ref, _target, signal) => {
+			const requestId = translationRequests.get(signal);
+			if (requestId && !signal.aborted) { await execute('_becoder.beacon.retryProblemTranslation', requestId); }
 		},
 		preferredLanguage: (site, family) => controller!.preferredLanguage(site, family),
 		selectLanguage: (site, family, languageId) => controller!.selectLanguage(site, family, languageId),
 		submit: async (source, document) => submitDocument(source, document.ref),
 		importCph: async (sourceUri, document) => {
+			const value = presentation();
+			const source = await vscode.workspace.openTextDocument(vscode.Uri.parse(sourceUri));
+			if (source.isClosed) { return; }
 			const scope = await collectionScope();
 			const imported = await vscode.commands.executeCommand('_becoder.cph.importSamplesForSource', { sourceUri, problem: cphSamples(document) });
 			if (imported) { await publishAcquiredProblem(document, sourceUri, Date.now(), 'import-cph', scope); }
+			if (!source.isClosed && source.uri.toString() === sourceUri) { return prepareLayout(sourceUri, value); }
+			return undefined;
 		},
 		openLink: openInBrowser
 	}, preferences);
@@ -327,6 +338,11 @@ export async function activate(context: vscode.ExtensionContext) {
 	const importer = new ImportController(adapters, {
 		folders: () => (vscode.workspace.isTrusted ? vscode.workspace.workspaceFolders ?? [] : []).filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath), directories,
 		byContest: () => importSettings().byContest,
+		claimBrowserImport: async requestId => {
+			const cph = vscode.extensions.getExtension<{ claimBrowserImport(requestId: string): BrowserImportLease }>('becoder.cph');
+			if (!cph) { throw new Error(vscode.l10n.t('The problem import service is unavailable.')); }
+			return (await cph.activate()).claimBrowserImport(requestId);
+		},
 		acquireLease: async root => {
 			const cph = vscode.extensions.getExtension<{ acquireImportLease(root: string): Promise<() => Promise<void>> }>('becoder.cph');
 			if (!cph) { throw new Error(vscode.l10n.t('The problem import service is unavailable.')); }
@@ -340,7 +356,12 @@ export async function activate(context: vscode.ExtensionContext) {
 			const linked = adapters.map(adapter => adapter.resolve(association.url)).find(value => !!value);
 			if (linked?.site !== problem.site || linked.nativeId !== problem.nativeId) { throw new Error(vscode.l10n.t('The selected source is already associated with a different problem.')); }
 		},
-		open: async (sourceUri, document, signal) => { signal?.throwIfAborted(); const source = await revealSource(sourceUri, () => !signal?.aborted); signal?.throwIfAborted(); await problems.open(document, source.uri.toString(), source, () => !signal?.aborted); },
+		open: async (sourceUri, document, signal, value) => {
+			signal.throwIfAborted();
+			const source = await vscode.workspace.openTextDocument(vscode.Uri.parse(sourceUri));
+			signal.throwIfAborted();
+			await problems.open(document, sourceUri, source, () => !signal.aborted, value);
+		},
 		acquired: async (document, sourceUri, acquisition) => { if (acquisition) { await publishAcquiredProblem(document, sourceUri, Date.now(), acquisition.trigger, acquisition.scope); } }
 	});
 	context.subscriptions.push(problems, records, importer,
@@ -363,15 +384,13 @@ export async function activate(context: vscode.ExtensionContext) {
 	context.subscriptions.push(
 		vscode.commands.registerCommand('becoder.ojConnect.submit', guard(async () => submitDocument(currentDocument()))),
 		vscode.commands.registerCommand('becoder.ojConnect.showProblem', guard(async () => {
-			const source = currentDocument(), input = snapshot(source), column = vscode.window.activeTextEditor?.viewColumn;
-			if (column) { columns.set(input.uri, column); }
+			const source = currentDocument(), input = snapshot(source), value = presentation();
 			problemRead?.abort();
 			const read = new AbortController(); problemRead = read;
 			const current = () => problemRead === read && !read.signal.aborted && !source.isClosed && source.uri.toString() === input.uri && vscode.window.activeTextEditor?.document === source;
 			const openBrowser = async (url: string) => {
 				if (!current()) { return; }
-				await revealSource(input.uri, current);
-				if (current()) { await openInBrowser(url); }
+				await vscode.commands.executeCommand('_becoder.ojConnect.openBrowserForSource', { sourceUri: input.uri, url, ...value });
 			};
 			try {
 				const cph = vscode.extensions.getExtension<{ readProblemAssociation?(sourceUri: string): Promise<{ url: string } | undefined> }>('becoder.cph');
@@ -403,7 +422,7 @@ export async function activate(context: vscode.ExtensionContext) {
 				}
 				if (!current()) { return; }
 				const publishing = publishAcquiredProblem(document, input.uri, Date.now(), 'get-problem', scope);
-				try { await revealSource(input.uri, current); if (current()) { await problems.open(document, input.uri, source, current); } }
+				try { if (current()) { await problems.open(document, input.uri, source, current, value); } }
 				finally { await publishing; }
 			} catch (error) { if (current()) { throw error; } }
 			finally { if (problemRead === read) { problemRead = undefined; } }
@@ -417,10 +436,10 @@ export async function activate(context: vscode.ExtensionContext) {
 			return target && { ...target, settings };
 		}),
 		vscode.commands.registerCommand('_becoder.ojConnect.cancelBrowserImport', (requestId: string) => importer.cancel(requestId)),
-		vscode.commands.registerCommand('_becoder.ojConnect.importFromBrowser', async (document: ProblemDocument, requestId?: string, acquisition?: IBeaconAcquisition, snapshot?: ProblemImportSettings) => {
+		vscode.commands.registerCommand('_becoder.ojConnect.importFromBrowser', async (document: ProblemDocument, requestId?: string, acquisition?: IBeaconAcquisition, snapshot?: ProblemImportSettings, suppliedPresentation?: ImportPresentation) => {
 			if (!vscode.workspace.isTrusted) { throw new Error(vscode.l10n.t('Trust this workspace before importing a problem.')); }
-			const settings = snapshot === undefined ? importSettings() : readImportSettings(snapshot);
-			try { return await importer.import(document, requestId, acquisition ?? { scope: await collectionScope(), trigger: 'get-problem' }, settings); }
+			const settings = snapshot === undefined ? importSettings() : readImportSettings(snapshot), value = presentation(suppliedPresentation);
+			try { return await importer.import(document, requestId, acquisition ?? { scope: await collectionScope(), trigger: 'get-problem' }, settings, value); }
 			catch (error) { if (error instanceof Error && error.name !== 'AbortError') { error.message = userError(error); } throw error; }
 		}),
 		vscode.commands.registerCommand('_becoder.ojConnect.captureImportedProblem', async (sourcePath: string, pageUrl: string, acquisition: IBeaconAcquisition) => {
@@ -439,12 +458,6 @@ export async function activate(context: vscode.ExtensionContext) {
 		resolveImportTarget,
 		readCachedBeaconProblem: (ref: ProblemRef, language: import('becoder-oj-connect').StatementLanguage) => statements.read(ref, language),
 		resolveBeaconProblemId,
-		resolveBeaconUrl: (url: string) => adapters.map(adapter => adapter.resolve(url)).find(ref => !!ref),
-		resolveBeaconProblem: (sourceUri: string) => {
-			if (!sourceUri.startsWith('file:')) { return { kind: 'inputRequired' as const }; }
-			const filePath = fileURLToPath(sourceUri);
-			return resolveProblem(filePath, directories(), adapters, workspaceRoot(filePath));
-		},
 		readBeaconProblem: async (input: ProblemRef, signal: AbortSignal, options?: { family?: 'c' | 'cpp' }) => {
 			const ref = validateProblemRef(input);
 			return adapters.find(adapter => adapter.site === ref.site)!.readProblem(ref, signal, { family: options?.family ?? 'cpp' });

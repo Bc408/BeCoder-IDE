@@ -14,7 +14,8 @@ import type { ProblemActions } from '../src/views/problemPanel';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
+import type { StatementRead, StatementTranslationTicket, StatementVersion } from 'becoder-oj-connect';
 
 function deferred<T>() {
 	let resolve!: (value: T) => void, reject!: (error: Error) => void;
@@ -22,7 +23,7 @@ function deferred<T>() {
 	return { promise, resolve, reject };
 }
 
-async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeaconCollectionScope; scopeError?: boolean; importRoot?: string; confirmedSend?: boolean; failCapture?: boolean; captureError?: string; endError?: string; sourceUri?: string; sourcePath?: string; workspaceRoot?: string; directories?: Partial<SiteDirectories>; outside?: boolean; statementPublication?: ReturnType<typeof deferred<void>>; publication?: ReturnType<typeof deferred<void>>; verification?: RecordSnapshot['sourceVerification']; association?: string; associationPending?: ReturnType<typeof deferred<{ url: string } | undefined>>; sourceOpenPending?: ReturnType<typeof deferred<void>> } = {}) {
+async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeaconCollectionScope; scopeError?: boolean; importRoot?: string; confirmedSend?: boolean; failCapture?: boolean; captureError?: string; endError?: string; sourceUri?: string; sourcePath?: string; workspaceRoot?: string; directories?: Partial<SiteDirectories>; outside?: boolean; statementPublication?: ReturnType<typeof deferred<void>>; statementError?: string; publication?: ReturnType<typeof deferred<void>>; verification?: RecordSnapshot['sourceVerification']; association?: string; associationPending?: ReturnType<typeof deferred<{ url: string } | undefined>> } = {}) {
 	const Module = require('module'), original = Module._load;
 	const commands = new Map<string, (...args: any[]) => Promise<any>>();
 	let problemActions!: ProblemActions;
@@ -32,14 +33,18 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 	const errors: string[] = [], prepared: ProblemRef[] = [], sentInputs: unknown[] = [];
 	const queries: { attemptId: string; result: ReturnType<typeof deferred<SubmissionOutcome>> }[] = [];
 	const opened: { record: RecordRef; sourceUri: string }[] = [];
+	const recordPresentations: unknown[] = [];
 	const reads: ReturnType<typeof deferred<ProblemDocument>>[] = [], shown: ProblemDocument[] = [], problemDisplayCollections: number[] = [];
 	const problem = lanqiao ? { site: 'lanqiao' as const, nativeId: '254', url: 'https://www.lanqiao.cn/problems/254/learning/' } : { site: 'luogu' as const, nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' };
-	const previews: { closed: boolean; adopted: RecordRef[] }[] = [];
+	const previews: { closed: boolean; adopted: RecordRef[]; layout?: unknown }[] = [];
 	const captures: { record: IBeaconRecordWrite<'verdict'>; collectionScope: IBeaconCollectionScope }[] = [];
 	const problemCaptures: { record: IBeaconRecordWrite<'problem'>; collectionScope: IBeaconCollectionScope }[] = [];
 	const statements: ProblemDocument[] = [];
+	const translationJobs: { ticket: StatementTranslationTicket; reject(error: Error): void }[] = [], translationRetries: string[] = [];
 	const browsers: unknown[] = [], readTargets: unknown[] = [];
 	const revealedSources: unknown[] = [];
+	const layouts: unknown[] = [], displayedLayouts: unknown[] = [], presentationOrder: string[] = [];
+	let statementOnLeft = false, blockedSamples = false;
 	const collections = new Set<string>(), collectionEvents: { operation: string; input: unknown }[] = [];
 	let collectionId = 0;
 	let captureRecord!: (ref: RecordRef, sourceUri: string, scope?: IBeaconCollectionScope, attemptId?: string) => RecordCapture;
@@ -60,11 +65,17 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 		Uri: { parse: (value: string) => value, file: (fsPath: string) => ({ scheme: 'file', fsPath, toString: () => 'file:///' + fsPath }) }, ViewColumn: { One: 1 },
 		commands: {
 			registerCommand: (id: string, action: (...args: any[]) => Promise<any>) => { commands.set(id, action); return disposable(); }, executeCommand: async (id: string, ...args: unknown[]) => {
+				if (id === '_becoder.ojConnect.prepareLayout') { layouts.push(structuredClone(args[0])); presentationOrder.push('prepare'); const left = (args[0] as { statementOnLeft?: boolean }).statementOnLeft; return { sourceColumn: left ? 2 : 1, readingColumn: left ? 1 : 2 }; }
+				if (id === '_becoder.ojConnect.openBrowserForSource') { browsers.push(args[0]); return; }
 				if (id === 'workbench.action.browser.open') { browsers.push(args[0]); return undefined; }
 				if (id === '_becoder.ojConnect.statementCache') {
-					if (args[0] === 'publishAcquired') { statements.push(structuredClone((args[1] as { document: ProblemDocument }).document)); await options.statementPublication?.promise; }
+					if (args[0] === 'publishAcquired') { statements.push(structuredClone((args[1] as { document: ProblemDocument }).document)); await options.statementPublication?.promise; if (options.statementError) { throw new Error(options.statementError); } }
+					if (args[0] === 'acquireTranslation') { const input = args[1] as { source: StatementRead; target: 'en' | 'zh-CN' }; return { id: 'ticket-' + (translationJobs.length + 1), source: input.source, targetLanguage: input.target }; }
 					return undefined;
 				}
+				if (id === '_becoder.beacon.translateProblem') { return new Promise<StatementVersion>((_resolve, reject) => translationJobs.push({ ticket: args[0] as StatementTranslationTicket, reject })); }
+				if (id === '_becoder.beacon.retryProblemTranslation') { translationRetries.push(String(args[0])); return; }
+				if (id === '_becoder.beacon.cancelProblemTranslation') { translationJobs.find(job => job.ticket.id === args[0])?.reject(new Error('cancelled')); return; }
 				if (id === '_becoder.beacon.context') {
 					if (args[0] === 'captureCollectionScope') { if (options.scopeError) { throw new Error('scope capture unavailable'); } return options.scope; }
 					if (args[0] === 'beginCollection') {
@@ -81,7 +92,7 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 					}
 					return undefined;
 				}
-				if (id === '_becoder.cph.importSamplesForSource') { imports.push(args[0]); return true; }
+				if (id === '_becoder.cph.importSamplesForSource') { presentationOrder.push('cph'); if (blockedSamples) { throw new Error('unsaved-samples'); } imports.push(args[0]); return true; }
 				if (id.endsWith('.prepare')) { prepared.push(args[0] as ProblemRef); return { handle: 'prepared', languages: [{ id: lanqiao ? 'cpp' : '27', family: 'cpp', label: lanqiao ? 'C++（g++17）' : 'C++' }], hasDraft: false }; }
 				if (id.endsWith('.send')) { sentInputs.push(args[1]); attempts++; if (options.confirmedSend) { previews.at(-1)!.closed = true; return record('a'.repeat(24)); } return { kind: 'unconfirmed', problem: prepared.at(-1) ?? problem, attemptId: 'attempt-' + attempts, message: 'Connection lost' }; }
 				if (id.endsWith('.reconcile')) { const result = deferred<SubmissionOutcome>(); queries.push({ attemptId: String(args[0]), result }); return result.promise; }
@@ -90,12 +101,13 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 				return undefined;
 			}
 		},
-		workspace: { isTrusted: true, workspaceFolders: options.importRoot ? [{ uri: { scheme: 'file', fsPath: options.importRoot } }] : [], getWorkspaceFolder: () => options.workspaceRoot ? { uri: { scheme: 'file', fsPath: options.workspaceRoot } } : undefined, getConfiguration: () => ({ get: (key: string) => key === 'directories' ? options.directories : undefined, update: async () => { } }), onDidChangeConfiguration: () => ({ dispose() { } }), onDidGrantWorkspaceTrust: () => ({ dispose() { } }), openTextDocument: async () => { await options.sourceOpenPending?.promise; if (missingSource) { throw new Error('source-removed'); } return source; } },
+		workspace: { isTrusted: true, workspaceFolders: options.importRoot ? [{ uri: { scheme: 'file', fsPath: options.importRoot } }] : [], getWorkspaceFolder: () => options.workspaceRoot ? { uri: { scheme: 'file', fsPath: options.workspaceRoot } } : undefined, getConfiguration: () => ({ get: (key: string) => key === 'directories' ? options.directories : key === 'statementOnLeft' ? statementOnLeft : undefined, update: async () => { } }), onDidChangeConfiguration: () => ({ dispose() { } }), onDidGrantWorkspaceTrust: () => ({ dispose() { } }), openTextDocument: async () => { if (missingSource) { throw new Error('source-removed'); } return source; } },
 		window: {
 			activeTextEditor: { document: source, viewColumn: 1 },
 			registerWebviewViewProvider: disposable,
 			createStatusBarItem: () => ({ show() { }, dispose() { } }),
-			showQuickPick: async (options: unknown[]) => options[0], showTextDocument: async (document: typeof source) => { revealedSources.push(document.uri.toString()); vscode.window.activeTextEditor = { document, viewColumn: 1 }; },
+			createOutputChannel: () => ({ appendLine() { }, dispose() { } }),
+			showQuickPick: async (options: unknown[]) => options[0], showTextDocument: async (document: typeof source) => { presentationOrder.push('source'); revealedSources.push(document.uri.toString()); vscode.window.activeTextEditor = { document, viewColumn: 1 }; },
 			showWarningMessage: (message: string, ...actions: string[]) => { if (!actions.length) { warnings.push(message); return Promise.resolve(undefined); } const notice = deferred<string | undefined>(); notices.push(notice); return notice.promise; },
 			showErrorMessage: async (message: string) => { errors.push(message); return undefined; }
 		}
@@ -104,34 +116,39 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 	Module._load = function (id: string, ...args: unknown[]) {
 		if (id === 'vscode') { return vscode; }
 		if (id === './views/recordPanel') { return { RecordPanel: class {
-			constructor(_context: unknown, _adapters: unknown, _link: unknown, _release: unknown, private queryPending: (outcome: Extract<SubmissionOutcome, { kind: 'unconfirmed' }>, sourceUri: string, adopt: (record: RecordRef) => void, isOpen: () => boolean, scope?: IBeaconCollectionScope) => () => Promise<void>, capture: typeof captureRecord) { captureRecord = capture; }
-			async open(record: RecordRef, sourceUri: string) { if (failRecordOpen) { failRecordOpen = false; throw new Error('panel-open-failed'); } opened.push({ record, sourceUri }); }
+			constructor(_context: unknown, _adapters: unknown, _link: unknown, _release: unknown, private queryPending: (outcome: Extract<SubmissionOutcome, { kind: 'unconfirmed' }>, sourceUri: string, adopt: (record: RecordRef) => void, isOpen: () => boolean, scope?: IBeaconCollectionScope, onPresentation?: (layout: unknown) => void) => () => Promise<void>, capture: typeof captureRecord) { captureRecord = capture; }
+			async open(record: RecordRef, sourceUri: string, _scope: unknown, _attemptId: unknown, presentation: unknown) { if (failRecordOpen) { failRecordOpen = false; throw new Error('panel-open-failed'); } recordPresentations.push(presentation); opened.push({ record, sourceUri }); }
 			dispose() { }
 			beginEvaluation(_value: unknown, sourceUri: string, scope?: IBeaconCollectionScope) {
-				const preview = { closed: false, adopted: [] as RecordRef[] }; previews.push(preview);
+				const preview: typeof previews[number] = { closed: false, adopted: [] }; previews.push(preview);
 				return { update() { }, finish: (outcome?: SubmissionOutcome) => {
-					if (outcome?.kind === 'unconfirmed') { this.queryPending(outcome, sourceUri, record => { if (!preview.closed) { preview.adopted.push(record); } }, () => !preview.closed, scope); }
+					if (outcome?.kind === 'unconfirmed') { this.queryPending(outcome, sourceUri, record => { if (!preview.closed) { preview.adopted.push(record); } }, () => !preview.closed, scope, layout => { if (!preview.closed) { preview.layout = layout; } }); }
 					return false;
 				} };
 			}
 		} }; }
-		if (id === './views/problemPanel') { return { ProblemPanel: class { constructor(_context: unknown, actions: ProblemActions) { problemActions = actions; } async open(document: ProblemDocument) { problemDisplayCollections.push(collections.size); shown.push(document); } updateLanguages() { } updateLanguage() { } refreshLanguages() { } refreshPreferences() { } dispose() { } } }; }
+		if (id === './views/problemPanel') { return { ProblemPanel: class { constructor(_context: unknown, private actions: ProblemActions) { problemActions = actions; } async open(document: ProblemDocument, sourceUri: string, _source: unknown, _current: unknown, presentation: Parameters<NonNullable<ProblemActions['preparePresentation']>>[1]) { const layout = await this.actions.preparePresentation?.(sourceUri, presentation); presentationOrder.push('problem'); displayedLayouts.push(layout); problemDisplayCollections.push(collections.size); shown.push(document); } updateLanguages() { } updateLanguage() { } refreshLanguages() { } refreshPreferences() { } dispose() { } } }; }
 		return original.call(this, id, ...args);
 	};
 	const subscriptions: { dispose(): void }[] = [];
 	const extension = require('../src/extension'); const api = await extension.activate({ subscriptions, globalState: { get: () => undefined, update: async () => { } } });
 	t.after(async () => { await extension.deactivate(); subscriptions.forEach(value => value.dispose()); Module._load = original; delete require.cache[extensionPath]; });
 	return {
-		queries, opened, notices, warnings, errors, prepared, sentInputs, previews, captures, problemCaptures, collections, collectionEvents, imports, statements, api,
+		queries, opened, recordPresentations, notices, warnings, errors, prepared, sentInputs, previews, captures, problemCaptures, collections, collectionEvents, imports, statements, api,
 		captureRecord: (snapshot: RecordSnapshot, attemptId?: string, sourceUri = source.uri.toString()) => captureRecord(snapshot.ref, sourceUri, options.scopeError ? undefined : options.scope, attemptId),
 		importCph: (document: ProblemDocument) => problemActions.importCph(source.uri.toString(), document),
+		translate: (source: StatementRead, signal: AbortSignal) => problemActions.translateStatement!(source, 'zh-CN', signal, () => { }),
+		retryTranslation: (source: StatementRead, signal: AbortSignal) => (problemActions.retryTranslation as (ref: ProblemRef, target: 'zh-CN', signal: AbortSignal) => Promise<void>)(source.ref, 'zh-CN', signal),
+		translationJobs, translationRetries,
 		submitProblem: (document: ProblemDocument) => problemActions.submit(source as unknown as Parameters<ProblemActions['submit']>[0], document),
-		importBrowser: (document: ProblemDocument) => commands.get('_becoder.ojConnect.importFromBrowser')!(document),
+		importBrowser: (document: ProblemDocument, presentation?: unknown) => commands.get('_becoder.ojConnect.importFromBrowser')!(document, undefined, undefined, undefined, presentation),
 		removeSource: () => { missingSource = true; },
 		failRecordOpen: () => { failRecordOpen = true; },
 		reads, shown, browsers, readTargets, revealedSources, problemDisplayCollections, showProblem: () => commands.get('becoder.ojConnect.showProblem')!(),
 		closeSource: () => { source.isClosed = true; },
 		focusOtherSource: () => { vscode.window.activeTextEditor = { document: { ...source }, viewColumn: 1 }; },
+		layouts, displayedLayouts, presentationOrder, setStatementOnLeft: (value: boolean) => { statementOnLeft = value; },
+		blockSamples: () => { blockedSamples = true; },
 		editSource: (text: string) => { sourceText = text; source.version++; },
 		dispose: () => subscriptions.forEach(value => value.dispose()),
 		problemDocument: (title: string): ProblemDocument => ({ ref: problem, title, interactive: false, bodies: [{ locale: 'zh-CN', sections: [{ format: 'markdown', content: title }] }], samples: [], limits: [], languages: [] }),
@@ -142,13 +159,93 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 	};
 }
 
-test('shortcut and Beacon use the actual workspace site before a colliding contest folder', async t => {
+test('translation retry retains its exact request when another panel starts the same target from revised source', async t => {
+	const f = await fixture(t);
+	const ref = { site: 'luogu' as const, nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' };
+	const source: StatementRead = { ref, version: { title: 'Original', language: 'en', origin: 'site', sections: [{ format: 'markdown', content: 'First source' }] }, samples: [], limits: [], interactive: false };
+	const revised: StatementRead = { ...source, version: { ...source.version, sections: [{ format: 'markdown', content: 'Revised source' }] } };
+	const oldRequest = new AbortController(), newRequest = new AbortController();
+	const oldTranslation = f.translate(source, oldRequest.signal), oldRejected = assert.rejects(oldTranslation);
+	await f.settle();
+	const newTranslation = f.translate(revised, newRequest.signal), newRejected = assert.rejects(newTranslation);
+	await f.settle();
+	try {
+		assert.strictEqual(f.translationJobs.length, 2);
+		await f.retryTranslation(source, oldRequest.signal);
+		assert.deepStrictEqual(f.translationRetries, ['ticket-1'], 'the old panel must never resume the new revision');
+		oldRequest.abort(); await oldRejected;
+		await f.retryTranslation(revised, newRequest.signal);
+		assert.deepStrictEqual(f.translationRetries, ['ticket-1', 'ticket-2'], 'old cleanup must retain the new request');
+		await f.retryTranslation(source, oldRequest.signal);
+		assert.deepStrictEqual(f.translationRetries, ['ticket-1', 'ticket-2'], 'a cancelled request cannot retry');
+	} finally { oldRequest.abort(); newRequest.abort(); await Promise.all([oldRejected, newRejected]); }
+});
+
+test('shortcut uses the actual workspace site before a colliding contest folder', async t => {
 	const f = await fixture(t, false, { sourcePath: 'C:/workspace/atcoder/abc386/abc386_a.cpp', workspaceRoot: 'C:/workspace', directories: { codeforces: 'abc386' } });
 	const ref = { site: 'atcoder', nativeId: 'abc386/abc386_a', url: 'https://atcoder.jp/contests/abc386/tasks/abc386_a' };
-	assert.deepStrictEqual(f.api.resolveBeaconProblem('file:///C:/workspace/atcoder/abc386/abc386_a.cpp'), { kind: 'problem', problem: ref });
 	const opening = f.showProblem(); await f.settle();
 	assert.deepStrictEqual(f.readTargets, [ref]);
 	f.reads[0].resolve({ ...f.problemDocument('A'), ref: { ...ref, site: 'atcoder' } }); await opening;
+});
+
+test('shortcut captures the side before loading and passes the prepared layout into the actual statement open', async t => {
+	const f = await fixture(t);
+	f.setStatementOnLeft(true);
+	const opening = f.showProblem(); await f.settle();
+	f.setStatementOnLeft(false);
+	f.reads[0].resolve(f.problemDocument('statement')); await opening;
+	assert.deepStrictEqual(f.layouts, [{ sourceUri: 'file:///C:/practice/luogu/P1001.cpp', statementOnLeft: true }]);
+	assert.deepStrictEqual(f.displayedLayouts, [{ sourceColumn: 2, readingColumn: 1 }]);
+	assert.ok(f.presentationOrder.indexOf('prepare') < f.presentationOrder.indexOf('problem'));
+});
+
+test('browser Get prepares the originating reading pair before showing the imported source', async t => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-browser-pair-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const f = await fixture(t, false, { importRoot: root });
+	await f.importBrowser(f.problemDocument('Get'), { readingGroupId: 7, statementOnLeft: true });
+	assert.strictEqual(f.layouts.length, 1);
+	assert.deepStrictEqual(f.layouts[0], { sourceUri: pathToFileURL(path.join(root, 'luogu', 'p1001.cpp')).href, readingGroupId: 7, statementOnLeft: true });
+	assert.strictEqual(f.presentationOrder[0], 'prepare', 'a premature source show would hide the retained browser');
+	assert.strictEqual(f.displayedLayouts.length, 1);
+});
+
+test('structured statement sample import prepares its pair and ends focused on its original source', async t => {
+	const f = await fixture(t);
+	f.setStatementOnLeft(true);
+	const layout = await f.importCph(f.problemDocument('Samples'));
+	assert.deepStrictEqual(f.layouts, [{ sourceUri: 'file:///C:/practice/luogu/P1001.cpp', statementOnLeft: true }]);
+	assert.deepStrictEqual(layout, { sourceColumn: 2, readingColumn: 1 });
+	assert.deepStrictEqual(f.presentationOrder, ['cph', 'prepare'], 'native preparation focuses the source after CPH has applied its dirty-sample guard');
+	assert.deepStrictEqual(f.revealedSources, [], 'the extension must not reuse a numeric source column after native group moves');
+});
+
+test('structured sample refusal preserves the existing editor layout before any source focus', async t => {
+	const f = await fixture(t); f.blockSamples();
+	await assert.rejects(f.importCph(f.problemDocument('Samples')), /unsaved-samples/);
+	assert.deepStrictEqual(f.layouts, []);
+	assert.deepStrictEqual(f.revealedSources, []);
+});
+
+test('explicit continue query repositions its owning pending preview using the current side preference', async t => {
+	const f = await fixture(t, true);
+	const submitting = f.submit(); await f.settle();
+	f.notices[0].resolve(undefined); await submitting;
+	f.setStatementOnLeft(true);
+	const querying = f.query(); await f.settle();
+	assert.deepStrictEqual(f.layouts.at(-1), { sourceUri: 'file:///C:/practice/lanqiao/254.cpp', statementOnLeft: true });
+	assert.deepStrictEqual(f.previews[0].layout, { sourceColumn: 2, readingColumn: 1 });
+	f.queries[0].result.resolve(f.record('6aff1ff717e87398a15a4abf')); await querying;
+});
+
+test('an explicit query retains its side preference while reconciling a closed preview', async t => {
+	const f = await fixture(t, true);
+	const submitting = f.submit(); await f.settle(); f.notices[0].resolve(undefined); await submitting;
+	f.previews[0].closed = true;
+	const querying = f.query(); await f.settle();
+	f.setStatementOnLeft(true);
+	f.queries[0].result.resolve(f.record('6aff1ff717e87398a15a4abf')); await querying;
+	assert.deepStrictEqual(f.recordPresentations, [{ statementOnLeft: false }], 'changing the setting while waiting applies only to the next explicit action');
 });
 
 test('submit shortcut follows the saved source association and keeps the original source snapshot during lookup', async t => {
@@ -186,7 +283,7 @@ test('shortcut opens a CPH-only imported problem in the integrated browser witho
 	const url = 'https://www.acwing.com/problem/content/1/';
 	const f = await fixture(t, false, { association: url });
 	const opening = f.showProblem(); await f.settle();
-	assert.deepStrictEqual(f.browsers, [{ url, openToSide: true }]);
+	assert.deepStrictEqual(f.browsers, [{ sourceUri: 'file:///C:/practice/luogu/P1001.cpp', url, statementOnLeft: false }]);
 	assert.deepStrictEqual(f.reads, []);
 	await opening;
 });
@@ -205,7 +302,7 @@ test('shortcut opens an explicitly unsupported statement in the browser and reta
 	const f = await fixture(t, false, { association: url });
 	const opening = f.showProblem(); await f.settle();
 	f.reads[0].reject(new Error('nowcoder-unsupported-contest')); await opening;
-	assert.deepStrictEqual(f.browsers, [{ url, openToSide: true }]);
+	assert.deepStrictEqual(f.browsers, [{ sourceUri: 'file:///C:/practice/luogu/P1001.cpp', url, statementOnLeft: false }]);
 	assert.deepStrictEqual(f.shown, []);
 });
 
@@ -213,7 +310,7 @@ test('shortcut opens a source-provided unsupported statement language in the bro
 	const f = await fixture(t);
 	const opening = f.showProblem(); await f.settle();
 	f.reads[0].reject(new Error('statement-language-unavailable')); await f.settle();
-	assert.deepStrictEqual(f.browsers, [{ url: 'https://www.luogu.com.cn/problem/P1001', openToSide: true }]);
+	assert.deepStrictEqual(f.browsers, [{ sourceUri: 'file:///C:/practice/luogu/P1001.cpp', url: 'https://www.luogu.com.cn/problem/P1001', statementOnLeft: false }]);
 	assert.deepStrictEqual(f.notices, []); await opening;
 });
 
@@ -224,7 +321,7 @@ test('shortcut temporary failure offers browser recovery only after the user cho
 	assert.strictEqual(f.notices.length, 1);
 	assert.deepStrictEqual(f.browsers, []);
 	f.notices[0].resolve('Open in Integrated Browser'); await opening;
-	assert.deepStrictEqual(f.browsers, [{ url: 'https://www.luogu.com.cn/problem/P1001', openToSide: true }]);
+	assert.deepStrictEqual(f.browsers, [{ sourceUri: 'file:///C:/practice/luogu/P1001.cpp', url: 'https://www.luogu.com.cn/problem/P1001', statementOnLeft: false }]);
 });
 
 test('shortcut closing a source prevents a late association from opening a browser', async t => {
@@ -232,7 +329,9 @@ test('shortcut closing a source prevents a late association from opening a brows
 	const f = await fixture(t, false, { associationPending });
 	const opening = f.showProblem(); await f.settle(); f.closeSource();
 	associationPending.resolve({ url: 'https://www.acwing.com/problem/content/1/' }); await f.settle();
-	assert.deepStrictEqual(f.browsers, []); assert.deepStrictEqual(f.reads, []); await opening;
+	assert.deepStrictEqual(f.browsers, []); assert.deepStrictEqual(f.reads, []);
+	assert.deepStrictEqual(f.revealedSources, [], 'the closed source must not be reopened');
+	assert.deepStrictEqual(f.shown, []); await opening;
 });
 
 test('shortcut browser recovery from an older failure cannot replace a newer successful request', async t => {
@@ -254,21 +353,10 @@ test('shortcut closing a source while its statement loads prevents late publicat
 	assert.deepStrictEqual(f.shown, []); assert.deepStrictEqual(f.statements, []);
 });
 
-test('shortcut browser fallback cannot reveal a source closed while openTextDocument is pending', async t => {
-	const sourceOpenPending = deferred<void>();
-	const f = await fixture(t, false, { association: 'https://www.acwing.com/problem/content/1/', sourceOpenPending });
+test('shortcut statement completion cannot steal focus after another source becomes active', async t => {
+	const f = await fixture(t);
 	const opening = f.showProblem(); await f.settle();
-	f.closeSource(); sourceOpenPending.resolve(); await opening;
-	assert.deepStrictEqual(f.revealedSources, [], 'the old source must not be reopened');
-	assert.deepStrictEqual(f.browsers, []); assert.deepStrictEqual(f.shown, []);
-});
-
-test('shortcut statement completion cannot steal source focus while openTextDocument is pending', async t => {
-	const sourceOpenPending = deferred<void>();
-	const f = await fixture(t, false, { sourceOpenPending });
-	const opening = f.showProblem(); await f.settle();
-	f.reads[0].resolve(f.problemDocument('loaded')); await f.settle();
-	f.focusOtherSource(); sourceOpenPending.resolve(); await opening;
+	f.focusOtherSource(); f.reads[0].resolve(f.problemDocument('loaded')); await opening;
 	assert.deepStrictEqual(f.revealedSources, [], 'the newer source keeps editor focus');
 	assert.deepStrictEqual(f.browsers, []); assert.deepStrictEqual(f.shown, []);
 });
@@ -290,6 +378,17 @@ test('Get registers behavior collection before a slow application cache write', 
 	statementPublication.resolve(); publication.resolve(); await getting;
 	assert.strictEqual(active, 1, 'behavior collection must cover the entire pending publication');
 	assert.strictEqual(f.collections.size, 0);
+});
+
+test('Get distinguishes an uncertain cache publication from a definite save failure while keeping the statement', async t => {
+	for (const statementError of ['statement-cache-publication-uncertain', 'statement-cache-write-failed']) {
+		const f = await fixture(t, false, { statementError }), document = f.problemDocument('A+B');
+		const getting = f.showProblem(); await f.settle(); f.reads[0].resolve(document); await getting;
+		assert.deepStrictEqual(f.shown, [document]);
+		assert.deepStrictEqual(f.warnings, [statementError === 'statement-cache-publication-uncertain'
+			? 'The problem was opened, but its statement cache save could not be confirmed. Reopen the problem to check before trying again.'
+			: 'The problem was opened, but its statement could not be saved to the application cache.']);
+	}
 });
 
 for (const scopeError of [false, true]) {

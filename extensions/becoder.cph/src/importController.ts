@@ -11,7 +11,7 @@ import { acquireWorkspaceLease } from './workspaceLease';
 import type { BrowserImportLease } from 'becoder-oj-connect';
 import { captureBrowserRoot } from './browserImport';
 
-export interface ImportDestination { directory: string; fileName: string; subdirectory?: string; settings?: { readonly byContest: boolean; readonly directories: Readonly<Record<string, string>> } }
+export interface ImportDestination { directory: string; fileName: string; subdirectory?: string; create?: false; settings?: { readonly byContest: boolean; readonly directories: Readonly<Record<string, string>> } }
 export interface ImportPresentation { readonly readingGroupId: number; readonly statementOnLeft: boolean }
 
 function snapshotPresentation(value: ImportPresentation | undefined): ImportPresentation | undefined {
@@ -24,7 +24,7 @@ function snapshotPresentation(value: ImportPresentation | undefined): ImportPres
 
 function validateDestination(destination: ImportDestination): void {
 	const validDirectory = (value: unknown) => typeof value === 'string' && !!value && value !== '.' && value !== '..' && value.length <= 255 && value.trim() === value && !/[<>:"/\\|?*\x00-\x1f]/.test(value) && !/[. ]$/.test(value) && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value);
-	if (!validDirectory(destination.directory) || (destination.subdirectory !== undefined && !validDirectory(destination.subdirectory)) || typeof destination.fileName !== 'string' || !/^[A-Za-z0-9_@.-]+\.cpp$/.test(destination.fileName) || destination.fileName.length > 200 || destination.fileName.startsWith('.') || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(destination.fileName)) { throw new ProblemStoreError('unsafe-path', 'Invalid import destination.'); }
+	if (!validDirectory(destination.directory) || (destination.subdirectory !== undefined && !validDirectory(destination.subdirectory)) || typeof destination.fileName !== 'string' || !/^[A-Za-z0-9_@.-]+\.(?:c|cpp|cc|cxx)$/i.test(destination.fileName) || destination.fileName.length > 200 || destination.fileName.startsWith('.') || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(destination.fileName) || destination.create !== undefined && destination.create !== false || destination.create !== false && !/\.cpp$/i.test(destination.fileName)) { throw new ProblemStoreError('unsafe-path', 'Invalid import destination.'); }
 }
 
 function snapshotDestination(destination: ImportDestination): ImportDestination {
@@ -122,7 +122,7 @@ export class ImportController {
 				}
 				return accepted;
 			}, controller.signal, destination && preferences ? { ...preferences, language: 'cpp' } : preferences,
-				destination ? { source: path.join(store.root, destination.fileName), create: true } : undefined, lease && !destination ? lease : undefined);
+				destination ? { source: path.join(store.root, destination.fileName), create: destination.create !== false } : undefined, lease && !destination ? lease : undefined);
 			controller.signal.throwIfAborted();
 			assertOriginal?.();
 			await this.host.showProblem(result, controller.signal, presentation);

@@ -10,6 +10,7 @@ import * as path from 'path';
 import { test, type TestContext } from 'node:test';
 import type { ProblemRef } from '../src/domain';
 import { resolveContestDirectory } from '../src/contestDirectoryStore';
+import { problemImportTarget } from '../src/importTarget';
 
 const ref = (id = '144885'): ProblemRef => ({ site: 'nowcoder', nativeId: 'contest/' + id + '/A', url: 'https://ac.nowcoder.com/acm/contest/' + id + '/A' });
 function fixture(t: TestContext) {
@@ -19,6 +20,23 @@ function fixture(t: TestContext) {
 	const resolve = (id = '144885', title?: string, signal = new AbortController().signal) => resolveContestDirectory(root, 'nowcoder', ref(id), title, signal);
 	return { root, site, registry, resolve };
 }
+
+test('read-only contest targets calculate missing directories without creating any project state', t => {
+	const f = fixture(t);
+	const result = Reflect.apply(problemImportTarget, undefined, [ref(), 'nowcoder', '144885_A.cpp', { byContest: true, root: f.root, readOnly: true, contestTitle: 'Training' }]);
+	assert.deepStrictEqual(result, { directory: 'nowcoder', subdirectory: 'training_144885', fileName: '144885_a.cpp' });
+	assert.deepStrictEqual(fs.readdirSync(f.root), [], 'a source lookup must not create the site, contest directory or registry');
+});
+
+test('read-only contest targets retain the recorded directory without recreating a deleted child', t => {
+	const f = fixture(t); f.resolve();
+	fs.rmdirSync(path.join(f.site, '144885'));
+	const before = fs.readFileSync(f.registry);
+	const result = Reflect.apply(problemImportTarget, undefined, [ref(), 'nowcoder', '144885_a.cpp', { byContest: true, root: f.root, readOnly: true, contestTitle: 'Renamed' }]);
+	assert.deepStrictEqual(result, { directory: 'nowcoder', subdirectory: '144885', fileName: '144885_a.cpp' });
+	assert.strictEqual(fs.existsSync(path.join(f.site, '144885')), false);
+	assert.deepStrictEqual(fs.readFileSync(f.registry), before);
+});
 
 test('first successful project record fixes a contest name across retries, restored titles and deleted directories', t => {
 	const f = fixture(t);

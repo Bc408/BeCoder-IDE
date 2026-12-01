@@ -9,12 +9,51 @@ import * as os from 'os';
 import * as path from 'path';
 import { test } from 'node:test';
 import { ImportController, ImportHost } from '../src/importController';
+import { ProblemStore } from '../src/problemStore';
 import { BrowserImports } from '../src/browserImport';
 import { acquireWorkspaceLease } from '../src/workspaceLease';
 
 const url = 'https://codeforces.com/problemset/problem/1/A';
 const json = JSON.stringify({ name: 'A', group: 'CF', url, timeLimit: 1000, memoryLimit: 256,
 	interactive: false, tests: [], batch: { id: 'one', size: 1 }, input: { type: 'stdin' }, output: { type: 'stdout' }, testType: 'single' });
+
+for (const extension of ['c', 'cpp', 'cc', 'cxx']) {
+	test(`browser existing .${extension} destination imports and confirms samples without initializing source`, async t => {
+		const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cph-browser-existing-')));
+		t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+		const folder = path.join(root, 'codeforces'); fs.mkdirSync(folder);
+		const source = path.join(folder, '1_a.' + extension), contents = '// user code $CURSOR_PLACEHOLDER'; fs.writeFileSync(source, contents);
+		let confirmations = 0, replace = false;
+		const controller = new ImportController({ workspaceFolders: () => [root], selectFolder: async () => assert.fail(), requestWorkspace: async () => assert.fail(),
+			confirmReplacement: async () => { confirmations++; return replace; }, showProblem: async () => { },
+			sourcePreferences: async () => ({ language: 'cpp', stem: 'ignored', contents: 'template', initialize: () => assert.fail('an existing source must never run template initialization') }) });
+		const destination = { directory: 'codeforces', fileName: '1_a.' + extension, create: false };
+		const first = await Reflect.apply(controller.import, controller, [json, url, destination]);
+		assert.strictEqual(first.problem.srcPath, source); assert.strictEqual(first.sourceCreated, undefined); assert.strictEqual(confirmations, 0);
+		assert.strictEqual(fs.readFileSync(source, 'utf8'), contents);
+		const changed = JSON.stringify({ ...JSON.parse(json), tests: [{ input: '1', output: '2' }] });
+		assert.strictEqual((await Reflect.apply(controller.import, controller, [changed, url, destination])).kind, 'kept');
+		assert.strictEqual(confirmations, 1); assert.deepStrictEqual(new ProblemStore(folder).load(source)!.problem.tests, []);
+		replace = true;
+		assert.strictEqual((await Reflect.apply(controller.import, controller, [changed, url, destination])).kind, 'replaced');
+		assert.strictEqual(confirmations, 2); assert.strictEqual(new ProblemStore(folder).load(source)!.problem.tests[0].input, '1\n');
+		assert.strictEqual(fs.readFileSync(source, 'utf8'), contents);
+		assert.deepStrictEqual(fs.readdirSync(folder).sort(), ['.cph', path.basename(source)].sort());
+	});
+}
+
+test('a browser matched source removed before publication is not recreated from its template', async t => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cph-browser-removed-')));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const folder = path.join(root, 'codeforces'); fs.mkdirSync(folder);
+	const source = path.join(folder, '1_a.cpp'); fs.writeFileSync(source, 'user code');
+	const controller = new ImportController({ workspaceFolders: () => [root], selectFolder: async () => assert.fail(), requestWorkspace: async () => assert.fail(), confirmReplacement: async () => assert.fail(), showProblem: async () => assert.fail(),
+		sourcePreferences: async () => ({ language: 'cpp', stem: 'ignored', contents: 'template' }),
+		resolveDestination: async (_folder, _problem, destination) => { fs.unlinkSync(source); return destination; } });
+	await assert.rejects(Reflect.apply(controller.import, controller, [json, url, { directory: 'codeforces', fileName: '1_a.cpp', create: false }]), { code: 'ENOENT' });
+	assert.strictEqual(fs.existsSync(source), false);
+	assert.strictEqual(new ProblemStore(folder).load(source), undefined);
+});
 
 test('browser presentation is frozen before awaiting preferences and delivered only to the matching import', async t => {
 	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cph-presentation-')));

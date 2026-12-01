@@ -5992,6 +5992,7 @@
 			"browser.permissions.title": "{0} 的权限"
 		},
 		"vs/workbench/contrib/browserView/electron-browser/features/browserProblemFeature": {
+			"browser.problem.trustRequired": "请先信任此工作区再导入题目。",
 			"browser.getProblem": "获取题目",
 			"browser.importCph": "导入CPH",
 			"browser.problem.actions": "题目操作",

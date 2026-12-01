@@ -64,8 +64,8 @@ function assertSnapshot(value: string, expected: FileSnapshot | undefined, check
 	if (expected ? !current || !sameIdentity(current.identity, expected.identity) || !current.bytes.equals(expected.bytes) : !!current) { throw new Error('The contest registry changed before publication.'); }
 }
 
-/** Called synchronously only while the caller holds the canonical workspace root lease. */
-export function resolveContestDirectory(root: string, directory: string, problem: ProblemRef, title: string | undefined, signal: AbortSignal): string | undefined {
+/** Writers hold the canonical workspace root lease; read-only callers never create project state. */
+export function resolveContestDirectory(root: string, directory: string, problem: ProblemRef, title: string | undefined, signal: AbortSignal, readOnly = false): string | undefined {
 	signal.throwIfAborted();
 	const identity = contestIdentity(problem);
 	if (!identity) { return undefined; }
@@ -89,17 +89,22 @@ export function resolveContestDirectory(root: string, directory: string, problem
 	};
 	const ensureDirectory = (value: string) => {
 		check();
-		try { fs.mkdirSync(value); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') { throw error; } }
-		check(); remember(value); check();
+		if (readOnly) {
+			try { ordinary(value, true); } catch (error) { if (missing(error)) { check(); return false; } throw error; }
+		} else {
+			try { fs.mkdirSync(value); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') { throw error; } }
+		}
+		check(); remember(value); check(); return true;
 	};
 	const site = path.join(root, directory), metadata = path.join(site, '.oj-connect'), registry = path.join(metadata, 'contests.json');
-	ensureDirectory(site); ensureDirectory(metadata);
-	const original = readSnapshot(registry, check), record = original ? parseRecord(original.bytes) : { version: 1 as const, entries: [] };
+	const siteExists = ensureDirectory(site), metadataExists = siteExists && ensureDirectory(metadata);
+	const original = metadataExists ? readSnapshot(registry, check) : undefined, record = original ? parseRecord(original.bytes) : { version: 1 as const, entries: [] };
 	const id = identity.slice(identity.indexOf(':') + 1), entry = record.entries.find(entry => entry.site === problem.site && entry.contestId === id);
 	const name = entry?.directory ?? contestDirectoryName(problem, title)!;
 	if (record.entries.some(entry => entry.directory.toLowerCase() === name.toLowerCase() && entry.site + ':' + entry.contestId !== identity)) { throw new Error('Another contest already owns this directory: contest directory collision.'); }
 	if (name.toLowerCase() === '.oj-connect') { throw new Error('Invalid reserved contest directory name.'); }
-	ensureDirectory(path.join(site, name));
+	if (siteExists) { ensureDirectory(path.join(site, name)); }
+	if (readOnly) { if (metadataExists) { assertSnapshot(registry, original, check); } check(); return name; }
 	if (entry) { assertSnapshot(registry, original, check); check(); return name; }
 	record.entries.push({ site: problem.site, contestId: id, directory: name, namingVersion: 1 });
 	const bytes = Buffer.from(JSON.stringify(record) + '\n', 'utf8');

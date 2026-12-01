@@ -51,6 +51,8 @@ export class ExplorerViewletViewsContribution extends Disposable implements IWor
 	) {
 		super();
 
+		// Sidebar restoration must not hide an Explorer whose views are still unregistered.
+		this.registerViews();
 		progressService.withProgress({ location: ProgressLocation.Explorer }, () => workspaceContextService.getCompleteWorkspace()).finally(() => {
 			this.registerViews();
 

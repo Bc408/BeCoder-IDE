@@ -6,6 +6,10 @@
 import * as vscode from 'vscode';
 export function userError(error: unknown): string {
 	const message = error instanceof Error ? error.message : String(error);
+	if (message === 'oj-connect-single-folder-required') { return vscode.l10n.t('Open a single local folder before using Get Problem or statement source actions.'); }
+	if (message === 'oj-connect-source-missing') { return vscode.l10n.t('No matching C/C++ source was found in this problem directory. Import its samples to CPH to create a source first.'); }
+	if (message === 'oj-connect-source-ambiguous') { return vscode.l10n.t('Multiple C/C++ sources match this problem in its directory. Keep one matching source, then try again.'); }
+	if (message === 'oj-connect-source-conflict') { return vscode.l10n.t('The source directory and filename conflict with its saved CPH problem link. Correct the association before continuing.'); }
 	if (message === 'translation-model-unavailable') { return vscode.l10n.t('Choose Microsoft Translator or an available model in Beacon Settings → Problem translation.'); }
 	if (message === 'translation-response-timeout') { return vscode.l10n.t('The translation service did not respond in time. The original statement is retained. Try again or choose another service.'); }
 	if (message === 'translation-timeout') { return vscode.l10n.t('The translation task expired, including any wait for a retry decision. The original statement is retained. Select the language to start again.'); }

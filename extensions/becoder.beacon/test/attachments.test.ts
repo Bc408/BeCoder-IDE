@@ -9,6 +9,7 @@ import * as fs from 'fs/promises';
 import nativeFs from 'node:fs/promises';
 import * as path from 'path';
 import type * as vscode from 'vscode';
+import type { StatementTranslationTicket, StatementVersion } from 'becoder-oj-connect';
 import { AttachmentError, attachmentBudget, captureClipboardImages, readAttachments, validAttachments, type Attachment } from '../src/attachments';
 import { FileTools } from '../src/fileTools';
 import { createFileTools } from '../src/workspaceFiles';
@@ -51,6 +52,58 @@ function requestTarget(body: string): { id: string; version: string; unavailable
 }
 
 suite('Beacon attachments', () => {
+	for (const service of ['microsoft', 'legacy model'] as const) {
+		test(`translation activation makes the first ${service} request wait for saved settings`, async t => fixture(async directory => {
+			const context = mock.reset(directory);
+			const configuration = structuredClone(mock.values.get('modelConfiguration')) as import('../src/modelConfiguration').ModelConfiguration;
+			if (service === 'legacy model') { configuration.translationSelection = { provider: 'deepseek', model: 'deepseek-chat' }; }
+			mock.values.set('modelConfiguration', configuration);
+			let release!: () => void, started!: () => void;
+			const held = new Promise<void>(resolve => { release = resolve; }), reading = new Promise<void>(resolve => { started = resolve; });
+			const readSecret = context.secrets.get;
+			t.mock.method(context.secrets, 'get', async (key: string) => { started(); await held; return readSecret(key); });
+			const requests: string[] = [];
+			t.mock.method(globalThis, 'fetch', async (url: string | URL | Request, init?: RequestInit) => {
+				requests.push(String(url));
+				if (service === 'microsoft') {
+					return Response.json((JSON.parse(String(init?.body)) as string[]).map(() => ({ translations: [{ text: '译文', to: 'zh-Hans' }] })));
+				}
+				const body = JSON.parse(String(init?.body)) as { model: string; messages: { role: string; content: string }[] };
+				assert.equal(body.model, 'deepseek-chat');
+				const payload = JSON.parse(body.messages.find(message => message.role === 'user')!.content) as { parts: { id: string; text: string }[] };
+				return response(JSON.stringify({ parts: payload.parts.map(part => ({ id: part.id, text: '译文' })) }));
+			});
+			const ticket: StatementTranslationTicket = { id: '00000000-0000-4000-8000-000000000001', targetLanguage: 'zh-CN', source: {
+				ref: { site: 'codeforces', nativeId: '4/A', url: 'https://codeforces.com/contest/4/problem/A' },
+				version: { language: 'en', origin: 'site', title: 'Addition', sections: [{ format: 'markdown', content: 'Add the values.' }] }, samples: [], limits: [], interactive: false
+			} };
+			let outcome = 'pending';
+			const first = activate(context as unknown as vscode.ExtensionContext).then(() => mock.commands.executeCommand('_becoder.beacon.translateProblem', ticket, ticket.id));
+			void first.then(() => { outcome = 'complete'; }, error => { outcome = String(error.message); });
+			try {
+				await reading; await new Promise<void>(resolve => setImmediate(resolve));
+				assert.equal(outcome, 'pending', 'The first translation must wait for activation settings instead of failing as unavailable.');
+				release();
+				const translated = await first as StatementVersion;
+				assert.equal(translated.language, 'zh-CN'); assert.equal(translated.title, '译文');
+				assert.equal(requests.length, 1, 'The first action succeeds without a second translation request.');
+				assert.equal(new URL(requests[0]).hostname, service === 'microsoft' ? 'edge.microsoft.com' : 'api.deepseek.com');
+				assert.deepEqual(mock.values.get('modelConfiguration'), configuration, 'Initialization preserves the saved service and model.');
+			} finally { release(); await first.catch(() => {}); await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
+		}));
+	}
+
+	test('translation activation preserves unreadable settings as a failure without sending a request', async t => fixture(async directory => {
+		const context = mock.reset(directory);
+		t.mock.method(context.secrets, 'get', async () => { throw new Error('secret-storage-unavailable'); });
+		const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected-network-request'); });
+		try {
+			await activate(context as unknown as vscode.ExtensionContext);
+			await assert.rejects(mock.commands.executeCommand('_becoder.beacon.translateProblem', { source: {}, targetLanguage: 'zh-CN' }, '00000000-0000-4000-8000-000000000002'), /translation-model-unavailable/);
+			assert.equal(fetch.mock.callCount(), 0);
+		} finally { await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
+	}));
+
 	test('obsolete link messages cannot bypass the native Webview opener', async t => fixture(async directory => {
 		const context = mock.reset(directory), view = mock.makeView();
 		const openExternal = t.mock.method(mock.env, 'openExternal', async () => true);

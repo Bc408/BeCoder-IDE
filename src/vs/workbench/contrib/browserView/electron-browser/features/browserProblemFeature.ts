@@ -27,7 +27,8 @@ import { BrowserEditor, BrowserEditorContribution, BROWSER_EDITOR_ACTIVE, Browse
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import type { IBeaconCollectionScope } from '../../../../../platform/beacon/common/beaconContextTypes.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import './browserProblemLayout.js';
+import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
+import { registerBrowserGetLayout } from './browserProblemLayout.js';
 
 export const browserProblemMenu = new MenuId('BrowserProblemActions');
 const canGet = new RawContextKey('browserCanGetProblem', false);
@@ -76,7 +77,8 @@ registerWorkbenchContribution2(BrowserProblemActionViewContribution.ID, BrowserP
 
 interface IBrowserProblemImportOperation {
 	readonly controller: AbortController;
-	importCommand?: 'cph' | 'ojConnect';
+	readonly kind: 'get' | 'cph';
+	cphImportStarted?: true;
 }
 
 const activeImports = new WeakMap<ICommandService, IBrowserProblemImportOperation>();
@@ -95,13 +97,14 @@ export class BrowserProblemContribution extends BrowserEditorContribution {
 		@ICommandService private readonly commands: ICommandService,
 		@INotificationService private readonly notifications: INotificationService,
 		@IConfigurationService private readonly configuration: IConfigurationService,
-		@IBrowserViewWorkbenchService private readonly browsers: IBrowserViewWorkbenchService
+		@IBrowserViewWorkbenchService private readonly browsers: IBrowserViewWorkbenchService,
+		@IWorkspaceTrustManagementService private readonly workspaceTrust: IWorkspaceTrustManagementService
 	) {
 		super(editor);
 		this.getKey = canGet.bindTo(contextKeyService); this.cphKey = canImport.bindTo(contextKeyService); this.busyKey = importBusy.bindTo(contextKeyService);
 		this.service = ProxyChannel.toService<IBrowserViewService>(mainProcess.getChannel(ipcBrowserViewChannelName));
 		this.patterns = this.service.getProblemParserPatterns().catch(error => { console.warn('[CPH] Could not read parser capabilities', error); return []; });
-		this._register(toDisposable(() => { if (!this.active?.importCommand) { this.active?.controller.abort(); } this.getKey.reset(); this.cphKey.reset(); this.busyKey.reset(); }));
+		this._register(toDisposable(() => { if (this.active?.kind === 'cph' && !this.active.cphImportStarted) { this.active.controller.abort(); } this.getKey.reset(); this.cphKey.reset(); this.busyKey.reset(); }));
 	}
 
 	protected override onModelAttached(model: IBrowserViewModel, store: DisposableStore): void {
@@ -124,14 +127,15 @@ export class BrowserProblemContribution extends BrowserEditorContribution {
 		void refresh();
 	}
 
-	override onModelDetached(): void { if (!this.active?.importCommand) { this.active?.controller.abort(); } this.getKey.set(false); this.cphKey.set(false); }
+	override onModelDetached(): void { if (this.active?.kind === 'cph' && !this.active.cphImportStarted) { this.active.controller.abort(); } this.getKey.set(false); this.cphKey.set(false); }
 
 	async run(kind: 'get' | 'cph'): Promise<void> {
 		const editor = this.editor, model = editor.model;
 		if (!model || model.loading) { return; }
+		if (kind === 'get' && !this.workspaceTrust.isWorkspaceTrusted()) { this.notifications.info(localize('browser.problem.trustRequired', 'Trust this workspace before importing a problem.')); return; }
 		if (this.active || activeImports.has(this.commands)) { this.notifications.info(localize('browser.problem.busy', 'A problem import is already in progress.')); return; }
 		const controller = new AbortController(), requestId = generateUuid(), url = model.url, input = editor.input, storageScope = model.storageScope;
-		const operation: IBrowserProblemImportOperation = { controller };
+		const operation: IBrowserProblemImportOperation = { controller, kind };
 		const presentation = { readingGroupId: editor.group.id, statementOnLeft: this.configuration.getValue<unknown>('becoder.ojConnect.statementOnLeft') === true };
 		this.active = operation; activeImports.set(this.commands, operation); this.busyKey.set(true);
 		// Publishing may replace the visible browser pane. Its original input and model still own cancellation.
@@ -146,19 +150,27 @@ export class BrowserProblemContribution extends BrowserEditorContribution {
 		listeners.add(this.browsers.onDidChangeStorageScope(abort));
 		const check = () => {
 			controller.signal.throwIfAborted();
-			if ((!operation.importCommand && editor.model !== model) || input?.isDisposed() || (input && input.model !== model) || model.loading || model.url !== url || model.storageScope !== storageScope) {
+			if ((kind === 'cph' && !operation.cphImportStarted && editor.model !== model) || input?.isDisposed() || (input && input.model !== model) || model.loading || model.url !== url || model.storageScope !== storageScope) {
 				throw new Error(localize('browser.problem.changed', 'The problem page changed during import.'));
 			}
 		};
 		const cancel = () => {
-			void this.commands.executeCommand('_becoder.cph.cancelBrowserImport', requestId).catch(() => undefined);
-			if (operation.importCommand === 'ojConnect') { void this.commands.executeCommand('_becoder.ojConnect.cancelBrowserImport', requestId).catch(() => undefined); }
+			if (kind === 'get') {
+				void this.service.cancelOjStatementRead(mainWindow.vscodeWindowId, requestId).catch(() => undefined);
+				void this.commands.executeCommand('_becoder.ojConnect.cancelBrowserImport', requestId).catch(() => undefined);
+			} else { void this.commands.executeCommand('_becoder.cph.cancelBrowserImport', requestId).catch(() => undefined); }
 		};
 		controller.signal.addEventListener('abort', cancel, { once: true });
+		if (kind === 'get') {
+			listeners.add(registerBrowserGetLayout(requestId, controller.signal));
+			listeners.add(this.service.onDidInvalidateBrowserOjProblem(event => {
+				if (event.windowId === mainWindow.vscodeWindowId && event.requestId === requestId) { abort(); }
+			}));
+		}
 		let failed = false;
 		try {
 			const settings = { byContest: this.configuration.getValue<unknown>('becoder.ojConnect.groupByContest') !== false, directories: { luogu: 'luogu', codeforces: 'codeforces', atcoder: 'atcoder', lanqiao: 'lanqiao', nowcoder: 'nowcoder', ...this.configuration.getValue<Record<string, string>>('becoder.ojConnect.directories') } };
-			const reserved = await this.commands.executeCommand<boolean>('_becoder.cph.beginBrowserImport', requestId);
+			const reserved = await this.commands.executeCommand<boolean>(kind === 'get' ? '_becoder.ojConnect.beginBrowserGet' : '_becoder.cph.beginBrowserImport', requestId);
 			check();
 			if (!reserved) { return; }
 			const scope = await this.commands.executeCommand<IBeaconCollectionScope | undefined>('_becoder.beacon.context', 'captureCollectionScope').catch(() => undefined);
@@ -168,21 +180,16 @@ export class BrowserProblemContribution extends BrowserEditorContribution {
 				const problem = await this.service.resolveBrowserProblem(url);
 				check();
 				if (!problem) { this.notifications.info(localize('browser.problem.unsupported', 'This page does not support OJ Connect statements.')); return; }
-				const sessionId = problem.site === 'luogu'
-					? await this.service.openLuoguSession(mainWindow.vscodeWindowId, model.storageScope)
-					: problem.site === 'nowcoder' ? await this.service.openNowcoderSession(mainWindow.vscodeWindowId, model.storageScope) : model.id;
+				const document = await this.service.readBrowserOjProblem(model.id, mainWindow.vscodeWindowId, problem, requestId);
 				check();
-				const document = await this.service.readOjProblem(sessionId, mainWindow.vscodeWindowId, problem, ...(problem.site === 'lanqiao' ? [{ family: 'cpp' as const }] : []));
-				check();
-				operation.importCommand = 'ojConnect';
-				await this.commands.executeCommand('_becoder.ojConnect.importFromBrowser', document, requestId, acquisition, settings, presentation);
+				await this.commands.executeCommand('_becoder.ojConnect.importFromBrowser', document, requestId, acquisition, settings, { ...presentation, browserGetRequestId: requestId });
 				check();
 			} else {
 				const result = await this.service.parseProblem(model.id, mainWindow.vscodeWindowId);
 				check();
 				const target = await this.commands.executeCommand('_becoder.ojConnect.importTarget', result.url, result.json, settings);
 				check();
-				operation.importCommand = 'cph';
+				operation.cphImportStarted = true;
 				await this.commands.executeCommand('_becoder.cph.importProblem', result.json, result.url, target, requestId, acquisition, presentation);
 				check();
 			}
@@ -190,13 +197,16 @@ export class BrowserProblemContribution extends BrowserEditorContribution {
 			failed = true;
 			if (!controller.signal.aborted) { this.notifications.error(localize('browser.problem.failed', 'Could not import the problem: {0}', error instanceof Error ? error.message : String(error))); }
 		} finally {
-			listeners.dispose();
-			controller.signal.removeEventListener('abort', cancel);
-			try { await this.commands.executeCommand('_becoder.cph.endBrowserImport', requestId); }
+			try { await this.commands.executeCommand(kind === 'get' ? '_becoder.ojConnect.endBrowserGet' : '_becoder.cph.endBrowserImport', requestId); }
 			catch (error) { if (!failed && !controller.signal.aborted) { this.notifications.error(localize('browser.problem.failed', 'Could not import the problem: {0}', error instanceof Error ? error.message : String(error))); } }
 			finally {
-				if (activeImports.get(this.commands) === operation) { activeImports.delete(this.commands); }
-				this.active = undefined; this.busyKey.set(false);
+				try { if (kind === 'get') { await this.service.releaseBrowserOjProblem(mainWindow.vscodeWindowId, requestId); } }
+				catch (error) { if (!failed && !controller.signal.aborted) { this.notifications.error(localize('browser.problem.failed', 'Could not import the problem: {0}', error instanceof Error ? error.message : String(error))); } }
+				finally {
+					listeners.dispose(); controller.signal.removeEventListener('abort', cancel);
+					if (activeImports.get(this.commands) === operation) { activeImports.delete(this.commands); }
+					this.active = undefined; this.busyKey.set(false);
+				}
 			}
 		}
 	}

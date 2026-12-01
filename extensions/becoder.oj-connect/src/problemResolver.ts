@@ -9,6 +9,10 @@ import type { ProblemRef, ProblemResolution } from 'becoder-oj-connect';
 
 export type { ProblemResolution } from 'becoder-oj-connect';
 
+export function assertProblemAssociation(resolution: ProblemResolution, associated: ProblemRef): void {
+	if (resolution.kind === 'problem' && (resolution.problem.site !== associated.site || resolution.problem.nativeId !== associated.nativeId)) { throw new Error('oj-connect-source-conflict'); }
+}
+
 export function resolveProblem(filePath: string, directories: SiteDirectories, adapters: readonly { site: SiteId; resolve(input: string): ProblemRef | undefined }[], workspaceRoot?: string): ProblemResolution {
 	const parent = path.dirname(filePath);
 	const directorySite = (name: string) => (Object.keys(directories) as SiteId[]).find(key => directories[key].toLowerCase() === name.toLowerCase());

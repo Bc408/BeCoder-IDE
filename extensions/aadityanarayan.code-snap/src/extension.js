@@ -41,7 +41,7 @@ const getConfig = () => {
   };
 };
 
-const createPanel = async (context) => {
+const createPanel = (context) => {
   const panel = vscode.window.createWebviewPanel(
     'codesnap',
     'CodeSnap 📸',
@@ -51,11 +51,6 @@ const createPanel = async (context) => {
       localResourceRoots: [vscode.Uri.file(context.extensionPath)]
     }
   );
-  panel.webview.html = await readHtml(
-    path.resolve(context.extensionPath, 'webview/index.html'),
-    panel
-  );
-
   return panel;
 };
 
@@ -73,17 +68,26 @@ const hasOneSelection = (selections) =>
   selections && selections.length === 1 && !selections[0].isEmpty;
 
 const runCommand = async (context) => {
-  const panel = await createPanel(context);
+  const panel = createPanel(context);
+  let ready = false;
+  let disposed = false;
 
   const update = async () => {
+    if (!ready || disposed) return;
     await vscode.commands.executeCommand('editor.action.clipboardCopyWithSyntaxHighlightingAction');
+    if (disposed) return;
     panel.webview.postMessage({ type: 'update', ...getConfig() });
   };
 
   const flash = () => panel.webview.postMessage({ type: 'flash' });
 
-  panel.webview.onDidReceiveMessage(async ({ type, data }) => {
-    if (type === 'save') {
+  const messageHandler = panel.webview.onDidReceiveMessage(async ({ type, data }) => {
+    if (disposed) return;
+    if (type === 'ready') {
+      ready = true;
+      const editor = vscode.window.activeTextEditor;
+      if (editor && hasOneSelection(editor.selections)) await update();
+    } else if (type === 'save') {
       flash();
       await saveImage(data);
     } else if (type === 'copied') {
@@ -106,10 +110,17 @@ const runCommand = async (context) => {
   const selectionHandler = vscode.window.onDidChangeTextEditorSelection(
     (e) => hasOneSelection(e.selections) && update()
   );
-  panel.onDidDispose(() => selectionHandler.dispose());
+  panel.onDidDispose(() => {
+    disposed = true;
+    selectionHandler.dispose();
+    messageHandler.dispose();
+  });
 
-  const editor = vscode.window.activeTextEditor;
-  if (editor && hasOneSelection(editor.selections)) update();
+  const html = await readHtml(
+    path.resolve(context.extensionPath, 'webview/index.html'),
+    panel
+  );
+  if (!disposed) panel.webview.html = html;
 };
 
 module.exports.activate = (context) =>

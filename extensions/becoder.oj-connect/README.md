@@ -6,25 +6,35 @@ Source and reading content share a horizontal pair: source on the left by defaul
 
 “按比赛创建子文件夹”（`becoder.ojConnect.groupByContest`）默认开启，位于登录侧栏 ACM 模式下方，并与原生设置双向同步；已有显式关闭保持不变。浏览器 Get Problem 与 Import to CPH 按本次触发时的设置使用唯一目标：开启时为站点下的比赛目录，关闭时为站点平铺目录。其他路径的同名源码不参与认领，不移动、复制或迁移旧文件；普通题库题保持平铺。设置在导入途中改变只影响下一次。
 
-新建题目文件统一小写，例如 `p1001.cpp`、`abc086_a.cpp`、`2121_h.cpp`、`5657_a.cpp`；纯数字题号保持纯数字，洛谷比赛保留 `p1001@123.cpp`。目标存在时保留源码和未保存编辑稿，样例替换仍需确认；Windows 上同一文件的大小写别名沿用实际源码及 CPH 关联。不同路径的同名源码拥有独立样例；旧题面的 CPH／提交动作及源码快捷键仍操作原绑定，不受开关影响。
+Get Problem 仅支持打开单个已信任的本地文件夹。没有文件夹时提示先打开，未信任时提示先信任，多根工作区提示改用单文件夹窗口；本次操作结束，由用户准备好后重新点击。Get 使用当前网页的实际会话，包括临时会话；公开题面无需额外登录，蓝桥保留登录后读题的原条件。切换标签或编辑器不取消 Get，原网页导航、刷新、关闭或文件夹／会话变化则取消。题面读取失败不创建源码或调整布局。
+
+Get Problem requires a single trusted local folder. Missing folders, restricted mode and multi-root workspaces end the current action with guidance; retry explicitly after preparing the folder. Get reads through the originating page's actual session, including temporary sessions. Public statements remain available without sign-in where the site allows it; Lanqiao retains its login requirement. Switching tabs or editors does not cancel Get. Navigation, reload, closure or folder/session changes cancel it. Failed statement reads create no source and leave the layout unchanged.
+
+新建题目文件统一小写，例如 `p1001.cpp`、`abc086_a.cpp`、`2121_h.cpp`、`5657_a.cpp`；纯数字题号保持纯数字，洛谷比赛保留 `p1001@123.cpp`。Get、题面提交与题面导入 CPH 共用源码查找：按当前文件夹及站点／比赛目录规则，在唯一应有目录中查找同名 `.c`／`.cpp`／`.cc`／`.cxx`。唯一匹配直接复用并保留未保存稿；多个匹配提示冲突并结束；没有匹配时 Get 新建 `.cpp`，题面提交提示失配，题面导入 CPH 创建源码后导入样例。关闭源码标签不影响匹配，不追踪移动或重命名的文件，也不跨其他目录找替代稿。切换目录设置后，下次动作按当前规则重新查找。
+
+Get, statement submission and statement-to-CPH import share the same lookup: determine this problem's directory from the current folder and site/contest settings, then match its filename with `.c`, `.cpp`, `.cc` or `.cxx`. Reuse a unique match and its unsaved editor contents. Multiple matches stop with a conflict. Without a match, Get creates `.cpp`, submission stops with a source-missing notice, and CPH import creates a source before importing samples. Closing an editor does not break lookup. Moved or renamed files are not tracked, and other directories are not searched. Subsequent actions use the current directory settings.
+
+浏览器 Import to CPH 对已接入站点也复用唯一同名 `.c`／`.cpp`／`.cc`／`.cxx`，没有匹配时按原模板设置新建 `.cpp`。已有源码无对应 CPH 数据时直接导入，有对应数据时询问是否替换样例；不改写源码或未保存稿。多个源码匹配时提示冲突并结束。
+
+For supported sites, browser Import to CPH also reuses a unique `.c`, `.cpp`, `.cc` or `.cxx` match. With no match, it creates `.cpp` using the existing template settings. An existing source without CPH data imports directly; existing CPH data requires sample replacement confirmation. Source contents and unsaved edits are preserved. Multiple source matches stop with a conflict.
 
 比赛目录使用简短确定性名称：CF 普通 `cf1060_d2`／`cf1060_d12`、Educational `cfedu186_d2`、Global `cfglobal30`，其他回退 `cf_官网比赛ID`；AtCoder 使用官网比赛标识，如 `abc386`／`arc234`／`agc079`／`ahc075`；洛谷官方 LGR 如 `lgr311_d2`。牛客和洛谷自建赛清理完整日期、非法字符及多余分隔符后保留名称与 ID，例如 `河北科技师范学院acm集训_144885`；独立年度、学校、轮次和组别不删除。洛谷必须有明确比赛上下文并核对返回 ID。官网题面标题保持正式原文。
 
 首次成功确定的比赛目录保存到该站点目录下 `.oj-connect/contests.json`，只记录比赛身份与目录名，不保存源码绑定、账户或正文；之后补全名称、比赛改名或重启都保持首次目录。首次缺名称时按本站 ID 回退并固定，不追认旧日期目录。记录损坏、链接或不同比赛短名碰撞时明确停止，不静默另建路径。
 
-两种 OJ 导入在同一工作区（包括多个窗口）共用导入占用；已有导入期间的新请求立即提示忙，不排队或自动重放，结束或失败后可重新发起。
+Get 不导入 CPH，也不受 CPH 正在测试或有未保存样例影响。CPH 测试 A 时 Get B，A 继续，结束后仍显示 A 的结果；Get 的源码聚焦不触发 CPH 切题、保存或延迟切题。用户主动导入 CPH 时，测试中提示先停止，未保存样例时提示先保存，本次结束，不自动续接。已有样例仍询问是否替换，取消保留原样例和源码。
 
-导入在读取题面或解析网页前确定本次工作区根并取得占用。多根工作区只选择一次保存位置，后续沿用；取消选根不读取网页、不创建文件。不同根的操作各自独立。
+Get 在读取题面前核对单文件夹与信任条件，实际文件发布阶段才使用存储模块的写入保护。同窗口重复获取提示忙，不排队或自动重放。浏览器 Import to CPH 保留自身的导入前置与样例保护。
 
-聚焦 C/C++ 源码按 **Ctrl+Alt+P**，优先使用 CPH 保存的官网链接，再根据站点目录（含一层比赛目录）与文件名识别。五站优先打开独立题面，明确不支持时在设置的阅读侧打开内置浏览器；仅支持 CPH 的其他题源直接打开已保存的官网链接。网络、登录等临时读取失败会说明原因并提供“在内置浏览器打开”，不自动跳转。该读取独立于 Beacon；本地自建样例不作为官网链接。
+聚焦 C/C++ 源码按 **Ctrl+Alt+P**，同时核对目录／文件名和 CPH 保存的官网链接；五站身份明确冲突时提示并结束，只有一方可识别时沿用合法结果，无明确结果则询问题号或官网链接。五站优先打开独立题面，明确不支持时在设置的阅读侧打开内置浏览器；仅支持 CPH 的其他题源直接打开已保存的官网链接。网络、登录等临时读取失败会说明原因并提供“在内置浏览器打开”，不自动跳转。该读取独立于 Beacon；本地自建样例不作为官网链接。
 
-**Ctrl+Alt+S** 同样优先使用该源码保存的 CPH 题目关联；关联无效或暂不支持交题时明确停止。仅打开站点／比赛文件夹且目录名对应多个站点、无法确认归属时，快捷键要求输入官网链接，避免猜测站点。已打开题面的提交仍使用该题面的明确绑定。
+**Ctrl+Alt+S** 使用当前源码，按相同规则核对 CPH 题目关联；冲突、无效或暂不支持交题时明确停止。仅打开站点／比赛文件夹且目录名对应多个站点、无法确认归属时，快捷键要求输入官网链接。题面提交按本题应有目录查找源码，不使用当前聚焦的另一题。提交固定使用本次触发时的编辑稿（含未保存修改），不自动保存；使用 OJ Connect 当前会话，不绑定拿题时账号。
 
-**Create Subfolders for Contests** (`becoder.ojConnect.groupByContest`) defaults on, preserves explicit off preferences, and appears below ACM Mode. Both browser import actions snapshot the setting and use only that mode's exact target. Files at other paths remain independent. Compact CF, AtCoder and LGR names and cleaned custom contest names are fixed on first import in the site's `.oj-connect/contests.json`; missing names use the site's ID fallback. Existing source and unsaved edits at the exact target remain; Windows case aliases retain the existing association. Source shortcuts and actions inside an already bound statement retain their source regardless of the setting.
+**Create Subfolders for Contests** (`becoder.ojConnect.groupByContest`) defaults on, preserves explicit off preferences, and appears below ACM Mode. Browser imports snapshot the setting for the current action. Files at other paths remain independent. Compact CF, AtCoder and LGR names and cleaned custom contest names are fixed on first import in the site's `.oj-connect/contests.json`; missing names use the site's ID fallback. Existing source and unsaved edits at the exact target remain. Statement actions look up the problem's source using current settings; source-editor shortcuts continue operating on the triggering source.
 
-**Ctrl+Alt+P** prefers the URL associated by CPH, including other CPH-supported sites, before inferring a task from its site/contest directory and filename. Supported statements open normally; explicitly unsupported statements open in the integrated browser on the configured reading side. Temporary read failures retain their cause and offer a manual browser action. This association lookup is independent of Beacon.
+**Ctrl+Alt+P** checks the source's site/contest directory and filename against its saved CPH URL. Conflicting supported problem identities stop the action. A single usable identity is retained, and unresolved cases request an official URL or problem number. Other CPH-supported sites retain their browser fallback. Temporary read failures offer a manual browser action. This lookup is independent of Beacon.
 
-**Ctrl+Alt+S** also prefers the source's saved CPH association and stops if it is invalid or unsupported for submission. If a reopened site/contest folder has conflicting site names and no clear owner, shortcuts request an official URL. Submission from an open statement retains that statement's explicit binding.
+**Ctrl+Alt+S** uses the triggering source and stops on conflicting, invalid or unsupported associations. Statement submission locates the source for its own problem, regardless of which other file is active. The submitted draft is fixed when the action captures the source, including unsaved edits, and does not save the file. Submission uses the current OJ Connect session rather than an account attached to the earlier Get.
 
 题面显示译文时，语言栏右侧提供“重新翻译”图标按钮，使用当前翻译服务从原题重新生成；完成并保存后替换旧译文，失败或取消保留旧译文。原题自带语种不显示该按钮，翻译期间按钮不可重复触发。
 
@@ -70,7 +80,7 @@ AtCoder 题面首次默认英文，主动选择的日／英偏好跨题、跨重
 
 内置浏览器的 OJ Connect 分体按钮固定执行 **Get Problem**：按当前题页在工作区的站点子目录创建／打开 `.cpp`，同时打开共同题面，不自动初始化 CPH。右侧菜单保留 **Get Problem** 和 **Import to CPH** 两项；主按钮不支持当前页面时置灰，箭头仍可展开。Import to CPH 继续使用 Competitive Companion 解析页面；已接入站点支持题目采用相同站点目录和 adapter 文件名，其他题源保留 CPH 默认行为。
 
-题面上的 CPH 图标将结构化样例关联到该题面绑定的源码。两种 CPH 入口复用同一文件，已有源码和未保存稿保留，仅新建源码执行 CPH 模板；替换已有样例仍需确认。缺失限制会在 CPH 明示使用本地默认限制，不伪造网站数据。
+题面上的 CPH 图标将结构化样例导入本次按规则找到的源码，缺失源码则创建规范 `.cpp` 后导入。已有源码和未保存稿保留；浏览器 Import to CPH 新建源码保留其模板设置，题面创建沿用 Get 的空源码规则。替换已有样例仍需确认。缺失限制会在 CPH 明示使用本地默认限制，不伪造网站数据。
 
 Beacon协作将用户Get Problem／支持的CPH导入／提交事实与模型只读取材分开：正常所选Beacon根内三档持续采集，Blackout仅禁Beacon消费。problem队列只保存五站oj／problemId、关联代码路径与查看时间，不保存题面正文；模型通过fetchProblem按题号与语种优先读取独立应用缓存，缺失时联网取得题面，与聊天搜索开关互不影响。OJ真实评测完整终态进入verdict队列，同站同题可靠提交代码严格相同则替换旧项；采集不额外查询或重交。Beacon不读取打开题面／判题页作备用证据，模型取题复用现有解析器及adapter只读接口，不获得登录、提交、建源码或导入副作用。见[实现状态](../../docs/beacon/implementation-status.md)，本扩展原有用户流程保留。
 

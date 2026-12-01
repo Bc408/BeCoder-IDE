@@ -32,7 +32,7 @@ function cancellable<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 const origin = 'https://www.luogu.com.cn';
 
-/** Fixed Luogu operations in the browser's persistent Session, independent of WebContents. */
+/** Fixed Luogu operations in the browser's Session, independent of WebContents. */
 export class LuoguSessionClient {
 	private generation = 0;
 	private disposed = false;
@@ -45,7 +45,7 @@ export class LuoguSessionClient {
 	private readonly prepared = new Map<string, { ownerKey: string; generation: number; languages: readonly { id: string }[] }>();
 	private readonly recordGenerations = new Map<string, { released: boolean }>();
 	private readonly tracks = new Map<string, ReturnType<LuoguSessionClient['createTrack']>>();
-	constructor(private readonly ports: LuoguSessionPorts) {
+	constructor(private readonly ports: LuoguSessionPorts, backgroundCsrf = true) {
 		this.listener = ports.onSessionChange(() => this.invalidate());
 		this.csrf = new CsrfTokenManager({
 			fetchToken: async () => {
@@ -62,7 +62,7 @@ export class LuoguSessionClient {
 			reportError: () => undefined, sleep: ms => new Promise(resolve => setTimeout(resolve, ms)), now: Date.now,
 			setInterval: (listener, ms) => setInterval(listener, ms), clearInterval
 		});
-		this.csrf.start();
+		if (backgroundCsrf) { this.csrf.start(); }
 	}
 	invalidate(): void {
 		this.generation++; for (const state of this.recordGenerations.values()) { state.released = true; } this.recordGenerations.clear(); this.config = undefined; this.prepared.clear();

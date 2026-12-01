@@ -11,6 +11,8 @@
 	"main": "./out/extension.js",
 	"l10n": "./l10n",
 	"activationEvents": [
+		"onCommand:_becoder.ojConnect.beginBrowserGet",
+		"onCommand:_becoder.ojConnect.endBrowserGet",
 		"onLanguage:c",
 		"onLanguage:cpp",
 		"onCommand:_becoder.ojConnect.importFromBrowser",

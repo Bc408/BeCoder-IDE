@@ -7,7 +7,8 @@ import { localize } from '../../../../../nls.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { Schemas } from '../../../../../base/common/network.js';
-import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { CancellationError } from '../../../../../base/common/errors.js';
+import { DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { EditorActivation } from '../../../../../platform/editor/common/editor.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -21,6 +22,15 @@ interface IOjProblemLayoutRequest {
 	readonly sourceUri: string;
 	readonly readingGroupId?: number;
 	readonly statementOnLeft?: boolean;
+	readonly browserGetRequestId?: string;
+}
+
+const browserGetLayouts = new Map<string, AbortSignal>();
+
+/** The browser action owns this signal only until its complete import has retired. */
+export function registerBrowserGetLayout(requestId: string, signal: AbortSignal): IDisposable {
+	browserGetLayouts.set(requestId, signal);
+	return toDisposable(() => { if (browserGetLayouts.get(requestId) === signal) { browserGetLayouts.delete(requestId); } });
 }
 
 interface IOjProblemLayout {
@@ -45,9 +55,15 @@ function removeEmptyCreatedGroup(groups: IEditorGroupsService, created: IEditorG
 async function prepareLayout(services: ILayoutServices, request: IOjProblemLayoutRequest): Promise<IOjProblemLayout> {
 	if (!request || typeof request.sourceUri !== 'string' || !request.sourceUri ||
 		(request.statementOnLeft !== undefined && typeof request.statementOnLeft !== 'boolean') ||
+		(request.browserGetRequestId !== undefined && (typeof request.browserGetRequestId !== 'string' || !/^[a-zA-Z0-9-]{1,100}$/.test(request.browserGetRequestId))) ||
 		(request.readingGroupId !== undefined && (!Number.isInteger(request.readingGroupId) || request.readingGroupId < 0))) {
 		throw new Error(localize('browser.problem.sourceRequired', 'A source file is required for the problem layout.'));
 	}
+	const getSignal = request.browserGetRequestId === undefined ? undefined : browserGetLayouts.get(request.browserGetRequestId);
+	const checkGet = () => {
+		if (request.browserGetRequestId !== undefined && (!getSignal || getSignal.aborted || browserGetLayouts.get(request.browserGetRequestId) !== getSignal)) { throw new CancellationError(); }
+	};
+	checkGet();
 	const { groups, editors, browsers } = services;
 	const resource = URI.parse(request.sourceUri, true);
 	if (resource.scheme !== Schemas.file || !resource.path || resource.path.endsWith('/') || resource.query || resource.fragment) {
@@ -82,7 +98,7 @@ async function prepareLayout(services: ILayoutServices, request: IOjProblemLayou
 	listeners.add(browsers.onDidChangeStorageScope(invalidate));
 	if (input) { listeners.add(input.onWillDispose(invalidate)); }
 	if (capturedInput && capturedInput !== input) { listeners.add(capturedInput.onWillDispose(invalidate)); }
-	if (anchor && capturedInput) { listeners.add(anchor.onWillCloseEditor(event => { if (event.editor === capturedInput) { invalidate(); } })); }
+	if (anchor && capturedInput && capturedInput !== input) { listeners.add(anchor.onWillCloseEditor(event => { if (event.editor === capturedInput) { invalidate(); } })); }
 	if (model) {
 		listeners.add(model.onWillNavigate(invalidate));
 		listeners.add(model.onDidNavigate(invalidate));
@@ -95,9 +111,11 @@ async function prepareLayout(services: ILayoutServices, request: IOjProblemLayou
 		if (input && owner && owner !== source && !owner.moveEditor(input, source, { pinned: true, preserveFocus: true, activation: EditorActivation.PRESERVE })) {
 			throw new Error(localize('browser.problem.moveFailed', 'Could not move the source editor into the problem layout.'));
 		}
+		checkGet();
 		const opened = input
 			? await editors.openEditor(input, { pinned: true, preserveFocus: true, activation: EditorActivation.PRESERVE }, source)
 			: await editors.openEditor({ resource, options: { pinned: true, preserveFocus: true, activation: EditorActivation.PRESERVE } }, source);
+		checkGet();
 		const sourceInput = source.findEditors(resource)[0];
 		if (invalidated || input?.isDisposed() || capturedInput?.isDisposed() || (model && (browser?.model !== model || model.url !== url || model.storageScope !== storageScope || model.loading)) ||
 			!opened || !sourceInput || sourceInput.isDisposed() || source.activeEditor !== sourceInput || opened.input !== sourceInput || groups.getGroup(source.id) !== source || groups.getGroup(reading.id) !== reading || groups.getPart(source) !== part || groups.getPart(reading) !== part) {

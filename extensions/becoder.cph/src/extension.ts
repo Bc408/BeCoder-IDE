@@ -22,9 +22,10 @@ export function activate(context: vscode.ExtensionContext) {
 	context.subscriptions.push(imported);
 	const judgeView = new JudgeView(context);
 	let preciseImport = false;
+	let sourceFollowingSuspended = 0;
 	context.subscriptions.push(judgeView, vscode.window.registerWebviewViewProvider(JudgeView.id, judgeView, { webviewOptions: { retainContextWhenHidden: vscode.workspace.getConfiguration('becoder.cph').get('general.retainWebviewContext', false) } }));
 	const showAssociated = async (editor: vscode.TextEditor | undefined) => {
-		if (!vscode.workspace.isTrusted || controller.isBusy || preciseImport) { return; }
+		if (sourceFollowingSuspended || !vscode.workspace.isTrusted || controller.isBusy || preciseImport) { return; }
 		try {
 			if (!editor || editor.document.uri.scheme !== 'file' || !['c', 'cpp'].includes(editor.document.languageId)) {
 				return;
@@ -67,11 +68,12 @@ export function activate(context: vscode.ExtensionContext) {
 			await vscode.commands.executeCommand('workbench.action.files.openFolder');
 		}
 	};
-	const browserImports = new BrowserImports({ workspaceFolders, selectFolder, requestWorkspace, assertAvailable: () => {
+	const assertImportAvailable = (hasBrowserReservation = false): void => {
 		if (!vscode.workspace.isTrusted) { throw new Error(vscode.l10n.t('Trust this workspace before importing a problem.')); }
-		if (preciseImport || controller.isBusy || judgeView.isBusy) { throw new Error(vscode.l10n.t('CPH is busy. Stop the current request first.')); }
+		if (preciseImport || controller.isBusy || judgeView.isBusy || !hasBrowserReservation && browserImports.isBusy) { throw new Error(vscode.l10n.t('CPH is busy. Stop the current request first.')); }
 		if (judgeView.hasUnsavedEdits) { throw new Error(vscode.l10n.t('Save the edited samples before opening another problem.')); }
-	} });
+	};
+	const browserImports = new BrowserImports({ workspaceFolders, selectFolder, requestWorkspace, assertAvailable: () => assertImportAvailable(true) });
 	context.subscriptions.push(browserImports);
 	const importError = (error: unknown): unknown => {
 		if (error instanceof Error) {
@@ -159,7 +161,7 @@ export function activate(context: vscode.ExtensionContext) {
 	context.subscriptions.push(controller);
 	context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(editor => { void showAssociated(editor); }));
 	context.subscriptions.push(vscode.workspace.onDidCloseTextDocument(document => {
-		if (controller.isBusy || preciseImport) { return; }
+		if (sourceFollowingSuspended || controller.isBusy || preciseImport) { return; }
 		if (judgeView.associatedSource === document.uri.fsPath) {
 			const editor = vscode.window.activeTextEditor;
 			if (editor && editor.document !== document && editor.document.uri.scheme === 'file' && ['c', 'cpp'].includes(editor.document.languageId)) {
@@ -174,13 +176,7 @@ export function activate(context: vscode.ExtensionContext) {
 	context.subscriptions.push(vscode.commands.registerCommand('_becoder.cph.endBrowserImport', (requestId: string) => browserImports.end(requestId)));
 	context.subscriptions.push(vscode.commands.registerCommand('_becoder.cph.cancelBrowserImport', (requestId: string) => { browserImports.cancel(requestId); controller.cancel(requestId); }));
 	context.subscriptions.push(vscode.commands.registerCommand(importProblemCommand, async (json: unknown, pageUrl: unknown, destination?: ImportDestination, requestId?: string, acquisition?: { scope: unknown; trigger: 'import-cph' }, presentation?: ImportPresentation) => {
-		if (!requestId && browserImports.isBusy) { throw new Error(vscode.l10n.t('CPH is busy. Stop the current request first.')); }
-		if (preciseImport) { throw new Error(vscode.l10n.t('CPH is busy. Stop the current request first.')); }
-		if (judgeView.isBusy) { throw new Error(vscode.l10n.t('CPH is busy. Stop the current request first.')); }
-		if (judgeView.hasUnsavedEdits) { throw new Error(vscode.l10n.t('Save the edited samples before opening another problem.')); }
-		if (!vscode.workspace.isTrusted) {
-			throw new Error(vscode.l10n.t('Trust this workspace before importing a problem.'));
-		}
+		assertImportAvailable(!!requestId);
 		if (typeof json !== 'string' || typeof pageUrl !== 'string') {
 			throw new Error(vscode.l10n.t('Invalid problem import request.'));
 		}
@@ -193,7 +189,7 @@ export function activate(context: vscode.ExtensionContext) {
 		return result;
 	}));
 	context.subscriptions.push(vscode.commands.registerCommand('_becoder.cph.importSamplesForSource', async (raw: unknown) => {
-		if (!vscode.workspace.isTrusted || preciseImport || browserImports.isBusy || controller.isBusy || judgeView.isBusy || judgeView.hasUnsavedEdits) { throw new Error(vscode.l10n.t('CPH is busy, has unsaved samples, or the workspace is untrusted.')); }
+		assertImportAvailable();
 		if (!raw || typeof raw !== 'object' || typeof (raw as { sourceUri?: unknown }).sourceUri !== 'string') { throw new Error(vscode.l10n.t('Invalid problem import request.')); }
 		const input = raw as { sourceUri: string; problem: CphSampleProblem }, uri = vscode.Uri.parse(input.sourceUri);
 		if (uri.scheme !== 'file' || !vscode.workspace.getWorkspaceFolder(uri)) { throw new Error(vscode.l10n.t('The source must be inside an open workspace folder.')); }
@@ -208,7 +204,14 @@ export function activate(context: vscode.ExtensionContext) {
 			imported.fire(result); await judgeView.open(result.problem); return result;
 		} finally { preciseImport = false; }
 	}));
-	return { onDidImportProblem: imported.event, claimBrowserImport: (requestId: string) => { try { return browserImports.claim(requestId); } catch (error) { throw importError(error); } }, acquireImportLease: async (folder: string) => {
+	return { onDidImportProblem: imported.event,
+		withoutSourceFollowing: async <T>(operation: () => Promise<T>): Promise<T> => {
+			sourceFollowingSuspended++;
+			try { return await operation(); }
+			finally { sourceFollowingSuspended--; }
+		},
+		assertImportAvailable: () => assertImportAvailable(),
+		claimBrowserImport: (requestId: string) => { try { return browserImports.claim(requestId); } catch (error) { throw importError(error); } }, acquireImportLease: async (folder: string) => {
 		if (!vscode.workspace.isTrusted || !vscode.workspace.workspaceFolders?.some(value => value.uri.scheme === 'file' && value.uri.fsPath === folder)) { throw new Error(vscode.l10n.t('The selected workspace changed.')); }
 		return acquireWorkspaceLease(fs.realpathSync(folder));
 	}, readProblemAssociation: async (sourceUri: string) => {

@@ -1,6 +1,6 @@
 import { $, setVar } from './util.js';
 import { pasteCode } from './code.js';
-import { takeSnap, cameraFlashAnimation } from './snap.js';
+import { takeSnap, cameraFlashAnimation, notifyReady } from './snap.js';
 
 const navbarNode = $('#navbar');
 const windowControlsNode = $('#window-controls');
@@ -9,11 +9,11 @@ const btnSave = $('#save');
 
 let config;
 
-btnSave.addEventListener('click', () => takeSnap(config));
+btnSave.addEventListener('click', () => config && takeSnap(config));
 
-document.addEventListener('copy', () => takeSnap({ ...config, shutterAction: 'copy' }));
+document.addEventListener('copy', () => config && takeSnap({ ...config, shutterAction: 'copy' }));
 
-document.addEventListener('paste', (e) => pasteCode(config, e.clipboardData));
+document.addEventListener('paste', (e) => config && pasteCode(config, e.clipboardData));
 
 window.addEventListener('message', ({ data: { type, ...cfg } }) => {
   if (type === 'update') {
@@ -50,3 +50,6 @@ window.addEventListener('message', ({ data: { type, ...cfg } }) => {
     cameraFlashAnimation();
   }
 });
+
+if (document.readyState === 'complete') notifyReady();
+else window.addEventListener('load', notifyReady, { once: true });

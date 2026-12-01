@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Emitter, Event } from '../../../base/common/event.js';
-import { combinedDisposable, Disposable, DisposableMap, toDisposable } from '../../../base/common/lifecycle.js';
+import { combinedDisposable, Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { IBrowserViewBounds, IBrowserViewState, IBrowserViewService, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, BrowserViewCommandId, IBrowserViewOwner, IBrowserViewInfo, IBrowserViewCreatedEvent, IBrowserViewOpenOptions, IBrowserViewCreateOptions, BrowserViewStorageScope, IBrowserViewWindowConfiguration, IBrowserDeviceProfile } from '../common/browserView.js';
 import { clipboard, Menu, MenuItem } from 'electron';
@@ -71,7 +71,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 	private readonly cancelledOjLanguageReads = new Set<string>();
 	private readonly atCoderAccountReads = new Map<string, { windowId: number; controller: AbortController; result: Promise<LoginSummary> }>();
 	private readonly atCoderAccounts = new Map<string, { windowIds: Set<number>; identity?: string }>();
-	private readonly ojReads = new Map<string, { windowId: number; operation?: string; cancel(): void }>();
+	private readonly ojReads = new Map<string, { windowId: number; operation?: string; sessionId?: string; site?: ProblemRef['site']; cancel(): void; release?(): void }>();
 	private readonly cancelledOjStatementReads = new Set<string>();
 	private readonly atCoderRecords = new Map<string, { windowId: number; snapshot: RecordSnapshot; initial: boolean }>();
 	private readonly atCoderRecordRequests = new Map<string, { controller: AbortController; done: Promise<void> }>();
@@ -93,6 +93,8 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 	private readonly ojSessionWatchers = this._register(new DisposableMap<string>());
 	private readonly _onDidChangeOjSession = this._register(new Emitter<{ windowId: number; site: 'luogu' | 'atcoder' | 'nowcoder' | 'codeforces' | 'lanqiao' }>());
 	readonly onDidChangeOjSession = this._onDidChangeOjSession.event;
+	private readonly _onDidInvalidateBrowserOjProblem = this._register(new Emitter<{ windowId: number; requestId: string }>());
+	readonly onDidInvalidateBrowserOjProblem = this._onDidInvalidateBrowserOjProblem.event;
 	private readonly luoguAttempts = new Map<string, { problem: ProblemRef; viewId: string; windowId: number; ownerKey: string; sourceHash: string; startedAt: number; timer: ReturnType<typeof setTimeout> }>();
 
 	/**
@@ -115,6 +117,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		@ILogService private readonly logService: ILogService
 	) {
 		super();
+		this._register(toDisposable(() => { for (const request of this.ojReads.values()) { request.cancel(); } this.ojReads.clear(); }));
 		this._register(toDisposable(() => { for (const { client } of this.lanqiaoClients.values()) { client.dispose(); } this.lanqiaoClients.clear(); }));
 		this._register(toDisposable(() => { for (const request of this.codeforcesRequests.values()) { request.controller.abort(); } for (const { client } of this.codeforcesClients.values()) { client.dispose(); } this.codeforcesRequests.clear(); this.codeforcesClients.clear(); }));
 		this._register(toDisposable(() => { for (const request of this.atCoderRecordRequests.values()) { request.controller.abort(); } this.atCoderRecords.clear(); }));
@@ -383,39 +386,117 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		for (const request of this.ojReads.values()) { if (request.windowId === windowId && (request.operation === 'prepareLuogu' || request.operation === 'prepareAtCoder' || request.operation === 'prepareNowcoder' || request.operation === 'prepareCodeforces' || request.operation === 'prepareLanqiao')) { request.cancel(); } }
 	}
 
-	async readOjProblem(id: string, windowId: number, problem: ProblemRef, options?: ProblemReadOptions): Promise<ProblemDocument> {
-		if (problem.site === 'lanqiao') {
-			assertLanqiaoProblem(problem);
-			const view = this._getBrowserView(id), actual = view.getWebContentsView().webContents.getURL();
-			if (view.owner.mainWindowId !== windowId || (await this.resolveBrowserProblem(actual))?.url !== problem.url) { throw new Error('oj-connect-page-changed'); }
-			const client = this.ensureLanqiaoClient(view.session, windowId), controller = new AbortController();
-			const watchers = combinedDisposable(view.onDidClose(() => controller.abort()), view.onDidNavigate(() => controller.abort()));
-			try {
-				const result = await client.readProblem(problem, options ?? { family: 'cpp' }, controller.signal);
-				controller.signal.throwIfAborted();
-				if (this._getBrowserView(id) !== view || view.getWebContentsView().webContents.getURL() !== actual) { throw new Error('oj-connect-page-changed'); }
-				return result;
-			} finally { watchers.dispose(); if (view.session.storageScope === BrowserViewStorageScope.Ephemeral) { client.dispose(); const key = windowId + ':' + view.session.id; if (this.lanqiaoClients.get(key)?.client === client) { this.lanqiaoClients.delete(key); } } }
-		}
+	async readOjProblem(id: string, windowId: number, problem: ProblemRef): Promise<ProblemDocument> {
 		if (problem.site === 'nowcoder') { return this.nowcoderClient(id, windowId).readProblem(problem, new AbortController().signal); }
 		if (problem.site === 'luogu') { assertLuoguProblem(problem); return this.luoguClient(id, windowId).readProblem(problem, new AbortController().signal); }
-		assertOjStatementTarget(problem);
+		throw new Error('oj-connect-problem-route');
+	}
+
+	async readBrowserOjProblem(id: string, windowId: number, problem: ProblemRef, requestId: string, options?: ProblemReadOptions): Promise<ProblemDocument> {
+		if (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{1,100}$/.test(requestId)) { throw new Error('oj-statement-request-id'); }
+		if (problem.site === 'luogu') { assertLuoguProblem(problem); }
+		else if (problem.site === 'nowcoder') { assertNowcoderProblem(problem); }
+		else if (problem.site === 'lanqiao') { assertLanqiaoProblem(problem); }
+		else { assertOjStatementTarget(problem); }
+		const key = 'statement:' + windowId + ':' + requestId;
+		if (this.cancelledOjStatementReads.delete(key)) { throw new Error('oj-statement-cancelled'); }
+		if (this.ojReads.has(key)) { throw new Error('oj-statement-request-busy'); }
 		const view = this._getBrowserView(id);
 		if (view.owner.mainWindowId !== windowId) { throw new Error('oj-connect-owner'); }
-		const actual = view.getWebContentsView().webContents.getURL();
-		if (problem.site === 'atcoder') {
-			const task = atCoderTask(actual); if (!task || task.contestId + '/' + task.taskId !== problem.nativeId) { throw new Error('oj-connect-page-changed'); }
-		} else {
-			const url = new URL(actual), match = /^\/(?:contest\/([1-9]\d*)\/problem\/([A-Z][A-Z0-9]*)|problemset\/problem\/([1-9]\d*)\/([A-Z][A-Z0-9]*))\/?$/.exec(url.pathname);
-			if (url.origin !== 'https://codeforces.com' || url.username || url.password || !match || (match[1] ?? match[3]) + '/' + (match[2] ?? match[4]) !== problem.nativeId || [...url.searchParams.keys()].some(key => key !== 'locale')) { throw new Error('oj-connect-page-changed'); }
-		}
-		const requestId = generateUuid(), cancel = () => { void this.cancelOjStatementRead(windowId, requestId); };
-		const watchers = combinedDisposable(view.onDidClose(cancel), view.onDidNavigate(cancel));
+		const contents = view.getWebContentsView().webContents, actual = contents.getURL(), session = view.session;
+		const controller = new AbortController(), watchers = new DisposableStore();
+		let retired = false, succeeded = false;
+		const release = () => {
+			if (retired) { return; }
+			retired = true; controller.abort(new Error('oj-statement-cancelled')); watchers.dispose();
+			if (this.ojReads.get(key) === entry) { this.ojReads.delete(key); }
+			this.cancelledOjStatementReads.delete(key);
+		};
+		const cancel = () => {
+			if (retired) { return; }
+			release();
+			this._onDidInvalidateBrowserOjProblem.fire({ windowId, requestId });
+		};
+		const entry = { windowId, operation: 'readBrowserProblem', sessionId: session.id, site: problem.site, cancel, release };
+		this.ojReads.set(key, entry);
+		const current = () => {
+			controller.signal.throwIfAborted();
+			if (this._getBrowserView(id) !== view || view.owner.mainWindowId !== windowId || view.session !== session || contents.isDestroyed() || contents.isLoading() || contents.getURL() !== actual) { throw new Error('oj-connect-page-changed'); }
+		};
+		watchers.add(view.onDidClose(cancel));
+		watchers.add(view.onDidNavigate(cancel));
+		watchers.add(view.onDidChangeLoadingState(event => { if (event.loading) { cancel(); } }));
+		let client: LuoguSessionClient | NowcoderSessionClient | LanqiaoSessionClient | undefined;
+		let checkCredentials: (() => Promise<void>) | undefined;
 		try {
-			return await this.readStatementDocument(view.session, windowId, problem, requestId, () => {
-				if (this._getBrowserView(id) !== view || view.owner.mainWindowId !== windowId || view.getWebContentsView().webContents.getURL() !== actual) { throw new Error('oj-connect-page-changed'); }
-			});
-		} finally { watchers.dispose(); }
+			if (problem.site === 'atcoder' || problem.site === 'codeforces') {
+				const accountPage = problem.site === 'atcoder' ? /^https:\/\/atcoder\.jp\/login(?:[/?#]|$)/ : /^https:\/\/codeforces\.com\/(?:enter|logout)(?:[/?#]|$)/;
+				const watched = new Set<BrowserView>();
+				const watchAccountNavigation = (candidate: BrowserView | undefined) => {
+					if (!candidate || candidate === view || candidate.session !== session || watched.has(candidate)) { return; }
+					watched.add(candidate);
+					let wasAccountPage = accountPage.test(candidate.getURL());
+					watchers.add(candidate.onDidNavigate(event => {
+						const next = accountPage.test(event.url);
+						if (wasAccountPage || next) { cancel(); }
+						wasAccountPage = next;
+					}));
+				};
+				for (const candidate of this.browserViews.values()) { watchAccountNavigation(candidate); }
+				watchers.add(this.onDidCreateBrowserView(event => watchAccountNavigation(this.browserViews.get(event.info.id))));
+			}
+			current();
+			const pageProblem = await this.resolveBrowserProblem(actual);
+			current();
+			if (pageProblem?.site !== problem.site || pageProblem.nativeId !== problem.nativeId || pageProblem.url !== problem.url) { throw new Error('oj-connect-page-changed'); }
+			let result: ProblemDocument;
+			if (problem.site === 'atcoder' || problem.site === 'codeforces') {
+				if (problem.site === 'atcoder') {
+					const cookies = session.electronSession.cookies;
+					const changed = (_event: Electron.Event, cookie: Electron.Cookie, cause: string, removed: boolean) => {
+						if (cookie.domain?.replace(/^\./, '') === 'atcoder.jp' && cookie.name === 'REVEL_SESSION' && removed && cause !== 'overwrite') { cancel(); }
+					};
+					cookies.on('changed', changed); watchers.add(toDisposable(() => cookies.removeListener('changed', changed)));
+				}
+				result = await this.readStatementDocument(session, problem, controller.signal, current);
+			} else {
+				const credentials = problem.site === 'luogu' ? { url: 'https://www.luogu.com.cn/', domains: ['luogu.com.cn', 'www.luogu.com.cn'], names: ['_uid', '__client_id'] }
+					: problem.site === 'nowcoder' ? { url: 'https://ac.nowcoder.com/', domains: ['nowcoder.com', 'ac.nowcoder.com', 'www.nowcoder.com'], names: ['t', 'NOWCODERUID'] }
+						: { url: 'https://www.lanqiao.cn/', domains: ['lanqiao.cn', 'www.lanqiao.cn', 'passport.lanqiao.cn'], names: ['lqtoken'] };
+				const cookies = session.electronSession.cookies;
+				const relevant = (cookie: Electron.Cookie) => credentials.domains.includes(cookie.domain?.replace(/^\./, '') ?? '') && credentials.names.includes(cookie.name);
+				const fingerprint = async () => createHash('sha256').update(JSON.stringify((await cookies.get({ url: credentials.url })).filter(relevant).map(cookie => [cookie.domain, cookie.path, cookie.name, cookie.value]).sort())).digest('hex');
+				const identity = await fingerprint(); current();
+				let timer: ReturnType<typeof setTimeout> | undefined;
+				checkCredentials = async () => { const next = await fingerprint(); current(); if (next !== identity) { cancel(); controller.signal.throwIfAborted(); } };
+				const changed = (_event: Electron.Event, cookie: Electron.Cookie, cause: string, removed: boolean) => {
+					if (!relevant(cookie) || removed && cause === 'overwrite') { return; }
+					if (timer) { clearTimeout(timer); }
+					timer = setTimeout(() => { timer = undefined; if (!retired) { void checkCredentials!().catch(() => { if (!retired) { cancel(); } }); } }, 0);
+				};
+				cookies.on('changed', changed);
+				watchers.add(toDisposable(() => { if (timer) { clearTimeout(timer); } cookies.removeListener('changed', changed); }));
+				await checkCredentials();
+				if (problem.site === 'luogu') {
+					client = new LuoguSessionClient({ fetch: (url, init) => this.fetchLuogu(session.electronSession, url, init), onSessionChange: () => toDisposable(() => { }), askCaptcha: async () => undefined }, false);
+				} else if (problem.site === 'nowcoder') {
+					client = new NowcoderSessionClient({ fetch: (url, init) => session.electronSession.fetch(url, init), onSessionChange: () => toDisposable(() => { }) });
+				} else {
+					client = new LanqiaoSessionClient({ transport: createLanqiaoTransport(session.electronSession), assertCurrent: current, onSessionChange: () => toDisposable(() => { }) });
+				}
+				result = client instanceof LanqiaoSessionClient ? await client.readProblem(problem, options ?? { family: 'cpp' }, controller.signal) : await client.readProblem(problem, controller.signal);
+			}
+			await checkCredentials?.(); current(); succeeded = true; return result;
+		} finally {
+			client?.dispose();
+			client = undefined;
+			if (!succeeded) { release(); }
+		}
+	}
+	async releaseBrowserOjProblem(windowId: number, requestId: string): Promise<void> {
+		if (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{1,100}$/.test(requestId)) { throw new Error('oj-statement-request-id'); }
+		const key = 'statement:' + windowId + ':' + requestId;
+		this.ojReads.get(key)?.release?.(); this.cancelledOjStatementReads.delete(key);
 	}
 
 	async cancelOjLanguageRead(windowId: number, requestId: string): Promise<void> {
@@ -447,27 +528,25 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		assertOjStatementTarget(problem);
 		if (this.cancelledOjStatementReads.delete('statement:' + windowId + ':' + requestId)) { throw new Error('oj-statement-cancelled'); }
 		const session = this.ojSession(windowId, scope);
-		return this.readStatementDocument(session, windowId, problem, requestId, () => {
-			if (this.ojSession(windowId, scope) !== session) { throw new Error('oj-connect-session-scope-changed'); }
-		});
-	}
-	private async readStatementDocument(session: BrowserSession, windowId: number, problem: ProblemRef, requestId: string, assertCurrent: () => void): Promise<ProblemDocument> {
-		if (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{1,100}$/.test(requestId)) { throw new Error('oj-statement-request-id'); }
-		assertOjStatementTarget(problem);
 		const key = 'statement:' + windowId + ':' + requestId;
-		if (this.cancelledOjStatementReads.delete(key)) { throw new Error('oj-statement-cancelled'); }
 		if (this.ojReads.has(key)) { throw new Error('oj-statement-request-busy'); }
 		const controller = new AbortController();
-		const current = () => { controller.signal.throwIfAborted(); assertCurrent(); };
-		this.ojReads.set(key, { windowId, operation: 'readStatement', cancel: () => controller.abort(new Error('oj-statement-cancelled')) });
+		const entry = { windowId, operation: 'readStatement', cancel: () => controller.abort(new Error('oj-statement-cancelled')) };
+		this.ojReads.set(key, entry);
 		try {
-			current();
-			const html = await createOjStatementRead(session.electronSession)(problem, controller.signal); current();
-			const oj = await fs.readFile(join(this.environmentMainService.appRoot, 'extensions/becoder.oj-connect/dist/site-scripts.js'), 'utf8'); current();
-			const companion = problem.site === 'codeforces' ? await fs.readFile(join(this.environmentMainService.appRoot, 'extensions/becoder.cph/dist/problem-parser.js'), 'utf8') : undefined; current();
-			const document = await parseOjStatement(problem, html, { oj, companion }, controller.signal); current();
-			return document;
-		} finally { this.ojReads.delete(key); }
+			return await this.readStatementDocument(session, problem, controller.signal, () => {
+				if (this.ojSession(windowId, scope) !== session) { throw new Error('oj-connect-session-scope-changed'); }
+			});
+		} finally { if (this.ojReads.get(key) === entry) { this.ojReads.delete(key); } }
+	}
+	private async readStatementDocument(session: BrowserSession, problem: ProblemRef, signal: AbortSignal, assertCurrent: () => void): Promise<ProblemDocument> {
+		const current = () => { signal.throwIfAborted(); assertCurrent(); };
+		current();
+		const html = await createOjStatementRead(session.electronSession)(problem, signal); current();
+		const oj = await fs.readFile(join(this.environmentMainService.appRoot, 'extensions/becoder.oj-connect/dist/site-scripts.js'), 'utf8'); current();
+		const companion = problem.site === 'codeforces' ? await fs.readFile(join(this.environmentMainService.appRoot, 'extensions/becoder.cph/dist/problem-parser.js'), 'utf8') : undefined; current();
+		const document = await parseOjStatement(problem, html, { oj, companion }, signal); current();
+		return document;
 	}
 	async readOjLanguages(windowId: number, scope: BrowserViewStorageScope, problem: ProblemRef, requestId: string): Promise<LanguageCatalogue> {
 		if (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{1,100}$/.test(requestId)) { throw new Error('oj-language-request-id'); }
@@ -549,6 +628,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 	}
 
 	private invalidateAtCoderAccount(windowId: number, sessionId: string, source?: AbortController): void {
+		for (const request of this.ojReads.values()) { if (request.operation === 'readBrowserProblem' && request.sessionId === sessionId && request.site === 'atcoder') { request.cancel(); } }
 		const windows = new Set([windowId, ...(this.atCoderAccounts.get(sessionId)?.windowIds ?? [])]);
 		for (const owner of windows) {
 			const key = owner + ':' + sessionId, pending = this.atCoderAccountReads.get(key);
@@ -559,6 +639,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 	}
 
 	private invalidateCodeforcesSession(sessionId: string, windowId: number, source?: CodeforcesSessionClient): void {
+		for (const request of this.ojReads.values()) { if (request.operation === 'readBrowserProblem' && request.sessionId === sessionId && request.site === 'codeforces') { request.cancel(); } }
 		const windows = new Set([windowId]);
 		for (const entry of this.codeforcesClients.values()) {
 			if (entry.session.id !== sessionId) { continue; }

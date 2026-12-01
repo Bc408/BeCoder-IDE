@@ -15,10 +15,13 @@ import { MockContextKeyService } from '../../../../../platform/keybinding/test/c
 import { browserProblemMenu, BrowserProblemContribution } from '../../electron-browser/features/browserProblemFeature.js';
 
 const taskUrl = 'https://atcoder.jp/contests/abc086/tasks/abc086_a';
+const beginCommand = (kind: 'get' | 'cph') => kind === 'get' ? '_becoder.ojConnect.beginBrowserGet' : '_becoder.cph.beginBrowserImport';
+const endCommand = (kind: 'get' | 'cph') => kind === 'get' ? '_becoder.ojConnect.endBrowserGet' : '_becoder.cph.endBrowserImport';
 
 function fixture(store: Pick<DisposableStore, 'add'>, sharedCommands?: ConstructorParameters<typeof BrowserProblemContribution>[3]) {
 	const attached = store.add(new Emitter<unknown>()), navigating = store.add(new Emitter<void>()), navigated = store.add(new Emitter<void>()), loading = store.add(new Emitter<{ loading: boolean }>());
 	const closed = store.add(new Emitter<void>()), disposed = store.add(new Emitter<void>()), storage = store.add(new Emitter<void>());
+	const invalidated = store.add(new Emitter<{ windowId: number; requestId: string }>());
 	const context = new MockContextKeyService();
 	context.createKey('activeEditor', 'workbench.editor.browser');
 	context.contextMatchesRules = (rule: ContextKeyExpression) => rule.evaluate({ getValue: key => context.getContextKeyValue(key) });
@@ -33,20 +36,26 @@ function fixture(store: Pick<DisposableStore, 'add'>, sharedCommands?: Construct
 	let resolve = async (_url: string): Promise<unknown> => ({ site: 'atcoder', nativeId: 'abc086/abc086_a', url: taskUrl });
 	let parse = async () => ({ url: taskUrl, json: '{}' });
 	let execute = async (_id: string, _args: unknown[]): Promise<unknown> => undefined;
+	let read = async (ref: unknown): Promise<unknown> => ({ ref });
+	let releaseError: Error | undefined;
+	let trusted = true;
 	const settings = { byContest: true, statementOnLeft: false, directories: { luogu: 'luogu', codeforces: 'codeforces', atcoder: 'atcoder', nowcoder: 'nowcoder', lanqiao: 'lanqiao' } };
 	const service = {
 		getChannel: () => ({
+			listen: (name: string) => { assert.strictEqual(name, 'onDidInvalidateBrowserOjProblem'); return invalidated.event; },
 			call: async (name: string, args: unknown[]) => {
 				serviceCalls.push({ name, args });
 				if (name === 'getProblemParserPatterns') { return ['https://atcoder.jp/contests/*/tasks/*', 'https://codeforces.com/problemset/problem/*/*']; }
 				if (name === 'resolveBrowserProblem') { return resolve(args[0] as string); }
-				if (name === 'openLuoguSession') { return 'luogu-session'; }
-				if (name === 'openNowcoderSession') { return 'nowcoder-session'; }
-				if (name === 'readOjProblem') {
+				if (name === 'openLuoguSession') { if (model.storageScope === 'ephemeral') { throw new Error('OJ Connect requires a persistent browser session.'); } return 'luogu-session'; }
+				if (name === 'openNowcoderSession') { if (model.storageScope === 'ephemeral') { throw new Error('OJ Connect requires a persistent browser session.'); } return 'nowcoder-session'; }
+				if (name === 'readBrowserOjProblem') {
 					const ref = await resolve(model.url) as { site: string };
-					if ((ref.site === 'luogu' || ref.site === 'nowcoder') ? args[0] !== ref.site + '-session' : args[0] !== model.id) { throw new Error('oj-connect-owner'); }
-					return { ref };
+					if (args[0] !== model.id || typeof args[3] !== 'string') { throw new Error('oj-connect-owner'); }
+					return read(ref);
 				}
+				if (name === 'releaseBrowserOjProblem') { if (releaseError) { throw releaseError; } return; }
+				if (name === 'cancelOjStatementRead') { return; }
 				if (name === 'parseProblem') { return parse(); }
 				throw new Error(name);
 			}
@@ -54,21 +63,24 @@ function fixture(store: Pick<DisposableStore, 'add'>, sharedCommands?: Construct
 	};
 	const commandService = sharedCommands ?? {
 		executeCommand: async (id: string, ...args: unknown[]) => {
-			if (id === '_becoder.cph.beginBrowserImport' || id === '_becoder.cph.endBrowserImport') { reservations.push({ id, args }); }
+			if (id === beginCommand('get') || id === endCommand('get') || id === beginCommand('cph') || id === endCommand('cph')) { reservations.push({ id, args }); }
 			else { commands.push({ id, args }); }
 			const result = await execute(id, args);
-			return id === '_becoder.cph.beginBrowserImport' ? result ?? true : result;
+			return id === beginCommand('get') || id === beginCommand('cph') ? result ?? true : result;
 		}
 	} as never;
 	const contribution = store.add(new BrowserProblemContribution(editor as never, context, service as never,
 		commandService,
 		{ info: (message: string) => messages.push(message), error: (error: unknown) => errors.push(error) } as never,
 		{ getValue: (key: string) => key.endsWith('groupByContest') ? settings.byContest : key.endsWith('statementOnLeft') ? settings.statementOnLeft : settings.directories } as never,
-		{ onDidChangeStorageScope: storage.event } as never));
+		{ onDidChangeStorageScope: storage.event } as never,
+		{ isWorkspaceTrusted: () => trusted } as never));
 	attached.fire({ model });
 	const settled = async () => { for (let index = 0; index < 10; index++) { await Promise.resolve(); } };
 	return {
-		context, model, contribution, commands, reservations, commandService, errors, messages, serviceCalls, settled, settings,
+		context, model, contribution, commands, reservations, commandService, errors, messages, serviceCalls, settled, settings, invalidated,
+		setRead: (value: typeof read) => { read = value; }, setReleaseError: (value: Error | undefined) => { releaseError = value; },
+		setTrusted: (value: boolean) => { trusted = value; },
 		setResolve: (value: typeof resolve) => { resolve = value; }, setParse: (value: typeof parse) => { parse = value; }, setExecute: (value: typeof execute) => { execute = value; },
 		detach: () => { editor.model = undefined; attached.fire({ model: undefined }); }, close: () => closed.fire(), disposeModel: () => disposed.fire(), changeStorage: () => storage.fire(),
 		navigate: (url: string) => { navigating.fire(); model.url = url; navigated.fire(); }, startNavigation: () => navigating.fire(), loading: () => loading.fire({ loading: model.loading }),
@@ -78,39 +90,103 @@ function fixture(store: Pick<DisposableStore, 'add'>, sharedCommands?: Construct
 
 suite('Browser problem actions', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	for (const phase of ['read', 'import', 'end'] as const) {
+		test(`native Session invalidation cancels only the matching Get during ${phase}`, async () => {
+			const f = fixture(store); await f.settled();
+			const started = new DeferredPromise<void>(), pending = new DeferredPromise<void>();
+			if (phase === 'read') { f.setRead(async ref => { await started.complete(); await pending.p; return { ref }; }); }
+			else { f.setExecute(async id => { if (id === (phase === 'import' ? '_becoder.ojConnect.importFromBrowser' : endCommand('get'))) { await started.complete(); await pending.p; } }); }
+			const run = f.contribution.run('get'); await started.p;
+			const read = f.serviceCalls.find(call => call.name === 'readBrowserOjProblem')!, windowId = read.args[1] as number, requestId = read.args[3] as string;
+			f.invalidated.fire({ windowId: windowId + 1, requestId }); f.invalidated.fire({ windowId, requestId: 'other-request' });
+			assert.strictEqual(f.commands.some(call => call.id.endsWith('cancelBrowserImport')), false);
+			f.invalidated.fire({ windowId, requestId });
+			await pending.complete(); await run;
+			assert.deepStrictEqual(f.commands.filter(call => call.id === '_becoder.ojConnect.cancelBrowserImport').map(call => call.args), [[requestId]]);
+			assert.strictEqual(f.serviceCalls.filter(call => call.name === 'releaseBrowserOjProblem').length, 1);
+			assert.strictEqual(f.invalidated.hasListeners(), false);
+			assert.deepStrictEqual(f.errors, []);
+			if (phase === 'read') { assert.strictEqual(f.commands.some(call => call.id === '_becoder.ojConnect.importFromBrowser'), false); }
+		});
+	}
+	for (const failure of ['end', 'release'] as const) {
+		test(`native Get release and extension end both run when ${failure} cleanup fails`, async () => {
+			const f = fixture(store); await f.settled();
+			if (failure === 'end') { f.setExecute(async id => { if (id === endCommand('get')) { throw new Error('end failed'); } }); }
+			else { f.setReleaseError(new Error('release failed')); }
+			await f.contribution.run('get');
+			assert.strictEqual(f.reservations.filter(call => call.id === endCommand('get')).length, 1);
+			assert.strictEqual(f.serviceCalls.filter(call => call.name === 'releaseBrowserOjProblem').length, 1);
+			assert.strictEqual(f.invalidated.hasListeners(), false);
+			assert.strictEqual(f.errors.length, 1);
+			f.setExecute(async () => undefined); f.setReleaseError(undefined);
+			await f.contribution.run('get');
+			assert.strictEqual(f.serviceCalls.filter(call => call.name === 'readBrowserOjProblem').length, 2, 'cleanup failure still retires the local import owner');
+		});
+	}
+	test('untrusted Get prompts before any extension command or native problem read', async () => {
+		const f = fixture(store); await f.settled(); f.setTrusted(false);
+		const before = f.serviceCalls.length;
+		f.setExecute(async () => { throw new Error('untrusted extension cannot activate'); });
+		await f.contribution.run('get');
+		assert.deepStrictEqual(f.errors, []);
+		assert.deepStrictEqual(f.messages, ['Trust this workspace before importing a problem.']);
+		assert.deepStrictEqual(f.commands, []); assert.deepStrictEqual(f.reservations, []);
+		assert.strictEqual(f.serviceCalls.length, before);
+	});
+	for (const site of ['luogu', 'nowcoder'] as const) {
+		test(`${site} temporary-session Get is independent of CPH admission`, async () => {
+			const f = fixture(store); await f.settled();
+			f.model.storageScope = 'ephemeral';
+			f.setResolve(async () => ({ site, nativeId: 'fixture', url: taskUrl }));
+			f.setExecute(async id => { if (id === '_becoder.cph.beginBrowserImport') { throw new Error('CPH is busy.'); } return true; });
+			await f.contribution.run('get');
+			assert.deepStrictEqual(f.errors, []);
+			assert.ok(f.commands.some(command => command.id === '_becoder.ojConnect.importFromBrowser'));
+			assert.strictEqual(f.serviceCalls.some(call => call.name === 'openLuoguSession' || call.name === 'openNowcoderSession'), false);
+		});
+	}
+	test('Get survives switching tabs during asynchronous preparation before publication', async () => {
+		const f = fixture(store); await f.settled();
+		f.setExecute(async id => { if (id === '_becoder.beacon.context') { f.detach(); } return undefined; });
+		await f.contribution.run('get');
+		assert.deepStrictEqual(f.errors, []);
+		assert.ok(f.commands.some(command => command.id === '_becoder.ojConnect.importFromBrowser'));
+		assert.strictEqual(f.commands.some(command => command.id.endsWith('cancelBrowserImport')), false);
+	});
 	for (const kind of ['get', 'cph'] as const) {
-		test(`${kind} obtains the shared workspace lease before any statement or parser work`, async () => {
+		test(`${kind} obtains its own admission before any statement or parser work`, async () => {
 			const f = fixture(store); await f.settled();
 			const entered = new DeferredPromise<void>(), ready = new DeferredPromise<boolean>();
-			f.setExecute(async id => { if (id === '_becoder.cph.beginBrowserImport') { await entered.complete(); return ready.p; } return undefined; });
+			f.setExecute(async id => { if (id === beginCommand(kind)) { await entered.complete(); return ready.p; } return undefined; });
 			const run = f.contribution.run(kind); await Promise.race([entered.p, run]);
-			assert.strictEqual(f.reservations[0]?.id, '_becoder.cph.beginBrowserImport');
+			assert.strictEqual(f.reservations[0]?.id, beginCommand(kind));
 			assert.strictEqual(f.commands.length, 0, 'even acquisition scope is captured only after workspace admission');
-			assert.strictEqual(f.serviceCalls.some(call => call.name === 'readOjProblem' || call.name === 'parseProblem'), false);
+			assert.strictEqual(f.serviceCalls.some(call => call.name === 'readBrowserOjProblem' || call.name === 'parseProblem'), false);
 			await ready.complete(true); await run;
-			assert.deepStrictEqual(f.reservations.map(value => value.id), ['_becoder.cph.beginBrowserImport', '_becoder.cph.endBrowserImport']);
+			assert.deepStrictEqual(f.reservations.map(value => value.id), [beginCommand(kind), endCommand(kind)]);
 			assert.strictEqual(f.reservations[0].args[0], f.reservations[1].args[0]);
 		});
 		test(`${kind} never parses or replays a workspace reservation refused by another window`, async () => {
 			const f = fixture(store); await f.settled();
-			f.setExecute(async id => { if (id === '_becoder.cph.beginBrowserImport') { throw new Error('workspace busy'); } });
+			f.setExecute(async id => { if (id === beginCommand(kind)) { throw new Error('workspace busy'); } });
 			await f.contribution.run(kind);
 			assert.strictEqual(f.errors.length, 1);
 			assert.strictEqual(f.commands.length, 0);
-			assert.strictEqual(f.serviceCalls.some(call => call.name === 'readOjProblem' || call.name === 'parseProblem'), false);
-			assert.strictEqual(f.reservations.filter(value => value.id === '_becoder.cph.beginBrowserImport').length, 1);
+			assert.strictEqual(f.serviceCalls.some(call => call.name === 'readBrowserOjProblem' || call.name === 'parseProblem'), false);
+			assert.strictEqual(f.reservations.filter(value => value.id === beginCommand(kind)).length, 1);
 		});
 	}
 	test('navigation while waiting for workspace admission cancels the exact reservation and cannot read later', async () => {
 		const f = fixture(store); await f.settled();
 		const entered = new DeferredPromise<void>(), ready = new DeferredPromise<boolean>();
-		f.setExecute(async id => { if (id === '_becoder.cph.beginBrowserImport') { await entered.complete(); return ready.p; } return undefined; });
+		f.setExecute(async id => { if (id === beginCommand('get')) { await entered.complete(); return ready.p; } return undefined; });
 		const run = f.contribution.run('get'); await Promise.race([entered.p, run]);
-		assert.strictEqual(f.reservations[0]?.id, '_becoder.cph.beginBrowserImport');
+		assert.strictEqual(f.reservations[0]?.id, beginCommand('get'));
 		f.navigate('https://example.com/'); await ready.complete(true); await run;
-		assert.deepStrictEqual(f.commands.map(value => value.id), ['_becoder.cph.cancelBrowserImport']);
+		assert.deepStrictEqual(f.commands.map(value => value.id), ['_becoder.ojConnect.cancelBrowserImport']);
 		assert.strictEqual(f.commands[0].args[0], f.reservations[0].args[0]);
-		assert.strictEqual(f.reservations.at(-1)?.id, '_becoder.cph.endBrowserImport');
+		assert.strictEqual(f.reservations.at(-1)?.id, endCommand('get'));
 		assert.deepStrictEqual(f.errors, []);
 	});
 	test('a dismissed workspace choice ends its reservation without reading or importing', async () => {
@@ -119,12 +195,12 @@ suite('Browser problem actions', () => {
 		await f.contribution.run('cph');
 		assert.deepStrictEqual(f.commands, []);
 		assert.deepStrictEqual(f.reservations.map(value => value.id), ['_becoder.cph.beginBrowserImport', '_becoder.cph.endBrowserImport']);
-		assert.strictEqual(f.serviceCalls.some(call => call.name === 'parseProblem' || call.name === 'readOjProblem'), false);
+		assert.strictEqual(f.serviceCalls.some(call => call.name === 'parseProblem' || call.name === 'readBrowserOjProblem'), false);
 		assert.strictEqual(f.context.getContextKeyValue('browserProblemImportBusy'), false);
 	});
 	test('a failed admission and failed cleanup report one import error and retire the local owner', async () => {
 		const f = fixture(store); await f.settled();
-		f.setExecute(async id => { if (id === '_becoder.cph.beginBrowserImport' || id === '_becoder.cph.endBrowserImport') { throw new Error('extension unavailable'); } });
+		f.setExecute(async id => { if (id === beginCommand('get') || id === endCommand('get')) { throw new Error('extension unavailable'); } });
 		await f.contribution.run('get');
 		assert.strictEqual(f.errors.length, 1);
 		assert.strictEqual(f.context.getContextKeyValue('browserProblemImportBusy'), false);
@@ -142,7 +218,7 @@ suite('Browser problem actions', () => {
 				const rejected = second.contribution.run(secondKind); await second.settled();
 				await pending.complete(); await Promise.all([importing, rejected]);
 				assert.strictEqual(second.messages.length, 1, 'the second browser reports the shared import occupancy');
-				assert.strictEqual(second.serviceCalls.some(call => call.name === 'parseProblem' || call.name === 'readOjProblem'), false);
+				assert.strictEqual(second.serviceCalls.some(call => call.name === 'parseProblem' || call.name === 'readBrowserOjProblem'), false);
 				assert.strictEqual(first.commands.filter(command => command.id === '_becoder.beacon.context').length, 1, 'the rejected action is never queued');
 				assert.deepStrictEqual([...first.errors, ...second.errors], []);
 				await second.contribution.run(secondKind);
@@ -180,7 +256,7 @@ suite('Browser problem actions', () => {
 		const rejected = third.contribution.run('get'); await third.settled();
 		await pending.complete(); await Promise.all([importing, rejected]);
 		assert.strictEqual(third.messages.length, 1);
-		assert.strictEqual(third.serviceCalls.some(call => call.name === 'readOjProblem'), false);
+		assert.strictEqual(third.serviceCalls.some(call => call.name === 'readBrowserOjProblem'), false);
 		assert.strictEqual(first.commands.filter(command => command.id === '_becoder.ojConnect.importFromBrowser').length, 1, 'only the first completed Get was published');
 	});
 	for (const kind of ['get', 'cph'] as const) {
@@ -194,8 +270,8 @@ suite('Browser problem actions', () => {
 		});
 	}
 	for (const [site, url, session] of [
-		['luogu', 'https://www.luogu.com.cn/problem/P1001', 'luogu-session'],
-		['nowcoder', 'https://ac.nowcoder.com/acm/problem/18204', 'nowcoder-session'],
+		['luogu', 'https://www.luogu.com.cn/problem/P1001', 'browser-fixture'],
+		['nowcoder', 'https://ac.nowcoder.com/acm/problem/18204', 'browser-fixture'],
 		['atcoder', taskUrl, 'browser-fixture'],
 		['codeforces', 'https://codeforces.com/problemset/problem/1/A', 'browser-fixture'],
 		['lanqiao', 'https://www.lanqiao.cn/problems/254/learning/', 'browser-fixture']
@@ -205,8 +281,8 @@ suite('Browser problem actions', () => {
 			f.setResolve(async () => ({ site, nativeId: 'fixture', url })); f.navigate(url); await f.settled();
 			await f.contribution.run('get');
 			assert.deepStrictEqual(f.errors, []);
-			assert.strictEqual(f.serviceCalls.find(call => call.name === 'readOjProblem')?.args[0], session);
-			if (site === 'lanqiao') { assert.deepStrictEqual(f.serviceCalls.find(call => call.name === 'readOjProblem')?.args[3], { family: 'cpp' }); }
+			assert.strictEqual(f.serviceCalls.find(call => call.name === 'readBrowserOjProblem')?.args[0], session);
+			assert.strictEqual(f.serviceCalls.find(call => call.name === 'readBrowserOjProblem')?.args[4], undefined, 'the native reader owns default source-family selection');
 			assert.strictEqual(f.commands[0]?.id, '_becoder.beacon.context');
 			assert.strictEqual(f.commands[1]?.id, '_becoder.ojConnect.importFromBrowser');
 			assert.deepStrictEqual(f.commands[1]?.args[2], { scope: undefined, trigger: 'get-problem' });
@@ -248,8 +324,8 @@ suite('Browser problem actions', () => {
 		const run = f.contribution.run('get'); await started.p;
 		await f.contribution.run('cph');
 		f.navigate('https://example.com/'); await pending.complete(); await run;
-		assert.deepStrictEqual(f.commands.map(command => command.id), ['_becoder.beacon.context', '_becoder.ojConnect.importFromBrowser', '_becoder.cph.cancelBrowserImport', '_becoder.ojConnect.cancelBrowserImport']);
-		assert.strictEqual(f.commands[1].args[1], f.commands[3].args[0]);
+		assert.deepStrictEqual(f.commands.map(command => command.id), ['_becoder.beacon.context', '_becoder.ojConnect.importFromBrowser', '_becoder.ojConnect.cancelBrowserImport']);
+		assert.strictEqual(f.commands[1].args[1], f.commands[2].args[0]);
 		assert.strictEqual(f.context.getContextKeyValue('browserProblemImportBusy'), false);
 		assert.deepStrictEqual(f.errors, []);
 	});
@@ -284,7 +360,7 @@ suite('Browser problem actions', () => {
 			f.setExecute(async id => { if (id === '_becoder.beacon.context') { f.settings.statementOnLeft = false; } });
 			await f.contribution.run(kind);
 			const command = f.commands.find(command => command.id === (kind === 'get' ? '_becoder.ojConnect.importFromBrowser' : '_becoder.cph.importProblem'))!;
-			assert.deepStrictEqual(command.args[kind === 'get' ? 4 : 5], { readingGroupId: 1, statementOnLeft: true });
+			assert.deepStrictEqual(command.args[kind === 'get' ? 4 : 5], { readingGroupId: 1, statementOnLeft: true, ...(kind === 'get' ? { browserGetRequestId: command.args[1] } : {}) });
 		});
 	}
 	for (const invalidation of ['navigate', 'close', 'disposeModel', 'changeStorage'] as const) {

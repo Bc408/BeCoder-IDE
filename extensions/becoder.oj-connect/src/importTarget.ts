@@ -10,7 +10,7 @@ import { contestDirectoryName } from './contestNaming';
 import { resolveContestDirectory } from './contestDirectoryStore';
 
 export interface ImportTarget { directory: string; fileName: string; subdirectory?: string }
-export interface ImportOptions { byContest?: boolean; contestTitle?: string; root?: string; signal?: AbortSignal }
+export interface ImportOptions { byContest?: boolean; contestTitle?: string; root?: string; signal?: AbortSignal; readOnly?: boolean }
 
 /** Names are display hints; the stable contest ID always remains the grouping authority. */
 export function problemImportTarget(problem: ProblemRef, directory: string, fileName: string, options: ImportOptions = {}): ImportTarget {
@@ -18,7 +18,7 @@ export function problemImportTarget(problem: ProblemRef, directory: string, file
 	fileName = fileName.toLowerCase();
 	let subdirectory: string | undefined;
 	if (options.byContest) {
-		subdirectory = options.root ? resolveContestDirectory(options.root, directory, problem, options.contestTitle, options.signal ?? new AbortController().signal) : contestDirectoryName(problem, options.contestTitle);
+		subdirectory = options.root ? resolveContestDirectory(options.root, directory, problem, options.contestTitle, options.signal ?? new AbortController().signal, options.readOnly) : contestDirectoryName(problem, options.contestTitle);
 	}
 	return { directory, ...(subdirectory ? { subdirectory } : {}), fileName };
 }

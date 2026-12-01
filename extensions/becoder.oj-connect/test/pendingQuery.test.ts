@@ -29,7 +29,7 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 	let problemActions!: ProblemActions;
 	const imports: unknown[] = [];
 	const notices: ReturnType<typeof deferred<string | undefined>>[] = [];
-	const warnings: string[] = [];
+	const warnings: string[] = [], information: string[] = [];
 	const errors: string[] = [], prepared: ProblemRef[] = [], sentInputs: unknown[] = [];
 	const queries: { attemptId: string; result: ReturnType<typeof deferred<SubmissionOutcome>> }[] = [];
 	const opened: { record: RecordRef; sourceUri: string }[] = [];
@@ -52,17 +52,19 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 	const disposable = () => ({ dispose() { } });
 	const sourcePath = options.sourcePath ?? (lanqiao ? 'C:/practice/lanqiao/254.cpp' : 'C:/practice/luogu/P1001.cpp');
 	let sourceText = 'int main() {}';
-	const source = { uri: { scheme: 'file', fsPath: sourcePath, toString: () => options.sourceUri ?? 'file:///' + sourcePath }, languageId: 'cpp', version: 1, isClosed: false, getText: () => sourceText };
+	const source = { uri: { scheme: 'file', fsPath: sourcePath, toString: () => options.sourceUri ?? (options.importRoot ? pathToFileURL(sourcePath).href : 'file:///' + sourcePath) }, languageId: 'cpp', version: 1, isClosed: false, getText: () => sourceText };
+	const openedDocuments = new Map<string, typeof source>();
+	const uri = (value: string) => ({ scheme: 'file', fsPath: fileURLToPath(value), toString: () => value });
 	const record = (id: string): Extract<SubmissionOutcome, { kind: 'record' }> => {
 		const ref = { problem, id, url: lanqiao ? 'https://www.lanqiao.cn/problems/254/submissions/' + id + '/' : 'https://www.luogu.com.cn/record/' + id };
 		return { kind: 'record', record: ref, ...(lanqiao ? { observed: { attemptId: 'attempt-1', snapshot: { ref, phase: 'finished' as const, rawStatus: 'AC', sourceVerification: options.verification ?? 'matched' } } } : {}) };
 	};
 	const vscode = {
-		extensions: { getExtension: () => ({ activate: async () => ({ acquireImportLease: async () => async () => { }, readProblemAssociation: async () => options.associationPending ? options.associationPending.promise : options.association ? { url: options.association } : undefined }) }) },
+		extensions: { getExtension: () => ({ activate: async () => ({ acquireImportLease: async () => async () => { }, withoutSourceFollowing: async <T>(operation: () => Promise<T>) => operation(), assertImportAvailable: () => { if (blockedSamples) { throw new Error('unsaved-samples'); } }, readProblemAssociation: async () => options.associationPending ? options.associationPending.promise : options.association ? { url: options.association } : undefined }) }) },
 		ConfigurationTarget: { Global: 1 },
 		EventEmitter: class { event = disposable; fire() { } dispose() { } },
 		l10n: { t: (value: string, ...args: string[]) => value.replace('{0}', args[0]) },
-		Uri: { parse: (value: string) => value, file: (fsPath: string) => ({ scheme: 'file', fsPath, toString: () => 'file:///' + fsPath }) }, ViewColumn: { One: 1 },
+		Uri: { parse: uri, file: (fsPath: string) => ({ scheme: 'file', fsPath, toString: () => options.importRoot ? pathToFileURL(fsPath).href : 'file:///' + fsPath }) }, ViewColumn: { One: 1 },
 		commands: {
 			registerCommand: (id: string, action: (...args: any[]) => Promise<any>) => { commands.set(id, action); return disposable(); }, executeCommand: async (id: string, ...args: unknown[]) => {
 				if (id === '_becoder.ojConnect.prepareLayout') { layouts.push(structuredClone(args[0])); presentationOrder.push('prepare'); const left = (args[0] as { statementOnLeft?: boolean }).statementOnLeft; return { sourceColumn: left ? 2 : 1, readingColumn: left ? 1 : 2 }; }
@@ -101,7 +103,16 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 				return undefined;
 			}
 		},
-		workspace: { isTrusted: true, workspaceFolders: options.importRoot ? [{ uri: { scheme: 'file', fsPath: options.importRoot } }] : [], getWorkspaceFolder: () => options.workspaceRoot ? { uri: { scheme: 'file', fsPath: options.workspaceRoot } } : undefined, getConfiguration: () => ({ get: (key: string) => key === 'directories' ? options.directories : key === 'statementOnLeft' ? statementOnLeft : undefined, update: async () => { } }), onDidChangeConfiguration: () => ({ dispose() { } }), onDidGrantWorkspaceTrust: () => ({ dispose() { } }), openTextDocument: async () => { if (missingSource) { throw new Error('source-removed'); } return source; } },
+		workspace: { isTrusted: true, workspaceFolders: options.importRoot ? [{ uri: { scheme: 'file', fsPath: options.importRoot } }] : [], getWorkspaceFolder: () => options.workspaceRoot || options.importRoot ? { uri: { scheme: 'file', fsPath: options.workspaceRoot ?? options.importRoot } } : undefined, getConfiguration: () => ({ get: (key: string) => key === 'directories' ? options.directories : key === 'statementOnLeft' ? statementOnLeft : undefined, update: async () => { } }), onDidChangeConfiguration: () => ({ dispose() { } }), onDidGrantWorkspaceTrust: () => ({ dispose() { } }), openTextDocument: async (requested: ReturnType<typeof uri>) => {
+			if (missingSource) { throw new Error('source-removed'); }
+			if (!options.importRoot) { return source; }
+			if (path.resolve(requested.fsPath) === path.resolve(sourcePath) && !source.isClosed) { return source; }
+			const key = path.resolve(requested.fsPath), existing = openedDocuments.get(key);
+			if (existing && !existing.isClosed) { return existing; }
+			const contents = fs.readFileSync(requested.fsPath, 'utf8');
+			const opened = { ...source, uri: requested, isClosed: false, languageId: path.extname(requested.fsPath).toLowerCase() === '.c' ? 'c' : 'cpp', getText: () => contents };
+			openedDocuments.set(key, opened); return opened;
+		} },
 		window: {
 			activeTextEditor: { document: source, viewColumn: 1 },
 			registerWebviewViewProvider: disposable,
@@ -109,7 +120,8 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 			createOutputChannel: () => ({ appendLine() { }, dispose() { } }),
 			showQuickPick: async (options: unknown[]) => options[0], showTextDocument: async (document: typeof source) => { presentationOrder.push('source'); revealedSources.push(document.uri.toString()); vscode.window.activeTextEditor = { document, viewColumn: 1 }; },
 			showWarningMessage: (message: string, ...actions: string[]) => { if (!actions.length) { warnings.push(message); return Promise.resolve(undefined); } const notice = deferred<string | undefined>(); notices.push(notice); return notice.promise; },
-			showErrorMessage: async (message: string) => { errors.push(message); return undefined; }
+			showErrorMessage: async (message: string) => { errors.push(message); return undefined; },
+			showInformationMessage: async (message: string) => { information.push(message); return undefined; }
 		}
 	};
 	const extensionPath = require.resolve('../src/extension'); delete require.cache[extensionPath];
@@ -134,9 +146,14 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 	const extension = require('../src/extension'); const api = await extension.activate({ subscriptions, globalState: { get: () => undefined, update: async () => { } } });
 	t.after(async () => { await extension.deactivate(); subscriptions.forEach(value => value.dispose()); Module._load = original; delete require.cache[extensionPath]; });
 	return {
-		queries, opened, recordPresentations, notices, warnings, errors, prepared, sentInputs, previews, captures, problemCaptures, collections, collectionEvents, imports, statements, api,
+		queries, opened, recordPresentations, notices, warnings, information, errors, prepared, sentInputs, previews, captures, problemCaptures, collections, collectionEvents, imports, statements, api,
 		captureRecord: (snapshot: RecordSnapshot, attemptId?: string, sourceUri = source.uri.toString()) => captureRecord(snapshot.ref, sourceUri, options.scopeError ? undefined : options.scope, attemptId),
 		importCph: (document: ProblemDocument) => problemActions.importCph(source.uri.toString(), document),
+		resolveSource: (document: ProblemDocument, create: boolean) => problemActions.resolveSource!(document, create),
+		beginGet: (requestId: string) => commands.get('_becoder.ojConnect.beginBrowserGet')!(requestId),
+		endGet: (requestId: string) => commands.get('_becoder.ojConnect.endBrowserGet')!(requestId),
+		setFolders: (folders: string[]) => { vscode.workspace.workspaceFolders = folders.map(fsPath => ({ uri: { scheme: 'file', fsPath } })); },
+		setTrusted: (trusted: boolean) => { vscode.workspace.isTrusted = trusted; },
 		translate: (source: StatementRead, signal: AbortSignal) => problemActions.translateStatement!(source, 'zh-CN', signal, () => { }),
 		retryTranslation: (source: StatementRead, signal: AbortSignal) => (problemActions.retryTranslation as (ref: ProblemRef, target: 'zh-CN', signal: AbortSignal) => Promise<void>)(source.ref, 'zh-CN', signal),
 		translationJobs, translationRetries,
@@ -158,6 +175,30 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 		record
 	};
 }
+
+for (const extension of ['c', 'cpp', 'cc', 'cxx']) {
+	test(`browser CPH target resolves its unique .${extension} source without creating a cpp duplicate`, async t => {
+		const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oj-browser-cph-target-')));
+		t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+		const folder = path.join(root, 'luogu'); fs.mkdirSync(folder);
+		const source = path.join(folder, 'p1001.' + extension); fs.writeFileSync(source, 'user solution');
+		const f = await fixture(t, false, { importRoot: root });
+		const target = f.api.resolveImportTarget('https://www.luogu.com.cn/problem/P1001', '{}', root, { byContest: false, directories: { luogu: 'luogu', atcoder: 'atcoder', codeforces: 'codeforces', nowcoder: 'nowcoder', lanqiao: 'lanqiao' } }, new AbortController().signal, () => { });
+		assert.deepStrictEqual(target, { directory: 'luogu', fileName: 'p1001.' + extension, create: false });
+		assert.deepStrictEqual(fs.readdirSync(folder), [path.basename(source)]); assert.strictEqual(fs.readFileSync(source, 'utf8'), 'user solution');
+	});
+}
+
+test('browser CPH target rejects ambiguous sources before creating contest state', async t => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oj-browser-cph-ambiguous-')));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const folder = path.join(root, 'codeforces', 'cf_4'); fs.mkdirSync(folder, { recursive: true });
+	fs.writeFileSync(path.join(folder, '4_a.c'), 'C'); fs.writeFileSync(path.join(folder, '4_a.cpp'), 'C++');
+	const f = await fixture(t, false, { importRoot: root });
+	assert.throws(() => f.api.resolveImportTarget('https://codeforces.com/contest/4/problem/A', '{}', root, { byContest: true, directories: { luogu: 'luogu', atcoder: 'atcoder', codeforces: 'codeforces', nowcoder: 'nowcoder', lanqiao: 'lanqiao' } }, new AbortController().signal, () => { }), /multiple|matching|ambiguous/i);
+	assert.deepStrictEqual(fs.readdirSync(path.join(root, 'codeforces')), ['cf_4']);
+	assert.deepStrictEqual(fs.readdirSync(folder).sort(), ['4_a.c', '4_a.cpp']);
+});
 
 test('translation retry retains its exact request when another panel starts the same target from revised source', async t => {
 	const f = await fixture(t);
@@ -210,6 +251,44 @@ test('browser Get prepares the originating reading pair before showing the impor
 	assert.strictEqual(f.displayedLayouts.length, 1);
 });
 
+test('Get command without a folder offers guidance and ends without reading or creating a source', async t => {
+	const f = await fixture(t);
+	assert.strictEqual(await f.beginGet('without-folder'), false);
+	assert.deepStrictEqual(f.information, ['Open a folder before importing a problem.']);
+	assert.deepStrictEqual(f.readTargets, []); assert.deepStrictEqual(f.imports, []); assert.deepStrictEqual(f.layouts, []);
+});
+
+test('Get command rejects untrusted and multiple-folder windows before importing', async t => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-get-preconditions-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const f = await fixture(t, false, { importRoot: root });
+	f.setTrusted(false); await assert.rejects(f.beginGet('untrusted'), /trust/i);
+	f.setTrusted(true); f.setFolders([root, path.join(root, 'another')]);
+	await assert.rejects(f.beginGet('multi-root'), /single|folder/i);
+	assert.deepStrictEqual(fs.readdirSync(root), []); assert.deepStrictEqual(f.readTargets, []); assert.deepStrictEqual(f.layouts, []);
+});
+
+test('Get preflight ignores CPH draft state while its explicit sample import remains blocked', async t => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-get-cph-independent-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const f = await fixture(t, false, { importRoot: root }); f.blockSamples();
+	assert.strictEqual(await f.beginGet('get-during-cph-draft'), true); await f.endGet('get-during-cph-draft');
+	await assert.rejects(f.resolveSource(f.problemDocument('Samples'), true), /unsaved-samples/);
+	assert.deepStrictEqual(fs.readdirSync(root), []); assert.deepStrictEqual(f.imports, []);
+});
+
+test('actual panel source resolution reports missing source without writes and creates only on explicit import', async t => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-panel-source-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const sourcePath = path.join(root, 'luogu', 'p1001.cpp'), f = await fixture(t, false, { importRoot: root, sourcePath });
+	await assert.rejects(f.resolveSource(f.problemDocument('P1001'), false), /source-missing/);
+	assert.deepStrictEqual(fs.readdirSync(root), []);
+	const source = await f.resolveSource(f.problemDocument('P1001'), true);
+	assert.strictEqual(source.uri.fsPath, sourcePath); assert.strictEqual(fs.existsSync(sourcePath), true);
+	assert.deepStrictEqual(fs.readdirSync(root), ['luogu']); assert.deepStrictEqual(fs.readdirSync(path.dirname(sourcePath)), ['p1001.cpp']);
+	f.closeSource(); fs.writeFileSync(sourcePath, '// disk after close');
+	const reopened = await f.resolveSource(f.problemDocument('P1001'), false);
+	assert.notStrictEqual(reopened, source); assert.strictEqual(reopened.isClosed, false); assert.strictEqual(reopened.getText(), '// disk after close');
+	assert.deepStrictEqual(f.prepared, []); assert.deepStrictEqual(f.layouts, []);
+});
+
 test('structured statement sample import prepares its pair and ends focused on its original source', async t => {
 	const f = await fixture(t);
 	f.setStatementOnLeft(true);
@@ -248,13 +327,13 @@ test('an explicit query retains its side preference while reconciling a closed p
 	assert.deepStrictEqual(f.recordPresentations, [{ statementOnLeft: false }], 'changing the setting while waiting applies only to the next explicit action');
 });
 
-test('submit shortcut follows the saved source association and keeps the original source snapshot during lookup', async t => {
+test('submit shortcut confirms the matching saved association and keeps the original source snapshot during lookup', async t => {
 	const associationPending = deferred<{ url: string } | undefined>();
 	const f = await fixture(t, false, { associationPending });
 	const submitting = f.submit(); await f.settle();
 	f.editSource('changed during association lookup');
-	associationPending.resolve({ url: 'https://www.luogu.com.cn/problem/P1002' }); await f.settle();
-	assert.deepStrictEqual(f.prepared, [{ site: 'luogu', nativeId: 'P1002', url: 'https://www.luogu.com.cn/problem/P1002' }]);
+	associationPending.resolve({ url: 'https://www.luogu.com.cn/problem/P1001' }); await f.settle();
+	assert.deepStrictEqual(f.prepared, [{ site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' }]);
 	assert.strictEqual((f.sentInputs[0] as { source: string }).source, 'int main() {}');
 	f.notices[0].resolve(undefined); await submitting;
 });
@@ -272,11 +351,15 @@ test('unsupported saved submission associations never fall back to a misleading 
 	}
 });
 
-test('explicit statement submission retains its statement problem over a saved source association', async t => {
+test('explicit statement submission rejects a conflicting saved source association before preparing or sending', async t => {
 	const f = await fixture(t, false, { association: 'https://www.luogu.com.cn/problem/P1002' });
-	const submitting = f.submitProblem(f.problemDocument('P1001')); await f.settle();
-	assert.deepStrictEqual(f.prepared, [{ site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' }]);
-	f.notices[0].resolve(undefined); await submitting;
+	const submitting = f.submitProblem(f.problemDocument('P1001'));
+	const rejected = assert.rejects(submitting, /oj-connect-source-conflict/);
+	await f.settle();
+	f.notices[0]?.resolve(undefined);
+	await rejected;
+	assert.deepStrictEqual(f.prepared, []);
+	assert.deepStrictEqual(f.sentInputs, []);
 });
 
 test('shortcut opens a CPH-only imported problem in the integrated browser without a model or statement read', async t => {
@@ -288,21 +371,23 @@ test('shortcut opens a CPH-only imported problem in the integrated browser witho
 	await opening;
 });
 
-test('shortcut prefers the saved CPH URL over a misleading source filename', async t => {
+test('look and submit shortcuts reject a saved CPH URL conflicting with the source filename', async t => {
 	const ref = { site: 'nowcoder' as const, nativeId: 'contest/5657/A', url: 'https://ac.nowcoder.com/acm/contest/5657/A' };
 	const f = await fixture(t, false, { association: ref.url });
-	const opening = f.showProblem(); await f.settle();
-	assert.deepStrictEqual(f.readTargets, [ref]);
-	f.reads[0].resolve({ ...f.problemDocument('Sum'), ref }); await opening;
-	assert.strictEqual(f.shown[0].ref.site, 'nowcoder');
+	await f.showProblem(); await f.submit();
+	assert.deepStrictEqual(f.readTargets, []); assert.deepStrictEqual(f.prepared, []); assert.deepStrictEqual(f.sentInputs, []);
+	assert.deepStrictEqual(f.shown, []); assert.deepStrictEqual(f.browsers, []);
+	assert.strictEqual(f.errors.length, 2);
+	assert.ok(f.errors.every(message => /conflict/i.test(message)));
 });
 
 test('shortcut opens an explicitly unsupported statement in the browser and retains source content', async t => {
 	const url = 'https://ac.nowcoder.com/acm/contest/5657/A';
-	const f = await fixture(t, false, { association: url });
+	const sourcePath = 'C:/practice/nowcoder/5657_a.cpp';
+	const f = await fixture(t, false, { association: url, sourcePath });
 	const opening = f.showProblem(); await f.settle();
 	f.reads[0].reject(new Error('nowcoder-unsupported-contest')); await opening;
-	assert.deepStrictEqual(f.browsers, [{ sourceUri: 'file:///C:/practice/luogu/P1001.cpp', url, statementOnLeft: false }]);
+	assert.deepStrictEqual(f.browsers, [{ sourceUri: 'file:///' + sourcePath, url, statementOnLeft: false }]);
 	assert.deepStrictEqual(f.shown, []);
 });
 

@@ -1,4 +1,8 @@
 {
+	"Open a single local folder before using Get Problem or statement source actions.": "请打开单个本地文件夹后，再使用获取题目或题面源码操作。",
+	"No matching C/C++ source was found in this problem directory. Import its samples to CPH to create a source first.": "在本题应有目录中找不到匹配的 C/C++ 源码，请先导入样例到 CPH 以创建源码。",
+	"Multiple C/C++ sources match this problem in its directory. Keep one matching source, then try again.": "本题目录中存在多个匹配的 C/C++ 源码，请保留唯一匹配文件后重试。",
+	"The source directory and filename conflict with its saved CPH problem link. Correct the association before continuing.": "源码的目录和文件名与已保存的 CPH 题目链接冲突，请修正关联后重试。",
 	"Invalid contest directory name.": "比赛目录名称无效。",
 	"The contest registry path is linked or is not an ordinary file/directory.": "比赛目录记录路径是链接或不是普通文件／目录。",
 	"The contest registry metadata is invalid.": "比赛目录记录格式无效，请检查站点目录下的 .oj-connect/contests.json。",

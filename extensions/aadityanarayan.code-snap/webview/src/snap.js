@@ -8,6 +8,8 @@ const flashFx = $('#flash-fx');
 
 const SNAP_SCALE = 2;
 
+export const notifyReady = () => vscode.postMessage({ type: 'ready' });
+
 export const cameraFlashAnimation = async () => {
   flashFx.style.display = 'block';
   redraw(flashFx);

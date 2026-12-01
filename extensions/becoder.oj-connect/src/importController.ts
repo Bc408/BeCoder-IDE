@@ -10,8 +10,8 @@ import { readImportSettings, type ProblemImportSettings, type SiteDirectories } 
 import { SourceStore, captureSourceRoot } from './sourceStore';
 import { browserProblem } from './browserProblem';
 import type { IBeaconAcquisition } from 'becoder-beacon';
-import type { BrowserImportLease } from 'becoder-oj-connect';
 import { problemImportTarget, type ImportOptions, type ImportTarget } from './importTarget';
+import { locateProblemSource } from './sourceLocator';
 import { readPresentation, type ImportPresentation } from './presentation';
 
 export function browserImportTarget(input: string, directories: () => SiteDirectories, adapters: readonly OjAdapter[], options?: ImportOptions): ImportTarget | undefined {
@@ -24,11 +24,9 @@ export function browserImportTarget(input: string, directories: () => SiteDirect
 
 export interface ImportHost {
 	folders(): readonly string[];
-	selectFolder(folders: readonly string[]): Promise<string | undefined>;
 	directories(): SiteDirectories;
 	byContest?(): boolean;
 	acquireLease?(root: string): Promise<() => Promise<void>>;
-	claimBrowserImport?(requestId: string): Promise<BrowserImportLease>;
 	assertAssociation?(sourceUri: string, problem: ProblemDocument['ref']): Promise<void>;
 	open(sourceUri: string, document: ProblemDocument, signal: AbortSignal, presentation: ImportPresentation): Promise<void>;
 	acquired?(document: ProblemDocument, sourceUri: string, acquisition: IBeaconAcquisition | undefined): Promise<void>;
@@ -37,55 +35,80 @@ export class ImportController {
 	private active: AbortController | undefined;
 	private requestId: string | undefined;
 	private readonly cancelledRequests = new Set<string>();
+	private browserGet: { requestId: string; root: string; controller: AbortController; assertRoot(): void } | undefined;
 	private disposed = false;
 	constructor(private readonly adapters: readonly OjAdapter[], private readonly host: ImportHost, private readonly store = new SourceStore()) { }
-	async import(input: unknown, requestId?: string, acquisition?: IBeaconAcquisition, suppliedSettings?: ProblemImportSettings, suppliedPresentation?: ImportPresentation): Promise<{ sourceUri: string } | undefined> {
+	beginBrowserGet(requestId: string): void {
+		if (!requestId || this.disposed || this.active || this.browserGet) { throw new Error('A problem import is already in progress or OJ Connect is stopped.'); }
+		if (this.cancelledRequests.delete(requestId)) { throw new DOMException('Import cancelled.', 'AbortError'); }
+		const root = this.singleRoot();
+		this.browserGet = { requestId, root, controller: new AbortController(), assertRoot: captureSourceRoot(root) };
+	}
+	endBrowserGet(requestId: string): void {
+		this.cancel(requestId);
+		if (this.browserGet?.requestId === requestId) { this.browserGet = undefined; }
+	}
+	private singleRoot(): string {
+		const folders = this.host.folders();
+		if (!folders.length) { throw new Error('Open a folder before importing a problem.'); }
+		if (folders.length !== 1) { throw new Error('oj-connect-single-folder-required'); }
+		return folders[0];
+	}
+	async prepareSource(document: ProblemDocument, settings: ProblemImportSettings, beforeWrite?: () => void, signal: AbortSignal = new AbortController().signal, expectedRoot?: string): Promise<string> {
+		const root = this.singleRoot(), originalRoot = captureSourceRoot(root);
+		const checkRoot = () => {
+			signal.throwIfAborted(); originalRoot();
+			if (this.disposed || this.singleRoot() !== root || expectedRoot !== undefined && expectedRoot !== root) { throw new Error('The selected workspace changed.'); }
+		};
+		checkRoot();
+		const adapter = this.adapters.find(item => item.site === document.ref.site);
+		if (!adapter) { throw new Error('This site is not available yet.'); }
+		const release = await this.host.acquireLease?.(root);
+		try {
+			checkRoot(); beforeWrite?.();
+			const located = locateProblemSource(root, document.ref, settings, adapter.fileName(document.ref), document.contestTitle);
+			let sourcePath = located.sourcePath;
+			if (!sourcePath) {
+				const target = problemImportTarget(document.ref, settings.directories[document.ref.site], adapter.fileName(document.ref), { root, byContest: settings.byContest, contestTitle: document.contestTitle, signal });
+				sourcePath = (await this.store.openOrCreate(root, target.directory, target.fileName, signal, target.subdirectory)).sourcePath;
+			}
+			checkRoot();
+			const sourceUri = pathToFileURL(sourcePath).href;
+			await this.host.assertAssociation?.(sourceUri, document.ref);
+			checkRoot();
+			return sourceUri;
+		} finally { await release?.(); }
+	}
+	async import(input: unknown, requestId?: string, acquisition?: IBeaconAcquisition, suppliedSettings?: ProblemImportSettings, suppliedPresentation?: ImportPresentation): Promise<{ sourceUri: string }> {
 		if (requestId && this.cancelledRequests.delete(requestId)) { throw new DOMException('Import cancelled.', 'AbortError'); }
 		if (this.disposed || this.active) { throw new Error('A problem import is already in progress or OJ Connect is stopped.'); }
 		const controller = new AbortController(); this.active = controller; this.requestId = requestId;
-		let release: (() => Promise<void>) | undefined;
 		try {
 			const presentation = readPresentation(suppliedPresentation);
+			if (presentation.browserGetRequestId !== undefined && presentation.browserGetRequestId !== requestId) { throw new DOMException('Import cancelled.', 'AbortError'); }
 			const settings = readImportSettings(suppliedSettings ?? { byContest: this.host.byContest?.() ?? true, directories: this.host.directories() });
-			const document = validateProblem(input), adapter = this.adapters.find(item => item.site === document.ref.site);
-			if (!adapter) { throw new Error('This site is not available yet.'); }
-			const reservation = requestId ? await this.host.claimBrowserImport?.(requestId) : undefined;
-			if (reservation) { release = () => reservation.release(); }
-			const signal = reservation ? AbortSignal.any([controller.signal, reservation.signal]) : controller.signal;
-			signal.throwIfAborted(); reservation?.assertCurrent();
-			const folders = [...this.host.folders()];
-			if (!folders.length) { throw new Error('Open a folder before importing a problem.'); }
-			const roots = new Map(folders.map(folder => { try { return [folder, captureSourceRoot(folder)] as const; } catch { return [folder, undefined] as const; } }));
-			const root = reservation?.root ?? (folders.length === 1 ? folders[0] : await this.host.selectFolder(folders));
-			signal.throwIfAborted(); if (!root) { return undefined; }
-			if (!folders.includes(root) || !this.host.folders().includes(root)) { throw new Error('The selected workspace changed.'); }
-			const originalRoot = roots.get(root);
-			if (!originalRoot) { throw new Error('The selected workspace changed.'); }
-			const checkRoot = () => { signal.throwIfAborted(); reservation?.assertCurrent(); originalRoot(); };
-			checkRoot();
-			if (!reservation) { release = await this.host.acquireLease?.(root); }
-			signal.throwIfAborted();
-			checkRoot();
-			if (!this.host.folders().includes(root)) { throw new Error('The selected workspace changed.'); }
-			const target = problemImportTarget(document.ref, settings.directories[document.ref.site], adapter.fileName(document.ref), { root, byContest: settings.byContest, contestTitle: document.contestTitle, signal });
-			const result = await this.store.openOrCreate(root, target.directory, target.fileName, signal, target.subdirectory);
-			signal.throwIfAborted();
-			const sourceUri = pathToFileURL(result.sourcePath).href;
-			await this.host.assertAssociation?.(sourceUri, document.ref);
-			signal.throwIfAborted();
+			const document = validateProblem(input);
+			const operation = requestId ? this.browserGet : undefined;
+			if (requestId && operation?.requestId !== requestId) { throw new DOMException('Import cancelled.', 'AbortError'); }
+			const signal = operation ? AbortSignal.any([controller.signal, operation.controller.signal]) : controller.signal;
+			operation?.assertRoot(); signal.throwIfAborted();
+			const root = operation?.root ?? this.singleRoot();
+			const sourceUri = await this.prepareSource(document, settings, undefined, signal, root);
+			const checkRoot = () => { signal.throwIfAborted(); operation?.assertRoot(); if (this.singleRoot() !== root) { throw new Error('The selected workspace changed.'); } };
 			checkRoot();
 			await this.host.open(sourceUri, document, signal, presentation);
 			checkRoot();
 			try { await this.host.acquired?.(document, sourceUri, acquisition); } catch { /* Evidence storage cannot undo a successful user import. */ }
 			return { sourceUri };
-		} finally { try { await release?.(); } finally { this.active = undefined; this.requestId = undefined; } }
+		} finally { this.active = undefined; this.requestId = undefined; }
 	}
 	cancel(requestId: string): void {
 		if (!requestId) { return; }
+		if (this.browserGet?.requestId === requestId) { this.browserGet.controller.abort(); }
 		if (this.requestId === requestId) { this.active?.abort(); return; }
 		// A navigation may cancel the command while its extension is still activating.
 		this.cancelledRequests.add(requestId);
 		if (this.cancelledRequests.size > 64) { this.cancelledRequests.delete(this.cancelledRequests.values().next().value!); }
 	}
-	dispose(): void { this.disposed = true; this.active?.abort(); }
+	dispose(): void { this.disposed = true; this.active?.abort(); this.browserGet?.controller.abort(); this.browserGet = undefined; }
 }

@@ -1,5 +1,7 @@
 # OJ Connect 技术架构
 
+2026-12-01 修正：题面以题目身份复用，每次提交／CPH 动作通过 `sourceLocator.ts` 在当前单文件夹的应有目录只读查找 `.c/.cpp/.cc/.cxx`；没有文档对象、原文件身份或永久失效绑定。`readBrowserOjProblem` 明确拥有浏览器 Get 的 view ID 与原 Session，`readOjProblem` 保留洛谷／牛客当前持久会话快捷键读取。Get 的单文件夹前置独立于 CPH 门禁；展示源码期间仅抑制 CPH 自动跟随，不改变其测试与草稿。当前完整合同见[本轮方案](../superpowers/specs/2026-12-01-oj-connect-workflow-correction-design.md)，下方带历史日期的旧实现描述保留当轮含义。
+
 Beacon材料接入的现行合同见[Beacon架构](../beacon/architecture.md)及[实现状态](../beacon/implementation-status.md)。当前源码沿本扩展真实Get／Import／最终评测结果供证，并复用五站只读题面解析；problem仅存看题身份、文件与时间，题面由fetchProblem读入。模型取材不重放用户动作、不回写看题行为、不获得登录／提交权限。正常所选Beacon根的采集与模式消费分别校验，Blackout仍允许软件采集。本文既有站点用户流程与历史验收不自动成为Beacon新链路的真实流程验收。
 
 [产品与开发入口](README.md) · [开发指南](../development.md)
@@ -10,7 +12,9 @@ Beacon材料接入的现行合同见[Beacon架构](../beacon/architecture.md)及
 
 源码与阅读内容的左右位置由原生编辑组单一负责：`_becoder.ojConnect.prepareLayout` 根据本次冻结的 `statementOnLeft` 和可选浏览器组准备水平配对、返回源码与阅读列；OJ Connect 在精确阅读列创建或重新显示题面／评测，CPH 保留原网页并在展示样例后归还源码焦点。源码快捷键的官网回退使用 `_becoder.ojConnect.openBrowserForSource`，不依赖全局并排方向。只操作本次配对标签，不整体重排其他编辑组；页面异步刷新不重新聚焦。浏览器导入请求持有原始 input／model 的导航、关闭与会话监听，正常发布替换可见浏览器 pane 不等于用户取消。
 
-浏览器 Get／Import 在网页读取前经 `_becoder.cph.beginBrowserImport` 提前选择一次实际工作区根并持有既有规范根 pipe。CPH 的 `BrowserImports` 独占 requestId、根身份、取消及 permit 领取；OJ／CPH 导入控制器仅领取一次并在 finally 释放，不重复选根或竞争已持根锁。原生 finally 的 end 及导航取消按同 requestId 退役，领取后的占用须等消费者收尾，旧动作不能清理新动作；不同根独立。额外 CPH 题源的根 store 只可借用与自身规范根相同的真实 permit，子目录和普通导入保持原租约。源码验证与真实多窗口 GUI 验收分别见[第二轮审查](../release-2.2.0-review-round2-2026-11-30.md)。
+浏览器 Get 在网页读取前经 `_becoder.ojConnect.beginBrowserGet` 核对已信任的单个本地文件夹并捕获根身份，进入文件发布时才取得既有写租约；不经 CPH 导入门禁。浏览器 Import to CPH 保留 `_becoder.cph.beginBrowserImport`：提前选择一次实际工作区根并持有既有规范根 pipe，由 `BrowserImports` 独占 requestId、根身份、取消及 permit 领取。导入控制器仅领取一次并在 finally 释放，不重复选根或竞争已持根锁。end 及导航取消按同 requestId 退役，领取后的占用须等消费者收尾，旧动作不能清理新动作；不同根独立。额外 CPH 题源的根 store 只可借用与自身规范根相同的真实 permit，子目录和普通导入保持原租约。[第二轮审查](../release-2.2.0-review-round2-2026-11-30.md)保留其当时的实现与验证记录。
+
+Get 原生请求从读题开始持有原网页与真实 Session 的短命监听，读取客户端在题面取得后即 dispose。已确认的身份失效、凭据改变或同 Session 的账号导航通过 `onDidInvalidateBrowserOjProblem` 取消精确窗口／请求；普通 AtCoder token 轮换保持有效。监听持续到扩展 end 完成后由 `releaseBrowserOjProblem` 幂等释放，失败、取消和窗口销毁同样释放。Get 的请求 ID 透传到原生布局，并在异步打开源码后再次核对该请求的取消信号，阻止失效布局继续聚焦；普通 CPH 与源码快捷键不带此标记。没有增加持久账号绑定或额外登录探测。
 
 2026-11-20 负责人确认第五站蓝桥核心闭环验收通过，四站既有协议保持各自所有者。蓝桥专属 `lanqiaoProtocol.ts` 静态读取当前官方语言目录、核对题型和投影记录，`lanqiaoTransport.ts` 只允许固定官方请求，`lanqiaoSessionClient.ts` 绑定窗口／Session／账号及一次发送权；`lanqiaoBridge.ts` 交付 opaque handle、活跃发送的本地阶段投影与经原生核对的正式记录。source → 有限执行 GET → 一次 report → 正式详情及本人列表核对，受理不明、取消和超时后只 GET。进度页从准备阶段展示，同一页面等待正式核验后升级；扩展按活跃句柄读取本地投影，受窗口、Session、生命周期与凭据版本约束，不增加官网请求或授予未确认记录权限。浏览器存储范围／工作区信任变化会先取消旧客户端，再使桥接及迟到响应失效。浏览器 Get 仍使用原网页 Session，包括临时会话；快捷键和提交沿用持久 Session。实现、核心验收与后续候选边界见[蓝桥实施记录](lanqiao-implementation-2026-11-20.md)。
 
@@ -32,7 +36,7 @@ Beacon材料接入的现行合同见[Beacon架构](../beacon/architecture.md)及
 | --- | --- |
 | 共同工作流 | `workflowController.ts` 固定源码、语言、草稿确认、取消与并发；确认回执后释放发送资源，再等待结果面板；`recordController.ts` 读取明确 ID，四站每轮约120秒，到期保留记录并允许继续查询；AtCoder 优先官网 Interval、缺失回退2秒，洛谷等待推送，牛客与 CF 沿用2秒 |
 | 站点适配 | `src/adapters/{luogu,atcoder,codeforces,nowcoder,lanqiao}/adapter.ts` 将原站业务封装在临时任务内；`site-scripts/` 包含 AtCoder 固定网页操作与 CF 题面读取 |
-| 共同界面 | `src/views/` 与 `webview/`；题面绑定源码和题目，评测页绑定正式 ID，Webview 消息不决定源码路径／正文／任意命令 |
+| 共同界面 | `src/views/` 与 `webview/`；题面持有题目并在动作时查找当前源码，评测页持有正式 ID，Webview 消息不决定源码路径／正文／任意命令 |
 | 受限宿主 | `browserOjConnectFeature.ts` 固定命令和本窗口页面；`atcoderBridge.ts`／`luoguBridge.ts`／`codeforcesBridge.ts`／`nowcoderBridge.ts` 管理不可伪造句柄与正式回执；`browserViewMainService.ts` 执行固定 recipe、真实 session、取消和只读核对 |
 | AtCoder 事务 | `atcoderTransaction.ts` 直接准备官方 submit 页，以完整表单内的明确源码／语言／题目进行一次页面内 fetch；无上传、Ace 同步和原生点击备用路线；复用返回列表及首次详情，保留基线排旧、账号、唯一候选和源码核对；正常全程不显现网页，验证超时在插件内提示 |
 | CF 原生事务 | `codeforcesSessionClient.ts` 持有同窗口／存储范围／账号的官方表单、提交前记录边界及临时回执；`codeforcesProtocol.ts` 用静态 HTML 与 Acorn 字面量核对普通赛后 Practice、`outputOnlyIndices` 和动态语言，拒绝 output-only；`codeforcesTransport.ts` 用显式 Session、Cookie 与手动重定向的 `net.request` 只发送一次源码；确认唯一新记录并回读源码，未知受理仅只读核对 |
@@ -145,9 +149,9 @@ URL 能力判断不预读题目或账号：主进程从固定内置路径加载 
 
 目录设置是站点直子目录名，需验证为合法、互不歧义的单级子目录，写入目标必须留在所选工作区内。设置修改影响后续导入与目录识别，不自动迁移用户文件。目录与文件名规则从同一解析入口取得，题面命令和提交命令不各自实现一份。
 
-浏览器 Import to CPH 对所有题源均使用已有 Companion DOM 解析器，成功后由 OJ Connect 的纯定位命令对支持题目提供配置目录和 adapter 文件名；未命中时走 CPH 默认行为，命中后的配置或 IO 错误直接报告，不降级写入另一位置。CPH 仍负责模板、源码新建和样例覆盖保护；精确目标固定为 `.cpp`，模板位置仍相对所选工作区根。已有源码不执行模板或占位符清理。
+浏览器 Import to CPH 对所有题源均使用已有 Companion DOM 解析器，成功后由 OJ Connect 定位支持题目的配置目录和 adapter 文件名；未命中站点时走 CPH 默认行为，命中后的配置或 IO 错误直接报告，不降级写入另一位置。CPH 获得根租约后由共同 locator 重查唯一 `.c/.cpp/.cc/.cxx`，已有候选以 `create:false` 交给精确源路径导入；候选消失则失败，不按模板重建。缺失候选仍新建 `.cpp`，模板位置相对所选工作区根。无对应 CPH 数据直接导入，已有数据询问替换样例；已有源码不执行模板或占位符清理。
 
-题面内的 CPH 动作继续使用 `_becoder.cph.importSamplesForSource`，把结构化样例关联到当前题面绑定的源码，与浏览器 DOM 解析路线分别保留。两条路线落到同一精确源码和 CPH 元数据，不依赖其他活跃编辑器；CPH 忙碌、样例有未保存修改或用户取消替换时保持原数据。仅 Get Problem 不创建 CPH 数据。
+题面内的 CPH 动作先检查 CPH 是否允许导入，再按当前文件夹与目录规则查找／创建源码，使用 `_becoder.cph.importSamplesForSource` 导入结构化样例。与浏览器 DOM 解析路线分别保留，不依赖其他活跃编辑器；CPH 忙碌、样例有未保存修改或用户取消替换时保持原数据。Get Problem 不创建 CPH 数据，也不触发 CPH 切题、自动保存或完成后的延迟跟随。
 
 复用已有题面解析与样例结构，保持空白、换行、单位及官网提供的上下文。页面到题目解析、题目到源码文件、题目到 CPH 是不同边界，应分别验证，不能用一次页面解析成功替代全部导入验收。
 

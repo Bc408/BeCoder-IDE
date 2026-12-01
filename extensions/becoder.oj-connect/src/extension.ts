@@ -11,7 +11,7 @@ import type { IBeaconAcquisition, IBeaconCollectionScope, IBeaconOjCapture } fro
 import { toBeaconProblemRecord, toBeaconVerdictRecord } from './beaconRecords';
 import { resolveBeaconProblemId } from './browserProblem';
 import { StatementCacheClient } from './statementCache';
-import type { BrowserImportLease, StatementTranslationTicket, StatementVersion } from 'becoder-oj-connect';
+import type { StatementTranslationTicket, StatementVersion } from 'becoder-oj-connect';
 import { CommandBrowserHost, CommandLuoguHost, CommandNowcoderHost, CommandCodeforcesHost, CommandLanqiaoHost } from './browserHost';
 import { LanqiaoAdapter } from './adapters/lanqiao/adapter';
 import { AtCoderAdapter } from './adapters/atcoder/adapter';
@@ -21,7 +21,8 @@ import { LuoguAdapter } from './adapters/luogu/adapter';
 import { SubmissionController } from './workflowController';
 import { ImportController, browserImportTarget } from './importController';
 import { readDirectories, readImportSettings, type ProblemImportSettings, type SiteId } from './settings';
-import { resolveProblem } from './problemResolver';
+import { resolveProblem, assertProblemAssociation } from './problemResolver';
+import { locateProblemSource } from './sourceLocator';
 import { ProblemPanel } from './views/problemPanel';
 import { RecordPanel } from './views/recordPanel';
 import { LoginView } from './views/loginView';
@@ -138,9 +139,9 @@ export async function activate(context: vscode.ExtensionContext) {
 	};
 	const mismatchNotices = new Set<string>();
 	context.subscriptions.push({ dispose: () => mismatchNotices.clear() });
-	const createOjCapture = (sourceUri: string, scope: IBeaconCollectionScope | undefined, identity: { attemptId?: string; recordKey?: string }) => {
+	const createOjCapture = (sourceUri: string, scope: IBeaconCollectionScope | undefined, attemptId?: string) => {
 		// Repeated delivery within this observation is idempotent; a later read is new evidence.
-		const observationId = identity.attemptId ?? randomUUID();
+		const observationId = attemptId ?? randomUUID();
 		const publishedRecords = new Set<string>();
 		let tail = Promise.resolve(), failed = false;
 		const enqueue = (operation: () => Promise<unknown>) => {
@@ -175,7 +176,7 @@ export async function activate(context: vscode.ExtensionContext) {
 		};
 	};
 	const publishObservedRecord = async (record: RecordSnapshot, sourceUri: string, scope: IBeaconCollectionScope | undefined, attemptId: string) => {
-		const capture = createOjCapture(sourceUri, scope, { attemptId, recordKey: JSON.stringify([record.ref.problem.site, record.ref.id, record.ref.url]) });
+		const capture = createOjCapture(sourceUri, scope, attemptId);
 		capture.accept({ record, sourceUri, attemptId });
 		await capture.finish();
 	};
@@ -188,14 +189,31 @@ export async function activate(context: vscode.ExtensionContext) {
 	const adapters = [new LuoguAdapter(new CommandLuoguHost(execute)), new AtCoderAdapter(new CommandBrowserHost(execute)), new NowcoderAdapter(new CommandNowcoderHost(execute)), new CodeforcesAdapter(new CommandCodeforcesHost(execute)), new LanqiaoAdapter(new CommandLanqiaoHost(execute))];
 	const directories = () => readDirectories(vscode.workspace.getConfiguration('becoder.ojConnect').get('directories'));
 	const workspaceRoot = (filePath: string) => vscode.workspace.getWorkspaceFolder(vscode.Uri.file(filePath))?.uri.fsPath;
+	const singleFolder = () => {
+		if (!vscode.workspace.isTrusted) { throw new Error(vscode.l10n.t('Trust this workspace before importing a problem.')); }
+		const folders = vscode.workspace.workspaceFolders ?? [];
+		if (!folders.length) { throw new Error(vscode.l10n.t('Open a folder before importing a problem.')); }
+		if (vscode.workspace.workspaceFile || folders.length !== 1 || folders[0].uri.scheme !== 'file') { throw new Error('oj-connect-single-folder-required'); }
+		return folders[0].uri.fsPath;
+	};
+	interface CphApi {
+		acquireImportLease(root: string): Promise<() => Promise<void>>;
+		withoutSourceFollowing<T>(operation: () => Promise<T>): Promise<T>;
+		assertImportAvailable(): void;
+	}
+	const cphApi = async () => {
+		const cph = vscode.extensions.getExtension<CphApi>('becoder.cph');
+		if (!cph) { throw new Error(vscode.l10n.t('The problem import service is unavailable.')); }
+		return cph.activate();
+	};
 	const openInBrowser = async (url: string) => { await vscode.commands.executeCommand('workbench.action.browser.open', { url, openToSide: true }); };
 	const login = new LoginView(context, adapters, execute, openInBrowser, site => problems?.refreshLanguages(site));
 	context.subscriptions.push(login, vscode.window.registerWebviewViewProvider('becoder.ojConnect.accounts', login));
 	const records = new RecordPanel(context, adapters, openInBrowser, async record => { await execute('_becoder.ojConnect.releaseRecord', record); }, (outcome, sourceUri, onRecord, isOpen, scope, onPresentation) => {
 		const value: Pending = { outcome, sourceUri, onRecord, isOpen, scope, onPresentation }; pending = value;
 		return () => continueQuery(value, true);
-	}, (ref, sourceUri, scope, attemptId) => {
-		const capture = createOjCapture(sourceUri, scope, { attemptId, recordKey: JSON.stringify([ref.problem.site, ref.id, ref.url]) });
+	}, (_ref, sourceUri, scope, attemptId) => {
+		const capture = createOjCapture(sourceUri, scope, attemptId);
 		return { accept: record => capture.accept({ record, sourceUri: sourceUri || undefined, attemptId }), finish: capture.finish };
 	}, (sourceUri, value) => prepareLayout(sourceUri, presentation(value)));
 	const presentation = (input?: unknown): ImportPresentation => {
@@ -237,7 +255,7 @@ export async function activate(context: vscode.ExtensionContext) {
 		onRecord: publishObservedRecord,
 		onEvaluation: (attemptId, evaluation, sourceUri, scope) => {
 			let capture = evaluationCaptures.get(attemptId);
-			if (!capture) { capture = createOjCapture(sourceUri, scope, { attemptId }); evaluationCaptures.set(attemptId, capture); }
+			if (!capture) { capture = createOjCapture(sourceUri, scope, attemptId); evaluationCaptures.set(attemptId, capture); }
 			capture.accept({ attemptId, evaluation, sourceUri });
 		},
 		onEvaluationEnd: async attemptId => { const capture = evaluationCaptures.get(attemptId); evaluationCaptures.delete(attemptId); await capture?.finish(); }
@@ -277,15 +295,17 @@ export async function activate(context: vscode.ExtensionContext) {
 	};
 	const submitDocument = async (document: vscode.TextDocument, problem?: ProblemRef) => {
 		const input = snapshot(document), value = presentation();
-		if (!problem) {
-			const cph = vscode.extensions.getExtension<{ readProblemAssociation?(sourceUri: string): Promise<{ url: string } | undefined> }>('becoder.cph');
-			const association = await (await cph?.activate())?.readProblemAssociation?.(input.uri);
-			if (association) {
-				let url: URL | undefined;
-				try { url = new URL(association.url); } catch { /* An invalid saved association must never fall back to the filename. */ }
-				problem = url && ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password ? adapters.map(adapter => adapter.resolve(association.url)).find(value => !!value) : undefined;
-				if (!problem) { throw new Error(vscode.l10n.t('OJ Connect cannot submit the problem saved for this source. Open its official page to submit.')); }
-			}
+		const resolution = resolveProblem(document.uri.fsPath, directories(), adapters, workspaceRoot(document.uri.fsPath));
+		const cph = vscode.extensions.getExtension<{ readProblemAssociation?(sourceUri: string): Promise<{ url: string } | undefined> }>('becoder.cph');
+		const association = await (await cph?.activate())?.readProblemAssociation?.(input.uri);
+		if (association) {
+			let url: URL | undefined;
+			try { url = new URL(association.url); } catch { /* An invalid saved association must never fall back to the filename. */ }
+			const associated = url && ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password ? adapters.map(adapter => adapter.resolve(association.url)).find(value => !!value) : undefined;
+			if (!associated) { throw new Error(vscode.l10n.t('OJ Connect cannot submit the problem saved for this source. Open its official page to submit.')); }
+			assertProblemAssociation(resolution, associated);
+			if (problem) { assertProblemAssociation({ kind: 'problem', problem }, associated); }
+			else { problem = associated; }
 		}
 		const scope = await collectionScope();
 		const outcome = await controller!.submit(input, problem, scope, value);
@@ -312,6 +332,23 @@ export async function activate(context: vscode.ExtensionContext) {
 		},
 		preferredLanguage: (site, family) => controller!.preferredLanguage(site, family),
 		selectLanguage: (site, family, languageId) => controller!.selectLanguage(site, family, languageId),
+		resolveSource: async (document, create) => {
+			const root = singleFolder(), settings = importSettings();
+			let sourceUri: string;
+			if (create) {
+				const cph = await cphApi();
+				cph.assertImportAvailable();
+				sourceUri = await importer.prepareSource(document, settings, () => cph.assertImportAvailable(), undefined, root);
+			} else {
+				const adapter = adapters.find(adapter => adapter.site === document.ref.site)!;
+				const located = locateProblemSource(root, document.ref, settings, adapter.fileName(document.ref), document.contestTitle);
+				if (!located.sourcePath) { throw new Error('oj-connect-source-missing'); }
+				sourceUri = vscode.Uri.file(located.sourcePath).toString();
+			}
+			const source = await vscode.workspace.openTextDocument(vscode.Uri.parse(sourceUri));
+			if (singleFolder() !== root || source.isClosed) { throw new Error('The selected workspace changed.'); }
+			return source;
+		},
 		submit: async (source, document) => submitDocument(source, document.ref),
 		importCph: async (sourceUri, document) => {
 			const value = presentation();
@@ -332,23 +369,20 @@ export async function activate(context: vscode.ExtensionContext) {
 		const settings = readImportSettings(snapshot);
 		const ref = adapters.map(adapter => adapter.resolve(url)).find(value => !!value);
 		if (!ref) { throw new Error(vscode.l10n.t('The problem import destination is no longer available.')); }
-		try { return browserImportTarget(url, () => ({ ...settings.directories }), adapters, { root, signal, byContest: settings.byContest, contestTitle: companionContestTitle(json, ref) }); }
+		try {
+			const contestTitle = companionContestTitle(json, ref), adapter = adapters.find(adapter => adapter.site === ref.site)!;
+			const located = locateProblemSource(root, ref, settings, adapter.fileName(ref), contestTitle);
+			assertCurrent(); signal.throwIfAborted();
+			return located.sourcePath ? { ...located.target, fileName: path.basename(located.sourcePath), create: false as const } : browserImportTarget(url, () => ({ ...settings.directories }), adapters, { root, signal, byContest: settings.byContest, contestTitle });
+		}
 		catch (error) { if (error instanceof Error && error.name !== 'AbortError') { error.message = userError(error); } throw error; }
 	};
 	const importer = new ImportController(adapters, {
 		folders: () => (vscode.workspace.isTrusted ? vscode.workspace.workspaceFolders ?? [] : []).filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath), directories,
 		byContest: () => importSettings().byContest,
-		claimBrowserImport: async requestId => {
-			const cph = vscode.extensions.getExtension<{ claimBrowserImport(requestId: string): BrowserImportLease }>('becoder.cph');
-			if (!cph) { throw new Error(vscode.l10n.t('The problem import service is unavailable.')); }
-			return (await cph.activate()).claimBrowserImport(requestId);
-		},
 		acquireLease: async root => {
-			const cph = vscode.extensions.getExtension<{ acquireImportLease(root: string): Promise<() => Promise<void>> }>('becoder.cph');
-			if (!cph) { throw new Error(vscode.l10n.t('The problem import service is unavailable.')); }
-			return (await cph.activate()).acquireImportLease(root);
+			return (await cphApi()).acquireImportLease(root);
 		},
-		selectFolder: async folders => (await vscode.window.showQuickPick(folders.map(folder => ({ label: path.basename(folder), description: folder, folder })), { title: vscode.l10n.t('Choose an import folder') }))?.folder,
 		assertAssociation: async (sourceUri, problem) => {
 			const cph = vscode.extensions.getExtension<{ readProblemAssociation?(uri: string): Promise<{ url: string } | undefined> }>('becoder.cph');
 			const association = await (await cph?.activate())?.readProblemAssociation?.(sourceUri);
@@ -358,9 +392,12 @@ export async function activate(context: vscode.ExtensionContext) {
 		},
 		open: async (sourceUri, document, signal, value) => {
 			signal.throwIfAborted();
-			const source = await vscode.workspace.openTextDocument(vscode.Uri.parse(sourceUri));
-			signal.throwIfAborted();
-			await problems.open(document, sourceUri, source, () => !signal.aborted, value);
+			const cph = await cphApi();
+			await cph.withoutSourceFollowing(async () => {
+				const source = await vscode.workspace.openTextDocument(vscode.Uri.parse(sourceUri));
+				signal.throwIfAborted();
+				await problems.open(document, sourceUri, source, () => !signal.aborted, value);
+			});
 		},
 		acquired: async (document, sourceUri, acquisition) => { if (acquisition) { await publishAcquiredProblem(document, sourceUri, Date.now(), acquisition.trigger, acquisition.scope); } }
 	});
@@ -380,8 +417,20 @@ export async function activate(context: vscode.ExtensionContext) {
 	};
 	const currentDocument = () => { const document = vscode.window.activeTextEditor?.document; if (!document) { throw new Error(vscode.l10n.t('Focus the C/C++ source editor.')); } return document; };
 	let problemRead: AbortController | undefined;
+	let browserGetRequest: string | undefined;
 	context.subscriptions.push({ dispose: () => { problemRead?.abort(); problemRead = undefined; } });
+	if (vscode.workspace.onDidChangeWorkspaceFolders) { context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => { if (browserGetRequest) { importer.endBrowserGet(browserGetRequest); browserGetRequest = undefined; } })); }
 	context.subscriptions.push(
+		vscode.commands.registerCommand('_becoder.ojConnect.beginBrowserGet', async (requestId: string) => {
+			if (!(vscode.workspace.workspaceFolders?.length)) {
+				const open = vscode.l10n.t('Open Folder');
+				if (await vscode.window.showInformationMessage(vscode.l10n.t('Open a folder before importing a problem.'), open) === open) { await execute('workbench.action.files.openFolder'); }
+				return false;
+			}
+			try { singleFolder(); importer.beginBrowserGet(requestId); browserGetRequest = requestId; return true; }
+			catch (error) { throw new Error(userError(error)); }
+		}),
+		vscode.commands.registerCommand('_becoder.ojConnect.endBrowserGet', (requestId: string) => { importer.endBrowserGet(requestId); if (browserGetRequest === requestId) { browserGetRequest = undefined; } }),
 		vscode.commands.registerCommand('becoder.ojConnect.submit', guard(async () => submitDocument(currentDocument()))),
 		vscode.commands.registerCommand('becoder.ojConnect.showProblem', guard(async () => {
 			const source = currentDocument(), input = snapshot(source), value = presentation();
@@ -407,6 +456,7 @@ export async function activate(context: vscode.ExtensionContext) {
 					if (resolution.kind === 'unsupported') { throw new Error(vscode.l10n.t('The {0} adapter is not available yet.', resolution.site)); }
 					ref = resolution.kind === 'problem' ? resolution.problem : await requestProblem(input.fileName, resolution.site);
 				}
+				if (association && ref) { assertProblemAssociation(resolveProblem(source.uri.fsPath, directories(), adapters, workspaceRoot(source.uri.fsPath)), ref); }
 				if (!ref || !current()) { return; }
 				const scope = await collectionScope();
 				if (!current()) { return; }

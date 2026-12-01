@@ -17,6 +17,48 @@ import { RecordController } from '../src/recordController';
 import { ImportController, type ImportHost } from '../src/importController';
 import { AtCoderAdapter } from '../src/adapters/atcoder/adapter';
 import { defaultDirectories } from '../src/settings';
+import { locateProblemSource } from '../src/sourceLocator';
+
+for (const family of ['cpp', 'c'] as const) {
+	test(`statement actions resolve the current ${family} source after its original editor closes`, async t => {
+		const Module = require('module'), original = Module._load;
+		const entry = require.resolve('../src/views/problemPanel'); delete require.cache[entry];
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-panel-current-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+		const file = path.join(root, 'p2753.cpp'); fs.writeFileSync(file, 'disk');
+		const source = { uri: URI.file(file), languageId: 'cpp', isClosed: false, getText: () => 'old draft' };
+		let action!: (value: PanelAction) => Promise<void>;
+		let currentState!: PanelState;
+		let catalogue!: (value: unknown) => void;
+		const event = () => ({ dispose() { } });
+		Module._load = function (id: string, ...args: unknown[]) {
+			if (id === 'vscode') { return { env: { language: 'en' }, Uri: URI, l10n: { t: (value: string) => value }, workspace: { onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event } }; }
+			if (id === './webview') { return { labels: () => ({}), Panel: class { constructor(_context: unknown, readonly state: PanelState, receive: typeof action) { action = receive; currentState = state; } update(value: Partial<PanelState>) { Object.assign(this.state, value); } reveal() { } dispose() { } } }; }
+			return original.call(this, id, ...args);
+		};
+		try {
+			const { ProblemPanel } = require('../src/views/problemPanel');
+			const submitted: unknown[] = [], imported: string[] = [], lookups: boolean[] = [];
+			const fresh = { ...source, uri: URI.file(path.join(root, 'p2753.' + family)), languageId: family, isClosed: false, getText: () => 'current unsaved draft' };
+			const panels = new ProblemPanel({}, {
+				preferredLanguage: () => undefined, resolveSource: async (_problem: unknown, create: boolean) => { lookups.push(create); return fresh; },
+				loadLanguages: () => new Promise(resolve => { catalogue = resolve; }),
+				submit: async (document: unknown) => { submitted.push(document); }, importCph: async (uri: string) => { imported.push(uri); }
+			});
+			await panels.open({ ref: { site: 'atcoder', nativeId: 'abc086/abc086_a', url: 'https://atcoder.jp/contests/abc086/tasks/abc086_a' }, title: 'Product', bodies: [], samples: [], limits: [], interactive: false }, source.uri.toString(), source);
+			source.isClosed = true;
+			await action({ action: 'submit' }); await action({ action: 'importCph' });
+			assert.deepStrictEqual(lookups, [false, true]);
+			assert.strictEqual(submitted[0], fresh);
+			assert.deepStrictEqual(imported, [fresh.uri.toString()]);
+			assert.strictEqual(currentState.sourceName, 'p2753.' + family);
+			catalogue({ languages: [{ id: '1', label: 'C17 (GCC 12.2)', family: 'c' }, { id: '2', label: 'C++20 (GCC 12.2)', family: 'cpp' }] });
+			await new Promise(resolve => setImmediate(resolve));
+			assert.deepStrictEqual(currentState.languages?.map(option => option.family), [family], 'a late catalogue uses the newly matched source family');
+			assert.strictEqual(currentState.languageId, family === 'c' ? '1' : '2');
+			panels.dispose();
+		} finally { Module._load = original; delete require.cache[entry]; }
+	});
+}
 
 test('browser Get opens its editor URI, reuses the shortcut panel and retains CPH source identity', async t => {
 	const Module = require('module'), original = Module._load;
@@ -49,9 +91,14 @@ test('browser Get opens its editor URI, reuses the shortcut panel and retains CP
 			const layouts: string[] = [], imports: string[] = [];
 			const panels = new ProblemPanel({}, { preferredLanguage: () => undefined,
 				preparePresentation: async (uri: string) => { layouts.push(uri); return { sourceColumn: 1, readingColumn: 2 }; },
+				resolveSource: async () => {
+					const located = locateProblemSource(workspace, problem.ref, { byContest, directories: defaultDirectories }, adapter.fileName(problem.ref));
+					assert.ok(located.sourcePath);
+					return openTextDocument(URI.file(located.sourcePath));
+				},
 				importCph: async (uri: string) => { imports.push(uri); return { sourceColumn: 1, readingColumn: 2 }; }
 			});
-			const host: ImportHost = { folders: () => [workspace], selectFolder: async () => workspace, directories: () => defaultDirectories, byContest: () => byContest,
+			const host: ImportHost = { folders: () => [workspace], directories: () => defaultDirectories, byContest: () => byContest,
 				open: async (uri, document, signal, presentation) => { await panels.open(document, uri, await openTextDocument(URI.parse(uri)), () => !signal.aborted, presentation); }
 			};
 			const importer = new ImportController([adapter], host);
@@ -592,7 +639,7 @@ test('actual problem and result panels create and reuse the supplied reading sid
 		const ref = { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' };
 		const document = { ref, title: 'A+B', bodies: [{ locale: 'en', sections: [] }], samples: [], limits: [], interactive: false };
 		const prepare = async (_sourceUri: string, value?: { statementOnLeft?: boolean }) => value?.statementOnLeft === false ? { sourceColumn: 1, readingColumn: 2 } : { sourceColumn: 2, readingColumn: 1 };
-		const problems = new ProblemPanel({ extensionUri: 'extension' }, { preferredLanguage: () => undefined, preparePresentation: prepare, mergeStatement: async () => { await merged; return document; }, importCph: async () => ({ sourceColumn: 2, readingColumn: 1 }) });
+		const problems = new ProblemPanel({ extensionUri: 'extension' }, { preferredLanguage: () => undefined, preparePresentation: prepare, resolveSource: async () => source, mergeStatement: async () => { await merged; return document; }, importCph: async () => ({ sourceColumn: 2, readingColumn: 1 }) });
 		const opening = problems.open(document, source.uri.toString(), source, () => true, { statementOnLeft: true });
 		merge(); await opening;
 		assert.strictEqual(native[0].viewColumn, 1, 'cache merging must not replace the explicit reading column with the active editor group');
@@ -650,6 +697,7 @@ test('reopening a statement replaces content and action data while retaining sou
 		const { ProblemPanel } = require('../src/views/problemPanel');
 		const panels = new ProblemPanel({}, {
 			preferredLanguage: () => undefined, selectLanguage: async () => { if (deferSetting) { await new Promise<void>(resolve => { finishSetting = resolve; }); } },
+			resolveSource: async () => source,
 			loadLanguages: (_problem: unknown, signal: AbortSignal) => new Promise(resolve => reads.push({ signal, resolve })),
 			submit: async (source: unknown, problem: unknown) => { actions.push({ source, problem }); },
 			importCph: async (source: unknown, problem: unknown) => { actions.push({ source, problem }); }
@@ -779,18 +827,19 @@ test('open statement panels and the first submission picker keep the language di
 		try {
 			const options = [{ id: '20', label: 'C++20', family: 'cpp' }, { id: '23', label: 'C++23', family: 'cpp' }];
 			const ref = { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' };
-			for (const name of ['a', 'b']) {
+			for (const [name, nativeId] of [['a', 'P1001'], ['b', 'P1002']]) {
 				const file = path.join(root, name + '.cpp'); fs.writeFileSync(file, 'int main() {}');
 				const uri = URI.file(file).toString(), source = { uri: URI.file(file), languageId: 'cpp', isClosed: false };
-				await panels.open({ ref, title: 'A+B', languages: options, bodies: [], samples: [], limits: [], interactive: false }, uri, source);
+				await panels.open({ ref: { ...ref, nativeId, url: 'https://www.luogu.com.cn/problem/' + nativeId }, title: 'A+B', languages: options, bodies: [], samples: [], limits: [], interactive: false }, uri, source);
 			}
 			receives[0]({ action: 'selectLanguage', languageId: '23' }); await new Promise(resolve => setImmediate(resolve));
 			assert.strictEqual(preferred, '23'); assert.strictEqual(posted[1].at(-1)!.state.languageId, '23');
 			// Live options supplied after login replace an initially anonymous statement's options.
 			await panels.updateLanguage(ref, [{ id: '26', label: 'C++26', family: 'cpp' }], '26');
 			assert.strictEqual(posted[0].at(-1)!.state.languages.length, 1);
-			receives[1]({ action: 'selectLanguage', languageId: '26' }); assert.strictEqual(preferred, '26');
-			receives[0]({ action: 'selectLanguage', languageId: '20' }); assert.strictEqual(preferred, '26');
+			assert.deepStrictEqual(posted[1].at(-1)!.state.languages, options, 'a different problem retains its own verified language catalogue');
+			receives[1]({ action: 'selectLanguage', languageId: '20' }); await new Promise(resolve => setImmediate(resolve)); assert.strictEqual(preferred, '20');
+			receives[0]({ action: 'selectLanguage', languageId: '20' }); assert.strictEqual(preferred, '20', 'the old panel cannot select a compiler absent from its current catalogue');
 		} finally { panels.dispose(); }
 	} finally { Module._load = original; delete require.cache[webview]; }
 });

@@ -775,5 +775,5 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			}
 		}, { webviewOptions: { retainContextWhenHidden: true } })
 	);
-	void connections.refresh();
+	await connections.refresh();
 }

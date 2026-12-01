@@ -367,6 +367,7 @@ export interface IBrowserViewService {
 	getLuoguCaptcha(windowId: number, requestId: string): Promise<string>;
 	answerLuoguCaptcha(windowId: number, requestId: string, answer: string | undefined): Promise<void>;
 	readonly onDidChangeOjSession: Event<{ windowId: number; site: 'luogu' | 'atcoder' | 'nowcoder' | 'codeforces' | 'lanqiao' }>;
+	readonly onDidInvalidateBrowserOjProblem: Event<{ windowId: number; requestId: string }>;
 	openLanqiaoSession(windowId: number, scope: BrowserViewStorageScope): Promise<string>;
 	cancelLanqiaoOperations(windowId: number): Promise<void>;
 	prepareLanqiaoTask(id: string, windowId: number, problem: ProblemRef): Promise<{ ownerKey: string; hasDraft: boolean; languages: readonly LanguageOption[] }>;
@@ -533,7 +534,12 @@ export interface IBrowserViewService {
 	/** Rendered content of an already loaded view; does not navigate or fetch. */
 	readCurrentPage(id: string, windowId: number, expectedURL: string): Promise<string>;
 
-	readOjProblem(id: string, windowId: number, problem: ProblemRef, options?: ProblemReadOptions): Promise<ProblemDocument>;
+	/** Luogu and Nowcoder shortcut reads use their previously acquired persistent Session ID. */
+	readOjProblem(id: string, windowId: number, problem: ProblemRef): Promise<ProblemDocument>;
+	/** Get Problem reads with the owning webpage's exact Session, including temporary sessions. */
+	readBrowserOjProblem(id: string, windowId: number, problem: ProblemRef, requestId: string, options?: ProblemReadOptions): Promise<ProblemDocument>;
+	/** Retire a browser Get's original Session/page guards after extension publication ends. */
+	releaseBrowserOjProblem(windowId: number, requestId: string): Promise<void>;
 	readOjStatement(windowId: number, scope: BrowserViewStorageScope, problem: ProblemRef, requestId: string, options?: ProblemReadOptions): Promise<ProblemDocument>;
 	cancelOjStatementRead(windowId: number, requestId: string): Promise<void>;
 	/** Only for a newly created hidden OJ reader: retain its DOM and stop remaining subresources. */

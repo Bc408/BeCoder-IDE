@@ -87,13 +87,13 @@ function localized(folder: string, manifest: IManifest, locale: 'en' | 'zh-cn'):
 suite('Bundled settings localization', () => {
 	test('covers the actual Windows extension payload without restoring excluded features', () => {
 		assert.deepStrictEqual(extensionConfigurations.map(({ folder, manifest }) => [folder, configurations(manifest).reduce((count, configuration) => count + Object.keys(configuration.properties).length, 0)]), [
-			['aadityanarayan.code-snap', 11], ['becoder.beacon', 2], ['becoder.cph', 17], ['becoder.notebook', 1], ['becoder.oj-connect', 14], ['becoder.setup', 4], ['danielpinto8zz6.c-cpp-compile-run', 4], ['ipynb', 2], ['json-language-features', 9], ['markdown-language-features', 42], ['markdown-math', 2], ['mathematic.vscode-pdf', 2], ['mermaid-markdown-features', 8]
+			['aadityanarayan.code-snap', 11], ['becoder.beacon', 2], ['becoder.cph', 17], ['becoder.notebook', 1], ['becoder.oj-connect', 15], ['becoder.setup', 4], ['danielpinto8zz6.c-cpp-compile-run', 4], ['ipynb', 2], ['json-language-features', 9], ['markdown-language-features', 42], ['markdown-math', 2], ['mathematic.vscode-pdf', 2], ['mermaid-markdown-features', 8]
 		]);
-		assert.strictEqual(extensionConfigurations.flatMap(({ manifest }) => configurations(manifest).flatMap(configuration => Object.keys(configuration.properties))).length, 118);
+		assert.strictEqual(extensionConfigurations.flatMap(({ manifest }) => configurations(manifest).flatMap(configuration => Object.keys(configuration.properties))).length, 119);
 	});
 
 	for (const locale of ['en', 'zh-cn'] as const) {
-		test(`all 118 ${locale} settings have explicit resolved titles`, () => {
+		test(`all 119 ${locale} settings have explicit resolved titles`, () => {
 			const missing: string[] = [];
 			for (const { folder, manifest } of extensionConfigurations) {
 				for (const configuration of configurations(localized(folder, manifest, locale))) {

@@ -42,6 +42,7 @@ async function setup(t: TestContext, language = 'en') {
 		workspace: { isTrusted: true, textDocuments: sources.map(source => ({ uri: { scheme: 'file', fsPath: source }, getText: () => fs.readFileSync(source, 'utf8').replace(/^\uFEFF/, '') })), getConfiguration: () => ({ get: (_key: string, fallback: unknown) => fallback }),
 			openTextDocument: async (uri: any) => ({ getText: () => fs.readFileSync(uri.fsPath, 'utf8'), save: async () => true }) },
 		extensions: { getExtension: () => ({ activate: async () => ({
+			createInputSession: async () => { throw new Error('The view-only test executor does not launch a process.'); },
 			prepareCapturedCompilation: async (source: string) => ({ compiler: 'gcc', args: [], environment: {}, sourceSnapshot: { bytesBase64: fs.readFileSync(source).toString('base64') } }),
 			createEvidence: (_handle: string, _producer: string, failed: (error: unknown) => void) => {
 				evidenceFailures.push(failed);

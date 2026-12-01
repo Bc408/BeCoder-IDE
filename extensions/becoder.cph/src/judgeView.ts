@@ -58,7 +58,7 @@ export function judgeTranslations(language: string): Record<string, string> {
 interface UiResult {
 	diff?: DiffResult;
 	checkerRun?: CheckerRun;
-	pass: boolean; verdict: string; stdout: string; stderr: string; signal: string | null; timeOut: boolean; time: number;
+	pass: boolean; verdict: string; stdout: string; stderr: string; signal: string | null; timeOut: boolean; time?: number;
 }
 
 export class JudgeView implements vscode.WebviewViewProvider, vscode.Disposable {
@@ -94,7 +94,6 @@ export class JudgeView implements vscode.WebviewViewProvider, vscode.Disposable 
 	get associatedSource(): string | undefined { return this.targetSource; }
 
 	constructor(private readonly context: vscode.ExtensionContext) {
-		const helper = path.join(context.extensionPath, '..', 'danielpinto8zz6.c-cpp-compile-run', 'dist', 'runner-input.exe');
 		const executor = new CphExecutor({ prepareCompilation: async (source, output, session) => {
 			const handle = this.beaconActivity, failed = this.reportEvidenceFailure;
 			const runner = vscode.extensions.getExtension<RunnerCompilerApi>('becoder.runner');
@@ -108,7 +107,13 @@ export class JudgeView implements vscode.WebviewViewProvider, vscode.Disposable 
 				catch (error) { failed?.(error); }
 			}
 			return plan;
-		}, dataRoot: path.join(context.globalStorageUri.fsPath, 'cph-sessions'), inputHelper: helper,
+		}, dataRoot: path.join(context.globalStorageUri.fsPath, 'cph-sessions'),
+			createInputSession: async (request, callbacks) => {
+				const runner = vscode.extensions.getExtension<RunnerCompilerApi>('becoder.runner');
+				const api = await runner?.activate();
+				if (!api || typeof api.createInputSession !== 'function') { throw new Error(vscode.l10n.t('BeCoder Runner input control is unavailable.')); }
+				return api.createInputSession(request, callbacks);
+			},
 			evidence: () => this.evidence,
 			onCompileStarted: () => this.progress('compile'),
 			onCompileFinished: () => this.progress(undefined),
@@ -387,6 +392,7 @@ export class JudgeView implements vscode.WebviewViewProvider, vscode.Disposable 
 				if (run.compile.exitCode === 0 && !vscode.workspace.getConfiguration('becoder.cph').get('general.hideStderrorWhenCompiledOK', true) && run.compile.stderr) {
 					this.message += '\n' + displayOutput(stripVTControlCharacters(run.compile.stderr), vscode.l10n.t('[Output truncated]'));
 				}
+				if (run.error) { this.message += '\n' + displayOutput(stripVTControlCharacters(run.error), vscode.l10n.t('[Output truncated]')); }
 			}
 		} catch (error) {
 			failed = true;
@@ -431,7 +437,7 @@ export class JudgeView implements vscode.WebviewViewProvider, vscode.Disposable 
 			stdout: displayOutput(sample.result.stdout, vscode.l10n.t('[Output truncated]')),
 			stderr: displayOutput(stripVTControlCharacters(sample.result.stderr), vscode.l10n.t('[Output truncated]')),
 			signal: sample.result.launchError ?? sample.result.signal,
-			timeOut: sample.result.timedOut, time: sample.result.durationMs ?? 0 };
+			timeOut: sample.result.timedOut, time: sample.result.durationMs };
 	}
 
 	private async publish(): Promise<void> {

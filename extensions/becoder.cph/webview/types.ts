@@ -7,7 +7,7 @@ import type { DiffResult } from '../src/diffOutput';
 export interface Case {
 	id: number;
 	testcase: { id: number; input: string; output: string };
-	result: null | { pass: boolean; verdict: string; stdout: string; stderr: string; signal: string | null; timeOut: boolean; time: number;
+	result: null | { pass: boolean; verdict: string; stdout: string; stderr: string; signal: string | null; timeOut: boolean; time?: number;
 		diff?: DiffResult; checkerRun?: { command: string; stdout: string; stderr: string; exitCode: number | null; durationMs?: number; signal: string | null }; };
 }
 

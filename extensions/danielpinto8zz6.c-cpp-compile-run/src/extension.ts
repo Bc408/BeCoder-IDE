@@ -15,6 +15,7 @@ import { bundledCompiler, runnerSettings, toolchainRoot } from './compiler';
 import { buildCompilerArguments, buildPrecompiledHeaderArguments, buildPrecompiledHeaderProbeArguments, privateRunnerEnvironment } from './compilation';
 import { captureCompilationSource, CompilationSourceSnapshot } from './compilationSnapshot';
 import { BeaconEvidence, RuntimeEvidence } from './beaconEvidence';
+import { createRunnerInputSession, type RunnerInputCallbacks, type RunnerInputRequest, type RunnerInputSession } from './runnerInputControl';
 import { runNotebookProgram, runNotebookProgramGroup, NotebookRunRequest, NotebookRunCallbacks, NotebookRunResult, type NotebookProgramGroupRequest, type NotebookProgramCallbacks, type IExecutionProgramResult } from './notebookProcess';
 
 export interface CompilationPlan {
@@ -24,6 +25,7 @@ export interface CompilationPlan {
 }
 
 export interface RunnerCompilerApi {
+	createInputSession(request: RunnerInputRequest, callbacks: RunnerInputCallbacks): Promise<RunnerInputSession>;
 	runNotebook(request: NotebookRunRequest, signal: AbortSignal, callbacks: NotebookRunCallbacks): Promise<NotebookRunResult>;
 	runNotebookProgramGroup(request: NotebookProgramGroupRequest, signal: AbortSignal, callbacks: NotebookProgramCallbacks): Promise<IExecutionProgramResult>;
 	prepareCompilation(source: string, output: string, session: string): CompilationPlan;
@@ -73,6 +75,7 @@ export function activate(context: vscode.ExtensionContext): RunnerCompilerApi {
 		};
 	}));
 	return {
+		createInputSession: (request, callbacks) => createRunnerInputSession(path.join(context.extensionPath, 'dist', 'runner-input.exe'), request, callbacks),
 		runNotebookProgramGroup(request, signal, callbacks) {
 			const settings = runnerSettings();
 			return runNotebookProgramGroup(request, signal, callbacks, path.join(context.extensionPath, 'dist', 'runner-input.exe'), (source, output, session, language, cwd) => {

@@ -260,12 +260,13 @@ test('judge streams individual results, preserves other results through saves, a
 	const local = await store.createLocal(source);
 	const snapshot = await store.saveSamples(local, [{ id: 0, input: 'a', output: 'a' }, { id: 1, input: 'b', output: 'b' }]);
 	const messages: any[] = [];
-	const execution = { stdout: 'a', stderr: '', exitCode: 0, signal: null, timedOut: false, cancelled: false, outputLimitExceeded: false };
+	const execution = { started: true, stdout: 'a', stderr: '', exitCode: 0, signal: null, timedOut: false, cancelled: false, outputLimitExceeded: false };
 	const api = {
 		workspace: { isTrusted: true, getConfiguration: () => ({ get: (_key: string, fallback: unknown) => fallback }), openTextDocument: async () => ({ save: async () => true }) },
 		extensions: { getExtension: (id: string) => { assert.strictEqual(id, 'becoder.runner'); return { activate: async () => ({
 			prepareCompilation: () => { throw new Error('CPH must use the captured compilation API.'); },
-			prepareCapturedCompilation: (source: string, output: string, session: string) => ({ compiler: 'shared-gcc', args: [source, output], environment: { TEMP: session } })
+			prepareCapturedCompilation: (source: string, output: string, session: string) => ({ compiler: 'shared-gcc', args: [source, output], environment: { TEMP: session } }),
+			createInputSession: async (request: any) => ({ launch: { file: 'runner-owned-helper', args: [request.executable, request.inputPath] }, armStartupTimeout() {}, stop() {}, fail() {}, async result() { return { stopped: false }; }, async dispose() {} })
 		}) }; } },
 		commands: { executeCommand: async () => undefined },
 		Uri: { file: (fsPath: string) => ({ fsPath }) },
@@ -283,6 +284,8 @@ test('judge streams individual results, preserves other results through saves, a
 					const plan = await this.options.prepareCompilation(source, 'private.exe', root);
 					assert.strictEqual(plan.compiler, 'shared-gcc');
 					assert.deepStrictEqual(plan.args, [source, 'private.exe']);
+					const control = await this.options.createInputSession({ executable: 'private.exe', inputPath: 'input' }, { canResume: () => true, onFailure: () => assert.fail('No protocol runs in this view test.') });
+					assert.deepStrictEqual(control.launch, { file: 'runner-owned-helper', args: ['private.exe', 'input'] });
 					this.options.onCompileStarted?.(); this.options.onCompileFinished?.();
 					const samples = problem.tests.map((_sample: unknown, index: number) => {
 						this.options.onSampleStarted?.(index);
@@ -292,7 +295,8 @@ test('judge streams individual results, preserves other results through saves, a
 						return result;
 					});
 					assert.ok(messages.some(message => message.command === 'result'), 'results delivered before judge returns');
-					return { compile: execution, samples };
+					assert.ok(messages.filter(message => message.command === 'result').every(message => message.result.time === undefined), 'missing durations must survive the host presentation');
+					return { compile: execution, samples, error: 'Session cleanup failed.' };
 				}
 				cancel() { } dispose() { }
 			} };
@@ -306,6 +310,7 @@ test('judge streams individual results, preserves other results through saves, a
 	await view.receive({ command: 'run', revision: snapshot.revision, tests: snapshot.problem.tests });
 	const latest = () => messages.filter(message => message.command === 'state').at(-1).state;
 	assert.strictEqual(latest().cases.filter((item: any) => item.result?.pass).length, 2);
+	assert.match(latest().message, /Session cleanup failed\./);
 	const revision = latest().revision;
 	await view.receive({ command: 'save', revision, tests: snapshot.problem.tests });
 	await view.receive({ command: 'ready' });
@@ -316,6 +321,24 @@ test('judge streams individual results, preserves other results through saves, a
 	await view.receive({ command: 'dirty' });
 	await view.runSource(source);
 	assert.strictEqual(messages.at(-1).command, 'requestRun');
+});
+
+test('missing Runner input factory reports the localized dependency error', async t => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-cph-input-api-'));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	let options!: CphExecutionOptions;
+	const api = { extensions: { getExtension: () => ({ activate: async () => ({}) }) }, l10n: { t: (text: string) => text === 'BeCoder Runner input control is unavailable.' ? 'BeCoder Runner 输入控制服务不可用。' : text } };
+	const entry = path.resolve(__dirname, '../src/judgeView.js');
+	const nativeRequire = createRequire(entry);
+	const exports: any = {};
+	new vm.Script(`(function(require,exports){${fs.readFileSync(entry, 'utf8')}\n})`).runInThisContext()((id: string) => {
+		if (id === 'vscode') { return api; }
+		if (id === './execution') { return { CphExecutor: class { constructor(value: CphExecutionOptions) { options = value; } dispose() {} } }; }
+		return nativeRequire(id);
+	}, exports);
+	const view = new exports.JudgeView({ extensionPath: root, globalStorageUri: { fsPath: root } });
+	t.after(() => view.dispose());
+	await assert.rejects(options.createInputSession({ executable: 'private.exe', inputPath: 'input' }, { canResume: () => true, onFailure() {} }), /BeCoder Runner 输入控制服务不可用/);
 });
 
 test('stopping while the judge prepares prevents a queued run from reaching the executor', async t => {

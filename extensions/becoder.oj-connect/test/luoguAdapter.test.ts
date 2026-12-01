@@ -52,3 +52,108 @@ test('Luogu session sends its exact snapshot through an opaque lease and release
 	await assert.rejects(session.send(input, () => undefined, signal), /consumed/);
 	await session.dispose(); await session.dispose(); assert.strictEqual(sends, 1); assert.strictEqual(releases, 1);
 });
+
+function lifecycleFixture() {
+	const problem = luoguProblem('P1001')!;
+	const outcome = { kind: 'record' as const, record: { problem, id: '22', url: 'https://www.luogu.com.cn/record/22' } };
+	const prepared = { handle: 'opaque', url: problem.url, languages: [{ id: '27:o2', label: 'C++17', family: 'cpp' as const }], hasDraft: false };
+	const calls = { acquires: 0, sends: 0, cancels: 0, releases: 0 };
+	const host: LuoguHost = {
+		prepare: async () => { calls.acquires++; return prepared; },
+		send: async () => { calls.sends++; return outcome; },
+		cancel: async () => { calls.cancels++; }, release: async () => { calls.releases++; },
+		readProblem: async () => { throw new Error('unused'); }, readRecord: async () => { throw new Error('unused'); },
+		loginSummary: async () => ({ site: problem.site, state: 'unknown' }), reconcile: async () => outcome
+	};
+	const input = { snapshot: { uri: 'file:///solution.cpp', fileName: 'solution.cpp', version: 1, family: 'cpp' as const, source: 'int main() {}' }, languageId: '27:o2', replaceDraft: false };
+	return { host, prepared, calls, outcome, problem, input, adapter: new LuoguAdapter(host) };
+}
+
+for (const operation of ['cancel', 'dispose'] as const) {
+	test('repeated cancellation and disposal share the pending promise: ' + operation, async () => {
+		const f = lifecycleFixture(), gate = Promise.withResolvers<void>();
+		const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, () => undefined, new AbortController().signal);
+		const method = operation === 'cancel' ? 'cancel' : 'release';
+		let calls = 0, settled = false;
+		f.host[method] = () => { calls++; return gate.promise; };
+		const first = session[operation](), second = session[operation]();
+		void first.then(() => { settled = true; }, () => { settled = true; });
+		try {
+			assert.strictEqual(first, second);
+			await Promise.resolve();
+			assert.strictEqual(settled, false);
+			assert.strictEqual(calls, 1);
+		} finally { gate.resolve(); await Promise.allSettled([first, second]); await session.dispose(); }
+	});
+	for (const synchronous of [false, true]) {
+		test('failed cleanup remains one waitable result: ' + operation + ', synchronous=' + synchronous, async () => {
+			const f = lifecycleFixture(), failure = new Error('cleanup failed');
+			const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, () => undefined, new AbortController().signal);
+			const method = operation === 'cancel' ? 'cancel' : 'release';
+			let calls = 0, first: Promise<void> | undefined;
+			f.host[method] = () => { calls++; if (synchronous) { throw failure; } return Promise.reject(failure); };
+			try {
+				assert.doesNotThrow(() => { first = session[operation](); });
+				const rejection = assert.rejects(first!, error => error === failure);
+				const second = session[operation](); void second.catch(() => undefined);
+				assert.strictEqual(second, first);
+				await rejection;
+				const third = session[operation](); void third.catch(() => undefined);
+				assert.strictEqual(third, first);
+				assert.strictEqual(calls, 1);
+			} finally { await first?.catch(() => undefined); await session.dispose().catch(() => undefined); }
+		});
+	}
+}
+
+for (const action of ['abort', 'cancel', 'dispose'] as const) {
+	test('initial progress cancellation prevents native dispatch: ' + action, async () => {
+		const f = lifecycleFixture(), controller = new AbortController();
+		const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, () => undefined, controller.signal);
+		let cleanup: Promise<void> | undefined;
+		try {
+			await assert.rejects(session.send(f.input, () => {
+				if (action === 'abort') { controller.abort(); } else { cleanup = session[action](); void cleanup.catch(() => undefined); }
+			}, controller.signal));
+			assert.strictEqual(f.calls.sends, 0);
+		} finally { await cleanup; await session.dispose(); }
+		assert.strictEqual(f.calls.releases, 1);
+	});
+}
+
+test('progress errors cannot lose an official receipt', async () => {
+	const f = lifecycleFixture(), signal = new AbortController().signal;
+	const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, () => undefined, signal);
+	try {
+		assert.deepStrictEqual(await session.send(f.input, () => { throw new Error('display failed'); }, signal), f.outcome);
+		assert.strictEqual(f.calls.sends, 1);
+	} finally { await session.dispose(); }
+});
+
+test('reentrant progress cannot duplicate delivery', async () => {
+	const f = lifecycleFixture(), signal = new AbortController().signal;
+	const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, () => undefined, signal);
+	let reentrant: Promise<unknown> | undefined;
+	try {
+		assert.deepStrictEqual(await session.send(f.input, () => {
+			reentrant = session.send(f.input, () => undefined, signal);
+			void reentrant.catch(() => undefined);
+		}, signal), f.outcome);
+		await assert.rejects(reentrant!);
+		assert.strictEqual(f.calls.sends, 1);
+	} finally { await session.dispose(); }
+});
+
+test('late preparation retains its release boundary and pre-aborted preparation acquires nothing', async () => {
+	const f = lifecycleFixture(), controller = new AbortController();
+	controller.abort();
+	await assert.rejects(f.adapter.prepare(f.problem, f.input.snapshot.uri, () => undefined, controller.signal), error => error === controller.signal.reason);
+	assert.strictEqual(f.calls.acquires, 0);
+	const gate = Promise.withResolvers<typeof f.prepared>(), next = new AbortController();
+	f.host.prepare = () => gate.promise;
+	const preparing = f.adapter.prepare(f.problem, f.input.snapshot.uri, () => undefined, next.signal);
+	const rejected = assert.rejects(preparing, error => error === next.signal.reason);
+	try { next.abort(); } finally { gate.resolve(f.prepared); await rejected; }
+	assert.strictEqual(f.calls.releases, 1);
+	assert.strictEqual(f.calls.sends, 0);
+});

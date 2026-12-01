@@ -11,10 +11,60 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
 import * as os from 'os';
+import * as net from 'net';
 import { createRequire } from 'module';
+import { once } from 'events';
 import { test } from 'node:test';
 import { buildCompilerArguments } from '../src/compilation';
 import type { RunnerSettings } from '../src/compiler';
+
+test('Runner input API binds its installed helper and preserves existing capabilities', async () => {
+	const entry = path.resolve(__dirname, '../src/extension.js');
+	const nativeRequire = createRequire(entry), exports: any = {};
+	const disposable = { dispose() { } };
+	new vm.Script(`(function(require,exports){${fs.readFileSync(entry, 'utf8')}\n})`).runInThisContext()((id: string) => {
+		if (id === 'vscode') { return { window: { registerTerminalProfileProvider: () => disposable }, commands: { registerCommand: () => disposable } }; }
+		if (id === './compile-run-manager') { return { CompileRunManager: class { dispose() { } } }; }
+		if (id === './compiler') { return { bundledCompiler: () => 'unused', runnerSettings: () => ({}) }; }
+		return nativeRequire(id);
+	}, exports);
+	const extensionPath = path.join(os.tmpdir(), 'Runner installed with spaces');
+	const api = exports.activate({ subscriptions: [], extensionPath });
+	for (const name of ['runNotebook', 'runNotebookProgramGroup', 'prepareCompilation', 'prepareCapturedCompilation', 'createEvidence', 'createInputSession']) {
+		assert.strictEqual(typeof api[name], 'function', name);
+	}
+	const program = path.join(os.tmpdir(), 'program with spaces.exe'), input = path.join(os.tmpdir(), 'input snapshot');
+	const events: string[] = [];
+	const control = await api.createInputSession({ executable: program, inputPath: input, mergeOutput: true }, {
+		canResume: () => true,
+		beforeResume: (pid: number) => events.push(`ready:${pid}`),
+		onResumeRequested: () => events.push('permission'),
+		onProgramExit: () => events.push('exit'),
+		onFailure: (failure: { message: string }) => assert.fail(failure.message)
+	});
+	assert.strictEqual(control.launch.file, path.join(extensionPath, 'dist', 'runner-input.exe'));
+	assert.deepStrictEqual(control.launch.args.slice(0, 2), [program, input]);
+	assert.strictEqual(control.launch.args[3], '--merge-output');
+	const socket = net.createConnection(control.launch.args[2]);
+	try {
+		await once(socket, 'connect');
+		control.armStartupTimeout();
+		const permitted = once(socket, 'data');
+		socket.write('{"type":"started","pid":42}\n');
+		assert.strictEqual(String((await permitted)[0]), 'G');
+		socket.end('{"type":"exit","code":7,"runMs":12.5}\n');
+		const outcome = await control.result();
+		assert.deepStrictEqual(outcome.program, { exitCode: 7, runMs: 12.5 });
+		assert.strictEqual(outcome.failure, undefined);
+		assert.deepStrictEqual(events, ['ready:42', 'permission', 'exit']);
+	} finally { socket.destroy(); await control.dispose(); }
+	const interactive = await api.createInputSession({ executable: program }, { canResume: () => true, onFailure: (failure: { message: string }) => assert.fail(failure.message) });
+	try {
+		assert.strictEqual(interactive.launch.args[1], '--interactive');
+		assert.strictEqual(interactive.launch.args.length, 3);
+		assert.notStrictEqual(interactive.launch.args[2], control.launch.args[2]);
+	} finally { await interactive.dispose(); }
+});
 
 for (const [producer, reason] of [
 	['cph', 'beacon-run-record-too-large'], ['cph', 'Error: beacon-record-publication-uncertain'],
@@ -33,10 +83,10 @@ for (const [producer, reason] of [
 		}, exports);
 		const api = exports.activate({ subscriptions: [] });
 		const evidence = api.createEvidence('handle', producer, (error: unknown) => { failures.push(error); });
-		evidence.start({ originalPath: 'C:/main.cpp', bytesBase64: Buffer.from('int main(){}').toString('base64') }, { inputs: [{ input: '', output: '' }] });
-		evidence.event({ type: 'compiled', exitCode: 0 });
-		await evidence.finish({ status: 'completed', exitCode: 0 });
-		await evidence.finish({ status: 'completed', exitCode: 0 });
+		evidence.start({ originalPath: 'C:/main.cpp', bytesBase64: Buffer.from('int main(){}').toString('base64') }, { source: producer, operation: producer === 'cph' ? 'test-one' : 'run-inputs', compiler: 'GCC', args: [], compilerCwd: 'C:/project', runtimeCwd: 'C:/project', language: 'cpp', cellId: 'code', codeNumber: 1, inputs: [{ index: 0, mode: 'interactive', text: null, input: '', expectedOutput: '', testCaseNumber: 1, name: '' }] });
+		evidence.event({ type: 'compiled', result: { status: 'failed', stop: { cancelled: false, timedOut: false, outputLimitExceeded: false }, diagnostics: [] } });
+		await evidence.finish({ status: 'compile-failed', diagnostics: [], cleanup: [] });
+		await evidence.finish({ status: 'compile-failed', diagnostics: [], cleanup: [] });
 		assert.deepStrictEqual(failures, [failure]);
 		assert.deepStrictEqual(notices, [], 'the evidence API must not add a second, source-independent notification');
 	});

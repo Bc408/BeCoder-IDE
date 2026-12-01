@@ -12,6 +12,9 @@ import { EventEmitter } from 'events';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import * as net from 'net';
+import * as vm from 'vm';
+import { createRequire } from 'module';
 import { PassThrough } from 'stream';
 import { suite, test } from 'node:test';
 
@@ -26,6 +29,160 @@ const settings: RunnerSettings = {
 };
 
 suite('Runner process boundary', () => {
+	test('publishes BC before ConPTY and never permits a program cancelled in the running phase', async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-runner-handshake-cancel-'));
+		let socket: net.Socket | undefined;
+		try {
+			const source = sourceAt(path.join(root, 'main.cpp'));
+			const compilerPath = path.join(root, 'g++.exe'), helperPath = path.join(root, 'runner-input.exe');
+			fs.writeFileSync(source.path, 'int main() {}');
+			fs.writeFileSync(compilerPath, 'fixture'); fs.writeFileSync(helperPath, 'fixture');
+			const events: string[] = [], permissions: Buffer[] = [];
+			const entry = path.resolve(__dirname, '../src/runnerProcess.js');
+			const nativeRequire = createRequire(entry), exports: any = {};
+			new vm.Script(`(function(require,exports){${fs.readFileSync(entry, 'utf8')}\n})`).runInThisContext()((id: string) => {
+				if (id !== './runnerPtyProcess') { return nativeRequire(id); }
+				return { RunnerPtyProcess: class {
+					private killed = false;
+					constructor(options: { args: readonly string[] }, private readonly callbacks: { onExit(exit: { exitCode: number }): void }) {
+						events.push('pty');
+						socket = net.createConnection(options.args[2]);
+						socket.on('connect', () => socket!.write('{"type":"started","pid":42}\n'));
+						socket.on('data', bytes => permissions.push(Buffer.from(bytes)));
+						socket.on('error', () => undefined);
+					}
+					kill() {
+						if (this.killed) { return; }
+						this.killed = true;
+						setTimeout(() => { socket?.destroy(); this.callbacks.onExit({ exitCode: 1 }); }, 20);
+					}
+					dispose() { this.kill(); }
+				} };
+			}, exports);
+			const Executor = exports.RunnerExecutor as typeof RunnerExecutor;
+			const executor = new Executor(path.join(root, 'sessions'), {
+				spawn: ((_file: string, args: readonly string[]) => {
+					const child = new FakeChild();
+					process.nextTick(() => {
+						child.emit('spawn'); fs.writeFileSync(args[args.indexOf('-o') + 1], 'executable'); child.close(0);
+					});
+					return child as unknown as ChildProcessWithoutNullStreams;
+				}) as typeof spawn
+			});
+			const result = await executor.execute({ ...requestFor(source, compilerPath), ptyDimensions: { cols: 80, rows: 24 }, inputHelperPath: helperPath }, {
+				write: () => undefined,
+				beforeProgramStart: () => events.push('banner'),
+				setPhase: phase => { if (phase === 'running') { events.push('running'); void executor.cancel(); } }
+			});
+			assert.strictEqual(result.status, 'cancelled');
+			assert.deepStrictEqual(events, ['banner', 'pty', 'running']);
+			assert.strictEqual(Buffer.concat(permissions).toString(), '');
+		} finally { socket?.destroy(); fs.rmSync(root, { recursive: true, force: true }); }
+	});
+
+	for (const exitFirst of [false, true]) {
+		test(`BC ${exitFirst ? 'keeps helper duration when exit precedes cancellation' : 'keeps stopped duration when cancellation precedes late exit'}`, { timeout: 5000 }, async () => {
+			const root = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-runner-duration-order-'));
+			let socket: net.Socket | undefined;
+			let clock = 100;
+			try {
+				const source = sourceAt(path.join(root, 'main.cpp'));
+				const compilerPath = path.join(root, 'g++.exe'), helperPath = path.join(root, 'runner-input.exe');
+				fs.writeFileSync(source.path, 'int main() {}'); fs.writeFileSync(compilerPath, 'fixture'); fs.writeFileSync(helperPath, 'fixture');
+				const entry = path.resolve(__dirname, '../src/runnerProcess.js');
+				const nativeRequire = createRequire(entry), exports: any = {};
+				new vm.Script(`(function(require,exports,performance){${fs.readFileSync(entry, 'utf8')}\n})`).runInThisContext()((id: string) => {
+					if (id !== './runnerPtyProcess') { return nativeRequire(id); }
+					return { RunnerPtyProcess: class {
+						private killed = false;
+						constructor(options: { args: readonly string[] }, private readonly callbacks: { onData(data: string): void; onExit(exit: { exitCode: number }): void }) {
+							socket = net.createConnection(options.args[2]);
+							socket.on('connect', () => socket!.write('{"type":"started","pid":42}\n'));
+							socket.once('data', () => {
+								clock = 125;
+								if (exitFirst) { socket!.end('{"type":"exit","code":7,"runMs":9999}\n'); }
+								else { this.callbacks.onData('cancel'); }
+							});
+							socket.on('end', () => { if (exitFirst) { clock = 500; this.callbacks.onData('cancel'); } });
+							socket.on('close', () => this.callbacks.onExit({ exitCode: 1 }));
+							socket.on('error', () => undefined);
+						}
+						kill() {
+							if (this.killed) { return; }
+							this.killed = true;
+							if (!exitFirst) { clock = 500; socket!.end('{"type":"exit","code":7,"runMs":9999}\n'); }
+						}
+						dispose() { this.kill(); }
+					} };
+				}, exports, { now: () => clock });
+				const Executor = exports.RunnerExecutor as typeof RunnerExecutor;
+				const observations: import('becoder-execution').ExecutionEvent[] = [];
+				const executor = new Executor(path.join(root, 'sessions'), {
+					spawn: ((_file: string, args: readonly string[]) => {
+						const child = new FakeChild();
+						process.nextTick(() => { child.emit('spawn'); fs.writeFileSync(args[args.indexOf('-o') + 1], 'executable'); child.close(0); });
+						return child as unknown as ChildProcessWithoutNullStreams;
+					}) as typeof spawn
+				});
+				const result = await executor.execute({ ...requestFor(source, compilerPath), ptyDimensions: { cols: 80, rows: 24 }, inputHelperPath: helperPath }, {
+					write: text => { if (text === 'cancel') { void executor.cancel(); } }, setPhase: () => undefined,
+					evidence: { start() {}, event(value) { observations.push(value); }, finish() {} }
+				});
+				assert.strictEqual(result.status, 'cancelled');
+				assert.strictEqual(result.exitCode, 7);
+				assert.strictEqual(result.timings.programRuntimeMs, exitFirst ? 9999 : 25);
+				const fact = observations.find(event => event.type === 'input-finished');
+				assert.ok(fact?.type === 'input-finished');
+				assert.deepStrictEqual(fact.result.exit, { kind: 'code', code: 7, helperRunMs: 9999 });
+				assert.strictEqual(fact.result.duration?.ms, exitFirst ? 9999 : 25);
+				assert.strictEqual(fact.result.duration?.basis, exitFirst ? 'helper-resume-to-exit' : 'observed-resume-to-first-stop');
+				assert.strictEqual(fact.result.stop.effectiveReason, 'cancelled');
+			} finally { socket?.destroy(); fs.rmSync(root, { recursive: true, force: true }); }
+		});
+	}
+
+	test('BC cancelled without a program result retains the control cleanup diagnosis', async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-runner-cancelled-cleanup-'));
+		try {
+			const source = sourceAt(path.join(root, 'main.cpp'));
+			const compilerPath = path.join(root, 'g++.exe'), helperPath = path.join(root, 'runner-input.exe');
+			fs.writeFileSync(source.path, 'int main() {}'); fs.writeFileSync(compilerPath, 'fixture'); fs.writeFileSync(helperPath, 'fixture');
+			const entry = path.resolve(__dirname, '../src/runnerProcess.js');
+			const nativeRequire = createRequire(entry), exports: any = {};
+			let inputCallbacks: { beforeResume?(pid: number): void };
+			new vm.Script(`(function(require,exports){${fs.readFileSync(entry, 'utf8')}\n})`).runInThisContext()((id: string) => {
+				if (id === './runnerInputControl') {
+					return { createRunnerInputSession: async (_helper: string, _request: unknown, callbacks: typeof inputCallbacks) => {
+						inputCallbacks = callbacks;
+						return { launch: { file: helperPath, args: [] as string[] }, armStartupTimeout() {}, stop() {}, fail() {}, result: async () => ({ stopped: true }), dispose: async () => { throw new Error('control cleanup rejected'); } };
+					} };
+				}
+				if (id !== './runnerPtyProcess') { return nativeRequire(id); }
+				return { RunnerPtyProcess: class {
+					private killed = false;
+					constructor(_options: unknown, private readonly callbacks: { onExit(exit: { exitCode: number }): void }) { process.nextTick(() => inputCallbacks.beforeResume?.(42)); }
+					kill() { if (!this.killed) { this.killed = true; process.nextTick(() => this.callbacks.onExit({ exitCode: 1 })); } }
+					dispose() {}
+				} };
+			}, exports);
+			const Executor = exports.RunnerExecutor as typeof RunnerExecutor;
+			const executor = new Executor(path.join(root, 'sessions'), {
+				spawn: ((_file: string, args: readonly string[]) => {
+					const child = new FakeChild();
+					process.nextTick(() => { child.emit('spawn'); fs.writeFileSync(args[args.indexOf('-o') + 1], 'executable'); child.close(0); });
+					return child as unknown as ChildProcessWithoutNullStreams;
+				}) as typeof spawn
+			});
+			const result = await executor.execute({ ...requestFor(source, compilerPath), ptyDimensions: { cols: 80, rows: 24 }, inputHelperPath: helperPath }, {
+				write: () => undefined, setPhase: phase => { if (phase === 'running') { void executor.cancel(); } }
+			});
+			assert.strictEqual(result.status, 'cancelled');
+			assert.strictEqual(result.exitCode, undefined);
+			assert.strictEqual(result.cleanupFailed, true);
+			assert.match(result.message ?? '', /control cleanup rejected/);
+		} finally { fs.rmSync(root, { recursive: true, force: true }); }
+	});
+
 	test('observes compile attempt, separate compiler streams and failure without a model', async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-runner-evidence-'));
 		try {
@@ -60,7 +217,7 @@ suite('Runner process boundary', () => {
 			assert.ok(observations.some(item => item.value?.stream === 'stdout' && item.value.text === 'compiler stdout'));
 			assert.ok(observations.some(item => item.value?.stream === 'stderr' && item.value.text === 'compiler stderr'));
 			assert.strictEqual(observations.at(-1)?.kind, 'finish');
-			assert.strictEqual(observations.at(-1)?.value.status, 'compile-error');
+			assert.strictEqual(observations.at(-1)?.value.status, 'compile-failed');
 		} finally { fs.rmSync(root, { recursive: true, force: true }); }
 	});
 	test('compiles captured source even when the original changes at the compile boundary', async () => {
@@ -731,7 +888,7 @@ suite('Runner process boundary', () => {
 				assert.strictEqual(finalized.executableRemoved, false);
 				assert.strictEqual(finalized.cleanupFailed, true);
 				assert.strictEqual(fs.readFileSync(source.executablePath, 'utf8'), 'replacement executable');
-				assert.ok('cleanupIssues' in finalized);
+				assert.ok(Object.prototype.hasOwnProperty.call(finalized, 'cleanupIssues'));
 				assert.ok(Array.isArray(finalized.cleanupIssues));
 				assert.strictEqual(finalized.cleanupIssues[0].stage, 'identity');
 			} finally {
@@ -786,7 +943,7 @@ suite('Runner process boundary', () => {
 			assert.strictEqual(finalized.executableRemoved, true);
 			assert.strictEqual(finalized.cleanupFailed, true);
 			assert.strictEqual(fs.existsSync(source.executablePath), false);
-			assert.ok('cleanupIssues' in finalized);
+			assert.ok(Object.prototype.hasOwnProperty.call(finalized, 'cleanupIssues'));
 			assert.deepStrictEqual(finalized.cleanupIssues, [{ target: 'private-artifacts', path: failedCleanupPath, stage: 'delete', code: 'EBUSY', syscall: 'rmdir', message: 'private cleanup failed' }]);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
@@ -806,7 +963,7 @@ suite('Runner process boundary', () => {
 			assert.strictEqual(finalized.exitCode, 7);
 			assert.strictEqual(finalized.cleanupFailed, true);
 			assert.strictEqual(fs.readFileSync(executablePath, 'utf8'), 'request-owned executable');
-			assert.ok('cleanupIssues' in finalized);
+			assert.ok(Object.prototype.hasOwnProperty.call(finalized, 'cleanupIssues'));
 			assert.deepStrictEqual(finalized.cleanupIssues, [{ target: 'executable', path: executablePath, stage: 'delete', code: 'EPERM', syscall: 'unlink', message: 'access denied' }]);
 			assert.strictEqual(finalizePublishedExecutable(finalized, executablePath), finalized);
 			assert.strictEqual(fs.readFileSync(executablePath, 'utf8'), 'request-owned executable');
@@ -1008,3 +1165,28 @@ function executionResult(status: RunnerExecutionResult['status'], publishedExecu
 		}
 	};
 }
+
+test('direct student signal is retained without a synthetic exit code', async t => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-direct-signal-'));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const source = sourceAt(path.join(root, 'main.cpp')), compiler = path.join(root, 'g++.exe');
+	fs.writeFileSync(source.path, 'captured'); fs.writeFileSync(compiler, 'compiler');
+	const events: import('becoder-execution').ExecutionEvent[] = [];
+	let spawns = 0;
+	const executor = new RunnerExecutor(path.join(root, 'sessions'), { spawn: ((_file: string, args: string[]) => {
+		const child = new FakeChild(); const compilation = spawns++ === 0;
+		queueMicrotask(() => {
+			assert.strictEqual(events.filter(event => event.type === 'input-process-spawned').length, 0);
+			child.emit('spawn');
+			if (compilation) { fs.writeFileSync(args[args.indexOf('-o') + 1], 'binary'); child.close(0); }
+			else { child.stdout.end(); child.stderr.end(); child.emit('close', null, 'SIGTERM'); }
+		});
+		return child as unknown as ChildProcessWithoutNullStreams;
+	}) as typeof spawn });
+	const result = await executor.execute(requestFor(source, compiler), { write() {}, setPhase() {}, evidence: { start() {}, event(value) { events.push(value); }, finish() {} } });
+	assert.strictEqual(result.status, 'runtime-error'); assert.strictEqual(result.exitCode, 1);
+	assert.strictEqual(events.filter(event => event.type === 'input-process-spawned').length, 1);
+	const exit = events.find(event => event.type === 'input-finished');
+	assert.ok(exit?.type === 'input-finished'); assert.deepStrictEqual(exit.result.exit, { kind: 'signal', signal: 'SIGTERM' });
+	assert.strictEqual(exit.result.duration?.basis, 'direct-spawn-to-close');
+});

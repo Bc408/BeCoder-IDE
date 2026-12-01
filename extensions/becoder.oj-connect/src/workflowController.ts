@@ -27,10 +27,15 @@ export interface SubmissionHost {
 	/** Returning false from finish means the preview owns presentation; do not reopen it later. */
 	beginEvaluation?(value: SubmissionEvaluation, sourceUri: string, scope?: IBeaconCollectionScope, presentation?: ImportPresentation): { update(value: SubmissionEvaluation): void; finish(outcome?: SubmissionOutcome): boolean | void };
 	onEvaluation?(attemptId: string, evaluation: SubmissionEvaluation, sourceUri: string, scope: IBeaconCollectionScope | undefined): void;
-	onRecord?(record: RecordSnapshot, sourceUri: string, scope: IBeaconCollectionScope | undefined, attemptId: string): Promise<void>;
-	onEvaluationEnd?(attemptId: string): Promise<void>;
+	onRecord?(record: RecordSnapshot, sourceUri: string, scope: IBeaconCollectionScope | undefined, attemptId: string): void | PromiseLike<void>;
+	onEvaluationEnd?(attemptId: string): void | PromiseLike<void>;
 }
 interface Request { controller: AbortController; session?: SubmissionSession; cancellation?: Promise<void>; cleanup?: Promise<void> }
+
+function observe(operation: () => void | PromiseLike<void>): void {
+	try { void Promise.resolve(operation()).catch(() => undefined); }
+	catch { /* Fact storage and its cleanup do not control delivery or presentation. */ }
+}
 
 export class SubmissionController {
 	private active: Request | undefined;
@@ -87,7 +92,7 @@ export class SubmissionController {
 				let revealRecord = true;
 				try {
 					outcome = await session.send({ snapshot, languageId, replaceDraft }, value => {
-						progress(value);
+						try { progress(value); } catch { /* Display updates cannot interrupt fact observation. */ }
 						if (signal.aborted || this.disposed || !value.evaluation || value.evaluation.problem.url !== problem.url || value.evaluation.problem.site !== problem.site || value.evaluation.problem.nativeId !== problem.nativeId) { return; }
 						if (value.evaluation.attemptId && value.evaluation.phase !== 'preparing') {
 							attempts.add(value.evaluation.attemptId);
@@ -101,7 +106,10 @@ export class SubmissionController {
 					if (outcome.kind === 'record' && outcome.observed) {
 						try {
 							const record = validateRecordRef(outcome.record);
-							if (record.problem.url === problem.url && record.problem.nativeId === problem.nativeId && outcome.observed.snapshot.ref.url === record.url) { await this.host.onRecord?.(outcome.observed.snapshot, snapshot.uri, scope, outcome.observed.attemptId); }
+							if (record.problem.url === problem.url && record.problem.nativeId === problem.nativeId && outcome.observed.snapshot.ref.url === record.url) {
+								const observed = outcome.observed;
+								observe(() => this.host.onRecord?.(observed.snapshot, snapshot.uri, scope, observed.attemptId));
+							}
 						} catch { /* Already acquired facts are independent of preview ownership and storage failures. */ }
 					}
 					try { revealRecord = evaluation?.finish(outcome) !== false; } catch { /* The formal receipt remains authoritative if its preview closed. */ }
@@ -133,7 +141,7 @@ export class SubmissionController {
 			if (signal.aborted || this.disposed) { return undefined; }
 			throw error;
 		} finally {
-			for (const attemptId of attempts) { try { await this.host.onEvaluationEnd?.(attemptId); } catch { /* Evidence cleanup cannot change an accepted receipt. */ } }
+			for (const attemptId of attempts) { observe(() => this.host.onEvaluationEnd?.(attemptId)); }
 			try { evaluation?.finish(); } catch { /* Cleanup must still release the one-use sending session. */ }
 			try {
 				if (request.session) {

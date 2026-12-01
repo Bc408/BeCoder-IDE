@@ -23,6 +23,52 @@ function deferred<T>() {
 	return { promise, resolve, reject };
 }
 
+test('continued receipt query adopts the record before publication settles', async t => {
+	const publication = deferred<void>(), f = await fixture(t, true, { scope: { slot: 'chosen', root: 'C:/practice', workspaceIdentity: 'root', rootSelectionEpoch: 1 }, publication });
+	let settled = false;
+	const submitting = f.submit(); await f.settle(); f.notices[0].resolve(undefined); await submitting;
+	const querying = f.query().then(() => { settled = true; });
+	try {
+		await f.settle(); f.queries[0].result.resolve(f.record('a'.repeat(24))); await f.settle();
+		assert.strictEqual(f.previews[0].adopted.length, 1);
+		assert.strictEqual(settled, true); assert.strictEqual(f.collections.size, 1);
+		await f.query(); assert.strictEqual(f.queries.length, 1); assert.strictEqual(f.sentInputs.length, 1);
+	} finally { publication.resolve(); await querying; await f.settle(); }
+	assert.strictEqual(f.collections.size, 0); assert.strictEqual(f.captures.length, 1);
+});
+
+test('accepted verdict and scope are independent snapshots', async t => {
+	const scope = { slot: 'chosen', root: 'C:/practice', workspaceIdentity: 'root', rootSelectionEpoch: 1 }, originalScope = { ...scope };
+	const publication = deferred<void>(), f = await fixture(t, true, { scope, publication });
+	const first = f.record('a'.repeat(24)).observed!.snapshot;
+	const second = { ...f.record('b'.repeat(24)).observed!.snapshot, groups: [{ name: 'tests', rows: [['1', 'AC']] }] };
+	const copy = structuredClone(second), changed = { ...copy, rawStatus: 'WA' }, capture = f.captureRecord(first);
+	try {
+		capture.accept(first); await f.settle();
+		scope.root = 'C:/changed'; scope.rootSelectionEpoch = 2;
+		capture.accept(second); capture.accept(structuredClone(copy));
+		second.rawStatus = 'WA'; second.groups[0].rows[0][1] = 'WA'; Object.assign(second.ref.problem, { nativeId: '999' });
+		capture.accept(changed);
+		assert.deepStrictEqual(f.collectionEvents.filter(event => event.operation === 'begin').map(event => (event.input as { collectionScope: IBeaconCollectionScope }).collectionScope), [originalScope, originalScope, originalScope, originalScope]);
+	} finally { publication.resolve(); await capture.finish(); }
+	assert.strictEqual(f.captures.length, 3);
+	assert.deepStrictEqual(f.captures[1], { record: toBeaconVerdictRecord(copy, 'file:///C:/practice/lanqiao/254.cpp', Date.parse(f.captures[1].record.observedAt)), collectionScope: originalScope });
+	assert.deepStrictEqual(f.captures[2], { record: toBeaconVerdictRecord(changed, 'file:///C:/practice/lanqiao/254.cpp', Date.parse(f.captures[2].record.observedAt)), collectionScope: originalScope });
+	const next = f.captureRecord(copy); next.accept(copy); await next.finish();
+	assert.deepStrictEqual(f.captures.at(-1)!.collectionScope, scope);
+	assert.strictEqual(f.collections.size, 0);
+});
+
+test('snapshot failure releases its registered collection without escaping accept', async t => {
+	const f = await fixture(t, true, { scope: { slot: 'chosen', root: 'C:/practice', workspaceIdentity: 'root', rootSelectionEpoch: 1 } });
+	const snapshot = Object.assign(f.record('a'.repeat(24)).observed!.snapshot, { uncloneable: () => undefined }), capture = f.captureRecord(snapshot);
+	assert.doesNotThrow(() => capture.accept(snapshot));
+	assert.strictEqual(f.collections.size, 1);
+	await capture.finish();
+	assert.strictEqual(f.collections.size, 0); assert.strictEqual(f.captures.length, 0); assert.strictEqual(f.warnings.length, 1);
+	assert.deepStrictEqual(f.collectionEvents.map(event => event.operation), ['begin', 'end']);
+});
+
 async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeaconCollectionScope; scopeError?: boolean; importRoot?: string; confirmedSend?: boolean; failCapture?: boolean; captureError?: string; endError?: string; sourceUri?: string; sourcePath?: string; workspaceRoot?: string; directories?: Partial<SiteDirectories>; outside?: boolean; statementPublication?: ReturnType<typeof deferred<void>>; statementError?: string; publication?: ReturnType<typeof deferred<void>>; verification?: RecordSnapshot['sourceVerification']; association?: string; associationPending?: ReturnType<typeof deferred<{ url: string } | undefined>> } = {}) {
 	const Module = require('module'), original = Module._load;
 	const commands = new Map<string, (...args: any[]) => Promise<any>>();

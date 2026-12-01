@@ -5,6 +5,7 @@
 
 import type { ProblemRef, ProblemDocument, ProblemReadOptions, RecordRef, RecordSnapshot, LoginSummary, SubmissionOutcome, ILanqiaoPrepared, ILanqiaoSourcePayload, ILanqiaoProgress } from 'becoder-oj-connect';
 import type { OjAdapter, SubmissionSession } from '../adapter';
+import { prepareSubmissionSession } from '../submissionSession';
 import { lanqiaoProblem } from './task';
 import { validateProblem, validateProblemRef, validateRecord, validateRecordRef, validateLanguageCatalogue, validateOutcome } from '../../domain';
 export interface LanqiaoHost {
@@ -32,48 +33,46 @@ export class LanqiaoAdapter implements OjAdapter {
 	}
 	async loginSummary(signal: AbortSignal): Promise<LoginSummary> { signal.throwIfAborted(); const value = await this.host.loginSummary(); signal.throwIfAborted(); return value; }
 	async prepare(problem: ProblemRef, sourceUri: string, _progress: Parameters<OjAdapter['prepare']>[2], signal: AbortSignal): Promise<SubmissionSession> {
-		this.problem(problem); signal.throwIfAborted();
-		const cancel = () => { void this.host.cancelPreparation?.().catch(() => undefined); };
-		signal.addEventListener('abort', cancel, { once: true });
-		let prepared: ILanqiaoPrepared;
-		try { prepared = await this.host.prepare(problem, sourceUri); } finally { signal.removeEventListener('abort', cancel); }
-		try {
-			signal.throwIfAborted();
-			const languages = validateLanguageCatalogue({ languages: prepared.languages }, 'lanqiao').languages;
-			let consumed = false, disposed = false; const host = this.host;
-			return {
-				languages, hasDraft: false,
-				async send(input, progress, signal) {
-					signal.throwIfAborted(); if (consumed || disposed) { throw new Error('lanqiao-handle-consumed'); } consumed = true;
-					const evaluation = { problem, language: languages.find(option => option.id === input.languageId)!.label, codeLength: new TextEncoder().encode(input.snapshot.source).length + ' B' };
-					const reportProgress = (value: ILanqiaoProgress) => {
-						try { progress({ phase: value.phase === 'sending' ? 'sending' : 'confirming', message: value.phase === 'sending' ? 'Submitting to Lanqiao.' : 'Waiting for the Lanqiao result.', evaluation: { ...evaluation, ...value } }); }
-						catch { /* Display updates cannot change submission delivery or its receipt. */ }
-					};
-					reportProgress({ phase: 'sending' });
-					let running = true, timer: ReturnType<typeof setTimeout> | undefined, previous = '';
-					const readProgress = async () => {
+		this.problem(problem);
+		let stopProgress: (() => void) | undefined;
+		return prepareSubmissionSession(signal, {
+			acquire: () => this.host.prepare(problem, sourceUri),
+			cancelPreparation: () => this.host.cancelPreparation?.() ?? Promise.resolve(),
+			cancel: prepared => { stopProgress?.(); return this.host.cancel(prepared.handle); },
+			release: prepared => { stopProgress?.(); return this.host.release(prepared.handle); },
+			inspect: async prepared => {
+				const languages = validateLanguageCatalogue({ languages: prepared.languages }, 'lanqiao').languages;
+				const evaluation = (input: Parameters<SubmissionSession['send']>[0]) => ({ problem, language: languages.find(option => option.id === input.languageId)!.label, codeLength: new TextEncoder().encode(input.snapshot.source).length + ' B' });
+				const host = this.host;
+				return {
+					languages, hasDraft: false,
+					sendingProgress: input => ({ phase: 'sending', message: 'Submitting to Lanqiao.', evaluation: { ...evaluation(input), phase: 'sending' } }),
+					async send(input, progress, signal) {
+						const details = evaluation(input);
+						const reportProgress = (value: ILanqiaoProgress) => {
+							progress({ phase: value.phase === 'sending' ? 'sending' : 'confirming', message: value.phase === 'sending' ? 'Submitting to Lanqiao.' : 'Waiting for the Lanqiao result.', evaluation: { ...details, ...value } });
+						};
+						let running = true, timer: ReturnType<typeof setTimeout> | undefined, previous = '';
+						stopProgress = () => { running = false; clearTimeout(timer); };
+						const readProgress = async () => {
+							try {
+								const value = await host.readProgress(prepared.handle);
+								if (running && !signal.aborted && value && JSON.stringify(value) !== previous) {
+									previous = JSON.stringify(value);
+									reportProgress(value);
+								}
+							} catch { /* Display updates cannot change submission delivery or its receipt. */ }
+							if (running && !signal.aborted) { timer = setTimeout(() => { void readProgress(); }, 250); }
+						};
 						try {
-							const value = await host.readProgress(prepared.handle);
-							if (running && !signal.aborted && value && JSON.stringify(value) !== previous) {
-								previous = JSON.stringify(value);
-								reportProgress(value);
-							}
-						} catch { /* Display updates cannot change submission delivery or its receipt. */ }
-						if (running && !signal.aborted) { timer = setTimeout(() => { void readProgress(); }, 250); }
-					};
-					const cancel = () => { void host.cancel(prepared.handle).catch(() => undefined); };
-					signal.addEventListener('abort', cancel, { once: true });
-					try {
-						const sending = host.send(prepared.handle, { source: input.snapshot.source, fileName: input.snapshot.fileName, languageId: input.languageId });
-						void readProgress();
-						return validateOutcome(await sending);
-					} finally { running = false; clearTimeout(timer); signal.removeEventListener('abort', cancel); }
-				},
-				cancel: () => host.cancel(prepared.handle),
-				async dispose() { if (!disposed) { disposed = true; await host.release(prepared.handle); } }
-			};
-		} catch (error) { await this.host.release(prepared.handle).catch(() => undefined); throw error; }
+							const sending = host.send(prepared.handle, { source: input.snapshot.source, fileName: input.snapshot.fileName, languageId: input.languageId });
+							void readProgress();
+							return validateOutcome(await sending);
+						} finally { stopProgress(); }
+					}
+				};
+			}
+		});
 	}
 	async readRecord(record: RecordRef, signal: AbortSignal): Promise<RecordSnapshot> {
 		this.problem(record.problem); validateRecordRef(record); signal.throwIfAborted();

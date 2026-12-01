@@ -3,14 +3,8 @@
  *  Licensed under the GPL-3.0-or-later license. See LICENSE in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CompilationSourceSnapshot } from './compilationSnapshot';
-
-/** Optional execution observation. Implementations must isolate observer failures. No storage policy. */
-export interface ExecutionObserver {
-	start(snapshot: CompilationSourceSnapshot, metadata: unknown): void;
-	event(value: unknown): void;
-	finish(outcome: unknown): void;
-}
+import type { ExecutionObserver } from 'becoder-execution';
+export type { ExecutionObserver } from 'becoder-execution';
 
 export function safeExecutionObserver(observer: ExecutionObserver | undefined): ExecutionObserver | undefined {
 	if (!observer) { return undefined; }

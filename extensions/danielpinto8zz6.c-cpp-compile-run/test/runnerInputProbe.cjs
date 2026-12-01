@@ -10,7 +10,7 @@ const os = require('os');
 const { spawn, spawnSync } = require('child_process');
 const { Terminal } = require('@xterm/headless');
 const { RunnerPtyProcess } = require('../out-test/extensions/danielpinto8zz6.c-cpp-compile-run/src/runnerPtyProcess');
-const { RunnerInputControl } = require('../out-test/extensions/danielpinto8zz6.c-cpp-compile-run/src/runnerInputControl');
+const { createRunnerInputSession } = require('../out-test/extensions/danielpinto8zz6.c-cpp-compile-run/src/runnerInputControl');
 
 async function main() {
 	const helper = path.resolve(process.argv[3]);
@@ -25,30 +25,37 @@ async function main() {
 		fs.writeFileSync(snapshot, data);
 		const terminal = new Terminal({ cols: 100, rows: 30, allowProposedApi: true });
 		terminal.write('BC previous log\r\n');
-		let session, output = '', childPid, timer;
-		const control = new RunnerInputControl(pid => {
-			childPid = pid;
-			terminal.write('RUNNING\r\n');
-			if (interactive && data.length) { session.write(data.toString('utf8')); }
-			if (cancel) { timer = setTimeout(() => session.kill(), 500); }
-		}, () => session?.kill());
-		await control.listen();
+		let session, output = '', childPid, timer, stopped = false;
+		const stop = () => { stopped = true; control.stop(); session?.kill(); };
+		const control = await createRunnerInputSession(helper, { executable: target, inputPath: interactive ? undefined : snapshot }, {
+			beforeResume: pid => {
+				childPid = pid;
+				terminal.write('RUNNING\r\n');
+				if (interactive && data.length) { session.write(data.toString('utf8')); }
+			},
+			canResume: () => !stopped,
+			onResumeRequested: () => { if (cancel) { timer = setTimeout(stop, 500); } },
+			onFailure: () => session?.kill()
+		});
 		try {
 			await new Promise(resolve => {
-				session = new RunnerPtyProcess({ file: helper, args: [target, interactive ? '--interactive' : snapshot, control.pipe], cwd: root, env, cols: 100, rows: 30, inheritCursor: true }, {
+				control.armStartupTimeout();
+				session = new RunnerPtyProcess({ file: control.launch.file, args: control.launch.args, cwd: root, env, cols: 100, rows: 30, inheritCursor: true }, {
 					onData: text => { output += text; terminal.write(text); },
 					onExit: () => { session.dispose(); resolve(); }
 				});
 				terminal.onData(text => session.write(text));
-				control.armStartupTimeout();
-				if (cancel === 'early') { session.kill(); }
+				if (cancel === 'early') { stop(); }
 			});
+			const outcome = await control.result();
 			if (cancel) {
-				await control.result().catch(() => undefined);
+				assert.equal(outcome.stopped, true);
 			} else if (expected === 'helper-error') {
-				await assert.rejects(control.result());
+				assert.ok(outcome.failure);
+				assert.equal(outcome.program, undefined);
 			} else {
-				assert.strictEqual(await control.result(), expected);
+				assert.equal(outcome.failure, undefined);
+				assert.equal(outcome.program?.exitCode, expected);
 			}
 			await new Promise(resolve => terminal.write('', resolve));
 			const buffer = terminal.buffer.active;

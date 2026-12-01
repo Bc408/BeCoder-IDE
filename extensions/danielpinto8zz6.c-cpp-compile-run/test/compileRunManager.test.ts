@@ -288,10 +288,10 @@ for (const [phase, error, expected] of [
 	test(`Runner ${phase} ${error} produces one warning and preserves execution`, async () => {
 		const failure = new Error(error);
 		const { manager, warnings, errors, setPublication } = evidenceManager(observer => {
-			observer!.start(evidenceSnapshot, phase === 'start' ? { get input(): never { throw failure; } } : {});
-			observer!.event(phase === 'event' ? { get type(): never { throw failure; } } : { type: 'compiled', exitCode: 0 });
-			observer!.finish({ status: 'completed', exitCode: 0 });
-			observer!.finish({ status: 'completed', exitCode: 0 });
+			observer!.start(evidenceSnapshot, phase === 'start' ? { ...evidenceMetadata, get source(): never { throw failure; } } : evidenceMetadata);
+			observer!.event(phase === 'event' ? { get type(): never { throw failure; }, index: 0, verdict: 'passed' } : evidenceCompile);
+			observer!.event(evidenceInput); observer!.finish({ status: 'completed', diagnostics: [], cleanup: [] });
+			observer!.event(evidenceInput); observer!.finish({ status: 'completed', diagnostics: [], cleanup: [] });
 		});
 		setPublication(async () => { throw failure; });
 		await manager.run(false);
@@ -306,9 +306,9 @@ test('Runner retires and accepts another run while the first evidence publicatio
 	let complete!: () => void;
 	const publication = new Promise<void>(resolve => { complete = resolve; });
 	const { manager, operations, warnings, setPublication } = evidenceManager(observer => {
-		observer!.start(evidenceSnapshot, {});
-		observer!.event({ type: 'compiled', exitCode: 0 });
-		observer!.finish({ status: 'completed', exitCode: 0 });
+		observer!.start(evidenceSnapshot, evidenceMetadata);
+		observer!.event(evidenceCompile);
+		observer!.event(evidenceInput); observer!.finish({ status: 'completed', diagnostics: [], cleanup: [] });
 	});
 	let publications = 0;
 	setPublication(async () => { if (++publications === 1) { await publication; } return 'record-id'; });
@@ -323,8 +323,8 @@ test('Runner retires and accepts another run while the first evidence publicatio
 
 test('Runner does not report an intentional no-root or outside-root exclusion', async () => {
 	const { manager, warnings, operations } = evidenceManager(observer => {
-		observer!.start(evidenceSnapshot, { get input(): never { throw new Error('excluded metadata must not be adapted'); } });
-		observer!.finish({ status: 'completed' });
+		observer!.start(evidenceSnapshot, { ...evidenceMetadata, get source(): never { throw new Error('excluded metadata must not be adapted'); } });
+		observer!.finish({ status: 'completed', diagnostics: [], cleanup: [] });
 	}, false);
 	await manager.run(false);
 	assert.deepStrictEqual(warnings, []);
@@ -335,7 +335,7 @@ for (const operation of ['captureCollectionScope', 'beginActivity']) {
 	test(`Runner ${operation} registration failure warns once and preserves both Run actions`, async () => {
 		let executions = 0;
 		const { manager, warnings, operations, errors, failRegistration } = evidenceManager(observer => {
-			executions++; observer!.start(evidenceSnapshot, {}); observer!.finish({ status: 'completed', exitCode: 0 });
+			executions++; observer!.start(evidenceSnapshot, evidenceMetadata); observer!.event(evidenceInput); observer!.finish({ status: 'completed', diagnostics: [], cleanup: [] });
 		});
 		failRegistration(operation);
 		for (const withInput of [false, true]) {
@@ -353,24 +353,24 @@ for (const operation of ['captureCollectionScope', 'beginActivity']) {
 
 test('Runner reports publication uncertainty in Chinese without claiming the record was not saved', async () => {
 	const { manager, warnings, setPublication } = evidenceManager(observer => {
-		observer!.start(evidenceSnapshot, {});
-		observer!.finish({ status: 'compile-error' });
+		observer!.start(evidenceSnapshot, evidenceMetadata);
+		observer!.event({ type: 'compiled', result: { status: 'failed', stop: { cancelled: false, timedOut: false, outputLimitExceeded: false }, diagnostics: [] } }); observer!.finish({ status: 'compile-failed', diagnostics: [], cleanup: [] });
 	}, true, 'zh-cn');
 	setPublication(async () => { throw new Error('beacon-record-publication-uncertain'); });
 	await manager.run(false);
 	assert.deepStrictEqual(warnings, ['Runner: 无法确认本次运行记录是否已保存至 Beacon，程序运行不受影响。']);
 });
 
-test('Runner manager reports the actual PTY started phase before cancellation evidence is finalized', async () => {
+test('Runner manager UI running phase does not claim a resume request before cancellation', async () => {
 	const { manager, operations } = evidenceManager((observer, setPhase) => {
-		observer!.start(evidenceSnapshot, {}); observer!.event({ type: 'compiled', exitCode: 0 });
+		observer!.start(evidenceSnapshot, evidenceMetadata); observer!.event(evidenceCompile);
 		setPhase('running');
-		observer!.finish({ status: 'cancelled' });
+		observer!.finish({ status: 'cancelled', diagnostics: [], cleanup: [] });
 	});
 	await manager.run(false);
 	const record = operations.find(item => item.operation === 'captureRun')?.input.record;
-	assert.equal(record.runs[0].status, 'cancelled');
-	assert.equal(record.runs[0].skipReason, undefined);
+	assert.equal(record.runs[0].status, 'not-run');
+	assert.equal(record.runs[0].skipReason, 'cancelled');
 });
 
 for (const barrier of ['beginRuntimeActivity', 'beginActivity']) {
@@ -425,8 +425,8 @@ for (const barrier of ['beginRuntimeActivity', 'beginActivity']) {
 					resizeProgram() { }, execute: async (request: any, callbacks: any) => {
 						executed.push(request.source.path);
 						const evidence = safeExecutionObserver(callbacks.evidence)!;
-						evidence.start(await captureCompilationSource(request.source.path, root), {}); evidence.event({ type: 'compiled', exitCode: 0 });
-						callbacks.setPhase('running'); evidence.finish({ status: 'completed', exitCode: 0 });
+						evidence.start(await captureCompilationSource(request.source.path, root), evidenceMetadata); evidence.event(evidenceCompile);
+						callbacks.setPhase('running'); evidence.event(evidenceInput); evidence.finish({ status: 'completed', diagnostics: [], cleanup: [] });
 						return { status: 'completed' };
 					}
 				}, ensureTerminal: () => ({ terminal: { show() { } }, pseudoterminal: terminal }), traceResult() { }
@@ -441,3 +441,7 @@ for (const barrier of ['beginRuntimeActivity', 'beginActivity']) {
 		});
 	}
 }
+
+const evidenceMetadata: import('becoder-execution').ExecutionStart = { source: 'runner', operation: 'run', compiler: 'GCC', args: [], compilerCwd: 'C:/project', runtimeCwd: 'C:/project', language: 'cpp', inputs: [{ index: 0, mode: 'interactive', text: null }] };
+const evidenceCompile: import('becoder-execution').ExecutionEvent = { type: 'compiled', result: { status: 'succeeded', exit: { kind: 'code', code: 0 }, stop: { cancelled: false, timedOut: false, outputLimitExceeded: false }, diagnostics: [] } };
+const evidenceInput: import('becoder-execution').ExecutionEvent = { type: 'input-finished', index: 0, result: { boundary: 'resume-requested', exit: { kind: 'code', code: 0 }, stop: { cancelled: false, timedOut: false, outputLimitExceeded: false }, diagnostics: [], cleanup: [] } };

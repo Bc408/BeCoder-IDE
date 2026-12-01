@@ -7,16 +7,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
 
-/** Main source only. Local headers remain live and are not reproducibility evidence. */
-export interface CompilationSourceSnapshot {
-	readonly originalPath: string;
-	readonly canonicalPath: string;
-	readonly path: string;
-	readonly capturedAt: number;
-	readonly bytesBase64: string;
-	readonly byteLength: number;
-	readonly sha256: string;
-}
+import type { CompilationSourceSnapshot } from 'becoder-execution';
+export type { CompilationSourceSnapshot } from 'becoder-execution';
 
 /** The request owner retires the containing session after its compiler exits. */
 export async function captureCompilationSource(source: string, session: string): Promise<CompilationSourceSnapshot> {

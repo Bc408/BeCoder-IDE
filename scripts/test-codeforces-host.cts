@@ -19,10 +19,11 @@ app.whenReady().then(async () => {
 		const { CodeforcesSessionClient, cfForm, cfList } = require(path.join(audit, 'client-fixtures.cjs'));
 		let cancelled = false, disposed = false, reconciles = 0;
 		const host = {
-			codeforcesClients: new Map(), codeforcesRequests: new Map(), ojReads: new Map(), cancelledOjLanguageReads: new Set(),
+			codeforcesClients: new Map(), codeforcesRequests: new Map(), ojReads: new Map(), cancelledOjLanguageReads: new Set(), cancelledOjStatementReads: new Set(),
+			browserViews: new Map(), onDidCreateBrowserView: () => ({ dispose() { } }), _onDidInvalidateBrowserOjProblem: { fire() { } },
 			windowsMainService: { getWindowById: id => id === 1 ? { openedWorkspace: { id: 'fixture' } } : undefined }
 		};
-		for (const name of ['codeforcesClient', 'prepareCodeforcesTask', 'submitCodeforcesTask', 'cancelCodeforcesTask', 'readCodeforcesRecord', 'releaseCodeforcesRecord', 'reconcileCodeforcesAttempt', 'readOjProblem', 'readOjLanguages', 'cancelOjLanguageRead']) {
+		for (const name of ['codeforcesClient', 'prepareCodeforcesTask', 'submitCodeforcesTask', 'cancelCodeforcesTask', 'readCodeforcesRecord', 'releaseCodeforcesRecord', 'reconcileCodeforcesAttempt', 'readBrowserOjProblem', 'releaseBrowserOjProblem', 'readOjLanguages', 'cancelOjLanguageRead']) {
 			host[name] = BrowserViewMainService.prototype[name];
 		}
 		const problem = { site: 'codeforces', nativeId: '4/A', url: 'https://codeforces.com/contest/4/problem/A' };
@@ -51,31 +52,30 @@ app.whenReady().then(async () => {
 		await assert.rejects(host.reconcileCodeforcesAttempt('global', 2, 'once'), /owner/);
 		assert.equal(host.codeforcesRequests.size, 0);
 		let actual = 'https://codeforces.com/problemset/problem/4/A?locale=en', parsed = 0;
-		const readEvents = new EventEmitter(), readContents = { getURL: () => actual, isDestroyed: () => false };
+		const readEvents = new EventEmitter(), readCookies = new EventEmitter(), readContents = { getURL: () => actual, isDestroyed: () => false, isLoading: () => false };
 		const readView = {
-			owner: { mainWindowId: 1 }, session: { id: 'global', storageScope: 'global' }, getWebContentsView: () => ({ webContents: readContents }),
+			owner: { mainWindowId: 1 }, session: { id: 'global', storageScope: 'global', electronSession: { cookies: readCookies } }, getWebContentsView: () => ({ webContents: readContents }),
 			onDidClose: listener => { readEvents.on('close', listener); return { dispose() { readEvents.removeListener('close', listener); } }; },
-			onDidNavigate: listener => { readEvents.on('navigate', listener); return { dispose() { readEvents.removeListener('navigate', listener); } }; }
+			onDidNavigate: listener => { readEvents.on('navigate', listener); return { dispose() { readEvents.removeListener('navigate', listener); } }; },
+			onDidChangeLoadingState: listener => { readEvents.on('loading', listener); return { dispose() { readEvents.removeListener('loading', listener); } }; }
 		};
 		host._getBrowserView = () => readView;
-		host.readStatementDocument = async (boundSession, windowId, target, _requestId, current) => {
-			assert.equal(boundSession, readView.session); assert.equal(windowId, 1); current();
+		host.resolveBrowserProblem = require(path.join(root, 'extensions/becoder.oj-connect/out/browserProblem.js')).browserProblem;
+		host.readStatementDocument = async (boundSession, target, signal, current) => {
+			assert.equal(boundSession, readView.session); signal.throwIfAborted(); current();
 			parsed++; return { ref: target, title: target.site === 'atcoder' ? 'Product' : 'Watermelon' };
 		};
 		host.openCodeforcesSession = async (owner, scope) => { languageSessions++; assert.equal(owner, 1); assert.equal(scope, 'global'); return 'global'; };
-		host.parseProblem = async () => { parsed++; return { url: actual, json: '{"name":"Watermelon","tests":[{"input":"8","output":"YES"}]}' }; };
-		host._runOjRead = async (id, windowId, url, operation, input) => {
-			assert.equal(id, 'view'); assert.equal(windowId, 1); assert.equal(url, actual); assert.equal(operation, 'readCodeforcesProblem');
-			assert.equal(input.problem.nativeId, '4/A'); assert.equal(input.companion.tests[0].input, '8'); return { ref: problem, title: 'Watermelon' };
-		};
-		const statement = await host.readOjProblem('view', 1, problem);
+		const statement = await host.readBrowserOjProblem('view', 1, problem, 'cf-statement');
 		assert.equal(statement.title, 'Watermelon'); assert.equal(parsed, 1);
 		assert.equal(statement.languages, undefined, 'the statement does not wait for compiler HTTP'); assert.equal(languageReads, 0);
+		await host.releaseBrowserOjProblem(1, 'cf-statement');
+		assert.equal(host.ojReads.size, 0); assert.deepEqual(readEvents.eventNames(), []);
 		const readSession = { id: 'global', storageScope: 'global' }; host.ojSession = () => readSession;
 		assert.deepEqual((await host.readOjLanguages(1, 'global', problem, 'catalogue-1')).languages, languageOptions);
 		actual = 'https://codeforces.com/group/private/contest/4/problem/A';
-		await assert.rejects(host.readOjProblem('view', 1, problem), /changed|route/); assert.equal(parsed, 1);
-		actual = problem.url; await assert.rejects(host.readOjProblem('view', 2, problem), /owner/); assert.equal(parsed, 1);
+		await assert.rejects(host.readBrowserOjProblem('view', 1, problem, 'cf-changed'), /changed|route/); assert.equal(parsed, 1);
+		actual = problem.url; await assert.rejects(host.readBrowserOjProblem('view', 2, problem, 'cf-owner'), /owner/); assert.equal(parsed, 1);
 		for (const [failure, expected] of [['offline', 'unavailable'], ['codeforces-login-required', 'login-required']]) {
 			languageFailure = failure;
 			const result = await host.readOjLanguages(1, 'global', problem, 'catalogue-failure');
@@ -93,12 +93,13 @@ app.whenReady().then(async () => {
 		await assert.rejects(host.readOjLanguages(1, 'global', problem, 'early-cancel'), /cancel/);
 		assert.equal(host.ojReads.size, 0, 'catalogue cancellation does not leak requests');
 		const atcoder = { site: 'atcoder', nativeId: 'abc086/abc086_a', url: 'https://atcoder.jp/contests/abc086/tasks/abc086_a' };
-		const previousRead = host._runOjRead, catalogueCalls = { reads: languageReads, sessions: languageSessions };
+		const catalogueCalls = { reads: languageReads, sessions: languageSessions };
 		actual = atcoder.url;
-		host._runOjRead = async (_id, _owner, expectedURL, operation, target) => { assert.equal(expectedURL, atcoder.url); assert.equal(operation, 'readAtCoderProblem'); assert.equal(target.nativeId, atcoder.nativeId); return { ref: atcoder, title: 'Product' }; };
-		assert.equal((await host.readOjProblem('view', 1, atcoder)).title, 'Product');
+		assert.equal((await host.readBrowserOjProblem('view', 1, atcoder, 'at-statement')).title, 'Product');
 		assert.deepEqual({ reads: languageReads, sessions: languageSessions }, catalogueCalls, 'AtCoder keeps its existing reader without creating a CF session or requesting a CF form');
-		host._runOjRead = previousRead; actual = problem.url;
+		await host.releaseBrowserOjProblem(1, 'at-statement');
+		assert.equal(host.ojReads.size, 0); assert.deepEqual(readEvents.eventNames(), []); assert.equal(readCookies.listenerCount('changed'), 0);
+		actual = problem.url;
 		const catalogueSession = session.fromPartition('oj-readonly-catalogue-fixture');
 		let atcoderMode = 'form';
 		const electronNet = require('electron').net, originalNativeRequest = electronNet.request;
@@ -138,7 +139,7 @@ app.whenReady().then(async () => {
 				owner: { mainWindowId: 1 }, session: { id: 'global' }, getWebContentsView: () => ({ webContents: { getURL: () => 'https://codeforces.com/', session: { cookies } } }),
 				onDidNavigate(listener) { navigate = listener; return { dispose() { } }; }, onDidClose: () => ({ dispose() { } })
 			}),
-			ojSessionWatchers: watchers, codeforcesClients: new Map([['1:global', { windowId: 1, session: { id: 'global' }, client: watchedClient }]]), invalidateCodeforcesSession: BrowserViewMainService.prototype.invalidateCodeforcesSession, _onDidChangeOjSession: { fire: event => sessionEvents.push(event) }
+			ojReads: new Map(), ojSessionWatchers: watchers, codeforcesClients: new Map([['1:global', { windowId: 1, session: { id: 'global' }, client: watchedClient }]]), invalidateCodeforcesSession: BrowserViewMainService.prototype.invalidateCodeforcesSession, _onDidChangeOjSession: { fire: event => sessionEvents.push(event) }
 		};
 		try {
 			await BrowserViewMainService.prototype.watchOjSession.call(watcherHost, 'view', 1);
@@ -177,7 +178,7 @@ app.whenReady().then(async () => {
 		const nativeTraces = [];
 		const nativeEvents = [];
 		const nativeHost = {
-			codeforcesClients: new Map(), windowsMainService: { getWindowById: id => [1, 2, 3].includes(id) ? { openedWorkspace: { id: 'fixture' } } : undefined },
+			ojReads: new Map(), codeforcesClients: new Map(), windowsMainService: { getWindowById: id => [1, 2, 3].includes(id) ? { openedWorkspace: { id: 'fixture' } } : undefined },
 			logService: { info(...args) { nativeTraces.push(args); } },
 			instantiationService: { createInstance: () => browserSession }, environmentMainService: {}, applicationStorageMainService: {}, _ensureWindowCloseSubscription() { },
 			_onDidChangeOjSession: { fire(event) { assert.equal(event.site, 'codeforces'); nativeEvents.push(event); identityChanges++; } }

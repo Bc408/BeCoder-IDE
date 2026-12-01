@@ -90,7 +90,11 @@ export class RecordPanel implements vscode.Disposable {
 				}, controller.signal);
 			}
 			catch (error) { if (active === controller && !controller.signal.aborted) { update({ canRetry: true, message: vscode.l10n.t('Could not update this record: {0} Continue querying this record; no code will be resent.', userError(error)) }); } }
-			finally { try { await evidence?.finish(); } finally { if (active === controller) { active = undefined; update({ tracking: false }); } } }
+			finally {
+				if (active === controller) { active = undefined; update({ tracking: false }); }
+				try { void evidence?.finish().catch(() => { console.warn('[OJ Connect] record observation cleanup failed'); }); }
+				catch { console.warn('[OJ Connect] record observation cleanup failed'); }
+			}
 		};
 		const view: RecordView = { stop, track, update, present: value => { if (!view.closed) { if (view.panel) { view.panel.reveal(value?.readingColumn); } else { mount(value); } } }, presentationVersion: 0, closed: this.disposed };
 		const mount = (layout?: SourceLayout) => {

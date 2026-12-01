@@ -1,6 +1,6 @@
 # Beacon 底层设计
 
-更新：2026-11-28。本文维护采集、持久化与执行边界；工具字段见[工具合同](tool-contract.md)，模块分工见[架构](architecture.md)，验证与缺口见[实现状态](implementation-status.md)。
+更新：2026-12-01。本文维护采集、持久化与执行边界；工具字段见[工具合同](tool-contract.md)，模块分工见[架构](architecture.md)，验证与缺口见[实现状态](implementation-status.md)。
 
 ## 1. 采集资格与共享队列
 
@@ -53,7 +53,7 @@ collectionPending是独立原生只读状态，在应采集事实进入适配前
 | CPH仅编译 | 零条，无论成功、失败或取消；不改变原生仅编译能力 |
 | Notebook | 一份代码块及其多个input、笔记路径、执行时代码块序号；多个程序分别成条 |
 
-底层保真实代码与执行事实；模型使用固定允许字段投影，编译只保结果／诊断／standard／optimization，去掉编译耗时、命令参数与临时路径，运行毫秒取整、只显开始时间到秒；不保存运行限制配置，不嵌入题目或CPH配置。CPH仅保check，不保存检查器类型、配置、路径、代码、命令或诊断。学生程序status、CPH check和整组status分开解释，本地通过不等于OJ AC。
+底层保真实代码与执行事实；模型使用固定允许字段投影，编译只保结果／诊断／standard／optimization，去掉编译耗时、命令参数与临时路径，运行毫秒取整、只显开始时间到秒；不保存运行限制配置，不嵌入题目或CPH配置。CPH保留实际check及检查配置失败／执行失败／取消的固定类别概要，不保存检查器类型、配置、路径、代码、命令或原始诊断。学生程序status、CPH check和整组status分开解释，本地通过不等于OJ AC。
 
 目录摘要按compile.status、runs[].status及实际check确定性生成，分别统计已执行和未执行输入、已有检查结果；not-run／start-failed不计为已执行。Runner／Notebook没有自动答案检查；CPH编译失败或检查阶段异常可无check，不据此称已通过或CPH不支持检查。
 
@@ -69,7 +69,9 @@ Runner无法可靠取得交互stdin时为null并标gaps，不以按键流或回�
 
 编译失败跳过本块input继续其他块；input RE／TLE／OLE继续后续。用户Stop立即终止整批，未开始内容不执行；删除或调序不改变冻结计划，失效页面停止展示，关闭仍取消。普通非BeCoder Notebook的原生取消规则保留。
 
-执行层提供普通结果／观察回调，不导入Beacon根、队列或持久化类型。采集适配器消费事实并按程序成条，无Beacon根或观察者失效时照常执行。当前观察接点仍有unknown适配技术债，不能写成已完成的有限联合类型合同。
+执行层通过`becoder-execution`纯类型声明提供源码快照、有限事件联合与结束事实，不导入Beacon根、队列或持久化类型。Runner、CPH和Notebook各自拥有运行、停止与清理；采集适配器只投影事实并按程序成条。无Beacon根或观察者失效时照常执行，发布不占运行槽；每次动作采集失败至多通知一次，不重试。
+
+恢复请求不表示恢复成功；helper启动／退出不冒充学生启动／退出。未知耗时缺失，实测0可以保留；首次停止冻结程序耗时，迟到退出不覆盖。学生真实退出与协议、checker和清理失败分别报告，不用编译、checker或整批耗时补程序时间。固定检查概要为`Checker configuration failed.`、`Checker execution failed.`与`Checker cancelled.`，不新增持久schema、status或版本。
 
 ## 5. 输出保留与完整读取
 

@@ -10,6 +10,7 @@ import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import type { CompilationFacts, ExecutionDiagnostic, ExecutionCleanup, ProcessExit, RunnerExecutionInput } from 'becoder-execution';
 import { StringDecoder } from 'string_decoder';
 
 import type { BeCoderSource, RunnerSettings } from './compiler';
@@ -19,7 +20,7 @@ export { buildCompilerArguments, buildPrecompiledHeaderArguments, buildPrecompil
 import { RunnerPhase } from './runnerLifecycle';
 import { Osc633Filter } from './terminalVisuals';
 import { RunnerPtyProcess } from './runnerPtyProcess';
-import { RunnerInputControl } from './runnerInputControl';
+import { createRunnerInputSession, type RunnerInputFailure, type RunnerInputSession } from './runnerInputControl';
 import { safeExecutionObserver, type ExecutionObserver as RuntimeEvidence } from './executionResults';
 
 export type RunnerTimings = {
@@ -92,15 +93,21 @@ export type RunnerExecutionCallbacks = {
 };
 
 type ChildResult = {
+	readonly exit?: ProcessExit;
+	readonly spawned?: boolean;
 	readonly exitCode: number;
 	readonly spawnAt: number;
 	readonly closeAt: number;
+	readonly runMs?: number;
+	readonly failure?: string;
+	readonly cleanupFailed?: boolean;
 };
 
 type RemovalResult = 'absent' | 'removed' | 'failed';
 
 class RunnerProcessCancellationError extends Error { }
 class RunnerUnableToStartError extends Error { }
+class RunnerInputCleanupError extends Error { }
 
 class ExecutablePublicationError extends Error {
 	constructor(
@@ -131,6 +138,7 @@ export class RunnerExecutor {
 	private activeChild: ChildProcessWithoutNullStreams | undefined;
 	private activeProgram: ChildProcessWithoutNullStreams | undefined;
 	private activePty: RunnerPtyProcess | undefined;
+	private activeInputSession: { readonly control: RunnerInputSession; stop(): void } | undefined;
 	private cancellationRequested = false;
 	private executing = false;
 	private activeEvidence: RuntimeEvidence | undefined;
@@ -157,6 +165,7 @@ export class RunnerExecutor {
 		let publishedExecutableIdentity: RunnerExecutableIdentity | undefined;
 		let taskArtifactsCreated = false;
 		let publicationCleanupFailed = false;
+		let processCleanupFailed = false;
 		let compilerSpawnMs = 0;
 		let compileMs = 0;
 		let runnerPreparationMs = 0;
@@ -173,6 +182,10 @@ export class RunnerExecutor {
 		let cleanupFailed = false;
 		const cleanupIssues: RunnerCleanupIssue[] = [];
 		let sourceSnapshot: CompilationSourceSnapshot | undefined;
+		let compilation: CompilationFacts | undefined;
+		let compilationRequested = false;
+		const diagnostics: ExecutionDiagnostic[] = [];
+		const cleanup: ExecutionCleanup[] = [];
 
 		try {
 			if (await removePath(request.source.executablePath, false, this.dependencies.rm) === 'failed') {
@@ -204,11 +217,12 @@ export class RunnerExecutor {
 			const compilerArguments = buildCompilerArguments({ ...request.source, path: sourceSnapshot.path, originalPath: sourceSnapshot.originalPath }, request.settings, temporaryExecutable);
 			runnerPreparationMs = Date.now() - runnerPreparationStartedAt;
 			callbacks.setPhase('compiling');
+			const input: RunnerExecutionInput = inputData ? { index: 0, mode: 'file', filePath: request.inputPath!, bytesBase64: inputData.toString('base64') } : { index: 0, mode: 'interactive', text: null };
 			callbacks.evidence?.start(sourceSnapshot, {
-				compiler: request.compilerPath, args: compilerArguments, cwd: request.source.directory,
-				input: inputData ? { source: request.inputPath, bytesBase64: inputData.toString('base64'), byteLength: inputData.length } : { source: 'interactive' },
-				programStream: request.ptyDimensions ? 'merged-pty' : 'separate-pipes', localHeadersSnapshotted: false
+				source: 'runner', operation: request.inputPath ? 'run-with-input' : 'run', language: request.source.language,
+				compiler: request.compilerPath, args: compilerArguments, compilerCwd: request.source.directory, runtimeCwd: request.source.directory, inputs: [input]
 			});
+			compilationRequested = true;
 			const compileRequestedAt = Date.now();
 			const compilerResult = await this.runChild(
 				request.compilerPath,
@@ -221,7 +235,12 @@ export class RunnerExecutor {
 			);
 			compilerSpawnMs = compilerResult.spawnAt - compileRequestedAt;
 			compileMs = compilerResult.closeAt - compilerResult.spawnAt;
-			callbacks.evidence?.event({ type: 'compiled', exitCode: compilerResult.exitCode, cancelled: this.cancellationRequested, compilerSpawnMs, compileMs });
+			compilation = {
+				status: this.cancellationRequested ? 'cancelled' : compilerResult.exitCode === 0 ? 'succeeded' : 'failed', exit: compilerResult.exit,
+				stop: { cancelled: this.cancellationRequested, timedOut: false, outputLimitExceeded: false, ...(this.cancellationRequested ? { effectiveReason: 'cancelled' } : {}) },
+				...(compilerResult.spawned ? { duration: { ms: compileMs, basis: 'runner-spawn-to-close' } } : {}), diagnostics: []
+			};
+			callbacks.evidence?.event({ type: 'compiled', result: compilation });
 			this.throwIfCancellationRequested();
 			if (compilerResult.exitCode !== 0) {
 				status = 'compile-error';
@@ -259,11 +278,19 @@ export class RunnerExecutor {
 					);
 				processStartMs = programResult.spawnAt - processRequestedAt;
 				compileToRunStartMs = programResult.spawnAt - compilerResult.spawnAt;
-				programRuntimeMs = programResult.closeAt - programResult.spawnAt;
+				programRuntimeMs = programResult.runMs ?? programResult.closeAt - programResult.spawnAt;
 				exitCode = programResult.exitCode;
-				status = this.cancellationRequested ? 'cancelled' : programResult.exitCode === 0 ? 'completed' : 'runtime-error';
+				processCleanupFailed = programResult.cleanupFailed ?? false;
+				message = programResult.failure;
+				status = this.cancellationRequested ? 'cancelled' : programResult.failure ? 'runner-error' : programResult.exitCode === 0 ? 'completed' : 'runtime-error';
 			}
 		} catch (error) {
+			const detail = error instanceof Error ? error.message : String(error);
+			if (compilationRequested && !compilation) {
+				compilation = { status: 'start-failed', stop: { cancelled: this.cancellationRequested, timedOut: false, outputLimitExceeded: false }, diagnostics: [{ scope: { kind: 'batch' }, stage: 'compile-start', message: detail }] };
+				callbacks.evidence?.event({ type: 'compiled', result: compilation });
+			} else if (compilation) { diagnostics.push({ scope: { kind: 'batch' }, stage: 'program-start', message: detail }); }
+			if (error instanceof RunnerInputCleanupError) { processCleanupFailed = true; message = error.message; }
 			if (this.cancellationRequested || error instanceof RunnerProcessCancellationError) {
 				status = 'cancelled';
 			} else if (error instanceof RunnerUnableToStartError) {
@@ -281,7 +308,7 @@ export class RunnerExecutor {
 			const cleanupStartedAt = Date.now();
 			this.activeProgram = undefined;
 			this.activeChild = undefined;
-			let cleanupComplete = !publicationCleanupFailed;
+			let cleanupComplete = !publicationCleanupFailed && !processCleanupFailed;
 			if (taskArtifactsCreated) {
 				cleanupComplete = await removePath(requestRoot, true, this.dependencies.rm, (stage, error) => {
 					cleanupIssues.push(cleanupIssue('private-artifacts', requestRoot, stage, error));
@@ -291,11 +318,12 @@ export class RunnerExecutor {
 				status = 'cancelled';
 			}
 			cleanupFailed = !cleanupComplete;
+			if (taskArtifactsCreated) { cleanup.push(cleanupComplete ? { scope: { kind: 'batch' }, status: 'succeeded' } : { scope: { kind: 'batch' }, status: 'failed', message: cleanupIssues.map(issue => issue.message).join('\n') || 'Runner cleanup failed.' }); }
 			cleanupMs = Date.now() - cleanupStartedAt;
 			this.executing = false;
 			this.activeEvidence = undefined;
 		}
-		await callbacks.evidence?.finish({ status, exitCode, message, publishedExecutable, cleanupFailed, compileMs, programRuntimeMs, totalMs: Date.now() - request.requestStartedAt });
+		callbacks.evidence?.finish({ status: status === 'cancelled' ? 'cancelled' : compilation && compilation.status !== 'succeeded' ? 'compile-failed' : status === 'completed' || status === 'runtime-error' ? 'completed' : 'failed', diagnostics, cleanup });
 
 		return {
 			sourceSnapshot,
@@ -330,6 +358,7 @@ export class RunnerExecutor {
 			return false;
 		}
 		this.cancellationRequested = true;
+		this.activeInputSession?.stop();
 		if (this.activePty) {
 			this.activePty.kill();
 		}
@@ -343,7 +372,6 @@ export class RunnerExecutor {
 	writeProgramInput(text: string): boolean {
 		if (this.activePty) {
 			const accepted = this.activePty.write(text);
-			if (accepted) { this.activeEvidence?.event({ type: 'input-forwarded', transport: 'pty', text }); }
 			return accepted;
 		}
 		const child = this.activeProgram;
@@ -351,7 +379,6 @@ export class RunnerExecutor {
 			return false;
 		}
 		child.stdin.write(text);
-		this.activeEvidence?.event({ type: 'input-forwarded', transport: 'pipe', text });
 		return true;
 	}
 
@@ -361,68 +388,128 @@ export class RunnerExecutor {
 
 	private async runPty(request: RunnerExecutionRequest, environment: Record<string, string>, callbacks: RunnerExecutionCallbacks, inputSnapshot?: string): Promise<ChildResult> {
 		let startedAt = Date.now();
-		const control = new RunnerInputControl(() => {
-			this.throwIfCancellationRequested();
-			startedAt = Date.now();
-			callbacks.setPhase('running');
-		}, () => this.activePty?.kill());
+		let runStarted: number | undefined;
+		let observedRunMs: number | undefined;
+		let runtimeBoundary: 'exit' | 'stop' | undefined;
+		const stopClock = (boundary: 'exit' | 'stop' = 'stop') => {
+			if (runtimeBoundary) { return; }
+			runtimeBoundary = boundary;
+			if (runStarted !== undefined) { observedRunMs = performance.now() - runStarted; }
+		};
+		let session: RunnerPtyProcess | undefined;
+		let program: import('./runnerInputControl').RunnerProgramResult | undefined;
+		let controlFailure: RunnerInputFailure | undefined;
+		const diagnostics: ExecutionDiagnostic[] = [];
+		const cleanup: ExecutionCleanup[] = [];
+		const control = await createRunnerInputSession(request.inputHelperPath!, { executable: request.source.executablePath, inputPath: inputSnapshot }, {
+			beforeResume: () => callbacks.setPhase('running'),
+			canResume: () => !this.cancellationRequested,
+			onResumeRequested: () => { startedAt = Date.now(); runStarted = performance.now(); callbacks.evidence?.event({ type: 'input-resume-requested', index: 0 }); },
+			onProgramExit: value => { program = value; stopClock('exit'); },
+			onFailure: failure => { controlFailure = failure; stopClock(); session?.kill(); }
+		});
+		const activeInputSession = { control, stop: () => { stopClock(); control.stop(); } };
+		this.activeInputSession = activeInputSession;
+		let result: ChildResult | undefined;
+		let failure: unknown;
+		let cleanupFailure: unknown;
 		try {
-			await control.listen();
 			this.throwIfCancellationRequested();
-			return await new Promise<ChildResult>((resolve, reject) => {
+			result = await new Promise<ChildResult>((resolve, reject) => {
 				const filter = new Osc633Filter();
 				let callbackError: unknown;
-				const session = new RunnerPtyProcess({
-					file: request.inputHelperPath!,
-					args: [request.source.executablePath, inputSnapshot ?? '--interactive', control.pipe],
-					cwd: request.source.directory,
-					env: environment,
-					inheritCursor: true,
-					...request.ptyDimensions!
-				}, {
-					onData: data => {
-						if (callbackError) {
-							return;
-						}
-						try {
-							const text = filter.write(data);
-							callbacks.evidence?.event({ type: 'stream', phase: 'running', stream: 'merged-pty', text });
-							callbacks.write(text);
-						} catch (error) {
-							callbackError = error;
-							session.kill();
-						}
-					},
-					onExit: async () => {
-						try {
-							session.dispose();
+				control.armStartupTimeout();
+				try {
+					session = new RunnerPtyProcess({
+						file: control.launch.file,
+						args: control.launch.args,
+						cwd: request.source.directory,
+						env: environment,
+						inheritCursor: true,
+						...request.ptyDimensions!
+					}, {
+						onData: data => {
 							if (callbackError) {
-								reject(callbackError);
 								return;
 							}
-							callbacks.write(filter.end());
-							const exitCode = await control.result();
-							resolve({ exitCode, spawnAt: startedAt, closeAt: Date.now() });
-						} catch (error) {
-							reject(error);
-						} finally {
-							if (this.activePty === session) {
-								this.activePty = undefined;
+							try {
+								const text = filter.write(data);
+								callbacks.evidence?.event({ type: 'stream', phase: 'running', index: 0, stream: 'merged', text });
+								callbacks.write(text);
+							} catch (error) {
+								callbackError = error;
+								stopClock();
+								session?.kill();
+							}
+						},
+						onExit: async () => {
+							try {
+								try { session?.dispose(); }
+								catch (error) { cleanupFailure = error; }
+								if (callbackError) {
+									reject(callbackError);
+									return;
+								}
+								callbacks.write(filter.end());
+								const outcome = await control.result();
+								program ??= outcome.program;
+								controlFailure ??= outcome.failure;
+								if (outcome.failure) { diagnostics.push({ scope: { kind: 'input', index: 0 }, stage: !program && outcome.failure.kind === 'helper' && outcome.failure.stage === 'resume' ? 'program-start' : 'protocol', message: outcome.failure.message }); }
+								stopClock();
+								if (!outcome.program) {
+									if (this.cancellationRequested) { throw new RunnerProcessCancellationError(); }
+									throw new Error(outcome.failure?.message ?? 'Runner input helper exited without a program result.');
+								}
+								const runMs = runtimeBoundary === 'exit' ? outcome.program.runMs ?? observedRunMs : observedRunMs;
+								resolve({ exitCode: outcome.program.exitCode, runMs, spawnAt: startedAt, closeAt: Date.now(), failure: outcome.failure?.message });
+							} catch (error) {
+								reject(error);
+							} finally {
+								if (this.activePty === session) {
+									this.activePty = undefined;
+								}
 							}
 						}
-					}
-				});
-				this.activePty = session;
-				try {
-					control.armStartupTimeout();
+					});
+					this.activePty = session;
 				} catch (error) {
-					callbackError = error;
-					session.kill();
+					control.fail(error instanceof Error ? error : new Error(String(error)));
+					reject(error);
 				}
 			});
+		} catch (error) {
+			failure = error;
 		} finally {
-			await control.dispose();
+			stopClock();
+			if (this.activeInputSession === activeInputSession) { this.activeInputSession = undefined; }
+			try { await control.dispose(); }
+			catch (error) { cleanupFailure = error; }
+			const resumeFailed = !program && controlFailure?.kind === 'helper' && controlFailure.stage === 'resume';
+			if (failure) { diagnostics.push({ scope: { kind: 'input', index: 0 }, stage: runStarted === undefined || resumeFailed ? 'program-start' : 'protocol', message: failure instanceof Error ? failure.message : String(failure) }); }
+			cleanup.push(cleanupFailure ? { scope: { kind: 'input', index: 0 }, status: 'failed', message: cleanupFailure instanceof Error ? cleanupFailure.message : String(cleanupFailure) } : { scope: { kind: 'input', index: 0 }, status: 'succeeded' });
+			const ms = runtimeBoundary === 'exit' ? program?.runMs ?? observedRunMs : observedRunMs;
+			callbacks.evidence?.event({
+				type: 'input-finished', index: 0, result: {
+					boundary: runStarted === undefined ? 'not-requested' : 'resume-requested',
+					...(program ? { exit: { kind: 'code', code: program.exitCode, helperRunMs: program.runMs } } : {}),
+					stop: { cancelled: this.cancellationRequested, timedOut: false, outputLimitExceeded: false, ...(this.cancellationRequested ? { effectiveReason: 'cancelled' } : {}) },
+					...(!resumeFailed && ms !== undefined ? { duration: { ms, basis: runtimeBoundary === 'stop' ? 'observed-resume-to-first-stop' : program?.runMs !== undefined ? 'helper-resume-to-exit' : 'observed-resume-to-exit' } } : {}), diagnostics, cleanup
+				}
+			});
 		}
+		if (result) {
+			if (cleanupFailure) {
+				const message = cleanupFailure instanceof Error ? cleanupFailure.message : String(cleanupFailure);
+				return { ...result, failure: [result.failure, message].filter(Boolean).join('\n'), cleanupFailed: true };
+			}
+			return result;
+		}
+		if (cleanupFailure) {
+			const message = [failure, cleanupFailure].filter(Boolean).map(error => error instanceof Error ? error.message : String(error)).join('\n');
+			throw new RunnerInputCleanupError(message);
+		}
+		if (failure) { throw failure; }
+		throw new Error('Runner input session did not produce a program result.');
 	}
 
 	private runChild(
@@ -434,7 +521,9 @@ export class RunnerExecutor {
 		onSpawn?: (child: ChildProcessWithoutNullStreams) => void,
 		sourceSnapshot?: CompilationSourceSnapshot
 	): Promise<ChildResult> {
+		const observer = this.activeEvidence;
 		return new Promise((resolve, reject) => {
+			let spawned = false;
 			let spawnAt = Date.now();
 			let settled = false;
 			let spawnCallbackError: unknown;
@@ -451,13 +540,13 @@ export class RunnerExecutor {
 			const stderrFilter = new Osc633Filter();
 			const stdoutMapper = sourceSnapshot ? new CompilerPathMapper(sourceSnapshot) : undefined;
 			const stderrMapper = sourceSnapshot ? new CompilerPathMapper(sourceSnapshot) : undefined;
-			const observe = (stream: 'stdout' | 'stderr', text: string) => this.activeEvidence?.event({ type: 'stream', phase: sourceSnapshot ? 'compiling' : 'running', stream, text });
+			const observe = (stream: 'stdout' | 'stderr', text: string) => observer?.event(sourceSnapshot ? { type: 'stream', phase: 'compiling', stream, text } : { type: 'stream', phase: 'running', index: 0, stream, text });
 			child.stdin.on('error', () => undefined);
 			child.stdout.on('data', (chunk: Buffer) => { const text = stdoutFilter.write(stdoutDecoder.write(chunk)); observe('stdout', text); write(toTerminalText(stdoutMapper ? stdoutMapper.write(text) : text)); });
 			child.stderr.on('data', (chunk: Buffer) => { const text = stderrFilter.write(stderrDecoder.write(chunk)); observe('stderr', text); write(toTerminalText(stderrMapper ? stderrMapper.write(text) : text)); });
 			child.once('spawn', () => {
-				spawnAt = Date.now();
-				this.activeEvidence?.event({ type: 'process-spawned', phase: sourceSnapshot ? 'compiling' : 'running', at: spawnAt });
+				spawnAt = Date.now(); spawned = true;
+				if (!sourceSnapshot) { observer?.event({ type: 'input-process-spawned', index: 0 }); }
 				if (this.cancellationRequested) {
 					void this.dependencies.terminate(child);
 					return;
@@ -472,17 +561,17 @@ export class RunnerExecutor {
 				}
 			});
 			child.once('error', error => {
-				this.activeEvidence?.event({ type: 'process-start-error', phase: sourceSnapshot ? 'compiling' : 'running', message: error.message });
 				if (settled) {
 					return;
 				}
 				settled = true;
+				if (!sourceSnapshot) { observer?.event({ type: 'input-finished', index: 0, result: { boundary: spawned ? 'process-spawned' : 'not-requested', stop: { cancelled: this.cancellationRequested, timedOut: false, outputLimitExceeded: false }, diagnostics: [{ scope: { kind: 'input', index: 0 }, stage: 'program-start', message: error.message }], cleanup: [] } }); }
 				if (this.activeChild === child) {
 					this.activeChild = undefined;
 				}
 				reject(error);
 			});
-			child.once('close', exitCode => {
+			child.once('close', (exitCode, signal) => {
 				const stdoutEnd = stdoutFilter.write(stdoutDecoder.end()) + stdoutFilter.end();
 				const stderrEnd = stderrFilter.write(stderrDecoder.end()) + stderrFilter.end();
 				observe('stdout', stdoutEnd); observe('stderr', stderrEnd);
@@ -498,14 +587,25 @@ export class RunnerExecutor {
 				if (this.activeProgram === child) {
 					this.activeProgram = undefined;
 				}
+				const closeAt = Date.now();
+				const exit: ProcessExit | undefined = exitCode !== null ? { kind: 'code', code: exitCode } : signal ? { kind: 'signal', signal } : undefined;
+				if (!sourceSnapshot) {
+					observer?.event({
+						type: 'input-finished', index: 0, result: {
+							boundary: spawned ? 'process-spawned' : 'not-requested', exit,
+							stop: { cancelled: this.cancellationRequested, timedOut: false, outputLimitExceeded: false, ...(this.cancellationRequested ? { effectiveReason: 'cancelled' } : {}) },
+							...(spawned ? { duration: { ms: closeAt - spawnAt, basis: 'direct-spawn-to-close' } } : {}), diagnostics: spawnCallbackError ? [{ scope: { kind: 'input', index: 0 }, stage: 'protocol', message: String(spawnCallbackError) }] : [], cleanup: []
+						}
+					});
+				}
 				if (spawnCallbackError) {
 					reject(spawnCallbackError);
 					return;
 				}
 				resolve({
-					exitCode: exitCode ?? 1,
+					exitCode: exitCode ?? 1, exit, spawned,
 					spawnAt,
-					closeAt: Date.now()
+					closeAt
 				});
 			});
 		});

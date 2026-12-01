@@ -14,6 +14,57 @@ import { atCoderProblem } from '../src/adapters/atcoder/task';
 import { OjPreferences } from '../src/preferences';
 
 const snapshot = { uri: 'file:///C:/cpp/luogu/P1001.cpp', fileName: 'P1001.cpp', version: 3, family: 'cpp' as const, source: 'first\r\n稿\r\n' };
+
+for (const callback of ['onRecord', 'onEvaluationEnd'] as const) {
+	for (const synchronous of [false, true]) {
+		test('observation callbacks may throw or reject without controlling delivery: ' + callback + ', synchronous=' + synchronous, async () => {
+			const f = fixture(); let calls = 0;
+			f.host[callback] = () => { calls++; if (synchronous) { throw new Error('observation failed'); } return Promise.reject(new Error('observation failed')); };
+			const prepare = f.luogu.prepare;
+			f.luogu.prepare = async (...args) => {
+				const session = await prepare(...args);
+				return { ...session, send: async (input, progress, signal) => {
+					progress({ phase: 'confirming', message: '', evaluation: { problem: args[0], phase: 'judging', attemptId: 'observation', codeLength: '1 B' } });
+					const result = await session.send(input, progress, signal);
+					if (result.kind !== 'record') { throw new Error('expected record'); }
+					return { ...result, observed: { attemptId: 'observation', snapshot: { ref: result.record, phase: 'finished', rawStatus: 'AC', sourceVerification: 'matched' } } };
+				} };
+			};
+			assert.strictEqual((await f.controller.submit(snapshot))?.kind, 'record');
+			await new Promise(resolve => setImmediate(resolve));
+			assert.strictEqual(calls, 1); assert.strictEqual(f.released(), 1); assert.strictEqual(f.records.length, 1);
+		});
+	}
+}
+
+for (const completion of ['cancelled', 'unconfirmed', 'send-error'] as const) {
+	test('pending evaluation end cannot delay resource cleanup: ' + completion, async () => {
+		const f = fixture(), publication = Promise.withResolvers<void>(), sending = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
+		let settled = false, observed = 0;
+		f.host.onEvaluationEnd = () => publication.promise;
+		f.host.onEvaluation = () => { observed++; };
+		f.host.runWithProgress = (_name, operation) => operation(() => { throw new Error('display failed'); });
+		const prepare = f.luogu.prepare;
+		f.luogu.prepare = async (...args) => {
+			const session = await prepare(...args);
+			return { ...session, send: async (_input, progress) => {
+				progress({ phase: 'confirming', message: '', evaluation: { problem: args[0], phase: 'judging', attemptId: 'observation', codeLength: '1 B' } });
+				entered.resolve(); await sending.promise;
+				if (completion === 'send-error') { throw new Error('primary send failure'); }
+				return { kind: 'unconfirmed', problem: args[0], attemptId: 'observation', message: 'pending' };
+			} };
+		};
+		const submission = f.controller.submit(snapshot);
+		const checked = (completion === 'send-error' ? assert.rejects(submission, /primary send failure/) : submission.then(result => { assert.strictEqual(result?.kind, 'unconfirmed'); })).then(() => { settled = true; });
+		try {
+			await entered.promise;
+			if (completion === 'cancelled') { await f.controller.cancel(); }
+			sending.resolve(); await new Promise(resolve => setImmediate(resolve));
+			assert.strictEqual(settled, true); assert.strictEqual(observed, 1); assert.strictEqual(f.released(), 1);
+			assert.strictEqual(f.cancelled(), completion === 'cancelled' ? 1 : 0);
+		} finally { publication.resolve(); sending.resolve(); await checked; }
+	});
+}
 function fixture() {
 	const sent: { site: string; snapshot: ISourceSnapshot; languageId: string }[] = [];
 	const records: RecordRef[] = [];

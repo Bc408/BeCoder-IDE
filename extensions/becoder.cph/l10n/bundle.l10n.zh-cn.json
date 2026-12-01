@@ -1,4 +1,5 @@
 {
+	"BeCoder Runner input control is unavailable.": "BeCoder Runner 输入控制服务不可用。",
 	"Another problem import or sample save is active in this workspace.": "当前工作区已有题目导入或样例保存操作，请结束后重新发起。",
 	"The browser import is no longer available.": "本次浏览器导入已失效，请重新发起。",
 	"The selected workspace is unavailable or redirected. Reopen its original folder before importing.": "所选工作区不可用或路径已被重定向，请重新打开原文件夹后再导入。",

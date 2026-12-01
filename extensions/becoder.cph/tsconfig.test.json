@@ -7,6 +7,6 @@
 		"types": ["node"],
 		"skipLibCheck": true
 	},
-	"include": ["src/**/*", "test/**/*", "../../src/vscode-dts/vscode.d.ts", "../../src/typings/becoder-oj-connect.d.ts"],
+	"include": ["src/**/*", "test/**/*", "../../src/vscode-dts/vscode.d.ts", "../../src/typings/becoder-oj-connect.d.ts", "../../src/typings/becoder-execution.d.ts"],
 	"exclude": ["out", "out-test"]
 }

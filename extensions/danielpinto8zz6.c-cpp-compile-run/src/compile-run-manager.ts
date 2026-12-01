@@ -262,7 +262,6 @@ export class CompileRunManager implements vscode.Disposable {
 			write: text => pseudoterminal.writeProcessOutput(text),
 			beforeProgramStart: () => pseudoterminal.writeStatus('Compilation Successful, Running', 'success'),
 			setPhase: phase => {
-				if (phase === 'running') { evidence.event({ type: 'input-started', index: 0 }); }
 				if (!this.lifecycle.setPhase(phase)) {
 					return;
 				}

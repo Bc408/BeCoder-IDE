@@ -82,4 +82,11 @@ test('execution failures cannot be hidden by matching stdout', () => {
 	assert.strictEqual(judgeSample('4', { ...success, timedOut: true }), 'time-limit');
 	assert.strictEqual(judgeSample('4', { ...success, cancelled: true }), 'cancelled');
 	assert.strictEqual(judgeSample('4', { ...success, outputLimitExceeded: true }), 'output-limit');
+	for (const cancelled of [false, true]) {
+		for (const timedOut of [false, true]) {
+			for (const outputLimitExceeded of [false, true]) {
+				assert.strictEqual(judgeSample('4', { ...success, cancelled, timedOut, outputLimitExceeded }), cancelled ? 'cancelled' : outputLimitExceeded ? 'output-limit' : timedOut ? 'time-limit' : 'passed');
+			}
+		}
+	}
 });

@@ -9,7 +9,7 @@
 		"src/**/*",
 		"test/**/*",
 		"../../src/typings/becoder-beacon.d.ts",
-		"../../src/typings/becoder-oj-connect.d.ts"
+		"../../src/typings/becoder-oj-connect.d.ts", "../../src/typings/becoder-execution.d.ts"
 	],
 	"exclude": [
 		"dist",

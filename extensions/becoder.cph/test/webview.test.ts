@@ -18,6 +18,22 @@ async function until(predicate: () => boolean): Promise<void> {
 	assert.fail('Webview did not reach expected state.');
 }
 
+test('sample time preserves missing duration separately from actual zero milliseconds', async () => {
+	const dom = new JSDOM('<div id="app"></div>', { url: 'https://becoder.invalid/', runScripts: 'outside-only', pretendToBeVisual: true });
+	try {
+		const messages: any[] = [];
+		dom.window.translations = {};
+		dom.window.acquireVsCodeApi = () => ({ postMessage: (value: unknown) => messages.push(value), getState: () => undefined, setState: () => undefined });
+		dom.window.eval(fs.readFileSync(judgeScript, 'utf8'));
+		await until(() => messages.some(message => message.command === 'ready'));
+		const state = { revision: 'timing', source: 'a.cpp', name: 'A', busy: false, message: '',
+			cases: [undefined, 0, 12.5].map((time, id) => ({ id, testcase: { id, input: '', output: '' }, result: { pass: false, verdict: 'runtime-error', stdout: '', stderr: '', signal: null, timeOut: false, time } })) };
+		dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: { command: 'state', state } }));
+		await until(() => dom.window.document.querySelectorAll('.exec-time').length === 3);
+		assert.deepStrictEqual([...dom.window.document.querySelectorAll('.exec-time')].map((item: any) => item.textContent), ['—', '0ms', '12.5ms']);
+	} finally { dom.window.close(); }
+});
+
 test('restored sample drafts flush on focus switch and source status preserves sample edits', async () => {
 	const dom = new JSDOM('<div id="app"></div>', { url: 'https://becoder.invalid/', runScripts: 'outside-only', pretendToBeVisual: true });
 	try {

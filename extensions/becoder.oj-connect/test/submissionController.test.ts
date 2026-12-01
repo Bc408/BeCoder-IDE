@@ -11,6 +11,48 @@ import { defaultDirectories } from '../src/settings';
 import { OjPreferences } from '../src/preferences';
 
 const snapshot = { uri: 'file:///C:/c++/atcoder/abc086_a.cpp', fileName: 'abc086_a.cpp', version: 7, family: 'cpp' as const, source: 'first\r\n稿\r\n' };
+
+for (const callback of ['onRecord', 'onEvaluationEnd'] as const) {
+	test('pending observation cannot delay receipt cleanup or a new submission: ' + callback, async () => {
+		const f = fixture(), publication = Promise.withResolvers<void>(), secondSend = Promise.withResolvers<void>();
+		let observations = 0, finishes = 0, settled = false;
+		f.host[callback] = () => { observations++; return publication.promise; };
+		f.host.beginEvaluation = () => ({ update() { }, finish() { finishes++; } });
+		const send = f.bridge.sendAndConfirm;
+		f.bridge.sendAndConfirm = async (...args) => {
+			const outcome = await send(...args);
+			if (outcome.kind !== 'record') { throw new Error('expected record'); }
+			return { ...outcome, observed: { attemptId: 'observation', snapshot: { ref: outcome.record, phase: 'finished', rawStatus: 'AC', sourceVerification: 'matched' } } };
+		};
+		f.host.runWithProgress = async (_name, operation) => operation(() => undefined);
+		{
+			const adapters = f.host.adapters, prepare = adapters[0].prepare.bind(adapters[0]);
+			adapters[0].prepare = async (...args) => {
+				const session = await prepare(...args), send = session.send;
+				return { ...session, send: (input, progress, signal) => {
+					progress({ phase: 'confirming', message: '', evaluation: { problem: args[0], phase: 'judging', attemptId: 'observation', codeLength: '1 B' } });
+					return send(input, progress, signal);
+				} };
+			};
+		}
+		const first = f.controller.submit(snapshot).then(value => { settled = true; return value; });
+		let next: ReturnType<typeof f.controller.submit> | undefined;
+		try {
+			await new Promise(resolve => setImmediate(resolve));
+			assert.strictEqual(observations, 1);
+			assert.strictEqual(settled, true);
+			assert.strictEqual(f.releases(), 1);
+			assert.strictEqual(f.reveals(), 1);
+			assert.strictEqual(finishes, 1);
+			const immediate = f.bridge.sendAndConfirm;
+			f.bridge.sendAndConfirm = async (...args) => { await secondSend.promise; return immediate(...args); };
+			next = f.controller.submit(snapshot); void next.catch(() => undefined);
+			await new Promise(resolve => setImmediate(resolve));
+			publication.resolve(); await first;
+			await assert.rejects(f.controller.submit(snapshot), /already in progress/);
+		} finally { publication.resolve(); secondSend.resolve(); await first; await next; }
+	});
+}
 function fixture() {
 	const sent: IAtCoderSourcePayload[] = [];
 	let releases = 0, reveals = 0, cancels = 0;
@@ -102,4 +144,46 @@ test('confirmed submission releases its page and busy state before the result pa
 	f.host.openRecord = async () => undefined;
 	choose('5001'); await second;
 	assert.strictEqual(f.releases(), 2);
+});
+
+for (const result of ['record', 'cancelled-record', 'send-error'] as const) {
+	test('cleanup failure preserves a receipt or the primary send error: ' + result, async () => {
+		const f = fixture(), sending = f.bridge.sendAndConfirm;
+		let releases = 0, cancels = 0;
+		f.bridge.release = async () => { releases++; throw new Error('release failed'); };
+		f.bridge.cancel = async () => { cancels++; throw new Error('cancel failed'); };
+		f.bridge.sendAndConfirm = async (page, payload) => {
+			if (result === 'send-error') { throw new Error('original send failure'); }
+			if (result === 'cancelled-record') { await assert.rejects(f.controller.cancel(), /cancel failed/); }
+			return sending(page, payload);
+		};
+		if (result === 'send-error') {
+			await assert.rejects(f.controller.submit(snapshot), error => error instanceof Error && error.message === 'original send failure' && Reflect.get(error, 'delivery') === 'unconfirmed');
+		} else { assert.strictEqual((await f.controller.submit(snapshot))?.kind, 'record'); assert.strictEqual(f.reveals(), 1); }
+		assert.strictEqual(releases, 1);
+		assert.strictEqual(cancels, result === 'cancelled-record' ? 1 : 0);
+	});
+}
+
+test('old request cleanup cannot clear a newer submission', async () => {
+	const f = fixture(), released = Promise.withResolvers<void>(), releasing = Promise.withResolvers<void>();
+	const opened = Promise.withResolvers<void>(), close = Promise.withResolvers<void>();
+	const choosing = Promise.withResolvers<void>(), choose = Promise.withResolvers<string>();
+	let releases = 0;
+	f.bridge.release = async () => { if (++releases === 1) { releasing.resolve(); await released.promise; } };
+	f.host.openRecord = async () => { opened.resolve(); await close.promise; };
+	const first = f.controller.submit(snapshot);
+	let second: ReturnType<typeof f.controller.submit> | undefined;
+	try {
+		await releasing.promise;
+		await assert.rejects(f.controller.submit(snapshot), /already in progress/);
+		released.resolve(); await opened.promise;
+		f.bridge.inspectTask = async () => ({ languages: [{ id: '5001', label: 'C11' }], hasDraft: false });
+		f.host.chooseLanguage = () => { choosing.resolve(); return choose.promise; };
+		second = f.controller.submit({ ...snapshot, family: 'c', fileName: 'abc086_a.c' });
+		await choosing.promise;
+		close.resolve(); await first;
+		await assert.rejects(f.controller.submit(snapshot), /already in progress/);
+	} finally { released.resolve(); close.resolve(); choose.resolve('5001'); await Promise.allSettled([first, second]); }
+	assert.strictEqual(releases, 2);
 });

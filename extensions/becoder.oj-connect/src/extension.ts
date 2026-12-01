@@ -139,7 +139,8 @@ export async function activate(context: vscode.ExtensionContext) {
 	};
 	const mismatchNotices = new Set<string>();
 	context.subscriptions.push({ dispose: () => mismatchNotices.clear() });
-	const createOjCapture = (sourceUri: string, scope: IBeaconCollectionScope | undefined, attemptId?: string) => {
+	const createOjCapture = (sourceUri: string, inputScope: IBeaconCollectionScope | undefined, attemptId?: string) => {
+		const scope = inputScope ? { slot: inputScope.slot, root: inputScope.root, workspaceIdentity: inputScope.workspaceIdentity, rootSelectionEpoch: inputScope.rootSelectionEpoch } : undefined;
 		// Repeated delivery within this observation is idempotent; a later read is new evidence.
 		const observationId = attemptId ?? randomUUID();
 		const publishedRecords = new Set<string>();
@@ -163,10 +164,13 @@ export async function activate(context: vscode.ExtensionContext) {
 				}
 				if (!scope || failed || observed.record.phase !== 'finished') { return; }
 				const started = beginCollection(scope, sourceUri);
+				let snapshot: RecordSnapshot | undefined, snapshotFailure: { error: unknown } | undefined;
+				try { snapshot = structuredClone(observed.record); } catch (error) { snapshotFailure = { error }; }
 				enqueue(() => completeCollection(started, async () => {
 					if (failed) { return; }
-					const record = toBeaconVerdictRecord(observed.record, sourceUri || undefined); if (!record) { return; }
-					const key = createHash('sha256').update(JSON.stringify([scope, observed.record])).digest('hex');
+					if (snapshotFailure) { throw snapshotFailure.error; }
+					const record = toBeaconVerdictRecord(snapshot!, sourceUri || undefined); if (!record) { return; }
+					const key = createHash('sha256').update(JSON.stringify([scope, snapshot])).digest('hex');
 					if (publishedRecords.has(key)) { return; }
 					await execute('_becoder.beacon.context', 'captureVerdict', { record, collectionScope: scope });
 					publishedRecords.add(key);
@@ -175,10 +179,14 @@ export async function activate(context: vscode.ExtensionContext) {
 			finish: async () => { await tail; }
 		};
 	};
-	const publishObservedRecord = async (record: RecordSnapshot, sourceUri: string, scope: IBeaconCollectionScope | undefined, attemptId: string) => {
+	const finishCapture = (capture: { finish(): Promise<void> } | undefined): void => {
+		try { void capture?.finish().catch(error => reportCollectionFailure('verdict', error)); }
+		catch (error) { reportCollectionFailure('verdict', error); }
+	};
+	const publishObservedRecord = (record: RecordSnapshot, sourceUri: string, scope: IBeaconCollectionScope | undefined, attemptId: string): void => {
 		const capture = createOjCapture(sourceUri, scope, attemptId);
 		capture.accept({ record, sourceUri, attemptId });
-		await capture.finish();
+		finishCapture(capture);
 	};
 	const evaluationCaptures = new Map<string, ReturnType<typeof createOjCapture>>();
 	const captcha = new LuoguCaptcha(async requestId => vscode.commands.executeCommand<string>('_becoder.ojConnect.luogu.getCaptcha', requestId));
@@ -258,7 +266,7 @@ export async function activate(context: vscode.ExtensionContext) {
 			if (!capture) { capture = createOjCapture(sourceUri, scope, attemptId); evaluationCaptures.set(attemptId, capture); }
 			capture.accept({ attemptId, evaluation, sourceUri });
 		},
-		onEvaluationEnd: async attemptId => { const capture = evaluationCaptures.get(attemptId); evaluationCaptures.delete(attemptId); await capture?.finish(); }
+		onEvaluationEnd: attemptId => { const capture = evaluationCaptures.get(attemptId); evaluationCaptures.delete(attemptId); finishCapture(capture); }
 	}, preferences);
 	const snapshot = (document: vscode.TextDocument): ISourceSnapshot => {
 		if (!vscode.workspace.isTrusted || document.uri.scheme !== 'file' || !['c', 'cpp'].includes(document.languageId)) { throw new Error(vscode.l10n.t('Focus a C/C++ source in a trusted local workspace.')); }
@@ -283,7 +291,7 @@ export async function activate(context: vscode.ExtensionContext) {
 				const outcome: SubmissionOutcome = value.record ? { kind: 'record', record: value.record } : await adapter.reconcile(value.outcome.attemptId, new AbortController().signal);
 				if (outcome.kind === 'record') {
 					value.record = outcome.record;
-					if (outcome.observed) { try { await publishObservedRecord(outcome.observed.snapshot, value.sourceUri, value.scope, outcome.observed.attemptId); } catch { /* Storage cannot undo a confirmed query. */ } }
+					if (outcome.observed) { try { publishObservedRecord(outcome.observed.snapshot, value.sourceUri, value.scope, outcome.observed.attemptId); } catch { /* Storage cannot undo a confirmed query. */ } }
 					if (onRecord) { onRecord(outcome.record); }
 					else { await openRecord(outcome.record, value.sourceUri, value.scope, value.outcome.attemptId, display); }
 					value.resolved = true;

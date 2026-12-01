@@ -84,6 +84,10 @@ AtCoder 题面首次默认英文，主动选择的日／英偏好跨题、跨重
 
 Beacon协作将用户Get Problem／支持的CPH导入／提交事实与模型只读取材分开：正常所选Beacon根内三档持续采集，Blackout仅禁Beacon消费。problem队列只保存五站oj／problemId、关联代码路径与查看时间，不保存题面正文；模型通过fetchProblem按题号与语种优先读取独立应用缓存，缺失时联网取得题面，与聊天搜索开关互不影响。OJ真实评测完整终态进入verdict队列，同站同题可靠提交代码严格相同则替换旧项；采集不额外查询或重交。Beacon不读取打开题面／判题页作备用证据，模型取题复用现有解析器及adapter只读接口，不获得登录、提交、建源码或导入副作用。见[实现状态](../../docs/beacon/implementation-status.md)，本扩展原有用户流程保留。
 
+五站提交会话各只发送一次，重复取消或释放等待同一次清理。发送前停止会阻止源码发送；发送后的正式回执仍有效，受理不明时只继续查询。评测观察同步登记并接管记录与工作区范围的独立快照，随后异步保存；保存耗时或失败不延迟回执展示、本轮查询结束和下一次提交，必要的浏览器资源取消与释放仍等待完成。关闭评测页只停止本地跟踪。
+
+Each submission session sends once and shares one pending result for repeated cancellation or release. Stopping before dispatch prevents sending; a confirmed receipt remains valid after dispatch, and an unconfirmed attempt can only be queried. Verdict observation registers synchronously and takes independent snapshots of the record and workspace scope, then saves asynchronously. Slow or failed storage does not delay receipt presentation, query completion or the next submission. Required browser resource cancellation and release are still awaited. Closing the verdict panel stops local tracking.
+
 `becoder.ojConnect.directories` 默认 `luogu`、`codeforces`、`atcoder`、`lanqiao`、`nowcoder`，设置修改不会移动已有文件。无 CPH 关联时，先识别站点目录（包括其下一层比赛目录），再解析文件名；失配提示输入，不建新的持久绑定库。例：`luogu/p1001.cpp`、`codeforces/4_a.cpp`、`atcoder/abc086_a.cpp`、`lanqiao/254.cpp`、`nowcoder/18204.cpp`、`nowcoder/5657_a.cpp`；牛客保留公开题库／比赛身份，无站点目录时不从纯数字或通用比赛文件名猜测牛客，目录外纯数字文件名也不认领蓝桥；显式上下文例 `p1001@123.cpp`、`tenka1-2019-beginner@tenka1_2019_a.cpp`。CF 身份 `4/A` 对应 `codeforces/4_a.cpp`，真实题号后缀保留为 `4_a1.cpp`；站点内支持 `4/A`、`4_a` 和普通官网 contest／problemset URL，通用下划线文件名不在目录外自动猜成 CF。无目录的 `AT_abc086_a.cpp` 有歧义时提示，不静默选站，旧大写文件名继续兼容。
 
 设置页搜索 `OJ Connect` 可调整以下设置。编译器与题面语言是跨项目的个人设置，页面选择写入对应设置，不另存隐藏偏好：

@@ -9,6 +9,12 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { tmpdir } from 'os';
 import * as fsSync from 'fs';
+import * as net from 'net';
+import * as vm from 'vm';
+import { createRequire } from 'module';
+import { EventEmitter } from 'events';
+import { PassThrough } from 'stream';
+import { spawnSync } from 'child_process';
 import { runNotebookProgram } from '../src/notebookProcess';
 import * as notebookProcess from '../src/notebookProcess';
 import { buildCompilerArguments, privateRunnerEnvironment } from '../src/compilation';
@@ -152,6 +158,174 @@ test('Notebook explicit cancellation takes precedence over the runtime deadline'
 	const result = await runNotebookWithNodeHelper(script, { maxRuntimeMs: 200, maxOutputBytes: 1024 }, 0, abort.signal, phase => { if (phase === 'running') { abort.abort(); } });
 	assert.equal(result.status, 'cancelled'); assert.notEqual(result.status, 'timed-out');
 	await assert.rejects(fs.stat(result.sourceSnapshot!.path), { code: 'ENOENT' });
+});
+
+test('Notebook cancellation inside the running phase does not count a requested program run', async () => {
+	const abort = new AbortController();
+	const phases: string[] = [];
+	const script = `const net=require('net');const socket=net.createConnection(process.argv[3]);socket.on('connect',()=>socket.write(JSON.stringify({type:'started',pid:process.pid})+'\\n'));socket.once('data',()=>{process.stdout.write('unexpected execution');setInterval(()=>{},1000);});`;
+	const result = await runNotebookWithNodeHelper(script, { maxRuntimeMs: 200, maxOutputBytes: 1024 }, 0, abort.signal, phase => {
+		phases.push(phase);
+		if (phase === 'running') { abort.abort(); }
+	});
+	assert.equal(result.status, 'cancelled');
+	assert.deepEqual(phases, ['compiling', 'running']);
+	assert.equal(result.runMs, undefined);
+	assert.equal(result.exitCode, undefined);
+	assert.equal(result.output, '');
+	assert.equal(result.cleanupError, undefined);
+});
+
+test('Notebook accepted exit stops its runtime deadline while later output drains', async () => {
+	const script = `const net=require('net');const socket=net.createConnection(process.argv[3]);socket.on('connect',()=>socket.write(JSON.stringify({type:'started',pid:process.pid})+'\\n'));socket.once('data',()=>{socket.write(JSON.stringify({type:'exit',code:0,runMs:12.5})+'\\n');setTimeout(()=>{process.stdout.write('tail');socket.end();},180);});`;
+	const result = await runNotebookWithNodeHelper(script, { maxRuntimeMs: 60, maxOutputBytes: 1024 });
+	assert.equal(result.status, 'completed');
+	assert.equal(result.exitCode, 0);
+	assert.equal(result.runMs, 12.5);
+	assert.equal(result.output, 'tail');
+	assert.equal(result.cleanupError, undefined);
+});
+
+test('Notebook preserves an accepted program result when the control channel subsequently fails', async () => {
+	const abort = new AbortController();
+	const script = `const net=require('net');const socket=net.createConnection(process.argv[3]);socket.on('connect',()=>socket.write(JSON.stringify({type:'started',pid:process.pid})+'\\n'));socket.once('data',()=>{socket.write(JSON.stringify({type:'exit',code:7,runMs:12.5})+'\\n'+JSON.stringify({type:'unknown'})+'\\n');setInterval(()=>{},1000);});`;
+	const result = await runNotebookWithNodeHelper(script, { maxRuntimeMs: 200, maxOutputBytes: 1024 }, 0, abort.signal);
+	assert.equal(result.status, 'unable-to-start');
+	assert.equal(result.exitCode, 7);
+	assert.equal(result.runMs, 12.5);
+	assert.match(result.error!, /control message/i);
+	assert.equal(abort.signal.aborted, false);
+	assert.equal(result.cleanupError, undefined);
+});
+
+for (const exitFirst of [false, true]) {
+	test(`Notebook ${exitFirst ? 'keeps helper duration when exit precedes cancellation' : 'keeps stopped duration when cancellation precedes late exit'}`, { timeout: 5000 }, async () => {
+		const abort = new AbortController();
+		let socket: net.Socket | undefined;
+		let clock = 100;
+		class Child extends EventEmitter {
+			readonly stdin = new PassThrough(); readonly stdout = new PassThrough(); readonly stderr = new PassThrough();
+			private killed = false;
+			kill() {
+				if (this.killed) { return; }
+				this.killed = true;
+				if (!exitFirst) { clock = 500; socket!.end('{"type":"exit","code":7,"runMs":9999}\n'); }
+			}
+			close() { this.stdout.end(); this.stderr.end(); this.emit('close', 0); }
+		}
+		const entry = path.resolve(__dirname, '../src/notebookProcess.js');
+		const nativeRequire = createRequire(entry), exports: any = {};
+		new vm.Script(`(function(require,exports,performance){${fsSync.readFileSync(entry, 'utf8')}\n})`).runInThisContext()((id: string) => {
+			if (id !== 'child_process') { return nativeRequire(id); }
+			return { spawn: (file: string, args: readonly string[]) => {
+				const child = new Child();
+				process.nextTick(() => {
+					child.emit('spawn');
+					if (file === 'fixture-compiler') { child.close(); return; }
+					socket = net.createConnection(args[2]);
+					socket.on('connect', () => socket!.write('{"type":"started","pid":42}\n'));
+					socket.once('data', () => {
+						clock = 125;
+						if (exitFirst) { socket!.end('{"type":"exit","code":7,"runMs":9999}\n'); }
+						else { abort.abort(); }
+					});
+					socket.on('end', () => { if (exitFirst) { clock = 500; abort.abort(); } });
+					socket.on('close', () => child.close());
+					socket.on('error', () => undefined);
+				});
+				return child;
+			} };
+		}, exports, { now: () => clock });
+		try {
+			const execute = exports.runNotebookProgram as typeof runNotebookProgram;
+			const observations: import('becoder-execution').ExecutionEvent[] = [];
+			const result = await execute({ code: 'captured', language: 'cpp', input: '', inputName: '', codeNumber: 1, cellId: 'duration-order', cwd: process.cwd() }, abort.signal, { phase: () => {}, output: () => {}, evidence: { start() {}, event(value) { observations.push(value); }, finish() {} } }, 'fixture-helper', () => ({ compiler: 'fixture-compiler', args: [], environment: {} }));
+			assert.equal(result.status, 'cancelled');
+			assert.equal(result.exitCode, 7);
+			assert.equal(result.runMs, exitFirst ? 9999 : 25);
+			const fact = observations.find(event => event.type === 'input-finished');
+			assert.ok(fact?.type === 'input-finished');
+			assert.deepStrictEqual(fact.result.exit, { kind: 'code', code: 7, helperRunMs: 9999 });
+			assert.strictEqual(fact.result.duration?.ms, exitFirst ? 9999 : 25);
+			assert.strictEqual(fact.result.duration?.basis, exitFirst ? 'helper-resume-to-exit' : 'observed-resume-to-first-stop');
+			assert.strictEqual(fact.result.stop.effectiveReason, 'cancelled');
+		} finally { socket?.destroy(); }
+	});
+}
+
+test('Notebook keeps helper duration when child close precedes control result drain', { timeout: 5000 }, async () => {
+	const order: string[] = [];
+	let socket: net.Socket | undefined;
+	let clock = 100;
+	class Child extends EventEmitter {
+		readonly stdin = new PassThrough(); readonly stdout = new PassThrough(); readonly stderr = new PassThrough();
+		kill() { socket?.destroy(); this.close(); }
+		close() { this.stdout.end(); this.stderr.end(); this.emit('close', 0); }
+	}
+	const entry = path.resolve(__dirname, '../src/notebookProcess.js');
+	const nativeRequire = createRequire(entry), exports: any = {};
+	new vm.Script(`(function(require,exports,performance){${fsSync.readFileSync(entry, 'utf8')}\n})`).runInThisContext()((id: string) => {
+		if (id === './runnerInputControl') {
+			const control = nativeRequire(id) as typeof import('../src/runnerInputControl');
+			return { createRunnerInputSession: async (...args: Parameters<typeof control.createRunnerInputSession>) => {
+				const callbacks = args[2];
+				const session = await control.createRunnerInputSession(args[0], args[1], {
+					...callbacks,
+					onProgramExit: program => { order.push('program-exit'); callbacks.onProgramExit?.(program); }
+				});
+				return {
+					launch: session.launch,
+					armStartupTimeout: () => session.armStartupTimeout(),
+					stop: () => session.stop(), fail: (error: Error) => session.fail(error),
+					result: () => {
+						order.push('control-drain');
+						clock = 500;
+						socket!.end('{"type":"exit","code":0,"runMs":9999}\n');
+						return session.result();
+					},
+					dispose: () => session.dispose()
+				};
+			} };
+		}
+		if (id !== 'child_process') { return nativeRequire(id); }
+		return { spawn: (file: string, args: readonly string[]) => {
+			const child = new Child();
+			process.nextTick(() => {
+				child.emit('spawn');
+				if (file === 'fixture-compiler') { child.close(); return; }
+				socket = net.createConnection(args[2]);
+				socket.on('connect', () => socket!.write('{"type":"started","pid":42}\n'));
+				socket.once('data', () => { clock = 125; order.push('child-close'); child.close(); });
+				socket.on('error', () => undefined);
+			});
+			return child;
+		} };
+	}, exports, { now: () => clock });
+	try {
+		const execute = exports.runNotebookProgram as typeof runNotebookProgram;
+		const result = await execute({ code: 'captured', language: 'cpp', input: '', inputName: '', codeNumber: 1, cellId: 'close-before-drain', cwd: process.cwd() }, new AbortController().signal, { phase: () => {}, output: () => {} }, 'fixture-helper', () => ({ compiler: 'fixture-compiler', args: [], environment: {} }));
+		assert.deepEqual(order, ['child-close', 'control-drain', 'program-exit']);
+		assert.equal(result.status, 'completed');
+		assert.equal(result.exitCode, 0);
+		assert.equal(result.runMs, 9999);
+		assert.equal(result.cleanupError, undefined);
+	} finally { socket?.destroy(); }
+});
+
+test('Notebook program group rejects an async running phase before permission without unhandled rejection', { timeout: 10000 }, () => {
+	const entry = path.resolve(__dirname, '../src/notebookProcess.js');
+	const helper = `const net=require('net');const socket=net.createConnection(process.argv[3]);socket.on('connect',()=>socket.write(JSON.stringify({type:'started',pid:process.pid})+'\\n'));socket.once('data',bytes=>{process.stdout.write(bytes);socket.end(JSON.stringify({type:'exit',code:0,runMs:1})+'\\n');});`;
+	const script = `const {runNotebookProgramGroup}=require(${JSON.stringify(entry)});const unhandled=[];process.on('unhandledRejection',error=>unhandled.push(String(error)));(async()=>{const result=await runNotebookProgramGroup({code:'captured',language:'cpp',cellId:'code',codeNumber:1,cwd:process.cwd(),inputs:[{text:'',name:'one',cellNumber:2}]},new AbortController().signal,{phase:(_index,phase)=>{if(phase==='running')return Promise.reject(new Error('group running rejected'));},output:()=>{},finished:()=>{}},process.execPath,(_source,output)=>({compiler:process.execPath,args:['-e','require("fs").writeFileSync(process.argv[1],'+${JSON.stringify(JSON.stringify(helper))}+')',output],environment:{...process.env}}));await new Promise(resolve=>setImmediate(resolve));process.stdout.write(JSON.stringify({result,unhandled}));})().catch(error=>{console.error(error);process.exitCode=1;});`;
+	const child = spawnSync(process.execPath, ['-e', script], { cwd: process.cwd(), encoding: 'utf8', timeout: 8000, windowsHide: true });
+	assert.equal(child.status, 0, child.stderr);
+	const { result, unhandled } = JSON.parse(child.stdout);
+	assert.equal(result.status, 'failed');
+	assert.equal(result.results[0].status, 'unable-to-start');
+	assert.match(result.results[0].error, /callbacks must be synchronous/i);
+	assert.equal(result.results[0].output, '');
+	assert.equal(result.results[0].exitCode, undefined);
+	assert.equal(result.results[0].runMs, undefined);
+	assert.deepEqual(unhandled, []);
 });
 
 const repositoryRoot = path.resolve(__dirname, '../../../../../../');

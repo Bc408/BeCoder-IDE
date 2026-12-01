@@ -235,6 +235,41 @@ test('the AtCoder record panel respects the official polling interval', async ()
 	} finally { Module._load = original; delete require.cache[modulePath]; }
 });
 
+test('record tracking ends independently of its capture finish', async () => {
+	const Module = require('module'), original = Module._load;
+	const captures: { state: PanelState; action: (value: PanelAction) => Promise<void>; close(): void }[] = [];
+	const modulePath = require.resolve('../src/views/recordPanel'); delete require.cache[modulePath];
+	const saving = Promise.withResolvers<void>(), reading = Promise.withResolvers<RecordSnapshot>();
+	let reads = 0, finishes = 0;
+	Module._load = function (id: string, ...args: unknown[]) {
+		if (id === 'vscode') { return { l10n: { t: (value: string) => value } }; }
+		if (id === './webview') { return { labels: () => ({}), Panel: class {
+			constructor(_context: unknown, readonly state: PanelState, action: (value: PanelAction) => Promise<void>, close: () => void) { captures.push({ state, action, close }); }
+			update(value: Partial<PanelState>) { Object.assign(this.state, value); } reveal() { } dispose() { }
+		} }; }
+		return original.call(this, id, ...args);
+	};
+	try {
+		const { RecordPanel } = require('../src/views/recordPanel');
+		const ref: RecordRef = { problem: { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' }, id: '11', url: 'https://www.luogu.com.cn/record/11' };
+		const snapshot: RecordSnapshot = { ref, phase: 'finished', rawStatus: 'AC', sourceVerification: 'matched' };
+		const panels = new RecordPanel({}, [{ site: 'luogu', readRecord: async () => ++reads === 1 ? snapshot : reading.promise }], async () => undefined, async () => undefined, undefined,
+			() => ({ accept() { }, finish: () => { finishes++; return finishes === 1 ? saving.promise : Promise.reject(new Error('finish failed')); } }));
+		await panels.open(ref); await new Promise(resolve => setImmediate(resolve));
+		const capture = captures[0];
+		assert.strictEqual(capture.state.tracking, false);
+		assert.deepStrictEqual(capture.state.snapshot, snapshot);
+		const query = capture.action({ action: 'continueQuery' });
+		assert.strictEqual(capture.state.tracking, true); assert.strictEqual(reads, 2);
+		saving.resolve(); await new Promise(resolve => setImmediate(resolve));
+		assert.strictEqual(capture.state.tracking, true, 'old save completion cannot end the new query');
+		capture.close(); reading.resolve({ ...snapshot, rawStatus: 'WA' }); await query;
+		await new Promise(resolve => setImmediate(resolve));
+		assert.strictEqual(captures.length, 1); assert.strictEqual(capture.state.snapshot!.rawStatus, 'AC');
+		panels.dispose();
+	} finally { saving.resolve(); reading.resolve({} as RecordSnapshot); Module._load = original; delete require.cache[modulePath]; }
+});
+
 test('Luogu stopped results retain their snapshot, offer a manual query, and ignore late closed reads', async () => {
 	const Module = require('module'), original = Module._load;
 	const captures: { state: PanelState; action: (value: PanelAction) => Promise<void>; close: () => void }[] = [];

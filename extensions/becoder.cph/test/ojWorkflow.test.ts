@@ -194,7 +194,8 @@ test('three OJs: Get Problem → statement send to CPH preserves source, samples
 			saved = store.load(source)!;
 			const application = path.resolve('../VSCode-win32-x64');
 			const compiler = path.join(process.env.BECODER_TEST_TOOLCHAIN_ROOT ?? path.join(application, 'data/toolchains/ucrt64'), 'bin/g++.exe');
-			const executor = new CphExecutor({ dataRoot: path.join(root, 'sessions'), inputHelper: process.env.BECODER_NOTEBOOK_HELPER ?? path.join(application, 'resources/app/extensions/danielpinto8zz6.c-cpp-compile-run/dist/runner-input.exe'),
+			const executor = new CphExecutor({ dataRoot: path.join(root, 'sessions'),
+				createInputSession: (request, callbacks) => require(path.resolve('extensions/danielpinto8zz6.c-cpp-compile-run/out-test/extensions/danielpinto8zz6.c-cpp-compile-run/src/runnerInputControl.js')).createRunnerInputSession(process.env.BECODER_NOTEBOOK_HELPER ?? path.join(application, 'resources/app/extensions/danielpinto8zz6.c-cpp-compile-run/dist/runner-input.exe'), request, callbacks),
 				prepareCompilation: async (filename: string, output: string, session: string) => ({ compiler, args: [filename, '-o', output, '-std=c++20', '-O2'],
 					environment: require(path.resolve('extensions/danielpinto8zz6.c-cpp-compile-run/out-test/extensions/danielpinto8zz6.c-cpp-compile-run/src/compilation.js')).privateRunnerEnvironment(session, compiler) }) });
 			try { const result = await executor.judge(saved.problem, source); assert.strictEqual(result.compile.exitCode, 0, result.compile.stderr); assert.deepStrictEqual(result.samples.map(sample => sample.verdict), ['passed', 'passed']); }

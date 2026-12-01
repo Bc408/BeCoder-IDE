@@ -3,14 +3,14 @@
  *  Licensed under GPL-3.0-or-later. See LICENSE in the project root.
  *--------------------------------------------------------------------------------------------*/
 
+import type { ExecutionFinish, ExecutionDiagnostic, ExecutionCleanup, InputExecutionFacts } from 'becoder-execution';
 import * as fs from 'fs';
 import * as path from 'path';
-import * as net from 'net';
-import { randomUUID } from 'crypto';
 import { spawn } from 'child_process';
-import type { CompilationPlan, CompilationSourceSnapshot, RuntimeEvidence } from './toolchain';
+import type { CompilationPlan, CompilationSourceSnapshot, CreateInputSession, RuntimeEvidence } from './toolchain';
 import { ImportedProblem } from './problem';
 import { judgeSample, SampleExecution, SampleVerdict } from './judge';
+import { CphInputExecution, runCphInput } from './inputExecution';
 
 const outputLimit = 16 * 1024 * 1024;
 
@@ -26,8 +26,7 @@ export interface CphExecutionOptions {
 	readonly evidence?: () => RuntimeEvidence | undefined;
 	readonly prepareCompilation: (source: string, output: string, session: string) => Promise<CompilationPlan> | CompilationPlan;
 	readonly dataRoot: string;
-	/** Build-time helper; its inherited stdout/stderr stay separate pipes here. */
-	readonly inputHelper: string;
+	readonly createInputSession: CreateInputSession;
 	readonly onSampleStarted?: (index: number) => void;
 	readonly onCheckerStarted?: () => void;
 	readonly onCompileStarted?: () => void;
@@ -38,8 +37,9 @@ export interface CphExecutionOptions {
 
 export interface JudgeRun {
 	readonly sourceSnapshot?: CompilationSourceSnapshot;
+	readonly error?: string;
 	readonly compile: SampleExecution;
-	readonly samples: readonly { readonly result: SampleExecution; readonly verdict: SampleVerdict; readonly checkerRun?: CheckerRun }[];
+	readonly samples: readonly { readonly result: CphInputExecution; readonly verdict: SampleVerdict; readonly checkerRun?: CheckerRun }[];
 }
 
 /** One request owns one private binary; source-adjacent Runner artifacts are never read. */
@@ -59,7 +59,19 @@ export class CphExecutor {
 		this.controller = controller;
 		let session: string | undefined;
 		let evidence: RuntimeEvidence | undefined;
-		let outcome: unknown = { status: 'preparation-failed' };
+		let outcome: ExecutionFinish = { status: 'failed', diagnostics: [], cleanup: [] };
+		const diagnostics: ExecutionDiagnostic[] = [];
+		const cleanup: ExecutionCleanup[] = [];
+		let privateCheckerFailure = false;
+		let run: (Omit<JudgeRun, 'error'> & { error?: string }) | undefined;
+		let errorMessage: string | undefined;
+		let retainSession = false;
+		let compilationRequested = false;
+		let compilationReported = false;
+		const reportError = (message: string) => {
+			errorMessage = errorMessage ? `${errorMessage}\n${message}` : message;
+			if (run) { run.error = errorMessage; }
+		};
 		try {
 			problem = structuredClone(problem);
 			const preferences = this.options.preferences?.(sourcePath);
@@ -77,41 +89,71 @@ export class CphExecutor {
 				fs.mkdirSync(toolchain.environment[name], { recursive: true });
 			}
 			this.options.onCompileStarted?.();
-			evidence = compileOnly ? undefined : this.options.evidence?.();
+			try { evidence = compileOnly ? undefined : this.options.evidence?.(); } catch { /* Optional observation. */ }
 			if (evidence) {
 				const observer = evidence;
-				evidence = { start: (snapshot, metadata) => { try { observer.start(snapshot, metadata); } catch { } }, event: value => { try { observer.event(value); } catch { } }, finish: async outcome => { try { void Promise.resolve(observer.finish(outcome)).catch(() => { }); } catch { } } };
+				evidence = { start: (snapshot, metadata) => { try { observer.start(snapshot, metadata); } catch { } }, event: value => { try { observer.event(value); } catch { } }, finish: outcome => { try { void Promise.resolve(observer.finish(outcome)).catch(() => { }); } catch { } } };
 			}
-			if (toolchain.sourceSnapshot) { evidence?.start(toolchain.sourceSnapshot, { compiler: toolchain.compiler, args: [...toolchain.args], compilerCwd: path.dirname(sourcePath), runtimeCwd: session, cwd: path.dirname(sourcePath), inputs: problem.tests.map(test => ({ input: test.input, output: test.output })), sampleNumbers: [...sampleNumbers], operation }); }
-			const rawCompile = await runProcess(toolchain.compiler, [...toolchain.args], path.dirname(sourcePath), toolchain.environment, 120000, controller.signal, true, undefined,
+			if (toolchain.sourceSnapshot) { evidence?.start(toolchain.sourceSnapshot, { source: 'cph', language: /\.c$/i.test(sourcePath) ? 'c' : 'cpp', compiler: toolchain.compiler, args: [...toolchain.args], compilerCwd: path.dirname(sourcePath), runtimeCwd: session, inputs: problem.tests.map((test, index) => ({ index, testCaseNumber: sampleNumbers[index], input: test.input, expectedOutput: test.output })), operation }); }
+			compilationRequested = true;
+			const rawCompile = await runProcess(toolchain.compiler, [...toolchain.args], path.dirname(sourcePath), toolchain.environment, 120000, controller.signal, true,
 				(stream, bytes) => evidence?.event({ type: 'stream', phase: 'compiling', stream, bytesBase64: bytes.toString('base64') }));
 			const sourceSnapshot = toolchain.sourceSnapshot;
 			const paths = sourceSnapshot ? [...new Set([sourceSnapshot.path, sourceSnapshot.path.replace(/\\/g, '/')])] : [];
 			const mapPath = (text: string) => paths.reduce((value, from) => value.split(from).join(sourceSnapshot!.originalPath), text);
 			const compile = { ...rawCompile, stdout: mapPath(rawCompile.stdout), stderr: mapPath(rawCompile.stderr) };
-			evidence?.event({ type: 'compiled', exitCode: compile.exitCode, signal: compile.signal, timedOut: compile.timedOut, cancelled: compile.cancelled, outputLimitExceeded: compile.outputLimitExceeded, launchError: compile.launchError, durationMs: compile.durationMs });
+			evidence?.event({ type: 'compiled', result: {
+				status: compile.cancelled ? 'cancelled' : compile.outputLimitExceeded ? 'output-limit' : compile.timedOut ? 'timed-out' : compile.launchError ? 'start-failed' : compile.exitCode === 0 ? 'succeeded' : 'failed',
+				exit: compile.launchError ? undefined : compile.exitCode !== null ? { kind: 'code', code: compile.exitCode } : compile.signal ? { kind: 'signal', signal: compile.signal } : undefined,
+				stop: { cancelled: compile.cancelled, timedOut: compile.timedOut, outputLimitExceeded: compile.outputLimitExceeded, ...(compile.cancelled ? { effectiveReason: 'cancelled' } : compile.outputLimitExceeded ? { effectiveReason: 'output-limit' } : compile.timedOut ? { effectiveReason: 'time-limit' } : {}) },
+				...(compile.durationMs !== undefined ? { duration: { ms: compile.durationMs, basis: 'cph-request-to-settled' } } : {}),
+				diagnostics: compile.launchError ? [{ scope: { kind: 'batch' }, stage: 'compile-start', message: compile.launchError }] : []
+			} });
+			compilationReported = true;
 			this.options.onCompileFinished?.();
-			const samples: { result: SampleExecution; verdict: SampleVerdict; checkerRun?: CheckerRun }[] = [];
+			const samples: { result: CphInputExecution; verdict: SampleVerdict; checkerRun?: CheckerRun }[] = [];
 			if (compile.exitCode !== 0 || compile.launchError || compile.cancelled || compile.timedOut || compile.outputLimitExceeded) {
-				outcome = { status: compile.cancelled ? 'cancelled' : 'compile-error' };
-				return { compile, samples, sourceSnapshot };
+				outcome = { status: compile.cancelled ? 'cancelled' : 'compile-failed', diagnostics, cleanup };
+				return run = { compile, samples, sourceSnapshot, error: errorMessage };
 			}
 			if (!fs.statSync(executable).isFile()) { throw new Error('Compiler produced no executable.'); }
-			if (compileOnly) { outcome = { status: 'compile-only' }; return { compile, samples, sourceSnapshot }; }
+			if (compileOnly) { outcome = { status: 'completed', diagnostics, cleanup }; return run = { compile, samples, sourceSnapshot, error: errorMessage }; }
 			for (const [index, sample] of problem.tests.entries()) {
 				if (controller.signal.aborted) { break; }
 				const input = path.join(session, 'input');
 				fs.writeFileSync(input, sample.input, 'utf8');
-				const result = await runWithInput(this.options.inputHelper, executable, input, session, toolchain.environment, timeout, controller.signal,
-					() => { evidence?.event({ type: 'sample-started', index, sampleId: String(sampleNumbers[index]), at: Date.now() }); this.options.onSampleStarted?.(index); },
-					(stream, bytes) => evidence?.event({ type: 'stream', phase: 'running', index, sampleId: String(sampleNumbers[index]), stream, bytesBase64: bytes.toString('base64') }));
-				if (result.cancelled && !result.started) { break; }
+				const result = await runCphInput({ createInputSession: this.options.createInputSession, executable, inputPath: input, cwd: session, env: toolchain.environment, timeoutMs: timeout, signal: controller.signal,
+					onStarted: () => { evidence?.event({ type: 'input-resume-requested', index }); this.options.onSampleStarted?.(index); },
+					onOutput: (stream, bytes) => evidence?.event({ type: 'stream', phase: 'running', index, stream, bytesBase64: bytes.toString('base64') }) });
+				const resumeFailed = !result.programResult && result.executionError?.kind === 'helper' && result.executionError.stage === 'resume';
+				const inputCleanup: ExecutionCleanup[] = result.cleanupError ? [{ scope: { kind: 'input', index }, status: 'failed', message: result.cleanupError }]
+					: result.terminationUnconfirmed ? [] : [{ scope: { kind: 'input', index }, status: 'succeeded' }];
+				if (result.terminationUnconfirmed) { inputCleanup.push({ scope: { kind: 'input', index }, status: 'retained', reason: 'termination-unconfirmed' }); }
+				const inputFacts: InputExecutionFacts = {
+					boundary: result.started ? 'resume-requested' : 'not-requested',
+					...(result.programResult ? { exit: { kind: 'code', code: result.programResult.exitCode, helperRunMs: result.programResult.runMs } } : {}),
+					stop: { cancelled: result.cancelled, timedOut: result.timedOut, outputLimitExceeded: result.outputLimitExceeded, ...(result.cancelled ? { effectiveReason: 'cancelled' } : result.outputLimitExceeded ? { effectiveReason: 'output-limit' } : result.timedOut ? { effectiveReason: 'time-limit' } : {}) },
+					...(!resumeFailed && result.durationMs !== undefined && result.durationBasis ? { duration: { ms: result.durationMs, basis: result.durationBasis } } : {}),
+					diagnostics: result.executionError ? [{ scope: { kind: 'input', index }, stage: result.started && !resumeFailed ? 'protocol' : 'program-start', message: result.executionError.message }] : [],
+					cleanup: inputCleanup
+				};
+				evidence?.event({ type: 'input-finished', index, result: inputFacts });
+				if (result.terminationUnconfirmed) {
+					retainSession = true;
+					reportError(result.launchError ?? 'Helper termination was not confirmed.');
+				}
+				if (result.cancelled && !result.started) {
+					if (result.launchError && !result.terminationUnconfirmed) { reportError(result.launchError); }
+					break;
+				}
 				// Student process facts survive a subsequent checker/configuration failure.
-				evidence?.event({ type: 'sample-executed', index, sampleId: String(sampleNumbers[index]), result });
 				let verdict = judgeSample(sample.output, result);
 				let checkerRun: CheckerRun | undefined;
 				if (preferences?.ignoreSTDERROR === false && result.stderr && (verdict === 'passed' || verdict === 'wrong-answer')) { verdict = 'runtime-error'; }
+				if (problem.customCheckerPath?.trim() && controller.signal.aborted && (verdict === 'passed' || verdict === 'wrong-answer')) { verdict = 'cancelled'; diagnostics.push({ scope: { kind: 'input', index }, stage: 'check', category: 'cancelled' }); }
 				if (problem.customCheckerPath?.trim() && (verdict === 'passed' || verdict === 'wrong-answer')) {
+					let checkerStage: 'configuration-failed' | 'execution-failed' = 'configuration-failed';
+					try {
 					const checker = path.resolve(path.dirname(sourcePath), problem.customCheckerPath.trim());
 					if (!fs.statSync(checker).isFile()) { throw new Error(`Custom checker script not found: ${checker}`); }
 					const output = path.join(session, 'output');
@@ -120,27 +162,41 @@ export class CphExecutor {
 					const python = process.platform === 'win32' && configured === 'python3' ? 'python' : configured;
 					const args = [checker, input, output];
 					// Owner-approved exception: CPH Python checkers use the user's Python environment.
+					checkerStage = 'execution-failed';
 					const pending = runProcess(python, args, path.dirname(checker), { ...process.env, DEBUG: 'true', CPH: 'true' }, timeout, controller.signal, true);
 					this.options.onCheckerStarted?.();
 					const checked = await pending;
+					if (checked.cancelled || checked.launchError || checked.signal) { diagnostics.push({ scope: { kind: 'input', index }, stage: 'check', category: checked.cancelled ? 'cancelled' : 'execution-failed' }); }
 					checkerRun = { ...checked, command: [python, ...args].map(value => JSON.stringify(value)).join(' ') };
 					verdict = checked.cancelled ? 'cancelled' : checked.timedOut ? 'time-limit' : checked.outputLimitExceeded ? 'output-limit'
 						: checked.launchError || checked.signal ? 'runtime-error' : checked.exitCode === 0 ? 'passed' : 'wrong-answer';
+					} catch (error) { privateCheckerFailure = true; diagnostics.push({ scope: { kind: 'input', index }, stage: 'check', category: checkerStage }); throw error; }
 				}
 				samples.push({ result, verdict, checkerRun });
-				evidence?.event({ type: 'sample-finished', index, sampleId: String(sampleNumbers[index]), result, verdict });
+				evidence?.event({ type: 'input-checked', index, verdict });
 				this.options.onSampleFinished?.(index, { result, verdict, checkerRun });
+				if (result.terminationUnconfirmed) { break; }
 			}
-			outcome = { status: controller.signal.aborted ? 'cancelled' : 'completed', completedSamples: samples.length, requestedSamples: problem.tests.length };
-			return { compile, samples, sourceSnapshot };
+			outcome = { status: controller.signal.aborted ? 'cancelled' : retainSession ? 'failed' : 'completed', diagnostics, cleanup };
+			return run = { compile, samples, sourceSnapshot, error: errorMessage };
 		} catch (error) {
-			outcome = { status: controller.signal.aborted ? 'cancelled' : 'failed', message: error instanceof Error ? error.message : String(error) };
+			if (compilationRequested && !compilationReported) {
+				evidence?.event({ type: 'compiled', result: { status: 'start-failed', stop: { cancelled: controller.signal.aborted, timedOut: false, outputLimitExceeded: false }, diagnostics: [{ scope: { kind: 'batch' }, stage: 'compile-start', message: error instanceof Error ? error.message : String(error) }] } });
+			}
+			if (!privateCheckerFailure) { diagnostics.push({ scope: { kind: 'batch' }, stage: 'prepare', message: error instanceof Error ? error.message : String(error) }); }
+			outcome = { status: controller.signal.aborted ? 'cancelled' : 'failed', diagnostics, cleanup };
 			throw error;
 		} finally {
 			try {
-				await evidence?.finish(outcome);
 				// Private random request directory; never published to the user project.
-				if (session) { fs.rmSync(session, { recursive: true }); }
+				if (session) {
+					if (retainSession) { cleanup.push({ scope: { kind: 'batch' }, status: 'retained', reason: 'termination-unconfirmed' }); reportError(`CPH session retained because helper termination was not confirmed: ${session}`); }
+					else {
+						try { fs.rmSync(session, { recursive: true }); cleanup.push({ scope: { kind: 'batch' }, status: 'succeeded' }); }
+						catch (error) { const message = `Failed to clean CPH session ${session}: ${error instanceof Error ? error.message : String(error)}`; cleanup.push({ scope: { kind: 'batch' }, status: 'failed', message }); reportError(message); }
+					}
+				}
+				evidence?.finish({ ...outcome, diagnostics, cleanup });
 			} finally { this.controller = undefined; }
 		}
 	}
@@ -149,10 +205,12 @@ export class CphExecutor {
 	dispose(): void { this.disposed = true; this.cancel(); }
 }
 
-async function runProcess(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number, signal: AbortSignal, compiler = false, clockReady?: (reset: (milliseconds: number) => void) => void, onOutput?: (stream: 'stdout' | 'stderr', bytes: Buffer) => void): Promise<SampleExecution> {
+async function runProcess(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number, signal: AbortSignal, compiler = false, onOutput?: (stream: 'stdout' | 'stderr', bytes: Buffer) => void): Promise<SampleExecution> {
 	return new Promise(resolve => {
-		let startedAt = Date.now();
+		const startedAt = Date.now();
 		const child = spawn(file, args, { cwd, env, windowsHide: true, shell: false, stdio: 'pipe' });
+		let spawned = false;
+		child.once('spawn', () => { spawned = true; });
 		const systemRoot = env.SystemRoot ?? env.SYSTEMROOT ?? env.windir ?? process.env.SystemRoot ?? process.env.SYSTEMROOT ?? process.env.windir;
 		const output: Buffer[][] = [[], []];
 		const sizes = [0, 0];
@@ -176,12 +234,7 @@ async function runProcess(file: string, args: string[], cwd: string, env: NodeJS
 			});
 		};
 		const abort = () => { cancelled = true; stop(); };
-		let timer = setTimeout(() => { timedOut = true; stop(); }, timeoutMs);
-		clockReady?.(milliseconds => {
-			startedAt = Date.now();
-			clearTimeout(timer);
-			timer = setTimeout(() => { timedOut = true; stop(); }, milliseconds);
-		});
+		const timer = setTimeout(() => { timedOut = true; stop(); }, timeoutMs);
 		for (const [index, stream] of [child.stdout, child.stderr].entries()) {
 			stream.on('data', (chunk: Buffer) => {
 				onOutput?.(index === 0 ? 'stdout' : 'stderr', chunk);
@@ -201,66 +254,10 @@ async function runProcess(file: string, args: string[], cwd: string, env: NodeJS
 			clearTimeout(timer);
 			signal.removeEventListener('abort', abort);
 			await stopping;
-			resolve({ durationMs: Date.now() - startedAt, stdout: Buffer.concat(output[0]).toString('utf8'), stderr: Buffer.concat(output[1]).toString('utf8'), exitCode,
+			resolve({ durationMs: spawned ? Date.now() - startedAt : undefined, stdout: Buffer.concat(output[0]).toString('utf8'), stderr: Buffer.concat(output[1]).toString('utf8'), exitCode,
 				signal: exitSignal, timedOut, cancelled, outputLimitExceeded, launchError });
 		});
 		signal.addEventListener('abort', abort, { once: true });
 		if (signal.aborted) { abort(); }
 	});
-}
-
-async function runWithInput(helper: string, executable: string, input: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number, signal: AbortSignal, onStarted: () => void, onOutput?: (stream: 'stdout' | 'stderr', bytes: Buffer) => void): Promise<SampleExecution & { readonly started: boolean }> {
-	const pipe = `\\\\.\\pipe\\becoder-cph-${process.pid}-${randomUUID()}`;
-	let socket: net.Socket | undefined;
-	let code: number | undefined;
-	let failure: string | undefined;
-	let started = false;
-	let resetClock: (milliseconds: number) => void = () => undefined;
-	let settle: () => void = () => undefined;
-	const drained = new Promise<void>(resolve => { settle = resolve; });
-	const server = net.createServer(connection => {
-		if (socket) { connection.destroy(); return; }
-		socket = connection;
-		let buffer = '';
-		connection.setEncoding('utf8');
-		connection.on('close', settle);
-		connection.on('error', error => { failure = error.message; });
-		connection.on('data', text => {
-			buffer += text;
-			if (buffer.length > 4096) { failure = 'Oversized helper message.'; connection.destroy(); return; }
-			let newline: number;
-			while ((newline = buffer.indexOf('\n')) >= 0) {
-				const line = buffer.slice(0, newline);
-				buffer = buffer.slice(newline + 1);
-				try {
-					const message = JSON.parse(line);
-					if (message.type === 'started' && !started && Number.isSafeInteger(message.pid) && message.pid > 0) {
-						started = true;
-						resetClock(timeoutMs);
-						connection.write('G');
-						onStarted();
-					} else if (message.type === 'exit' && started && code === undefined && Number.isInteger(message.code) && message.code >= 0 && message.code <= 0xFFFFFFFF) {
-						code = message.code;
-					} else { throw new Error(`Helper failure: ${line}`); }
-				} catch (error) { failure = String(error); connection.destroy(); }
-			}
-		});
-	});
-	try {
-		await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(pipe, resolve); });
-		const result = await runProcess(helper, [executable, input, pipe], cwd, env, 15000, signal, false, reset => { resetClock = reset; }, onOutput);
-		if (socket) {
-			let timer: NodeJS.Timeout | undefined;
-			try {
-				await Promise.race([drained, new Promise<void>(resolve => { timer = setTimeout(resolve, 1000); })]);
-			} finally {
-				if (timer) { clearTimeout(timer); }
-			}
-		}
-		return { ...result, started, timedOut: result.timedOut && started, exitCode: code ?? result.exitCode,
-			launchError: result.launchError ?? failure ?? (!started && !result.cancelled ? 'Helper failed to start the program.' : code === undefined && !result.cancelled && !result.timedOut && !result.outputLimitExceeded ? 'Helper returned no result.' : undefined) };
-	} finally {
-		socket?.destroy();
-		await new Promise<void>(resolve => server.close(() => resolve()));
-	}
 }

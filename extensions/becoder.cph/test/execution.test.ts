@@ -12,7 +12,7 @@ import { CphExecutor } from '../src/execution';
 import { ImportedProblem } from '../src/problem';
 import { spawnSync } from 'child_process';
 import { stripVTControlCharacters } from 'util';
-import type { CompilationPlan } from '../src/toolchain';
+import type { CompilationPlan, CreateInputSession } from '../src/toolchain';
 import { EventEmitter } from 'events';
 import { PassThrough } from 'stream';
 import { createConnection, type Socket } from 'net';
@@ -21,6 +21,10 @@ import { createConnection, type Socket } from 'net';
 const runnerTestRoot = path.resolve(process.env.BECODER_RUNNER_TEST_ROOT ?? 'extensions/danielpinto8zz6.c-cpp-compile-run/out-test/extensions/danielpinto8zz6.c-cpp-compile-run/src');
 const { buildCompilerArguments, privateRunnerEnvironment } = require(path.join(runnerTestRoot, 'compilation.js'));
 const { captureCompilationSource } = require(path.join(runnerTestRoot, 'compilationSnapshot.js'));
+const { createRunnerInputSession } = require(path.join(runnerTestRoot, 'runnerInputControl.js'));
+function inputSession(helper: string): CreateInputSession {
+	return (request, callbacks) => createRunnerInputSession(helper, request, callbacks);
+}
 const compilerRoot = path.resolve(process.env.BECODER_TEST_TOOLCHAIN_ROOT ?? '../VSCode-win32-x64/data/toolchains/ucrt64');
 const settings = { cStandard: 'c17', cppStandard: 'c++20', cFlags: [], cppFlags: [] };
 function prepareCompilation(source: string, output: string, session: string, standard = 'c++20'): CompilationPlan {
@@ -59,7 +63,7 @@ for (const started of [false, true]) {
 		}) as typeof processApi.spawn);
 		t.after(() => { spawn.mock.restore(); socket?.destroy(); });
 		const evidence = new BeaconEvidence('activity', 'cph', async (_operation: string, input: any) => { record = input.record; }, (error: unknown) => assert.fail(String(error)));
-		const executor = new CphExecutor({ dataRoot: path.join(root, 'sessions'), inputHelper: 'held-helper',
+		const executor = new CphExecutor({ dataRoot: path.join(root, 'sessions'), createInputSession: inputSession('held-helper'),
 			prepareCompilation: async (original, output, session) => ({ compiler: process.execPath, args: ['-e', 'require("fs").writeFileSync(process.argv[1], "executable")', output], environment: { ...process.env } as Record<string, string>, sourceSnapshot: await captureCompilationSource(original, session) }),
 			onSampleStarted: () => { studentStarts++; executor.cancel(); },
 			evidence: () => ({ start: (snapshot, metadata) => evidence.start(snapshot, metadata), event: value => { events.push(value); evidence.event(value); }, finish: async outcome => { await evidence.finish(outcome); } }) });
@@ -71,9 +75,40 @@ for (const started of [false, true]) {
 		assert.equal(record.runs[0].skipReason, started ? undefined : 'cancelled');
 		assert.equal(record.runs[0].check, started ? 'cancelled' : undefined);
 		assert.equal(typeof record.runs[0].durationMs, started ? 'number' : 'undefined');
-		assert.equal(events.some(event => event.type === 'sample-executed'), started);
+		assert.equal(events.some(event => event.type === 'input-resume-requested'), started);
 		assert.equal(record.runs[1].status, 'not-run'); assert.equal(record.runs[1].skipReason, 'cancelled');
 		if (!started) { assert.equal(record.runs[0].output, undefined); assert.equal(record.runs[0].exitCode, undefined); }
+		assert.deepStrictEqual(fs.readdirSync(path.join(root, 'sessions')), []);
+	});
+}
+
+for (const phase of ['pending', 'running'] as const) {
+	test(`checker ${phase} cancellation preserves the already completed student facts`, { timeout: 30000 }, async t => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cph-checker-cancel-facts-'));
+		t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+		const checker = path.join(root, 'checker.js');
+		fs.writeFileSync(checker, 'setTimeout(() => {}, 30000);');
+		let student: import('becoder-execution').InputExecutionFacts | undefined;
+		let starts = 0;
+		const executor = new CphExecutor({ prepareCompilation, dataRoot: path.join(root, 'sessions'),
+			createInputSession: inputSession(process.env.BECODER_NOTEBOOK_HELPER ?? path.resolve('../VSCode-win32-x64/resources/app/extensions/danielpinto8zz6.c-cpp-compile-run/dist/runner-input.exe')),
+			preferences: () => ({ timeOut: 1000, ignoreSTDERROR: true, pythonCommand: process.execPath }),
+			onSampleStarted: () => starts++,
+			onCheckerStarted: () => { if (phase === 'running') { executor.cancel(); } },
+			evidence: () => ({ start() {}, event(value) {
+				const event = value;
+				if (event.type === 'input-finished') { student = event.result; if (phase === 'pending') { executor.cancel(); } }
+			}, async finish() {} })
+		});
+		t.after(() => executor.dispose());
+		const result = await executor.judge({ ...problem, customCheckerPath: checker, tests: [{ input: '21', output: '42' }, { input: '22', output: '44' }] }, path.resolve('extensions/becoder.cph/test/fixtures/streams.cpp'));
+		assert.strictEqual(result.samples.length, 1); assert.strictEqual(starts, 1);
+		assert.strictEqual(result.samples[0].result.exitCode, student?.exit?.kind === 'code' ? student.exit.code : undefined);
+		assert.strictEqual(student?.exit?.kind === 'code' ? student.exit.code : undefined, 0); assert.strictEqual(student?.stop.cancelled, false);
+		assert.strictEqual(student?.duration?.basis, 'helper-resume-to-exit'); assert.strictEqual(student?.duration?.ms, student?.exit?.helperRunMs);
+		if (phase === 'pending') { assert.strictEqual(result.samples[0].checkerRun, undefined); }
+		else { assert.strictEqual(result.samples[0].checkerRun?.cancelled, true); }
+		assert.strictEqual(result.samples[0].verdict, 'cancelled');
 		assert.deepStrictEqual(fs.readdirSync(path.join(root, 'sessions')), []);
 	});
 }
@@ -83,14 +118,14 @@ test('reports_actual_execution_directories', { timeout: 30000 }, async t => {
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	const source = path.join(root, 'main.cpp');
 	fs.writeFileSync(source, '#include <filesystem>\n#include <iostream>\nint main(){std::cout << std::filesystem::current_path().string();}\n');
-	let metadata: Record<string, unknown> | undefined;
+	let metadata: import('becoder-execution').ExecutionStart | undefined;
 	const executor = new CphExecutor({ dataRoot: path.join(root, 'sessions'),
-		inputHelper: process.env.BECODER_NOTEBOOK_HELPER ?? path.resolve('../VSCode-win32-x64/resources/app/extensions/danielpinto8zz6.c-cpp-compile-run/dist/runner-input.exe'),
+		createInputSession: inputSession(process.env.BECODER_NOTEBOOK_HELPER ?? path.resolve('../VSCode-win32-x64/resources/app/extensions/danielpinto8zz6.c-cpp-compile-run/dist/runner-input.exe')),
 		prepareCompilation: async (original, output, session) => {
 			const sourceSnapshot = await captureCompilationSource(original, session);
 			return { ...prepareCompilation(sourceSnapshot.path, output, session), sourceSnapshot };
 		},
-		evidence: () => ({ start(_snapshot, value) { metadata = value as Record<string, unknown>; }, event() {}, async finish() {} })
+		evidence: () => ({ start(_snapshot, value) { metadata = value; }, event() {}, async finish() {} })
 	});
 	t.after(() => executor.dispose());
 	const result = await executor.judge({ ...problem, tests: [{ input: '', output: '' }] }, source);
@@ -108,7 +143,7 @@ test('CPH bound source survives original edits and remains available after sessi
 	fs.writeFileSync(source, '#include<bits/stdc++.h>\nusing namespace std;\nint main() {\n  return 0;\n}\n');
 	const observations: { type: string; value: any }[] = [];
 	const options = {
-		dataRoot: path.join(root, 'sessions'), inputHelper: 'unused-in-compile-only',
+		dataRoot: path.join(root, 'sessions'), createInputSession: inputSession('unused-in-compile-only'),
 		evidence: () => ({
 			start: (snapshot: unknown, value: unknown) => { observations.push({ type: 'start', value: { snapshot, metadata: value } }); },
 			event: (value: unknown) => { observations.push({ type: 'event', value }); },
@@ -144,7 +179,7 @@ test('CPH cleans its execution and accepts a new run while evidence publication 
 	const { BeaconEvidence } = require(path.join(runnerTestRoot, 'beaconEvidence.js'));
 	let actions = 0;
 	const executor = new CphExecutor({ dataRoot: path.join(root, 'sessions'),
-		inputHelper: process.env.BECODER_NOTEBOOK_HELPER ?? path.resolve('../VSCode-win32-x64/resources/app/extensions/danielpinto8zz6.c-cpp-compile-run/dist/runner-input.exe'),
+		createInputSession: inputSession(process.env.BECODER_NOTEBOOK_HELPER ?? path.resolve('../VSCode-win32-x64/resources/app/extensions/danielpinto8zz6.c-cpp-compile-run/dist/runner-input.exe')),
 		prepareCompilation: async (original, output, session) => {
 			const sourceSnapshot = await captureCompilationSource(original, session);
 			return { ...prepareCompilation(sourceSnapshot.path, output, session), sourceSnapshot };
@@ -176,7 +211,7 @@ test('external Python checker receives input and actual output, reports logs and
 	let pythonCommand = 'python3';
 	let cancelChecker = false;
 	const executor = new CphExecutor({ prepareCompilation,
-		inputHelper: process.env.BECODER_NOTEBOOK_HELPER ?? path.join(application, 'resources/app/extensions/danielpinto8zz6.c-cpp-compile-run/dist/runner-input.exe'), dataRoot: sessions,
+		createInputSession: inputSession(process.env.BECODER_NOTEBOOK_HELPER ?? path.join(application, 'resources/app/extensions/danielpinto8zz6.c-cpp-compile-run/dist/runner-input.exe')), dataRoot: sessions,
 		preferences: () => ({ timeOut: 1000, ignoreSTDERROR: true, pythonCommand }), onCheckerStarted: () => { if (cancelChecker) { executor.cancel(); } } });
 	t.after(() => executor.dispose());
 	const source = path.resolve('extensions/becoder.cph/test/fixtures/streams.cpp');
@@ -213,15 +248,16 @@ test('shared compiler policy retains required flags without CPH or static linkin
 test('missing checker preserves the already completed program facts before failure', { timeout: 30000 }, async t => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-cph-checker-facts-'));
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-	const events: { type?: string; result?: { exitCode: number; durationMs: number; stdout: string } }[] = [];
+	const events: import('becoder-execution').ExecutionEvent[] = [];
 	const executor = new CphExecutor({ dataRoot: path.join(root, 'sessions'), prepareCompilation,
-		inputHelper: process.env.BECODER_NOTEBOOK_HELPER ?? path.resolve('../VSCode-win32-x64/resources/app/extensions/danielpinto8zz6.c-cpp-compile-run/dist/runner-input.exe'), evidence: () => ({ start() {}, event(value) { events.push(value as typeof events[number]); }, async finish() {} }) });
+		createInputSession: inputSession(process.env.BECODER_NOTEBOOK_HELPER ?? path.resolve('../VSCode-win32-x64/resources/app/extensions/danielpinto8zz6.c-cpp-compile-run/dist/runner-input.exe')), evidence: () => ({ start() {}, event(value) { events.push(value as typeof events[number]); }, async finish() {} }) });
 	t.after(() => executor.dispose());
 	await assert.rejects(executor.judge({ ...problem, customCheckerPath: path.join(root, 'missing.py'), tests: [{ input: '21', output: '42' }] }, path.resolve('extensions/becoder.cph/test/fixtures/streams.cpp')), /ENOENT|not found/);
-	const result = events.find(event => event.type === 'sample-executed')?.result;
+	const result = events.find(event => event.type === 'input-finished')?.result;
 	assert.ok(result, 'The student process terminal fact precedes checker access');
-	assert.strictEqual(result.exitCode, 0); assert.ok(result.durationMs >= 0); assert.strictEqual(result.stdout.trim(), '42');
-	assert.strictEqual(events.some(event => event.type === 'sample-finished'), false);
+	assert.strictEqual(result.exit?.kind === 'code' ? result.exit.code : undefined, 0); assert.ok(result.duration!.ms >= 0);
+	assert.ok(events.some(event => event.type === 'stream' && event.phase === 'running' && event.bytesBase64 !== undefined && Buffer.from(event.bytesBase64, 'base64').toString().includes('42')));
+	assert.strictEqual(events.some(event => event.type === 'input-checked'), false);
 });
 
 test('real bundled GCC and pipe helper preserve EOF, stderr, exit125, timeout and cleanup', { timeout: 110000 }, async t => {
@@ -231,7 +267,7 @@ test('real bundled GCC and pipe helper preserve EOF, stderr, exit125, timeout an
 	const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-cph-executor-'));
 	t.after(() => fs.rmSync(dataRoot, { recursive: true, force: true }));
 	const events: string[] = [];
-	const executor = new CphExecutor({ prepareCompilation, inputHelper, dataRoot,
+	const executor = new CphExecutor({ prepareCompilation, createInputSession: inputSession(inputHelper), dataRoot,
 		onCompileStarted: () => events.push('compile'), onCompileFinished: () => events.push('compiled'),
 		onSampleStarted: index => events.push(`start:${index}`), onSampleFinished: index => events.push(`result:${index}`) });
 	t.after(() => executor.dispose());
@@ -247,7 +283,7 @@ test('real bundled GCC and pipe helper preserve EOF, stderr, exit125, timeout an
 	const timeout = await executor.judge({ ...problem, tests: [{ input: '-1', output: '' }], timeLimit: 300 }, source);
 	assert.strictEqual(timeout.samples[0].verdict, 'time-limit');
 	assert.deepStrictEqual(fs.readdirSync(dataRoot), []);
-	const cancellationExecutor: CphExecutor = new CphExecutor({ prepareCompilation, inputHelper, dataRoot,
+	const cancellationExecutor: CphExecutor = new CphExecutor({ prepareCompilation, createInputSession: inputSession(inputHelper), dataRoot,
 		onSampleStarted: () => cancellationExecutor.cancel() });
 	const cancelled = await cancellationExecutor.judge({ ...problem, tests: [{ input: '-1', output: '' }] }, source);
 	assert.strictEqual(cancelled.samples[0].verdict, 'cancelled');

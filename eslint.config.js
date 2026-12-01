@@ -159,6 +159,8 @@ export default defineConfig(
 	{
 		files: [
 			'src/vs/platform/beacon/**/*.ts',
+			'src/typings/becoder-execution.d.ts',
+			'extensions/danielpinto8zz6.c-cpp-compile-run/test/executionContract.typecheck.ts',
 			'src/vs/platform/browserView/{common,node,electron-main}/ojStatementCache*.ts',
 			'src/vs/platform/browserView/test/{node,electron-main}/ojStatementCache*.test.ts',
 			'scripts/test-toolbar-hover.mts',

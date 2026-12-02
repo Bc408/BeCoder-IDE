@@ -225,6 +225,27 @@ suite('NotebookKernel', function () {
 		execution.end(true);
 	});
 
+	test('pending execution can be cancelled before start and recreated', async function () {
+		const kernel = disposables.add(extHostNotebookKernels.createNotebookController(nullExtensionDescription, 'foo', '*', 'Foo'));
+		extHostNotebookKernels.$acceptNotebookAssociation(0, notebook.uri, true);
+		const cell = notebook.apiNotebook.cellAt(1);
+		const execution = kernel.createNotebookCellExecution(cell);
+		let cancelled = false;
+		disposables.add(execution.token.onCancellationRequested(() => cancelled = true));
+
+		await extHostNotebookKernels.$cancelCells(0, notebook.uri, [1]);
+		assert.strictEqual(cancelled, true);
+		execution.end(undefined);
+
+		const next = kernel.createNotebookCellExecution(cell);
+		assert.strictEqual(next.token.isCancellationRequested, false);
+		next.end(undefined);
+		await rpcProtocol.sync();
+		assert.strictEqual(cellExecuteCreate.length, 2);
+		assert.strictEqual(cellExecuteComplete.length, 2);
+		assert.ok(cellExecuteComplete.every(update => update.runEndTime === undefined && update.lastRunSuccess === undefined));
+	});
+
 	test('createNotebookCellExecution, cell must be alive', function () {
 		const kernel = disposables.add(extHostNotebookKernels.createNotebookController(nullExtensionDescription, 'foo', '*', 'Foo'));
 

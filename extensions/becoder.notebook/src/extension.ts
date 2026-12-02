@@ -90,32 +90,58 @@ export function activate(context: vscode.ExtensionContext): NotebookEditApi {
 		for (const key of keys) { running.set(key, abort); settling.set(key, completion); }
 		let resource: string | undefined, runtimeActivity: string | undefined;
 		const notebookPath = document.uri.scheme === 'file' ? document.uri.fsPath : undefined;
+		const executions = new Map<string, { execution: vscode.NotebookCellExecution; cancellation?: vscode.Disposable }>();
+		const finishExecution = (key: string, success: boolean | undefined, endTime?: number): void => {
+			const entry = executions.get(key); if (!entry) { return; }
+			executions.delete(key);
+			try { entry.cancellation?.dispose(); } finally { entry.execution.end(success, endTime); }
+		};
 		try {
+			for (const program of plan.programs) {
+				for (const input of program.inputs) {
+					const cell = originalCells[input.inputIndex], key = cell.document.uri.toString();
+					const entry: { execution: vscode.NotebookCellExecution; cancellation?: vscode.Disposable } = { execution: controller.createNotebookCellExecution(cell) };
+					executions.set(key, entry);
+					entry.cancellation = entry.execution.token.onCancellationRequested(() => abort.abort());
+				}
+			}
 			let collectionScope: unknown;
 			try { collectionScope = await vscode.commands.executeCommand('_becoder.beacon.context', 'captureCollectionScope'); } catch (error) { reportCollection(error); }
 			if (abort.signal.aborted || document.isClosed || retired) { return; }
 			if (notebookPath) { resource = await vscode.commands.executeCommand<string>('_becoder.notebook.resource', 'beginRun', { file: notebookPath }); }
+			if (abort.signal.aborted || document.isClosed || retired) { return; }
 			try { runtimeActivity = await vscode.commands.executeCommand<string>('_becoder.beacon.context', 'beginRuntimeActivity'); } catch { /* Independent execution. */ }
+			if (abort.signal.aborted || document.isClosed || retired) { return; }
 			let cwd = notebookPath ? path.dirname(notebookPath) : creationRoots.get(document);
 			if (!cwd) { cwd = await chooseCreationRoot(); if (cwd) { creationRoots.set(document, cwd); } }
+			if (abort.signal.aborted || document.isClosed || retired) { return; }
 			if (!cwd) { throw new Error(vscode.l10n.t('Open a folder to choose the execution base for this unsaved notebook.')); }
 			const runner = await vscode.extensions.getExtension<RunnerCompilerApi>('becoder.runner')?.activate();
+			if (abort.signal.aborted || document.isClosed || retired) { return; }
 			if (!runner) { throw new Error(vscode.l10n.t('The BeCoder Runner extension is unavailable.')); }
 			await ensureIds(document);
 			for (const program of plan.programs) {
 				if (abort.signal.aborted || document.isClosed || retired) { break; }
 				let activity: string | undefined;
 				if (notebookPath) { try { activity = await vscode.commands.executeCommand<string>('_becoder.beacon.context', 'beginActivity', { source: notebookPath, collectionScope }); } catch (error) { reportCollection(error); } }
-				const entries: ({ cell: vscode.NotebookCell; key: string; execution: vscode.NotebookCellExecution; cancellation: vscode.Disposable; status: vscode.NotebookCellOutput; attempt: Record<string, unknown>; queue: CellOutputQueue; result?: NotebookRunResult } | undefined)[] = [];
+				const entries: ({ cell: vscode.NotebookCell; key: string; execution: vscode.NotebookCellExecution; status: vscode.NotebookCellOutput; attempt: Record<string, unknown>; queue: CellOutputQueue; result?: NotebookRunResult } | undefined)[] = [];
 				let tail = Promise.resolve();
 				const enqueue = (operation: () => Promise<unknown>) => { tail = tail.then(operation).then(() => { }, error => { report(error); }); };
+				const update = (index: number, facts: Record<string, unknown>) => enqueue(async () => {
+					const entry = entries[index]; if (!entry || retired || document.isClosed || !document.getCells().includes(entry.cell)) { return; }
+					const attempt = { ...entry.attempt, ...facts };
+					await patch(entry.cell, { attempt });
+					await entry.execution.replaceOutputItems([vscode.NotebookCellOutputItem.text(JSON.stringify(attempt), beCoderNotebookStatusMime)], entry.status);
+				});
 				try {
+					if (abort.signal.aborted || document.isClosed || retired) { break; }
 					for (const input of program.inputs) {
+						if (abort.signal.aborted || document.isClosed || retired) { break; }
 						const cell = originalCells[input.inputIndex];
 						if (!document.getCells().includes(cell)) { entries.push(undefined); continue; }
-						const key = cell.document.uri.toString(), execution = controller.createNotebookCellExecution(cell);
+						const key = cell.document.uri.toString(), execution = executions.get(key)!.execution;
 						execution.start(Date.now());
-						const cancellation = execution.token.onCancellationRequested(() => abort.abort()), status = new vscode.NotebookCellOutput([]);
+						const status = new vscode.NotebookCellOutput([]);
 						const attempt = { id: randomUUID(), code: program.code, codeCellId: program.codeCellId, input: input.text, inputName: input.name, startedAt: Date.now(), status: 'preparing' };
 						const alive = () => !retired && !document.isClosed && document.getCells().includes(cell);
 						const queue = new CellOutputQueue(async parts => {
@@ -124,16 +150,14 @@ export function activate(context: vscode.ExtensionContext): NotebookEditApi {
 							if (output) { await execution.appendOutputItems(item, output); }
 							else { const next = new vscode.NotebookCellOutput([item]); outputContainers.set(key, next); await execution.appendOutput(next); }
 						});
-						entries.push({ cell, key, execution, cancellation, status, attempt, queue }); outputQueues.set(key, queue);
+						entries.push({ cell, key, execution, status, attempt, queue }); outputQueues.set(key, queue);
 						if (alive()) { await execution.replaceOutput([status]); await patch(cell, { attempt }); }
 					}
-					if (abort.signal.aborted) { break; }
-					const update = (index: number, facts: Record<string, unknown>) => enqueue(async () => {
-						const entry = entries[index]; if (!entry || retired || document.isClosed || !document.getCells().includes(entry.cell)) { return; }
-						const attempt = { ...entry.attempt, ...facts };
-						await patch(entry.cell, { attempt });
-						await entry.execution.replaceOutputItems([vscode.NotebookCellOutputItem.text(JSON.stringify(attempt), beCoderNotebookStatusMime)], entry.status);
-					});
+					if (abort.signal.aborted) {
+						for (const [index, entry] of entries.entries()) { if (entry) { update(index, { status: 'not-run', reason: 'cancelled' }); } }
+						await tail;
+						break;
+					}
 					const evidence = activity ? runner.createEvidence(activity, 'notebook', reportCollection) : undefined;
 					const result = await runner.runNotebookProgramGroup({ code: program.code, language: program.language, cellId: program.codeCellId || originalCells[program.codeIndex].document.uri.toString(), codeNumber: program.codeNumber, codeCellNumber: program.codeCellNumber, cwd, notebookPath, notebookName: path.basename(document.uri.path), inputs: program.inputs }, abort.signal, {
 						evidence,
@@ -154,12 +178,13 @@ export function activate(context: vscode.ExtensionContext): NotebookEditApi {
 						}
 					}
 				} finally {
-					for (const entry of entries) { if (entry) { entry.cancellation.dispose(); entry.queue.clear(); outputQueues.delete(entry.key); outputContainers.delete(entry.key); entry.execution.end(entry.result?.status === 'completed', entry.result?.endedAt ?? Date.now()); } }
+					for (const entry of entries) { if (entry) { entry.queue.clear(); outputQueues.delete(entry.key); outputContainers.delete(entry.key); finishExecution(entry.key, entry.result ? entry.result.status === 'completed' : undefined, entry.result?.endedAt ?? Date.now()); } }
 					if (activity) { await Promise.resolve(vscode.commands.executeCommand('_becoder.beacon.context', 'endActivity', { handle: activity })).catch(reportCollection); }
 				}
 			}
 		} catch (error) { report(error); }
 		finally {
+			for (const key of executions.keys()) { try { finishExecution(key, undefined); } catch (error) { report(error); } }
 			try { if (resource) { await vscode.commands.executeCommand('_becoder.notebook.resource', 'release', { handle: resource }); } }
 			finally {
 				try { if (runtimeActivity) { await vscode.commands.executeCommand('_becoder.beacon.context', 'endRuntimeActivity', { handle: runtimeActivity }); } }

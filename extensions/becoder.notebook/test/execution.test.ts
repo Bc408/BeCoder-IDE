@@ -14,10 +14,280 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { NotebookEdits } from '../src/editApi';
 import { encodeNotebook } from '../src/model';
 import { FileTools } from '../../becoder.beacon/src/fileTools';
-import { runNotebookProgramGroup } from '../../danielpinto8zz6.c-cpp-compile-run/src/notebookProcess';
+import { runNotebookProgramGroup, type NotebookRunResult } from '../../danielpinto8zz6.c-cpp-compile-run/src/notebookProcess';
 import { BeaconEvidence } from '../../danielpinto8zz6.c-cpp-compile-run/src/beaconEvidence';
+import { beCoderNotebookStatusMime, beCoderNotebookStreamMime } from '../../../src/vs/workbench/contrib/becoder/common/beCoderNotebook';
 
 const contentUri = (file: string) => ({ scheme: 'file', fsPath: file, toString: () => pathToFileURL(file).toString() });
+
+function lifecycleNotebook(languages = ['cpp', 'becoder-input', 'becoder-input']) {
+	const uri = (value: string) => ({ scheme: 'file', fsPath: value, path: value, toString: () => value });
+	const document: any = { uri: uri('C:/practice/lifecycle.bcnb'), isClosed: false, notebookType: 'becoder-notebook', getCells: () => cells };
+	const cells = languages.map((languageId, index) => ({ kind: 2, index, notebook: document, metadata: { becoder: { id: 'lifecycle-' + index, ...(languageId === 'becoder-input' ? { role: 'input', name: 'input-' + index } : {}) } }, document: { uri: uri('lifecycle-cell:' + index), languageId, getText: () => languageId === 'becoder-input' ? String(index) : 'int main(){}' }, outputs: [] }));
+	const context = { subscriptions: [] as { dispose(): void }[] };
+	state.executions.length = 0; state.cancellations.clear(); notices.length = 0;
+	activate(context as never);
+	return { document, cells, inputs: cells.filter(cell => cell.document.languageId === 'becoder-input'), async dispose() { await deactivate(); for (const item of context.subscriptions) { item.dispose(); } } };
+}
+
+function lifecycleResult(status: 'completed' | 'runtime-error' | 'cancelled', input = '1'): NotebookRunResult {
+	return { status, code: 'int main(){}', input, inputName: 'input', compileStdout: '', compileStderr: '', output: '', helperStderr: '', runtimeLimitMs: 2000, outputLimitBytes: 262144, truncated: false, omittedBytes: 0, startedAt: 1, endedAt: 2, exitCode: status === 'completed' ? 0 : status === 'runtime-error' ? 1 : undefined };
+}
+
+const streamText = (cell: any): string => cell.outputs.flatMap((output: any) => output.items).filter((item: any) => item.mime === beCoderNotebookStreamMime).map((item: any) => new TextDecoder().decode(item.data)).join('');
+
+for (const preparation of ['captureCollectionScope', 'beginRun', 'beginActivity'] as const) {
+	test(`Notebook lifecycle Stop during ${preparation} releases preparation and permits rerun`, async t => {
+		const reached = Promise.withResolvers<void>(), released = Promise.withResolvers<void>();
+		const execute = commands.executeCommand;
+		let pause = true, runnerCalls = 0, resourceReleases = 0, activityReleases = 0;
+		t.mock.method(commands, 'executeCommand', async (id: string, operation?: string) => {
+			if (operation === preparation && pause) { reached.resolve(); await released.promise; }
+			if (id === '_becoder.notebook.resource' && operation === 'release') { resourceReleases++; }
+			if (operation === 'beginActivity') { return 'activity'; }
+			if (operation === 'endActivity') { activityReleases++; }
+			return execute(id, operation);
+		});
+		state.runner = { createEvidence: () => undefined, runNotebookProgramGroup: async () => { runnerCalls++; return { status: 'completed', results: [] }; } };
+		const fixture = lifecycleNotebook();
+		const running = state.controller.executeHandler(fixture.inputs, fixture.document);
+		try {
+			await reached.promise;
+			for (const input of fixture.inputs) { assert.equal(typeof state.cancellations.get(input.document.uri.toString()), 'function', 'Stop must be connected before the first preparation await'); }
+			state.cancellations.get(fixture.inputs[0].document.uri.toString())!();
+			released.resolve(); await running;
+			assert.equal(runnerCalls, 0, 'cancelled preparation must not enter Runner');
+			assert.equal(resourceReleases, preparation === 'captureCollectionScope' ? 0 : 1);
+			assert.equal(activityReleases, preparation === 'beginActivity' ? 1 : 0);
+			assert.deepEqual(state.executions.map(entry => [entry.starts.length, entry.ends]), [[0, [[undefined, undefined]]], [0, [[undefined, undefined]]]]);
+			assert.equal(state.cancellations.size, 0);
+			pause = false;
+			await state.controller.executeHandler(fixture.inputs, fixture.document);
+			assert.equal(runnerCalls, 1, notices.join('\n'));
+		} finally { released.resolve(); await running; await fixture.dispose(); }
+	});
+}
+
+test('Notebook lifecycle Stop during output initialization leaves a terminal unrun attempt', async t => {
+	const fixture = lifecycleNotebook();
+	const entered = Promise.withResolvers<void>(), released = Promise.withResolvers<void>();
+	const create = state.controller.createNotebookCellExecution, execute = commands.executeCommand;
+	const attempts = new Map<string, any>();
+	let pause = true, runnerCalls = 0;
+	t.mock.method(commands, 'executeCommand', async (id: string, target?: string, value?: any) => {
+		if (id === '_becoder.notebook.cellMetadata' && value?.attempt) { attempts.set(target!, value.attempt); }
+		return execute(id, target);
+	});
+	t.mock.method(state.controller, 'createNotebookCellExecution', (cell: unknown) => {
+		const execution = create(cell), replace = execution.replaceOutput;
+		t.mock.method(execution, 'replaceOutput', async (outputs: unknown[]) => {
+			if (pause && cell === fixture.inputs[0]) { entered.resolve(); await released.promise; }
+			await replace(outputs);
+		});
+		return execution;
+	});
+	state.runner = { runNotebookProgramGroup: async () => { runnerCalls++; return { status: 'completed', results: [] }; } };
+	const running = state.controller.executeHandler(fixture.inputs, fixture.document);
+	try {
+		await entered.promise;
+		state.cancellations.get(fixture.inputs[1].document.uri.toString())!();
+		released.resolve(); await running;
+		assert.equal(runnerCalls, 0);
+		const attempt = attempts.get(fixture.inputs[0].document.uri.toString());
+		assert.equal(attempt?.status, 'not-run');
+		assert.equal(attempt?.reason, 'cancelled');
+		assert.equal(attempt?.compileMs, undefined);
+		assert.equal(attempt?.runMs, undefined);
+		const status = fixture.inputs[0].outputs.flatMap((output: any) => output.items).find((item: any) => item.mime === beCoderNotebookStatusMime);
+		assert.equal(JSON.parse(new TextDecoder().decode(status?.data)).status, 'not-run');
+		assert.equal(attempts.has(fixture.inputs[1].document.uri.toString()), false);
+		assert.deepEqual(state.executions.map(entry => entry.starts.length), [1, 0]);
+		assert.equal(state.executions[0].ends.length, 1);
+		assert.equal(state.executions[0].ends[0][0], undefined, 'an unrun input has no failed program result');
+		assert.deepEqual(state.executions[1].ends, [[undefined, undefined]]);
+		assert.equal(state.cancellations.size, 0);
+		pause = false;
+		await state.controller.executeHandler(fixture.inputs, fixture.document);
+		assert.equal(runnerCalls, 1, notices.join('\n'));
+	} finally { released.resolve(); await running; await fixture.dispose(); }
+});
+
+test('Notebook lifecycle Stop leaves later programs unstarted and ends their Pending executions', async () => {
+	const fixture = lifecycleNotebook(['cpp', 'becoder-input', 'cpp', 'becoder-input']);
+	let runnerCalls = 0;
+	state.runner = { runNotebookProgramGroup: async (_request: unknown, signal: AbortSignal) => {
+		runnerCalls++;
+		state.cancellations.get(fixture.inputs[0].document.uri.toString())!();
+		assert.equal(signal.aborted, true);
+		return { status: 'cancelled', results: [] };
+	} };
+	try {
+		await state.controller.executeHandler(fixture.inputs, fixture.document);
+		assert.equal(runnerCalls, 1, notices.join('\n'));
+		assert.deepEqual(state.executions.map(entry => [entry.starts.length, entry.ends.length]), [[1, 1], [0, 1]]);
+		assert.deepEqual(state.executions[1].ends, [[undefined, undefined]]);
+		assert.equal(state.cancellations.size, 0);
+	} finally { await fixture.dispose(); }
+});
+
+test('Notebook lifecycle Stop cancels only its request in a shared document', async () => {
+	const fixture = lifecycleNotebook();
+	const entered = Promise.withResolvers<void>(), released = Promise.withResolvers<void>();
+	const signals: AbortSignal[] = [];
+	state.runner = { runNotebookProgramGroup: async (_request: unknown, signal: AbortSignal) => {
+		signals.push(signal); if (signals.length === 2) { entered.resolve(); }
+		await released.promise;
+		return { status: signal.aborted ? 'cancelled' : 'completed', results: [] };
+	} };
+	const first = state.controller.executeHandler([fixture.inputs[0]], fixture.document);
+	const second = state.controller.executeHandler([fixture.inputs[1]], fixture.document);
+	try {
+		await entered.promise;
+		state.cancellations.get(fixture.inputs[0].document.uri.toString())!();
+		assert.deepEqual(signals.map(signal => signal.aborted), [true, false]);
+		released.resolve(); await Promise.all([first, second]);
+		assert.deepEqual(state.executions.map(entry => entry.ends.length), [1, 1]);
+		assert.equal(state.cancellations.size, 0);
+	} finally { released.resolve(); await Promise.all([first, second]); await fixture.dispose(); }
+});
+
+for (const failure of ['create', 'subscribe'] as const) {
+	test(`Notebook lifecycle partial ${failure} failure releases owned executions and permits rerun`, async t => {
+		const fixture = lifecycleNotebook();
+		const create = state.controller.createNotebookCellExecution;
+		let creations = 0, runnerCalls = 0;
+		t.mock.method(state.controller, 'createNotebookCellExecution', (cell: unknown) => {
+			creations++;
+			if (creations === 2 && failure === 'create') { throw new Error('second execution creation failed'); }
+			const execution = create(cell);
+			if (creations === 2 && failure === 'subscribe') { execution.token.onCancellationRequested = () => { throw new Error('second execution subscription failed'); }; }
+			return execution;
+		});
+		state.runner = { runNotebookProgramGroup: async () => { runnerCalls++; return { status: 'completed', results: [] }; } };
+		try {
+			await state.controller.executeHandler(fixture.inputs, fixture.document);
+			assert.equal(runnerCalls, 0);
+			assert.match(notices[0], /second execution (creation|subscription) failed/);
+			assert.equal(state.executions.length, failure === 'create' ? 1 : 2);
+			assert.ok(state.executions.every(entry => !entry.starts.length && entry.ends.length === 1));
+			assert.equal(state.cancellations.size, 0);
+			await state.controller.executeHandler(fixture.inputs, fixture.document);
+			assert.equal(runnerCalls, 1, notices.join('\n'));
+			assert.ok(state.executions.every(entry => entry.ends.length === 1));
+		} finally { await fixture.dispose(); }
+	});
+}
+
+test('Notebook lifecycle clear output stop and rerun keeps batches separate', async t => {
+	const fixture = lifecycleNotebook(['cpp', 'becoder-input']);
+	const entered = Promise.withResolvers<void>(), runnerReleased = Promise.withResolvers<void>();
+	const writeEntered = Promise.withResolvers<void>(), writeReleased = Promise.withResolvers<void>();
+	const create = state.controller.createNotebookCellExecution;
+	let callbacks: any, signal: AbortSignal, runnerCalls = 0;
+	t.mock.method(state.controller, 'createNotebookCellExecution', (cell: unknown) => {
+		const execution = create(cell), append = execution.appendOutput;
+		t.mock.method(execution, 'appendOutput', async (output: unknown) => { if (runnerCalls === 1) { writeEntered.resolve(); await writeReleased.promise; } await append(output); });
+		return execution;
+	});
+	state.runner = { runNotebookProgramGroup: async (_request: unknown, currentSignal: AbortSignal, currentCallbacks: any) => {
+		runnerCalls++; signal = currentSignal; callbacks = currentCallbacks;
+		if (runnerCalls === 1) { entered.resolve(); await runnerReleased.promise; }
+		else { callbacks.output(0, 'running', 'stdout', 'second batch'); }
+		callbacks.finished(0, lifecycleResult(currentSignal.aborted ? 'cancelled' : 'completed'));
+		return { status: currentSignal.aborted ? 'cancelled' : 'completed', results: [] };
+	} };
+	const running = state.controller.executeHandler(fixture.inputs, fixture.document);
+	try {
+		await entered.promise;
+		callbacks.output(0, 'running', 'stdout', 'discard before clear');
+		fixture.inputs[0].outputs = [];
+		state.changed?.({ notebook: fixture.document, contentChanges: [], cellChanges: [{ cell: fixture.inputs[0], outputs: [] }] });
+		callbacks.output(0, 'running', 'stdout', 'after clear');
+		await writeEntered.promise;
+		state.cancellations.get(fixture.inputs[0].document.uri.toString())!();
+		assert.equal(signal!.aborted, true);
+		runnerReleased.resolve();
+		await state.controller.executeHandler(fixture.inputs, fixture.document);
+		assert.equal(runnerCalls, 1, 'necessary output cleanup still owns the run slot; clicks are not queued');
+		assert.equal(state.executions.length, 1);
+		writeReleased.resolve(); await running;
+		assert.equal(streamText(fixture.inputs[0]), 'after clear');
+		await state.controller.executeHandler(fixture.inputs, fixture.document);
+		assert.equal(runnerCalls, 2);
+		assert.equal(streamText(fixture.inputs[0]), 'second batch');
+		assert.deepEqual(state.executions.map(entry => entry.ends.length), [1, 1]);
+		assert.equal(state.cancellations.size, 0);
+	} finally { runnerReleased.resolve(); writeReleased.resolve(); await running; await fixture.dispose(); }
+});
+
+test('Notebook lifecycle close reopen and rerun ignores old document output', async t => {
+	const fixture = lifecycleNotebook(['cpp', 'becoder-input']);
+	const entered = Promise.withResolvers<void>(), runnerReleased = Promise.withResolvers<void>();
+	const writeEntered = Promise.withResolvers<void>(), writeReleased = Promise.withResolvers<void>();
+	const create = state.controller.createNotebookCellExecution;
+	let callbacks: any, signal: AbortSignal, runnerCalls = 0;
+	t.mock.method(state.controller, 'createNotebookCellExecution', (cell: unknown) => {
+		const execution = create(cell), append = execution.appendOutput;
+		t.mock.method(execution, 'appendOutput', async (output: unknown) => { if (runnerCalls === 1) { writeEntered.resolve(); await writeReleased.promise; } await append(output); });
+		return execution;
+	});
+	state.runner = { runNotebookProgramGroup: async (_request: unknown, currentSignal: AbortSignal, currentCallbacks: any) => {
+		runnerCalls++; signal = currentSignal; callbacks = currentCallbacks;
+		if (runnerCalls === 1) { entered.resolve(); await runnerReleased.promise; }
+		else { callbacks.output(0, 'running', 'stdout', 'reopened batch'); }
+		callbacks.finished(0, lifecycleResult(currentSignal.aborted ? 'cancelled' : 'completed'));
+		return { status: currentSignal.aborted ? 'cancelled' : 'completed', results: [] };
+	} };
+	const running = state.controller.executeHandler(fixture.inputs, fixture.document);
+	try {
+		await entered.promise;
+		callbacks.output(0, 'running', 'stdout', 'old document output');
+		await writeEntered.promise;
+		fixture.document.isClosed = true; state.closed?.(fixture.document);
+		assert.equal(signal!.aborted, true);
+		const reopened: any = { ...fixture.document, isClosed: false, getCells: () => reopenedCells };
+		const reopenedCells = fixture.cells.map(cell => ({ ...cell, notebook: reopened, document: { ...cell.document }, outputs: [] }));
+		callbacks.output(0, 'running', 'stdout', 'old callback after close');
+		runnerReleased.resolve();
+		await state.controller.executeHandler([reopenedCells[1]], reopened);
+		assert.equal(runnerCalls, 1, 'the same URI cannot overtake old cleanup');
+		writeReleased.resolve(); await running;
+		assert.deepEqual(reopenedCells[1].outputs, []);
+		await state.controller.executeHandler([reopenedCells[1]], reopened);
+		assert.equal(runnerCalls, 2, notices.join('\n'));
+		assert.equal(streamText(reopenedCells[1]), 'reopened batch');
+		assert.deepEqual(state.executions.map(entry => entry.ends.length), [1, 1]);
+		assert.equal(state.cancellations.size, 0);
+	} finally { runnerReleased.resolve(); writeReleased.resolve(); await running; await fixture.dispose(); }
+});
+
+for (const status of ['completed', 'runtime-error'] as const) {
+	test(`Notebook lifecycle ${status} releases handles and permits rerun`, async t => {
+		const fixture = lifecycleNotebook();
+		const execute = commands.executeCommand;
+		let runnerCalls = 0, resourceReleases = 0, runtimeReleases = 0;
+		t.mock.method(commands, 'executeCommand', async (id: string, operation?: string) => {
+			if (operation === 'beginRuntimeActivity') { return 'runtime'; }
+			if (operation === 'endRuntimeActivity') { runtimeReleases++; }
+			if (id === '_becoder.notebook.resource' && operation === 'release') { resourceReleases++; }
+			return execute(id, operation);
+		});
+		state.runner = { runNotebookProgramGroup: async (request: any, _signal: AbortSignal, callbacks: any) => {
+			runnerCalls++;
+			for (const [index, input] of request.inputs.entries()) { callbacks.finished(index, lifecycleResult(status, input.text)); }
+			return { status: 'completed', results: [] };
+		} };
+		try {
+			await state.controller.executeHandler(fixture.inputs, fixture.document);
+			await state.controller.executeHandler(fixture.inputs, fixture.document);
+			assert.equal(runnerCalls, 2, notices.join('\n'));
+			assert.equal(resourceReleases, 2); assert.equal(runtimeReleases, 2);
+			assert.equal(state.executions.length, 4);
+			assert.ok(state.executions.every(entry => entry.starts.length === 1 && entry.ends.length === 1 && entry.ends[0][0] === (status === 'completed')));
+			assert.equal(state.cancellations.size, 0);
+		} finally { await fixture.dispose(); }
+	});
+}
 
 for (const alias of ['junction', 'case'] as const) {
 	test(`Notebook ${alias} identity retains the loaded dirty content through ordinary file reads`, async t => {
@@ -142,7 +412,14 @@ for (const laterProgram of [false, true]) {
 			return { status: 'completed', results: [] };
 		} };
 		const context = { subscriptions: [] as { dispose(): void }[] };
-		try { notices.length = 0; activate(context as never); await state.controller.executeHandler(original.filter(cell => cell.document.languageId === 'becoder-input'), document); assert.deepEqual(executed, ['first', 'second'], notices.join('\n')); }
+		try {
+			notices.length = 0; activate(context as never);
+			await state.controller.executeHandler(original.filter(cell => cell.document.languageId === 'becoder-input'), document);
+			assert.deepEqual(executed, ['first', 'second'], notices.join('\n'));
+			const removed = original.at(-1)!, execution = state.executions.find(entry => entry.cell === removed)!;
+			assert.equal(execution.ends.length, 1);
+			if (laterProgram) { assert.equal(execution.starts.length, 0); assert.deepEqual(removed.outputs, []); assert.deepEqual(execution.ends, [[undefined, undefined]]); }
+		}
 		finally { await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
 	});
 }

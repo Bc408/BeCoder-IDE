@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 const disposable = () => ({ dispose() { } });
-export const state: { controller?: any; changed?: (event: any) => void; closed?: (document: any) => void; runner?: any; collect?: boolean; cancellations: Map<string, () => void>; commands: Map<string, (...args: any[]) => unknown> } = { commands: new Map(), cancellations: new Map() };
+export const state: { controller?: any; changed?: (event: any) => void; closed?: (document: any) => void; runner?: any; collect?: boolean; executions: { cell: any; starts: (number | undefined)[]; ends: [boolean | undefined, number | undefined][] }[]; cancellations: Map<string, () => void>; commands: Map<string, (...args: any[]) => unknown> } = { commands: new Map(), cancellations: new Map(), executions: [] };
 export const notices: string[] = [];
 export const NotebookCellKind = { Markup: 1, Code: 2 };
 export const NotebookControllerAffinity = { Preferred: 2 };
@@ -28,10 +28,21 @@ export const commands = {
 export const extensions = { getExtension: () => ({ activate: async () => state.runner }) };
 export const notebooks = {
 	createNotebookController: () => state.controller = {
-		...disposable(), updateNotebookAffinity() { }, createNotebookCellExecution: (cell: any) => ({
-			start() { }, end() { }, token: { onCancellationRequested: (callback: () => void) => { const key = cell.document.uri.toString(); state.cancellations.set(key, callback); return { dispose() { state.cancellations.delete(key); } }; } },
-			replaceOutput: async () => { }, replaceOutputItems: async () => { }, appendOutput: async () => { }, appendOutputItems: async () => { }
-		})
+		...disposable(), updateNotebookAffinity() { }, createNotebookCellExecution: (cell: any) => {
+			const key = cell.document.uri.toString();
+			if (state.executions.some(entry => entry.cell.document.uri.toString() === key && !entry.ends.length)) { throw new Error('Duplicate cell execution'); }
+			const entry = { cell, starts: [] as (number | undefined)[], ends: [] as [boolean | undefined, number | undefined][] };
+			state.executions.push(entry);
+			return {
+				start(time?: number) { entry.starts.push(time); },
+				end(success?: boolean, time?: number) { entry.ends.push([success, time]); state.cancellations.delete(key); },
+				token: { onCancellationRequested: (callback: () => void) => { state.cancellations.set(key, callback); return { dispose() { state.cancellations.delete(key); } }; } },
+				replaceOutput: async (outputs: unknown[]) => { cell.outputs = [...outputs]; },
+				replaceOutputItems: async (items: unknown[], output: NotebookCellOutput) => { output.items = [...items]; },
+				appendOutput: async (output: NotebookCellOutput) => { cell.outputs.push(output); },
+				appendOutputItems: async (items: unknown | unknown[], output: NotebookCellOutput) => { output.items.push(...(Array.isArray(items) ? items : [items])); }
+			};
+		}
 	}
 };
 export class NotebookCellOutput { constructor(public items: unknown[], public metadata?: unknown) { } }

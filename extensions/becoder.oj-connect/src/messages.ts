@@ -14,7 +14,7 @@ export function userError(error: unknown): string {
 	if (message === 'A submission is already in progress.') { return vscode.l10n.t('A submission is already in progress.'); }
 	if (message === 'OJ Connect is stopped.') { return vscode.l10n.t('OJ Connect is stopped.'); }
 	if (message === 'oj-connect-single-folder-required') { return vscode.l10n.t('Open a single local folder before using Get Problem or statement source actions.'); }
-	if (message === 'oj-connect-source-missing') { return vscode.l10n.t('No matching C/C++ source was found in this problem directory. Import its samples to CPH to create a source first.'); }
+	if (message === 'oj-connect-source-missing') { return vscode.l10n.t('No matching C/C++ source was found in the current problem directory. Click "Get Problem" on the official problem page, or check the problem directory and filename.'); }
 	if (message === 'oj-connect-source-ambiguous') { return vscode.l10n.t('Multiple C/C++ sources match this problem in its directory. Keep one matching source, then try again.'); }
 	if (message === 'oj-connect-source-conflict') { return vscode.l10n.t('The source directory and filename conflict with its saved CPH problem link. Correct the association before continuing.'); }
 	if (message === 'translation-model-unavailable') { return vscode.l10n.t('Choose Microsoft Translator or an available model in Beacon Settings → Problem translation.'); }

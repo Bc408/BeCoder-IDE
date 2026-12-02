@@ -153,11 +153,12 @@ New-Item -ItemType Junction -Path $unicodeJunction -Target $unicodeJunctionTarge
 New-Item -ItemType Junction -Path $longJunction -Target $longJunctionTarget | Out-Null
 
 function Invoke-Setup {
-	param([string]$Target, [string]$LogName, [switch]$AllowDataLoss, [switch]$UseDefaultTasks, [switch]$Portable)
+	param([string]$Target, [string]$LogName, [switch]$AllowDataLoss, [switch]$UseDefaultTasks, [switch]$Portable, [ValidateSet('english', 'simplifiedChinese')][string]$Language = 'english')
 	$arguments = @(
 		'/VERYSILENT',
 		'/SUPPRESSMSGBOXES',
 		'/NORESTART',
+		"/LANG=$Language",
 		"/DIR=`"$Target`"",
 		"/LOG=`"$(Join-Path $verificationRoot $LogName)`""
 	)
@@ -172,6 +173,14 @@ function Invoke-Setup {
 	}
 	$process = Start-Process -FilePath $SetupPath -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
 	return $process.ExitCode
+}
+
+function Assert-InstalledLocale {
+	param([string]$Target, [string]$Expected)
+	$config = Get-Content -LiteralPath (Join-Path $Target 'data\argv.json') -Raw -Encoding utf8 | ConvertFrom-Json
+	if ($config.locale -cne $Expected) {
+		throw "BeCoder Setup did not persist the selected application language: expected $Expected at $Target"
+	}
 }
 
 function Assert-SetupLogHasNoRegistryWrites {
@@ -295,15 +304,20 @@ if ((Test-Path -LiteralPath $nativeStartMenuShortcut) -or (Test-Path -LiteralPat
 }
 $shortcutPath = Join-Path ([Environment]::GetFolderPath('Desktop')) ($stagedProduct.nameLong + '.lnk')
 $shortcutExisted = Test-Path -LiteralPath $shortcutPath -PathType Leaf
+if (Test-Path -LiteralPath (Join-Path $StagedPackagePath 'data\argv.json')) {
+	throw 'The staged release contains an application language preference before installation.'
+}
 if ((Invoke-Setup -Target $installRoot -LogName 'portable-install.log' -Portable) -ne 0) {
 	throw 'BeCoder Setup failed to install Portable mode into the isolated verification directory.'
 }
+Assert-InstalledLocale -Target $installRoot -Expected 'en'
 if (-not $shortcutExisted -and (Test-Path -LiteralPath $shortcutPath -PathType Leaf)) {
 	throw 'BeCoder Portable mode created a desktop shortcut despite explicit opt-out.'
 }
-if ((Invoke-Setup -Target $secondInstallRoot -LogName 'second-portable-install.log' -Portable) -ne 0) {
+if ((Invoke-Setup -Target $secondInstallRoot -LogName 'second-portable-install.log' -Portable -Language simplifiedChinese) -ne 0) {
 	throw 'BeCoder Setup failed to create a second independent Portable installation.'
 }
+Assert-InstalledLocale -Target $secondInstallRoot -Expected 'zh-cn'
 Assert-SetupLogHasNoRegistryWrites -LogName 'portable-install.log'
 Assert-SetupLogHasNoRegistryWrites -LogName 'second-portable-install.log'
 
@@ -374,9 +388,11 @@ Set-Content -LiteralPath $secondSentinel -Value 'other installation must not mod
 if ((Invoke-Setup -Target $installRoot -LogName 'reinstall-without-consent.log' -Portable) -eq 0 -or -not (Test-Path -LiteralPath $sentinel)) {
 	throw 'BeCoder Setup replaced user data silently without explicit data-loss consent.'
 }
-if ((Invoke-Setup -Target $installRoot -LogName 'reinstall.log' -AllowDataLoss -Portable) -ne 0 -or (Test-Path -LiteralPath $sentinel)) {
+if ((Invoke-Setup -Target $installRoot -LogName 'reinstall.log' -AllowDataLoss -Portable -Language simplifiedChinese) -ne 0 -or (Test-Path -LiteralPath $sentinel)) {
 	throw 'BeCoder Setup did not completely replace the previous owned installation.'
 }
+Assert-InstalledLocale -Target $installRoot -Expected 'zh-cn'
+Assert-InstalledLocale -Target $secondInstallRoot -Expected 'zh-cn'
 Assert-SetupLogHasNoRegistryWrites -LogName 'reinstall.log'
 foreach ($relativePath in $onboardingRelativePaths) {
 	if (-not (Test-Path -LiteralPath (Join-Path $installRoot $relativePath) -PathType Leaf)) {
@@ -450,6 +466,7 @@ try {
 	if ((Invoke-Setup -Target $nativeInstallRoot -LogName 'native-install.log' -UseDefaultTasks) -ne 0) {
 		throw 'BeCoder Setup failed to install Native application mode.'
 	}
+	Assert-InstalledLocale -Target $nativeInstallRoot -Expected 'en'
 	$nativeUninstallFiles = @(Get-ChildItem -LiteralPath $nativeInstallRoot -Filter 'unins*' -Force -ErrorAction Stop)
 	if ($nativeUninstallFiles.Count -lt 2) {
 		throw 'BeCoder Native application mode did not create its generated uninstaller files.'

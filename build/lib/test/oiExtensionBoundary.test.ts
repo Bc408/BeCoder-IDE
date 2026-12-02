@@ -1818,11 +1818,16 @@ suite('OI extension boundary', () => {
 		assert.match(setupScript, /CreateUninstallRegKey\s*=\s*not IsPortableMode\(\)/);
 		assert.match(setupScript, /^UninstallDisplayIcon=\{app\}\\\{#ExeBasename\}\.exe$/m);
 		assert.match(setupScript, /function IsPortableMode\(\): Boolean/);
-		assert.match(setupScript, /CreateCustomPage\(wpWelcome/);
+		assert.match(setupScript, /CreateCustomPage\(wpLicense/);
+		assert.match(setupScript, /^LicenseFile=\{#SourceDir\}\\resources\\app\\LICENSE$/m);
+		assert.match(setupScript, /^Source: "\{#SourceDir\}\\resources\\app\\ThirdPartyNotices\.txt"; Flags: dontcopy$/m);
+		assert.match(setupScript, /ExtractTemporaryFile\('ThirdPartyNotices\.txt'\)/);
+		assert.match(setupScript, /NoticesMemo\.ReadOnly := True/);
+		assert.match(setupScript, /NoticesButton\.Anchors := \[akRight, akBottom\]/);
 		assert.match(setupScript, /english\.NativeInstallMode=Native application \(recommended\)/);
-		assert.match(setupScript, /english\.PortableInstallMode=Fully portable \(no system integration\)/);
+		assert.match(setupScript, /english\.PortableInstallMode=Portable application/);
 		assert.match(setupScript, /simplifiedChinese\.NativeInstallMode=原生应用版（推荐）/);
-		assert.match(setupScript, /simplifiedChinese\.PortableInstallMode=完全 Portable 版（不写入系统集成）/);
+		assert.match(setupScript, /simplifiedChinese\.PortableInstallMode=Portable 版/);
 		assert.match(setupScript, /^AppId=\{#NameLong\}$/m);
 		const setupScriptLines = setupScript.split(/\r?\n/);
 		for (const requiredLine of [
@@ -2026,7 +2031,11 @@ suite('OI extension boundary', () => {
 				BECODER_SHORTCUT_FUNCTION: functionBase64,
 				BECODER_SHORTCUT_PATHS: pathsBase64
 			};
-			delete environment.PSModulePath;
+			for (const name of Object.keys(environment)) {
+				if (name.toLowerCase() === 'psmodulepath') {
+					delete environment[name];
+				}
+			}
 			const result = spawnSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command], {
 				encoding: 'utf8',
 				env: environment

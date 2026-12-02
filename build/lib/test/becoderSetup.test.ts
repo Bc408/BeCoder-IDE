@@ -11,6 +11,42 @@ import os from 'os';
 import path from 'path';
 import { suite, test } from 'node:test';
 
+test('Setup compilation requires the staged license and third-party notices', { skip: process.platform !== 'win32', timeout: 150_000 }, async t => {
+	const repository = path.resolve(import.meta.dirname, '..', '..', '..');
+	const require = createRequire(import.meta.url);
+	const iscc = path.join(path.dirname(path.dirname(require.resolve('innosetup'))), 'bin', 'ISCC.exe');
+	for (const missingInput of ['LICENSE', 'ThirdPartyNotices.txt']) {
+		await t.test(`missing ${missingInput}`, () => {
+			const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bc-license-'));
+			try {
+				const source = path.join(root, 'source');
+				const app = path.join(source, 'resources', 'app');
+				const output = path.join(root, 'output');
+				fs.mkdirSync(app, { recursive: true });
+				fs.mkdirSync(output);
+				fs.writeFileSync(path.join(source, 'BeCoder.exe'), 'fixture only; never execute');
+				for (const input of ['LICENSE', 'ThirdPartyNotices.txt']) {
+					if (input !== missingInput) {
+						fs.copyFileSync(path.join(repository, input), path.join(app, input));
+					}
+				}
+				const result = spawnSync(iscc, [
+					'/Qp', path.join(repository, 'build', 'win32', 'becoder.iss'), '/dNameLong=BeCoder License Test', '/dVersion=0.0.0', '/dExeBasename=BeCoder',
+					`/dSourceDir=${source}`, `/dRepoDir=${repository}`, `/dOutputDir=${output}`
+				], { encoding: 'utf8', timeout: 60_000, windowsHide: true });
+				const setup = path.join(output, 'BeCoderSetup-x64-0.0.0.exe');
+				assert.ifError(result.error);
+				assert.notStrictEqual(result.status, null);
+				assert.notStrictEqual(result.status, 0);
+				assert.ok((result.stdout + result.stderr).includes(missingInput));
+				assert.ok(!fs.existsSync(setup));
+			} finally {
+				fs.rmSync(root, { recursive: true, force: true });
+			}
+		});
+	}
+});
+
 suite('BeCoder native Setup', { skip: process.platform !== 'win32' || process.env['BECODER_SETUP_INTEGRATION'] !== '1' }, () => {
 	test('owns one machine installation and leaves independent Portable copies outside its integration', { timeout: 180_000 }, () => {
 		const repository = path.resolve(import.meta.dirname, '..', '..', '..');
@@ -28,6 +64,10 @@ suite('BeCoder native Setup', { skip: process.platform !== 'win32' || process.en
 		fs.mkdirSync(output);
 		fs.writeFileSync(path.join(source, 'BeCoder.exe'), 'fixture only; never execute');
 		fs.writeFileSync(path.join(source, 'data', 'fixture.txt'), 'private data');
+		fs.mkdirSync(path.join(source, 'resources', 'app'), { recursive: true });
+		for (const input of ['LICENSE', 'ThirdPartyNotices.txt']) {
+			fs.copyFileSync(path.join(repository, input), path.join(source, 'resources', 'app', input));
+		}
 		execFileSync(iscc, [
 			'/Qp', path.join(repository, 'build', 'win32', 'becoder.iss'), `/dNameLong=${name}`, '/dVersion=0.0.0', '/dExeBasename=BeCoder',
 			`/dSourceDir=${source}`, `/dRepoDir=${repository}`, `/dOutputDir=${output}`
@@ -63,9 +103,15 @@ suite('BeCoder native Setup', { skip: process.platform !== 'win32' || process.en
 			return result.status;
 		};
 		const install = (target: string, extra: string[] = []) => invoke(setup, [`/DIR=${target}`, ...extra]);
+		const assertLocale = (target: string, expected: string) => {
+			const config = JSON.parse(fs.readFileSync(path.join(target, 'data', 'argv.json'), 'utf8'));
+			assert.strictEqual(config.locale, expected);
+		};
+		assert.ok(!fs.existsSync(path.join(source, 'data', 'argv.json')));
 		let nativeUninstalled = false;
 		try {
-			assert.strictEqual(install(native), 0);
+			assert.strictEqual(install(native, ['/LANG=english']), 0);
+			assertLocale(native, 'en');
 			const registration = registry();
 			assert.ok(registration);
 			assert.strictEqual(registration.DisplayName, name);
@@ -80,8 +126,9 @@ suite('BeCoder native Setup', { skip: process.platform !== 'win32' || process.en
 			assert.ok(!fs.existsSync(second));
 			assert.notStrictEqual(install(native, ['/BECODERPORTABLE=1', '/BECODERALLOWDATALOSS=1']), 0);
 			assert.strictEqual(fs.readFileSync(path.join(native, 'data', 'fixture.txt'), 'utf8'), 'private data');
-			for (const target of [portable, portableSecond]) {
-				assert.strictEqual(install(target, ['/BECODERPORTABLE=1', '/TASKS=']), 0);
+			for (const [target, language, locale] of [[portable, 'english', 'en'], [portableSecond, 'simplifiedChinese', 'zh-cn']]) {
+				assert.strictEqual(install(target, ['/BECODERPORTABLE=1', '/TASKS=', `/LANG=${language}`]), 0);
+				assertLocale(target, locale);
 				assert.ok(!fs.existsSync(path.join(target, 'unins000.exe')));
 			}
 			assert.deepStrictEqual(fs.readFileSync(publicLink), linkBytes);
@@ -91,7 +138,11 @@ suite('BeCoder native Setup', { skip: process.platform !== 'win32' || process.en
 			assert.strictEqual(registrationAfterReinstall.DisplayVersion, '0.0.0');
 			assert.strictEqual(registrationAfterReinstall.InstallLocation.replace(/\\$/, ''), native);
 			assert.notStrictEqual(install(native), 0, 'Silent replacement still requires consent.');
-			assert.strictEqual(install(native, ['/BECODERALLOWDATALOSS=1']), 0);
+			assert.strictEqual(install(native, ['/BECODERALLOWDATALOSS=1', '/LANG=simplifiedChinese']), 0);
+			assertLocale(native, 'zh-cn');
+			assertLocale(portable, 'en');
+			assertLocale(portableSecond, 'zh-cn');
+			assert.ok(!fs.existsSync(path.join(source, 'data', 'argv.json')));
 			assert.strictEqual(invoke(path.join(native, 'unins000.exe'), []), 0);
 			nativeUninstalled = true;
 			assert.strictEqual(registry(), undefined);

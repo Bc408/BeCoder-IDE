@@ -20,6 +20,7 @@
 - [专项 5 结项记录](special-5-closeout-2026-12-02.md)：代码逻辑与冗余能力收敛的三批成果、OJ Connect 最终验收、验证与历史采证边界，以及专项 2 的衔接范围。
 - [专项 2 结项记录](special-2-closeout-2026-12-02.md)：Notebook 已验收结果、CPH 稳定基线和 Runner 核查边界；后续按专项 1＋3、专项 7＋6 两组合并推进，本轮不处理专项 4。
 - [专项 1＋3 文案一致性设计](superpowers/specs/2026-12-02-common-operations-copy-consistency-design.md)与[实施计划](superpowers/plans/2026-12-02-common-operations-copy-consistency.md)：通知、本地化和当前说明已按 Native 完成，相关检查、独立审阅及 Windows stage 通过，2026-12-02 负责人验收通过；后续准备专项 7＋6。
+- [专项 7＋6 安装体验与发行载荷设计](superpowers/specs/2026-12-02-installation-experience-release-payload-design.md)与[实施计划](superpowers/plans/2026-12-02-installation-experience-release-payload.md)：2.3.0 已完成许可、语言切换、品牌和文案收敛，2026-12-03 负责人最终人工验收通过，作为 `BeCoder_Perf` 下一轮优化基线；不进行载荷裁剪。各轮自动验证与人工验收边界见[结项记录](special-76-installation-payload-2026-12-02.md)。
 - [内置浏览器导航白闪（需求已撤回）](browser-navigation-flash-withdrawn-2026-11-28.md)：因内核维护成本撤回，保留调查结论与证据；问题未修复，不列为待办。
 - [设置本地化修复](settings-localization-review-2026-11-27.md)：默认语言覆盖、118项随包配置标题与中英文切换的源码和组件验证边界。
 - [工具栏与 Notebook 调整](toolbar-notebook-ui-review-2026-11-27.md)：原生分体运行按钮、OJ 纸飞机、Markdown 入口与账户默认可见性的验证。

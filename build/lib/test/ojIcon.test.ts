@@ -13,7 +13,13 @@ const repositoryRoot = path.resolve(import.meta.dirname, '../../..');
 const extensionRoot = path.join(repositoryRoot, 'extensions/becoder.oj-connect');
 const require = createRequire(path.join(extensionRoot, 'package.json'));
 const { build } = require('esbuild') as { build(options: Record<string, unknown>): Promise<{ outputFiles: { text: string }[] }> };
-const { JSDOM } = require('jsdom') as { JSDOM: new (content: string, options: { contentType: string }) => { window: { document: Document; close(): void } } };
+type IconElement = { getAttribute(name: string): string | null };
+type IconDocument = {
+	documentElement: IconElement;
+	querySelector(selector: string): IconElement | null;
+	querySelectorAll(selector: string): IconElement[];
+};
+const { JSDOM } = require('jsdom') as { JSDOM: new (content: string, options: { contentType: string }) => { window: { document: IconDocument; close(): void } } };
 
 test('the native OJ Connect icon uses the same paper plane geometry as the submission button', async () => {
 	const manifest = JSON.parse(fs.readFileSync(path.join(extensionRoot, 'package.json'), 'utf8'));
@@ -38,7 +44,7 @@ test('the native OJ Connect icon uses the same paper plane geometry as the submi
 	const native = new JSDOM(resource, { contentType: 'image/svg+xml' });
 	const submit = new JSDOM(markup, { contentType: 'image/svg+xml' });
 	try {
-		const geometry = (document: Document) => ({
+		const geometry = (document: IconDocument) => ({
 			viewBox: document.documentElement.getAttribute('viewBox'),
 			paths: [...document.querySelectorAll('path')].map(element => element.getAttribute('d'))
 		});

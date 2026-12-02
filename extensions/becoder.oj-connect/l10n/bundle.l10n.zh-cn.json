@@ -1,4 +1,12 @@
 {
+	"Unconfirmed": "暂未确认",
+	"Temporarily unable to confirm": "暂时无法确认",
+	"Last confirmed identity. This check could not confirm the account. Refresh to retry.": "这是上次确认的身份。本次暂时无法确认，请刷新重试。",
+	"Codeforces did not return the expected page. Check the connection or open the official page, then retry the appropriate action.": "Codeforces 未返回预期页面。请检查网络或打开官网页面，再重试对应操作。",
+	"Nowcoder requires manual verification. Open it in the built-in browser and complete verification manually.": "牛客需要人工验证。请在内置浏览器打开官网并手动完成验证。",
+	"The Nowcoder compiler list is unavailable. Refresh the problem and choose an available compiler before submitting.": "暂时无法读取牛客编译器列表。请刷新题面并选择可用编译器后再提交。",
+	"Luogu requires manual verification. Open it in the built-in browser and complete verification manually.": "洛谷需要人工验证。请在内置浏览器打开官网并手动完成验证。",
+	"The Luogu login session changed. Refresh its account status, then try the action again.": "洛谷登录会话已变化。请刷新账号状态后重试对应操作。",
 	"Temporarily unable to confirm. Refresh to retry.": "暂时无法确认，请刷新重试。",
 	"Sign in to Luogu from the OJ Connect sidebar.": "请从 OJ Connect 侧栏登录洛谷。",
 	"The submission receipt is still unconfirmed. Continue querying this attempt; no code will be resent.": "提交回执尚未确认。可继续查询本次尝试，不会重新发送代码。",

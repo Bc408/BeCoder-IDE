@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import * as sinon from 'sinon';
 import { FileAccess } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ipcRenderer } from '../../../../../base/parts/sandbox/electron-browser/globals.js';
@@ -878,21 +879,21 @@ suite('OJ Connect source shortcut', () => {
 			assert.ok([...fixture.known.values()].every(input => input.isDisposed()));
 		} finally { await observed.complete(); fixture.dispose(); }
 	});
-	test('normal browser tabs opened after initialization refresh accounts while ephemeral tabs cannot supply login status', async () => {
+	test('normal tabs retain Session watching while only verified site changes refresh account summaries', async () => {
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const changes = new Emitter<void>(), navigation = new Emitter<void>(), loading = new Emitter<void>();
+		const sessionChanged = new Emitter<{ windowId: number; site: 'luogu' | 'atcoder' | 'codeforces' }>();
 		const ephemeral = { model: { id: 'isolated', url: 'https://www.luogu.com.cn/auth/login', loading: false, storageScope: BrowserViewStorageScope.Ephemeral, onDidNavigate: Event.None, onDidClose: Event.None }, isDisposed: () => false };
 		const persistent = { model: { id: 'normal', url: 'https://www.luogu.com.cn/auth/login', loading: true, storageScope: BrowserViewStorageScope.Global, onDidNavigate: navigation.event, onDidChangeLoadingState: loading.event, onDidClose: Event.None }, isDisposed: () => false };
 		const second = { model: { ...persistent.model, id: 'normal-second', loading: false, onDidNavigate: Event.None, onDidChangeLoadingState: Event.None }, isDisposed: () => false };
 		const known = new Map<string, { model: typeof ephemeral.model; isDisposed: () => boolean }>([['isolated', ephemeral]]);
-		const watches: unknown[][] = [], summaries: unknown[][] = [];
-		let refresh!: () => void;
-		const refreshed = new Promise<void>(resolve => { refresh = resolve; });
-		const commands = { executeCommand: async (command: string) => { assert.strictEqual(command, 'becoder.ojConnect.refreshAccounts'); refresh(); } };
+		const watches: unknown[][] = [], summaries: unknown[][] = [], refreshes: unknown[][] = [];
+		const commands = { executeCommand: async (...args: unknown[]) => { refreshes.push(args); } };
 		let scope = BrowserViewStorageScope.Ephemeral;
 		const browsers = { resolveStorageScope: async () => scope, getKnownBrowserViews: () => known, onDidChangeBrowserViews: changes.event };
 		const main = {
 			getChannel: () => ({
-				listen: () => Event.None, call: async (name: string, args: unknown[]) => {
+				listen: (name: string) => name === 'onDidChangeOjSession' ? sessionChanged.event : Event.None, call: async (name: string, args: unknown[]) => {
 					if (name === 'openLuoguSession') { if (scope === BrowserViewStorageScope.Ephemeral) { throw new Error('persistent browser session required'); } return 'global'; }
 					if (name === 'watchOjSession') { watches.push(args); }
 					if (name === 'readOjLogin') { summaries.push(args); return { site: 'luogu', state: 'signed-in', label: 'Normal account' }; }
@@ -902,7 +903,6 @@ suite('OJ Connect source shortcut', () => {
 		};
 		const extensions = { getExtensionsStatus: () => ({ 'becoder.oj-connect': { activationStarted: true } }), onWillStop: Event.None, onDidChangeExtensions: Event.None, onDidChangeExtensionsStatus: Event.None };
 		const contribution = new BrowserOjConnectContribution({ editors: [] } as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[0], browsers as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[1], commands as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[2], main as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[3], extensions as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[4]);
-		let timeout: ReturnType<typeof setTimeout> | undefined;
 		try {
 			const summary = CommandsRegistry.getCommand('_becoder.ojConnect.luogu.loginSummary')!;
 			await assert.rejects(async () => await summary.handler(undefined!), /persistent browser session/);
@@ -910,10 +910,23 @@ suite('OJ Connect source shortcut', () => {
 			assert.deepStrictEqual(watches, [], 'isolated sessions are not watched as shared sessions');
 			scope = BrowserViewStorageScope.Global; known.set('normal', persistent); known.set('normal-second', second); changes.fire();
 			assert.deepStrictEqual(watches, [['normal', mainWindow.vscodeWindowId], ['normal-second', mainWindow.vscodeWindowId]]);
+			persistent.model.url = 'https://www.luogu.com.cn/problem/P1001';
 			navigation.fire(); persistent.model.loading = false; loading.fire();
-			await Promise.race([refreshed, new Promise<never>((_resolve, reject) => { timeout = setTimeout(() => reject(new Error('The new browser tab did not refresh account status.')), 1500); })]);
+			await clock.tickAsync(250);
+			assert.deepStrictEqual(refreshes, [], 'ordinary navigation and loading cannot trigger account checks');
+			sessionChanged.fire({ windowId: mainWindow.vscodeWindowId + 1, site: 'atcoder' });
+			sessionChanged.fire({ windowId: mainWindow.vscodeWindowId, site: 'luogu' });
+			sessionChanged.fire({ windowId: mainWindow.vscodeWindowId, site: 'codeforces' });
+			sessionChanged.fire({ windowId: mainWindow.vscodeWindowId, site: 'luogu' });
+			await clock.tickAsync(249);
+			assert.deepStrictEqual(refreshes, []);
+			await clock.tickAsync(1);
+			assert.deepStrictEqual(refreshes, [['becoder.ojConnect.refreshAccounts', { sites: ['luogu', 'codeforces'], manual: false }]], 'a burst preserves its affected sites and ignores a different window');
 			assert.deepStrictEqual(await summary.handler(undefined!), { site: 'luogu', state: 'signed-in', label: 'Normal account' });
 			assert.deepStrictEqual(summaries, [['global', mainWindow.vscodeWindowId, 'luogu']], 'account summary uses the persistent Session rather than a tab');
-		} finally { if (timeout) { clearTimeout(timeout); } contribution.dispose(); changes.dispose(); navigation.dispose(); loading.dispose(); }
+			sessionChanged.fire({ windowId: mainWindow.vscodeWindowId, site: 'atcoder' }); contribution.dispose();
+			await clock.tickAsync(250);
+			assert.strictEqual(refreshes.length, 1, 'disposing the contribution cancels pending refreshes');
+		} finally { contribution.dispose(); changes.dispose(); navigation.dispose(); loading.dispose(); sessionChanged.dispose(); clock.restore(); }
 	});
 });

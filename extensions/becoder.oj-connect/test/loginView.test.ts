@@ -511,7 +511,7 @@ test('changing account scope clears the old identity immediately and rejects the
 		await new Promise(resolve => setTimeout(resolve, 0));
 		assert.match(posts.at(-1).rows[0].text, /old-user/);
 		const obsolete = login!.refresh();
-		const current = login!.refresh(true);
+		const current = login!.refresh({ reset: true });
 		assert.strictEqual(reads[1].signal.aborted, true);
 		assert.strictEqual(posts.at(-1).rows[0].state, 'unknown');
 		assert.doesNotMatch(posts.at(-1).rows[0].text, /old-user/);
@@ -582,13 +582,17 @@ test('same-session refresh retains the last confirmed account through failures a
 		reads[0].resolve({ site: 'luogu', state: 'signed-in', label: 'Alice', profileUrl: 'https://www.luogu.com.cn/user/1' });
 		await new Promise(resolve => setImmediate(resolve));
 		const checking = login!.refresh();
-		assert.match(posts.at(-1).rows[0].text, /Alice.*Checking/);
+		assert.strictEqual(posts.at(-1).rows[0].text, 'Signed in · Alice', 'background checking retains the complete confirmed identity');
 		reads[1].reject(new Error('offline')); await checking;
-		assert.match(posts.at(-1).rows[0].text, /Alice.*Temporarily unable to confirm/);
+		assert.strictEqual(posts.at(-1).rows[0].text, 'Signed in · Alice');
+		assert.strictEqual(posts.at(-1).rows[0].badge, 'Unconfirmed');
+		assert.match(posts.at(-1).rows[0].title, /Alice.*Last confirmed identity/);
 		assert.strictEqual(posts.at(-1).rows[0].checkState, 'failed');
 		const recovering = login!.refresh();
-		assert.match(posts.at(-1).rows[0].text, /Alice.*Checking/);
+		assert.strictEqual(posts.at(-1).rows[0].text, 'Signed in · Alice');
+		assert.strictEqual(posts.at(-1).rows[0].badge, 'Unconfirmed', 'starting another check must not claim the previous failure has recovered');
 		reads[2].resolve({ site: 'luogu', state: 'signed-in', label: 'Alice', profileUrl: 'https://www.luogu.com.cn/user/1' }); await recovering;
+		assert.strictEqual(posts.at(-1).rows[0].badge, '');
 		assert.deepStrictEqual(signedIn, ['luogu'], 'a transient failure does not restart signed-in work');
 		const switching = login!.refresh();
 		reads[3].resolve({ site: 'luogu', state: 'signed-in', label: 'Bob', profileUrl: 'https://www.luogu.com.cn/user/2' }); await switching;
@@ -600,4 +604,113 @@ test('same-session refresh retains the last confirmed account through failures a
 		const failedLogout = login!.refresh(); reads[5].reject(new Error('offline')); await failedLogout;
 		assert.doesNotMatch(posts.at(-1).rows[0].text, /Alice|Bob/, 'a later failure cannot resurrect a logged-out identity');
 	} finally { login?.dispose(); Module._load = original; delete require.cache[modulePath]; }
+});
+
+test('a slow site does not hold a new check for a completed site and targeted refresh leaves other sites alone', async () => {
+	const Module = require('module'), original = Module._load, modulePath = require.resolve('../src/views/loginView');
+	delete require.cache[modulePath];
+	Module._load = function (id: string, ...args: unknown[]) { return id === 'vscode' ? { l10n: { t: (value: string) => value } } : original.call(this, id, ...args); };
+	let login: import('../src/views/loginView').LoginView | undefined;
+	try {
+		const { LoginView } = require('../src/views/loginView');
+		const reads = { luogu: [] as ReturnType<typeof Promise.withResolvers<any>>[], lanqiao: [] as ReturnType<typeof Promise.withResolvers<any>>[] };
+		const adapters = (['luogu', 'lanqiao'] as const).map(site => ({ site, loginSummary: () => { const read = Promise.withResolvers<any>(); reads[site].push(read); return read.promise; } })) as unknown as OjAdapter[];
+		login = new LoginView({}, adapters, async () => undefined, async () => undefined);
+		const first = login!.refresh();
+		reads.luogu[0].resolve({ site: 'luogu', state: 'signed-in', label: 'Alice' });
+		await new Promise(resolve => setImmediate(resolve));
+		const targeted = Reflect.apply(login!.refresh, login, [{ sites: ['luogu'] }]);
+		assert.strictEqual(reads.luogu.length, 2, 'a completed site rechecks while Lanqiao is still pending');
+		assert.strictEqual(reads.lanqiao.length, 1, 'targeting Luogu cannot schedule a Lanqiao check');
+		reads.luogu[1].resolve({ site: 'luogu', state: 'signed-out' });
+		await targeted;
+		reads.lanqiao[0].resolve({ site: 'lanqiao', state: 'signed-out' });
+		await first;
+		await new Promise(resolve => setImmediate(resolve));
+		assert.strictEqual(reads.lanqiao.length, 1);
+	} finally { login?.dispose(); Module._load = original; delete require.cache[modulePath]; }
+});
+
+test('manual refresh exposes view progress until its probes finish', async () => {
+	const Module = require('module'), original = Module._load, modulePath = require.resolve('../src/views/loginView');
+	delete require.cache[modulePath];
+	const read = Promise.withResolvers<any>(), events: unknown[] = [];
+	Module._load = function (id: string, ...args: unknown[]) { return id === 'vscode' ? { l10n: { t: (value: string) => value }, window: { withProgress: async (options: unknown, work: () => Promise<void>) => { events.push(options); await work(); events.push('finished'); } } } : original.call(this, id, ...args); };
+	let login: import('../src/views/loginView').LoginView | undefined;
+	try {
+		const { LoginView } = require('../src/views/loginView');
+		login = new LoginView({}, [{ site: 'luogu', loginSummary: () => read.promise }] as unknown as OjAdapter[], async () => undefined, async () => undefined);
+		const current = Reflect.apply(login!.refresh, login, [{ manual: true }]);
+		assert.deepStrictEqual(events, [{ location: { viewId: 'becoder.ojConnect.accounts' } }]);
+		read.resolve({ site: 'luogu', state: 'signed-out' });
+		await current;
+		assert.deepStrictEqual(events, [{ location: { viewId: 'becoder.ojConnect.accounts' } }, 'finished']);
+	} finally { login?.dispose(); Module._load = original; delete require.cache[modulePath]; }
+});
+
+test('retrying an initial failed check keeps the uncertainty visible until a real result arrives', async () => {
+	const Module = require('module'), original = Module._load, modulePath = require.resolve('../src/views/loginView');
+	delete require.cache[modulePath];
+	const disposable = () => ({ dispose() { } });
+	Module._load = function (id: string, ...args: unknown[]) { return id === 'vscode' ? { l10n: { t: (value: string) => value }, workspace: defaultWorkspace, Uri: { joinPath: () => ({ toString: () => 'https://local.test/icon.png' }) } } : original.call(this, id, ...args); };
+	let login: import('../src/views/loginView').LoginView | undefined;
+	try {
+		const { LoginView } = require('../src/views/loginView');
+		const reads: ReturnType<typeof Promise.withResolvers<any>>[] = [], posts: any[] = [];
+		login = new LoginView({ extensionUri: {} }, [{ site: 'luogu', loginSummary: () => { const read = Promise.withResolvers<any>(); reads.push(read); return read.promise; } }] as unknown as OjAdapter[], async () => undefined, async () => undefined);
+		const view = { webview: { options: {}, html: '', cspSource: 'https://local.test', asWebviewUri: (uri: unknown) => uri, postMessage: async (value: unknown) => { posts.push(value); return true; }, onDidReceiveMessage: disposable }, onDidChangeVisibility: disposable, onDidDispose: disposable };
+		login!.resolveWebviewView(view as unknown as import('vscode').WebviewView);
+		assert.strictEqual(posts.at(-1).rows[0].text, 'Checking…');
+		reads[0].reject(new Error('offline'));
+		await new Promise(resolve => setImmediate(resolve));
+		assert.strictEqual(posts.at(-1).rows[0].text, 'Temporarily unable to confirm');
+		const retry = login!.refresh();
+		assert.strictEqual(posts.at(-1).rows[0].text, 'Temporarily unable to confirm', 'a retry alone cannot clear a failed check');
+		reads[1].resolve({ site: 'luogu', state: 'signed-out' }); await retry;
+		assert.strictEqual(posts.at(-1).rows[0].text, 'Signed out');
+	} finally { login?.dispose(); Module._load = original; delete require.cache[modulePath]; }
+});
+
+test('a new account event during a merged check is not dropped', async () => {
+	const Module = require('module'), original = Module._load, modulePath = require.resolve('../src/views/loginView');
+	delete require.cache[modulePath];
+	Module._load = function (id: string, ...args: unknown[]) { return id === 'vscode' ? { l10n: { t: (value: string) => value } } : original.call(this, id, ...args); };
+	let login: import('../src/views/loginView').LoginView | undefined;
+	try {
+		const { LoginView } = require('../src/views/loginView');
+		const reads: ReturnType<typeof Promise.withResolvers<any>>[] = [];
+		login = new LoginView({}, [{ site: 'luogu', loginSummary: () => { const read = Promise.withResolvers<any>(); reads.push(read); return read.promise; } }] as unknown as OjAdapter[], async () => undefined, async () => undefined);
+		const first = login!.refresh();
+		void login!.refresh(); void login!.refresh();
+		reads[0].resolve({ site: 'luogu', state: 'signed-out' }); await first;
+		await new Promise(resolve => setImmediate(resolve));
+		assert.strictEqual(reads.length, 2, 'the initial burst only schedules one merged check');
+		const second = login!.refresh();
+		reads[1].resolve({ site: 'luogu', state: 'signed-out' }); await second;
+		await new Promise(resolve => setImmediate(resolve));
+		assert.strictEqual(reads.length, 3, 'a later real event must survive even when another merged check was in flight');
+	} finally { login?.dispose(); Module._load = original; delete require.cache[modulePath]; }
+});
+
+test('an unconfirmed account badge stays separate from the clipped identity and updates without replacing focus', () => {
+	const { JSDOM } = require('jsdom');
+	const names = { luogu: 'Luogu', atcoder: 'AtCoder', codeforces: 'Codeforces', nowcoder: 'Nowcoder', lanqiao: 'Lanqiao' };
+	const icons = Object.fromEntries(sites.map(site => [site, 'https://local.test/' + site + '.png'])) as typeof names;
+	const dom = new JSDOM(loginContent([{ site: 'luogu', state: 'signed-in', label: 'LongAccountName', checkState: 'failed' }, { site: 'atcoder', state: 'unknown', checkState: 'failed' }], names, { 'signed-in': 'Signed in', 'signed-out': 'Signed out', unknown: 'Not checked', unavailable: 'Unavailable' }, icons, 'https://local.test', 'nonce'), { runScripts: 'dangerously', beforeParse(window: any) { window.acquireVsCodeApi = () => ({ postMessage() { } }); } });
+	try {
+		const document = dom.window.document, status = document.querySelector('.status') as HTMLElement, badge = status.querySelector('.confirmation') as HTMLElement;
+		assert.ok(badge, 'failure is rendered outside the identity ellipsis');
+		assert.strictEqual(status.querySelector('.identity')?.textContent, 'Signed in · LongAccountName');
+		assert.strictEqual(badge.textContent, 'Unconfirmed');
+		assert.strictEqual(dom.window.getComputedStyle(badge).flexShrink, '0', 'a long account cannot consume the badge width');
+		assert.strictEqual(document.querySelector('[data-site="atcoder"] .identity')?.textContent, 'Temporarily unable to confirm');
+		assert.strictEqual(document.querySelector('[data-site="atcoder"] .confirmation')?.textContent, '', 'an unconfirmed first check must not imply a known identity');
+		const button = document.querySelector('button') as HTMLButtonElement;
+		button.focus();
+		dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: { rows: [{ site: 'luogu', state: 'signed-in', checkState: 'complete', text: 'Signed in · Bob', badge: '', title: 'Signed in · Bob' }] } }));
+		assert.strictEqual(status.querySelector('.identity')?.textContent, 'Signed in · Bob');
+		assert.strictEqual(badge.textContent, '');
+		assert.strictEqual(status.title, 'Signed in · Bob');
+		assert.strictEqual(document.activeElement, button);
+	} finally { dom.window.close(); }
 });

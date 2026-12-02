@@ -4,7 +4,138 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import type { SubmissionOutcome } from '../src/domain';
+
+async function submissionFixture(t: TestContext, options: {
+	association?: () => Promise<{ url: string } | undefined>;
+	scope?: () => Promise<undefined>;
+	send?: () => Promise<SubmissionOutcome>;
+	openRecord?: () => Promise<void>;
+	notice?: () => Promise<string | undefined>;
+} = {}) {
+	const Module = require('module'), original = Module._load;
+	const moduleRoot = require('path').dirname(require.resolve('../src/extension')) + require('path').sep;
+	const cached = Object.entries(require.cache).filter(([key]) => key.startsWith(moduleRoot));
+	for (const [key] of cached) { delete require.cache[key]; }
+	const commands = new Map<string, () => Promise<void>>(), sent: string[] = [], notices: string[] = [];
+	let associationReads = 0, scopeReads = 0;
+	const disposable = () => ({ dispose() { } });
+	const source = { uri: { scheme: 'file', fsPath: 'C:/practice/luogu/P1001.cpp', toString: () => 'file:///C:/practice/luogu/P1001.cpp' }, languageId: 'cpp', version: 1, getText: () => 'int main() {}' };
+	const record = { problem: { site: 'luogu' as const, nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' }, id: '123', url: 'https://www.luogu.com.cn/record/123' };
+	const notify = async (message: string) => { notices.push(message); return options.notice?.(); };
+	const mock = {
+		extensions: { getExtension: () => ({ activate: async () => ({ readProblemAssociation: async () => { associationReads++; return options.association?.(); } }) }) },
+		Uri: { file: (fsPath: string) => ({ scheme: 'file', fsPath, toString: () => 'file:///' + fsPath }) },
+		ConfigurationTarget: { Global: 1 },
+		l10n: { t: (value: string, ...args: string[]) => value.replace('{0}', args[0]) },
+		commands: {
+			registerCommand: (id: string, action: () => Promise<void>) => { commands.set(id, action); return disposable(); },
+			executeCommand: async (id: string, ...args: unknown[]) => {
+				if (id === '_becoder.beacon.context' && args[0] === 'captureCollectionScope') { scopeReads++; return options.scope?.(); }
+				if (id.endsWith('.prepare')) { return { handle: 'prepared', languages: [{ id: '27', family: 'cpp', label: 'C++23' }], hasDraft: false }; }
+				if (id.endsWith('.send')) { sent.push((args[1] as { fileName: string }).fileName); return options.send?.() ?? { kind: 'record', record }; }
+				return undefined;
+			}
+		},
+		workspace: { isTrusted: true, getWorkspaceFolder: () => undefined, getConfiguration: () => ({ get: () => undefined, inspect: () => undefined, update: async () => { } }), onDidChangeConfiguration: disposable, onDidGrantWorkspaceTrust: disposable },
+		window: {
+			activeTextEditor: { document: source }, registerWebviewViewProvider: disposable,
+			createStatusBarItem: () => ({ show() { }, dispose() { } }),
+			showWarningMessage: notify, showInformationMessage: notify, showErrorMessage: notify,
+			showQuickPick: async (values: unknown[]) => values[0]
+		}
+	};
+	Module._load = function (id: string, ...args: unknown[]) {
+		if (id === 'vscode') { return mock; }
+		if (id === './views/recordPanel') { return { RecordPanel: class { async open() { await options.openRecord?.(); } dispose() { } } }; }
+		if (id === './views/problemPanel') { return { ProblemPanel: class { updateLanguages() { } async updateLanguage() { } dispose() { } } }; }
+		if (id === './views/loginView') { return { LoginView: class { async refresh() { } dispose() { } } }; }
+		return original.call(this, id, ...args);
+	};
+	const subscriptions: { dispose(): void }[] = [];
+	const extension = require('../src/extension');
+	t.after(async () => {
+		await extension.deactivate(); subscriptions.forEach(value => value.dispose()); Module._load = original;
+		for (const key of Object.keys(require.cache)) { if (key.startsWith(moduleRoot)) { delete require.cache[key]; } }
+		for (const [key, value] of cached) { require.cache[key] = value; }
+	});
+	await extension.activate({ subscriptions, globalState: { get: () => undefined, update: async () => { } } });
+	return { sent, notices, record, submit: () => commands.get('becoder.ojConnect.submit')!(), associationReads: () => associationReads, scopeReads: () => scopeReads, settle: () => new Promise<void>(resolve => setImmediate(resolve)) };
+}
+
+for (const waiting of ['association', 'scope', 'sending'] as const) {
+	test('overlapping shortcut during ' + waiting + ' is rejected immediately and cannot send later', async t => {
+		const first = Promise.withResolvers<undefined>(), second = Promise.withResolvers<undefined>();
+		let associationReads = 0, scopeReads = 0;
+		const f = await submissionFixture(t, {
+			association: async () => waiting === 'association' ? (++associationReads === 1 ? first : second).promise : waiting === 'sending' && ++associationReads > 1 ? second.promise : undefined,
+			scope: async () => waiting === 'scope' ? (++scopeReads === 1 ? first : second).promise : undefined,
+			send: async () => { if (waiting === 'sending') { await first.promise; } return { kind: 'record', record: f.record }; }
+		});
+		const originalSubmission = f.submit(); await f.settle();
+		let overlapSettled = false;
+		const overlap = f.submit().then(() => { overlapSettled = true; }); await f.settle();
+		const rejectedWhileWaiting = overlapSettled;
+		try { first.resolve(undefined); await originalSubmission; second.resolve(undefined); await overlap; }
+		finally { first.resolve(undefined); second.resolve(undefined); }
+		assert.deepStrictEqual(f.sent, ['P1001.cpp'], 'a rejected overlapping shortcut must never become a later send');
+		assert.deepStrictEqual(f.notices, ['No code was submitted: A submission is already in progress.']);
+		assert.strictEqual(rejectedWhileWaiting, true, 'the overlapping shortcut ends before the current request is released');
+		assert.strictEqual(f.associationReads(), 1, 'rejection happens before another association read');
+		assert.strictEqual(f.scopeReads(), 1, 'rejection happens before another collection scope read');
+	});
+}
+
+test('a later shortcut cannot overtake the original association read', async t => {
+	const association = Promise.withResolvers<undefined>();
+	let reads = 0;
+	const f = await submissionFixture(t, { association: async () => ++reads === 1 ? association.promise : undefined });
+	const first = f.submit(); await f.settle();
+	const second = f.submit(); await f.settle();
+	const sentBeforeOriginalReady = [...f.sent];
+	association.resolve(undefined); await Promise.all([first, second]);
+	assert.deepStrictEqual(sentBeforeOriginalReady, [], 'a newer shortcut cannot bypass the first request during preparation');
+	assert.deepStrictEqual(f.sent, ['P1001.cpp']);
+});
+
+test('an association failure releases preparation ownership for a new shortcut', async t => {
+	let reads = 0;
+	const f = await submissionFixture(t, { association: async () => { if (++reads === 1) { throw new Error('association-unavailable'); } return undefined; } });
+	await f.submit();
+	assert.deepStrictEqual(f.sent, []);
+	await f.submit();
+	assert.deepStrictEqual(f.sent, ['P1001.cpp']);
+});
+
+test('a pending receipt notification does not hold the submission lock', async t => {
+	const notice = Promise.withResolvers<string | undefined>();
+	const f = await submissionFixture(t, {
+		send: async () => ({ kind: 'unconfirmed', problem: f.record.problem, attemptId: 'attempt-' + f.sent.length, message: 'pending' }),
+		notice: () => notice.promise
+	});
+	let firstSettled = false;
+	const first = f.submit().then(() => { firstSettled = true; }); await f.settle();
+	const second = f.submit(); await f.settle();
+	const sentWhileNoticeOpen = [...f.sent], firstWaiting = !firstSettled;
+	notice.resolve(undefined); await Promise.all([first, second]);
+	assert.strictEqual(firstWaiting, true);
+	assert.deepStrictEqual(sentWhileNoticeOpen, ['P1001.cpp', 'P1001.cpp']);
+	assert.strictEqual(f.notices.length, 2, 'each unresolved sent attempt keeps its own notification');
+});
+
+test('a confirmed record layout wait does not hold the released submission lock', async t => {
+	const layout = Promise.withResolvers<void>();
+	let opens = 0, firstSettled = false;
+	const f = await submissionFixture(t, { openRecord: async () => { if (++opens === 1) { await layout.promise; } } });
+	const first = f.submit().then(() => { firstSettled = true; }); await f.settle();
+	const second = f.submit(); await f.settle();
+	const sentWhileLayoutWaits = [...f.sent], firstWaiting = !firstSettled;
+	layout.resolve(); await Promise.all([first, second]);
+	assert.strictEqual(firstWaiting, true);
+	assert.deepStrictEqual(sentWhileLayoutWaits, ['P1001.cpp', 'P1001.cpp']);
+	assert.deepStrictEqual(f.notices, []);
+});
 
 test('background compiler commands cancel promptly and ignore a late catalogue response', async () => {
 	const Module = require('module'), original = Module._load;
@@ -56,7 +187,7 @@ test('background compiler commands cancel promptly and ignore a late catalogue r
 
 test('shortcut sends with noncancelable status and preserves the manual verification fallback', async () => {
 	const Module = require('module'), original = Module._load;
-	const commands = new Map<string, () => Promise<void>>(), locations: number[] = [];
+	const commands = new Map<string, (...args: unknown[]) => Promise<void>>(), locations: number[] = [];
 	let shown = false, disposed = false, migrationWrite = true;
 	let entered!: () => void, finish!: (value: unknown) => void;
 	const sending = new Promise<void>(resolve => { entered = resolve; });
@@ -65,13 +196,15 @@ test('shortcut sends with noncancelable status and preserves the manual verifica
 	const errors: string[] = [];
 	const notices: { message: string; actions: string[] }[] = [], nativeActions: string[] = [];
 	let chooseAction: string | undefined, prepareFailure: string | undefined;
+	let selectedProblem: string | undefined;
+	const openedRecords: unknown[] = [];
 	let problemFailure = 'lanqiao-login-required';
 	const browserSources: { url: string }[] = [];
 	const status = { text: '', tooltip: '', command: '', show: () => { shown = true; }, dispose: () => { disposed = true; } };
 	const disposable = () => ({ dispose() { } });
 	let configurationChanged!: (event: { affectsConfiguration: (section: string) => boolean }) => void;
 	let trustGranted!: () => void;
-	let login!: { refresh: (reset?: boolean) => Promise<void> };
+	let login!: { refresh: (options?: { reset?: boolean; sites?: readonly string[]; manual?: boolean }) => Promise<void> };
 	const source = { uri: { scheme: 'file', fsPath: 'C:/practice/luogu/P1001.cpp', toString: () => 'file:///C:/practice/luogu/P1001.cpp' }, languageId: 'cpp', version: 1, getText: () => 'int main() {}' };
 	const mock = {
 		extensions: { getExtension: () => ({ activate: async () => ({ readProblemAssociation: async () => undefined }) }) },
@@ -80,7 +213,7 @@ test('shortcut sends with noncancelable status and preserves the manual verifica
 		EventEmitter: class { event = disposable; fire() { } dispose() { } },
 		l10n: { t: (value: string, ...args: string[]) => value.replace('{0}', args[0]) }, ProgressLocation: { Window: 10, Notification: 15 },
 		commands: {
-			registerCommand: (id: string, fn: () => Promise<void>) => { commands.set(id, fn); return disposable(); }, executeCommand: async (id: string, ...args: unknown[]) => {
+			registerCommand: (id: string, fn: (...args: unknown[]) => Promise<void>) => { commands.set(id, fn); return disposable(); }, executeCommand: async (id: string, ...args: unknown[]) => {
 				if (id.endsWith('.login') || id === 'workbench.action.browser.open') { nativeActions.push(id); return; }
 				if (id === '_becoder.ojConnect.openBrowserForSource') { browserSources.push(args[0] as { url: string }); return; }
 				if (id.endsWith('.openTask') && prepareFailure) { throw new Error(prepareFailure); }
@@ -99,24 +232,37 @@ test('shortcut sends with noncancelable status and preserves the manual verifica
 			showErrorMessage: async (message: string, ...actions: string[]) => { errors.push(message); notices.push({ message, actions }); const choice = chooseAction; chooseAction = undefined; return choice; },
 			activeTextEditor: { document: source, viewColumn: 1 }, registerWebviewViewProvider: (_id: string, provider: typeof login) => { login = provider; return disposable(); },
 			showQuickPick: async (options: unknown[]) => options[0],
+			showInputBox: async () => selectedProblem,
 			withProgress: async (options: { location: number }, operation: (progress: unknown, token: unknown) => Promise<void>) => {
 				locations.push(options.location); return operation({ report() { } }, { onCancellationRequested: disposable });
 			}
 		}
 	};
-	Module._load = function (id: string, ...args: unknown[]) { return id === 'vscode' ? mock : original.call(this, id, ...args); };
+	Module._load = function (id: string, ...args: unknown[]) {
+		if (id === 'vscode') { return mock; }
+		if (id === './views/recordPanel') { return { RecordPanel: class { async open(record: unknown) { openedRecords.push(record); } dispose() { } } }; }
+		return original.call(this, id, ...args);
+	};
 	try {
 		const extension = require('../src/extension');
 		const legacy = new Map([['atcoder.language.cpp', '6017']]);
 		await extension.activate({ subscriptions: [], globalState: { get: (key: string) => legacy.get(key), update: async (key: string) => { legacy.delete(key); } } });
-		const refresh = login.refresh.bind(login), resets: (boolean | undefined)[] = [];
-		login.refresh = async reset => { resets.push(reset); };
+		const refresh = login.refresh.bind(login), resets: unknown[] = [];
+		const captureRefresh = async (options: Parameters<typeof login.refresh>[0]) => { resets.push(options); };
+		login.refresh = captureRefresh;
 		configurationChanged({ affectsConfiguration: section => section === 'editor.fontSize' });
 		assert.deepStrictEqual(resets, []);
 		configurationChanged({ affectsConfiguration: section => section === 'workbench.browser.dataStorage' });
-		assert.deepStrictEqual(resets, [true], 'storage scope changes must immediately invalidate account rows');
+		assert.deepStrictEqual(resets, [{ reset: true }], 'storage scope changes must immediately invalidate account rows');
 		trustGranted();
-		assert.deepStrictEqual(resets, [true, true], 'granting trust changes temporary scope to persistent scope');
+		assert.deepStrictEqual(resets, [{ reset: true }, { reset: true }], 'granting trust changes temporary scope to persistent scope');
+		resets.length = 0;
+		await commands.get('becoder.ojConnect.refreshAccounts')!({ sites: ['codeforces'], manual: false });
+		assert.deepStrictEqual(resets, [{ sites: ['codeforces'], manual: false }], 'native account events refresh only their own site');
+		await commands.get('becoder.ojConnect.refreshAccounts')!({ sites: ['untrusted-site'], manual: false });
+		assert.strictEqual(resets.length, 1, 'malformed background requests cannot trigger unrelated account checks');
+		await commands.get('becoder.ojConnect.refreshAccounts')!();
+		assert.deepStrictEqual(resets.at(-1), { manual: true }, 'the public refresh action provides view progress');
 		login.refresh = refresh;
 		assert.strictEqual(legacy.get('atcoder.language.cpp'), '6017', 'failed migration preserves the old preference');
 		assert.strictEqual(warnings.length, 1, 'migration failure warns once without disabling commands');
@@ -139,7 +285,7 @@ test('shortcut sends with noncancelable status and preserves the manual verifica
 		await sendingAgain;
 		finish({ kind: 'not-sent', reason: 'luogu-browser-verification-required' });
 		await limited;
-		assert.deepStrictEqual(warnings, ['No code was submitted: Please submit in the built-in browser and complete verification manually.']);
+		assert.deepStrictEqual(warnings, ['No code was submitted: Luogu requires manual verification. Open it in the built-in browser and complete verification manually.']);
 		assert.strictEqual(disposed, true, 'bounded verification releases the shortcut status');
 		warnings.length = 0;
 		disposed = false;
@@ -189,12 +335,30 @@ test('shortcut sends with noncancelable status and preserves the manual verifica
 			prepareFailure = reason; chooseAction = 'Sign In';
 			await commands.get('becoder.ojConnect.submit')!();
 			assert.ok(notices.at(-1)!.message.includes(name), `each confirmed login failure identifies ${site}: ${JSON.stringify(notices.at(-1))}`);
+			assert.match(notices.at(-1)!.message, /^No code was submitted:/, 'preparation failures preserve their unsent context through the command guard');
 			assert.deepStrictEqual(notices.at(-1)!.actions, ['Sign In']);
 			assert.strictEqual(nativeActions.at(-1), `_becoder.ojConnect.${site}.login`);
 		}
 		prepareFailure = 'offline Cookie=SECRET'; await commands.get('becoder.ojConnect.submit')!();
 		assert.deepStrictEqual(notices.at(-1)!.actions, [], 'unknown failures never claim a login cause');
 		assert.doesNotMatch(notices.at(-1)!.message, /SECRET|Sign in/i);
+		source.uri.fsPath = 'C:/practice/scratch.cpp';
+		source.uri.toString = () => 'file:///' + source.uri.fsPath;
+		selectedProblem = 'https://www.luogu.com.cn/problem/P1001';
+		resets.length = 0; login.refresh = captureRefresh;
+		prepareFailure = 'Sign in to Luogu in the browser.';
+		await commands.get('becoder.ojConnect.submit')!();
+		assert.deepStrictEqual(resets, [{ sites: ['luogu'] }], 'a manually selected site is refreshed after preparation rejects login');
+		assert.deepStrictEqual(openedRecords, []);
+		prepareFailure = undefined; resets.length = 0;
+		const manualSending = new Promise<void>(resolve => { entered = resolve; });
+		const manuallySubmitted = commands.get('becoder.ojConnect.submit')!();
+		await manualSending;
+		const problem = { site: 'luogu', nativeId: 'P1001', url: selectedProblem };
+		const record = { problem, id: '123', url: 'https://www.luogu.com.cn/record/123' };
+		finish({ kind: 'record', record }); await manuallySubmitted;
+		assert.deepStrictEqual(openedRecords, [record]);
+		assert.deepStrictEqual(resets, [{ sites: ['luogu'] }], 'a completed manually selected submission refreshes only its actual site');
 		await extension.deactivate();
 	} finally { Module._load = original; }
 });

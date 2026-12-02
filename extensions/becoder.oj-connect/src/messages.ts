@@ -4,12 +4,15 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
+import { OperationError } from './operationError';
 function errorCode(error: unknown): string {
 	const message = error instanceof Error ? error.message : String(error);
 	return message === 'Sign in to Luogu in the browser.' ? 'luogu-login-required' : message;
 }
 export function userError(error: unknown): string {
 	const message = errorCode(error);
+	if (message === 'A submission is already in progress.') { return vscode.l10n.t('A submission is already in progress.'); }
+	if (message === 'OJ Connect is stopped.') { return vscode.l10n.t('OJ Connect is stopped.'); }
 	if (message === 'oj-connect-single-folder-required') { return vscode.l10n.t('Open a single local folder before using Get Problem or statement source actions.'); }
 	if (message === 'oj-connect-source-missing') { return vscode.l10n.t('No matching C/C++ source was found in this problem directory. Import its samples to CPH to create a source first.'); }
 	if (message === 'oj-connect-source-ambiguous') { return vscode.l10n.t('Multiple C/C++ sources match this problem in its directory. Keep one matching source, then try again.'); }
@@ -55,15 +58,18 @@ export function userError(error: unknown): string {
 	if (message === 'codeforces-practice-unavailable') { return vscode.l10n.t('Only ordinary ended public Codeforces contest problems in practice mode are supported.'); }
 	if (message === 'codeforces-nonliteral-token') { return vscode.l10n.t('Codeforces submission preparation failed; no source was sent. The current submission form could not be safely verified.'); }
 	if (message === 'codeforces-request-timeout') { return vscode.l10n.t('The Codeforces request timed out. Check the connection and try the action again.'); }
+	if (message === 'codeforces-response-unavailable' || message === 'codeforces-empty-response') { return vscode.l10n.t('Codeforces did not return the expected page. Check the connection or open the official page, then retry the appropriate action.'); }
 	if (message === 'codeforces-session-changed') { return vscode.l10n.t('The Codeforces login session changed. Refresh its account status, then try the action again.'); }
 	if (message === 'codeforces-session-stopped') { return vscode.l10n.t('The Codeforces connection stopped. Reopen OJ Connect and try the action again.'); }
 	if (message === 'codeforces-operation-cancelled') { return vscode.l10n.t('The Codeforces operation was cancelled. Try the action again.'); }
 	if (message === 'codeforces-duplicate-source') { return vscode.l10n.t('Codeforces rejected this submission because you have already submitted exactly the same code for this problem. No new submission was created. View the earlier submission or choose another problem.'); }
 	if (message === 'nowcoder-login-required') { return vscode.l10n.t('Sign in to Nowcoder from the OJ Connect sidebar.'); }
-	if (message === 'nowcoder-browser-verification-required') { return vscode.l10n.t('Please submit in the built-in browser and complete verification manually.'); }
+	if (message === 'nowcoder-browser-verification-required') { return vscode.l10n.t('Nowcoder requires manual verification. Open it in the built-in browser and complete verification manually.'); }
+	if (message === 'nowcoder-language-config-missing') { return vscode.l10n.t('The Nowcoder compiler list is unavailable. Refresh the problem and choose an available compiler before submitting.'); }
 	if (/^nowcoder-unsupported-(?:problem|contest)$/.test(message)) { return vscode.l10n.t('Only public Nowcoder ACM standard input/output problems and ended public individual contests are supported.'); }
 	if (message === 'atcoder-browser-verification-required') { return vscode.l10n.t('AtCoder requires manual verification. Submit in the built-in browser and complete verification manually.'); }
-	if (message === 'luogu-browser-verification-required') { return vscode.l10n.t('Please submit in the built-in browser and complete verification manually.'); }
+	if (message === 'luogu-browser-verification-required') { return vscode.l10n.t('Luogu requires manual verification. Open it in the built-in browser and complete verification manually.'); }
+	if (message === 'luogu-session-changed') { return vscode.l10n.t('The Luogu login session changed. Refresh its account status, then try the action again.'); }
 	// Only locally defined, already localized guidance may pass through unchanged.
 	const guidance = [
 		vscode.l10n.t('Focus the C/C++ source editor.'), vscode.l10n.t('Focus a C/C++ source in a trusted local workspace.'),
@@ -89,7 +95,8 @@ export async function notifyError(error: unknown, options: { level?: 'error' | '
 	const verification = /^(luogu|atcoder|codeforces|nowcoder)-browser-verification-required$/.exec(code)?.[1];
 	const signIn = vscode.l10n.t('Sign In'), browser = vscode.l10n.t('Open in Integrated Browser'), query = vscode.l10n.t('Continue Querying');
 	const actions = [...(login ? [signIn] : verification || options.openBrowser ? [browser] : []), ...(options.query ? [query] : [])];
-	const message = options.notSent ? vscode.l10n.t('No code was submitted: {0}', userError(error)) : vscode.l10n.t('OJ Connect: {0}', userError(error));
+	const notSent = options.notSent || error instanceof OperationError && error.delivery === 'not-sent';
+	const message = notSent ? vscode.l10n.t('No code was submitted: {0}', userError(error)) : vscode.l10n.t('OJ Connect: {0}', userError(error));
 	const level = login || verification ? 'warning' : options.level ?? 'error';
 	const choice = await (level === 'warning' ? vscode.window.showWarningMessage(message, ...actions) : level === 'information' ? vscode.window.showInformationMessage(message, ...actions) : vscode.window.showErrorMessage(message, ...actions));
 	if (options.current && !options.current()) { return; }

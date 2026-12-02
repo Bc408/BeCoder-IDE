@@ -446,6 +446,36 @@ test('pending Lanqiao views upgrade in place, keep retries GET-only, and ignore 
 	} finally { Module._load = original; delete require.cache[modulePath]; }
 });
 
+test('a definitely unsent evaluation closes its temporary page and cannot mount after deferred placement', async t => {
+	const Module = require('module'), original = Module._load;
+	const entry = require.resolve('../src/views/recordPanel'); delete require.cache[entry];
+	let created = 0, disposed = 0;
+	Module._load = function (id: string, ...args: unknown[]) {
+		if (id === 'vscode') { return { Uri: URI, l10n: { t: (value: string) => value } }; }
+		if (id === './webview') { return { labels: () => ({}), Panel: class {
+			constructor(_context: unknown, _state: PanelState, _action: unknown, private close: () => void) { created++; }
+			update() { } reveal() { } dispose() { disposed++; this.close(); }
+		} }; }
+		return original.call(this, id, ...args);
+	};
+	try {
+		const { RecordPanel } = require('../src/views/recordPanel');
+		const problem = { site: 'luogu' as const, nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' };
+		const placement = Promise.withResolvers<{ sourceColumn: number; readingColumn: number }>();
+		const panels = new RecordPanel({}, [], async () => { }, async () => { }, undefined, undefined, () => placement.promise);
+		t.after(() => panels.dispose());
+		const first = panels.beginEvaluation({ problem, phase: 'sending', codeLength: '10 B' }, '');
+		assert.strictEqual(created, 1);
+		first.finish({ kind: 'not-sent', reason: 'luogu-login-required' });
+		assert.strictEqual(disposed, 1, 'a definite no-send result must not leave a blank judging page');
+		first.update({ problem, phase: 'judging', codeLength: '10 B' });
+		const second = panels.beginEvaluation({ problem, phase: 'sending', codeLength: '10 B' }, 'file:///C:/p.cpp', undefined, { statementOnLeft: true });
+		second.finish({ kind: 'not-sent', reason: 'luogu-login-required' });
+		placement.resolve({ sourceColumn: 1, readingColumn: 2 }); await new Promise(resolve => setImmediate(resolve));
+		assert.strictEqual(created, 1, 'late presentation resolution cannot create an unsent evaluation page');
+	} finally { Module._load = original; delete require.cache[entry]; }
+});
+
 test('AtCoder statement displays a default compiler without storing it and restores explicit locale', async t => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-locale-'));
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -602,13 +632,13 @@ test('statement compiler reads are asynchronous, cancellable, and cannot replace
 		assert.strictEqual(first.state.languagesLoading, true, 'closed state is not touched by late results');
 		await panels.open({ ...document, languages: options }, uri, source);
 		assert.strictEqual(reads.length, 6, 'an existing catalogue needs no background read');
-		panels.dispose();
+		captures.at(-1)!.close();
 		await panels.open({ ...document, ref: { site: 'codeforces', nativeId: '4/A', url: 'https://codeforces.com/contest/4/problem/A' } }, uri, source);
 		assert.strictEqual(reads.length, 7, 'Codeforces also loads asynchronously');
-		panels.dispose();
+		captures.at(-1)!.close();
 		await panels.open({ ...document, ref: { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' } }, uri, source);
 		assert.strictEqual(reads.length, 7, 'other sites retain their existing catalogue path');
-		panels.dispose();
+		captures.at(-1)!.close();
 		source.languageId = 'c'; saved = undefined;
 		await panels.open(document, uri, source);
 		const c = captures.at(-1)!;
@@ -757,7 +787,7 @@ test('reopening a statement replaces content and action data while retaining sou
 	const source = { uri: URI.file(file), languageId: 'cpp', isClosed: false };
 	const Module = require('module'), original = Module._load;
 	const modulePath = require.resolve('../src/views/problemPanel'); delete require.cache[modulePath];
-	const captures: { state: PanelState; action: (value: PanelAction) => Promise<void> }[] = [];
+	const captures: { state: PanelState; action: (value: PanelAction) => Promise<void>; close: () => void }[] = [];
 	const reads: { signal: AbortSignal; resolve: (value: unknown) => void }[] = [];
 	const actions: { source: unknown; problem: unknown }[] = [];
 	const values = new Map<string, unknown>([['atcoder.statementLanguage', 'zh-CN']]);
@@ -768,7 +798,7 @@ test('reopening a statement replaces content and action data while retaining sou
 		if (id === 'vscode') { return { env: { language: 'zh-cn' }, Uri: URI, workspace: { onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event } }; }
 		if (id === './webview') {
 			return { labels: () => ({}), Panel: class {
-				constructor(_context: unknown, readonly state: PanelState, action: (value: PanelAction) => Promise<void>, private close: () => void) { captures.push({ state, action }); }
+				constructor(_context: unknown, readonly state: PanelState, action: (value: PanelAction) => Promise<void>, private close: () => void) { captures.push({ state, action, close }); }
 				update(value: Partial<PanelState>) { Object.assign(this.state, value); } reveal() { } dispose() { this.close(); }
 			} };
 		}
@@ -819,7 +849,7 @@ test('reopening a statement replaces content and action data while retaining sou
 		finishSetting!(); await language;
 		assert.deepStrictEqual(capture.state.languages?.map(option => option.id), ['26'], 'late language selection cannot restore the prior catalogue');
 		assert.strictEqual(capture.state.languageId, '26');
-		panels.dispose();
+		capture.close();
 		deferSetting = false;
 		const local = { ...fresh, ref: { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' }, languages: [{ id: '26', label: 'C++26', family: 'cpp' }], bodies: ['en', 'zh-CN'].map(locale => ({ locale, sections: [] })) };
 		await panels.open(local, uri, source);

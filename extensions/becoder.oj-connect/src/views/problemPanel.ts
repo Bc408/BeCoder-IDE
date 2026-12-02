@@ -35,15 +35,26 @@ interface ProblemPanelEntry {
 }
 export class ProblemPanel implements vscode.Disposable {
 	private readonly panels = new Map<string, ProblemPanelEntry>();
+	private disposed = false;
 	constructor(private readonly context: vscode.ExtensionContext, private readonly actions: ProblemActions, private readonly preferences?: OjPreferences) { }
+	captureRequest(problem?: ProblemRef): (target?: ProblemRef) => boolean {
+		const panels = new Map(this.panels);
+		return (target = problem) => {
+			if (!target) { return !this.disposed; }
+			const entry = panels.get(target.url);
+			return !this.disposed && (!entry || this.panels.get(target.url) === entry);
+		};
+	}
 	async open(input: ProblemDocument, sourceUri: string, source: vscode.TextDocument, isCurrent: () => boolean = () => true, suppliedPresentation?: ImportPresentation): Promise<void> {
 		if (!isCurrent()) { return; }
 		// Browser imports use Node file URLs; editor bindings use VS Code's URI encoding.
 		sourceUri = vscode.Uri.parse(sourceUri).toString();
 		const presentation = readPresentation(suppliedPresentation);
 		let document = validateProblem(input);
+		const panelCurrent = this.captureRequest(document.ref);
+		const current = () => isCurrent() && panelCurrent();
 		if (this.actions.mergeStatement) { try { document = validateProblem({ ...document, ...await this.actions.mergeStatement(document) }); } catch { /* Fresh official content remains usable after cache failure. */ } }
-		if (!isCurrent()) { return; }
+		if (!current()) { return; }
 		const key = document.ref.url;
 		const family = source.languageId === 'c' ? 'c' : 'cpp';
 		const usingCompilerCatalogue = !document.languages?.length && compilerCatalogue(document.ref.site).length > 0;
@@ -51,7 +62,7 @@ export class ProblemPanel implements vscode.Disposable {
 		if (source.uri.toString() !== sourceUri) { throw new Error(vscode.l10n.t('The original source is unavailable. Reopen the problem from the source editor.')); }
 		const languageId = this.catalogueSelection(document.ref, family, languages, usingCompilerCatalogue);
 		const layout = await this.actions.preparePresentation?.(sourceUri, presentation);
-		if (!isCurrent()) { return; }
+		if (!current()) { return; }
 		const existing = this.panels.get(key);
 		if (existing) {
 			existing.family = family;
@@ -226,5 +237,5 @@ export class ProblemPanel implements vscode.Disposable {
 			panel.update({ languageId, ...(statementLanguageChanged && problem.ref.site === 'atcoder' ? { locale: this.preferences?.statementLocale(problem.bodies.map(body => body.locale)) } : {}) });
 		}
 	}
-	dispose(): void { for (const value of this.panels.values()) { value.panel.dispose(); } this.panels.clear(); }
+	dispose(): void { this.disposed = true; for (const value of this.panels.values()) { value.panel.dispose(); } this.panels.clear(); }
 }

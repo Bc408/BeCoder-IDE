@@ -6,10 +6,15 @@
 import type { OjAdapter } from '../adapters/adapter';
 import type { LoginSummary, SiteId } from '../domain';
 export const sites: readonly SiteId[] = ['luogu', 'atcoder', 'codeforces', 'nowcoder', 'lanqiao'];
-export interface LoginRow extends LoginSummary { readonly checkState: 'idle' | 'checking' | 'complete' | 'failed' }
+export interface LoginRow extends LoginSummary { readonly checkState: 'idle' | 'checking' | 'complete' | 'failed'; readonly unconfirmed?: boolean }
 export function loginText(row: LoginRow, states: Record<LoginSummary['state'], string>, checks: Record<LoginRow['checkState'], string>): string {
-	const summary = row.state === 'unknown' ? '' : row.checkState !== 'complete' && row.label ? row.label : states[row.state] + (row.label ? ' · ' + row.label : '');
-	return checks[row.checkState] ? [summary, checks[row.checkState]].filter(Boolean).join(' · ') : summary || states[row.state];
+	if (row.state === 'unknown') { return row.unconfirmed ? checks.failed : checks[row.checkState] || states[row.state]; }
+	return states[row.state] + (row.label ? ' · ' + row.label : '');
+}
+export function loginPresentation(row: LoginRow, states: Record<LoginSummary['state'], string>, checks: Record<LoginRow['checkState'], string>, confirmation: { label: string; detail: string }): { text: string; badge: string; title: string } {
+	const text = loginText(row, states, checks);
+	const unconfirmed = (row.unconfirmed || row.checkState === 'failed') && (row.state === 'signed-in' || row.state === 'signed-out');
+	return { text, badge: unconfirmed ? confirmation.label : '', title: text + (unconfirmed ? ' · ' + confirmation.detail : '') };
 }
 export async function openAccount(row: LoginSummary, execute: (command: string) => Promise<unknown>, refresh: () => Promise<void>, open: (url: string) => Promise<void>): Promise<boolean> {
 	if (row.state === 'unavailable') { return false; }
@@ -21,8 +26,8 @@ export async function openAccount(row: LoginSummary, execute: (command: string) 
 	finally { await refresh(); }
 	return true;
 }
-export async function loginRows(adapters: readonly OjAdapter[], signal: AbortSignal, onUpdate?: (row: LoginRow) => void): Promise<LoginRow[]> {
-	return Promise.all(sites.map(async site => {
+export async function loginRows(adapters: readonly OjAdapter[], signal: AbortSignal, onUpdate?: (row: LoginRow) => void, selected: readonly SiteId[] = sites): Promise<LoginRow[]> {
+	return Promise.all(selected.map(async site => {
 		const adapter = adapters.find(item => item.site === site);
 		let row: LoginRow, abort: (() => void) | undefined;
 		try {

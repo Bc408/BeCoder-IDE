@@ -50,10 +50,10 @@ const server = createServer(async (req, res) => {
 			const checkState = query.get('check'), retained = query.get('account') === 'retained';
 			const text = value => english ? value : translations[value] ?? value;
 			const names = { luogu: '洛谷', atcoder: 'AtCoder', nowcoder: '牛客', codeforces: 'Codeforces', lanqiao: '蓝桥' };
-			const rows = Object.keys(names).map(site => ({ site, checkState: checkState ?? 'complete', label: retained && site === 'luogu' ? 'fixture-user' : undefined, state: retained && site === 'luogu' ? 'signed-in' : checkState ? 'unknown' : site === 'luogu' ? 'signed-in' : site === 'lanqiao' ? 'unavailable' : site === 'codeforces' ? 'unknown' : 'signed-out' }));
+			const rows = Object.keys(names).map(site => ({ site, checkState: checkState ?? 'complete', label: retained && site === 'luogu' ? query.has('long') ? 'fixture-user-with-a-long-account-name-0123456789' : 'fixture-user' : undefined, state: retained && site === 'luogu' ? 'signed-in' : checkState ? 'unknown' : site === 'luogu' ? 'signed-in' : site === 'lanqiao' ? 'unavailable' : site === 'codeforces' ? 'unknown' : 'signed-out' }));
 			const icons = Object.fromEntries(Object.keys(names).map(site => [site, '/' + site + (site === 'luogu' || site === 'codeforces' ? '.svg' : '.png')]));
 			res.setHeader('Content-Type', 'text/html; charset=utf-8');
-			res.end(loginContent(rows, names, { 'signed-in': text('Signed in'), 'signed-out': text('Signed out'), unknown: text('Not checked'), unavailable: text('Not connected yet') }, icons, '\'self\'', 'fixture', { enabled: false, label: text('ACM Mode') }, { enabled: true, label: text('Create Subfolders for Contests') }, { enabled: false, label: text('Show Statement on the Left') }, { idle: '', checking: text('Checking…'), complete: '', failed: text('Temporarily unable to confirm. Refresh to retry.') }).replace('<script nonce="fixture">', '<script nonce="fixture">window.__messages=[];window.acquireVsCodeApi=()=>({postMessage:m=>window.__messages.push(m)});'));
+			res.end(loginContent(rows, names, { 'signed-in': text('Signed in'), 'signed-out': text('Signed out'), unknown: text('Not checked'), unavailable: text('Not connected yet') }, icons, '\'self\'', 'fixture', { enabled: false, label: text('ACM Mode') }, { enabled: true, label: text('Create Subfolders for Contests') }, { enabled: false, label: text('Show Statement on the Left') }, { idle: '', checking: text('Checking…'), complete: '', failed: text('Temporarily unable to confirm') }, { label: text('Unconfirmed'), detail: text('Last confirmed identity. This check could not confirm the account. Refresh to retry.') }).replace('<style nonce="fixture">', '<style nonce="fixture">:root { --vscode-font-size:13px; --vscode-font-family:Segoe UI,sans-serif; }').replace('<script nonce="fixture">', '<script nonce="fixture">window.__messages=[];window.acquireVsCodeApi=()=>({postMessage:m=>window.__messages.push(m)});'));
 		} else if (/^\/((luogu|codeforces)\.svg|(atcoder|nowcoder|lanqiao)\.png)$/.test(req.url)) {
 			res.setHeader('Content-Type', req.url.endsWith('.svg') ? 'image/svg+xml' : 'image/png');
 			res.end(await readFile(path.resolve('resources', req.url.slice(1))));
@@ -1170,11 +1170,11 @@ try {
 		for (const checkState of ['checking', 'failed']) {
 			const text = value => locale === 'en' ? value : translations[value];
 			await page.goto(url + `accounts?locale=${locale}&check=${checkState}`);
-			const expected = text(checkState === 'checking' ? 'Checking…' : 'Temporarily unable to confirm. Refresh to retry.');
+			const expected = text(checkState === 'checking' ? 'Checking…' : 'Temporarily unable to confirm');
 			assert.deepEqual(await page.locator('.status').allTextContents(), Array(5).fill(expected), 'SSR exposes the current probe state in both locales');
 			assert.equal(await page.locator(`[data-state="unknown"][data-check-state="${checkState}"]`).count(), 5);
 			const nextState = checkState === 'checking' ? 'failed' : 'checking';
-			const nextText = text(nextState === 'checking' ? 'Checking…' : 'Temporarily unable to confirm. Refresh to retry.');
+			const nextText = text(nextState === 'checking' ? 'Checking…' : 'Temporarily unable to confirm');
 			await page.evaluate(({ checkState, text }) => window.dispatchEvent(new MessageEvent('message', { data: { rows: [{ site: 'lanqiao', state: 'unknown', checkState, text }] } })), { checkState: nextState, text: nextText });
 			assert.equal(await page.locator('[data-site="lanqiao"]').getAttribute('data-check-state'), nextState);
 			assert.equal(await page.locator('[data-site="lanqiao"] .status').textContent(), nextText);
@@ -1184,9 +1184,24 @@ try {
 			await page.screenshot({ path: path.join(output, `accounts-${locale}-${checkState}.png`) });
 			await page.goto(url + `accounts?locale=${locale}&check=${checkState}&account=retained`);
 			const retained = page.locator('[data-site="luogu"] .status');
-			assert.equal(await retained.textContent(), 'fixture-user · ' + expected);
-			assert.equal(await retained.getAttribute('title'), 'fixture-user · ' + expected);
+			const identity = text('Signed in') + ' · fixture-user', badge = checkState === 'failed' ? text('Unconfirmed') : '';
+			assert.equal(await retained.locator('.identity').textContent(), identity, 'a confirmed identity is stable during automatic checks');
+			assert.equal(await retained.locator('.confirmation').textContent(), badge);
+			assert.equal(await retained.getAttribute('title'), identity + (checkState === 'failed' ? ' · ' + text('Last confirmed identity. This check could not confirm the account. Refresh to retry.') : ''));
 			await page.screenshot({ path: path.join(output, `accounts-${locale}-${checkState}-retained.png`) });
+			if (checkState === 'failed') {
+				for (const width of [240, 320]) {
+					await page.setViewportSize({ width, height: 300 });
+					await page.goto(url + `accounts?locale=${locale}&check=failed&account=retained&long=1`);
+					const identityElement = page.locator('[data-site="luogu"] .identity'), confirmation = page.locator('[data-site="luogu"] .confirmation');
+					assert.equal(await confirmation.textContent(), text('Unconfirmed'));
+					assert.ok(await identityElement.evaluate(element => element.scrollWidth > element.clientWidth), 'a long identity uses ellipsis');
+					assert.ok(await confirmation.evaluate(element => element.getBoundingClientRect().right <= innerWidth && element.scrollWidth <= element.clientWidth), 'the uncertainty remains fully visible beside the clipped identity');
+					assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+					assert.ok((await page.locator('[data-site="luogu"] .status').getAttribute('title')).includes('fixture-user-with-a-long-account-name-0123456789'), 'the hover text retains the full identity');
+					await page.screenshot({ path: path.join(output, `accounts-${locale}-failed-long-${width}.png`) });
+				}
+			}
 		}
 	}
 	assert.deepEqual(errors, []);

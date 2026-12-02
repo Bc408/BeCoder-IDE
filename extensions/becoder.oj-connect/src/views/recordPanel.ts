@@ -54,7 +54,7 @@ export class RecordPanel implements vscode.Disposable {
 		const adopt = (input: RecordRef, initial?: RecordSnapshot) => {
 			const ref = validateRecordRef(input);
 			const snapshot = initial === undefined ? undefined : validateRecordForRef(ref, initial);
-			if (ref.problem.url !== value.problem.url || ref.problem.site !== value.problem.site || ref.problem.nativeId !== value.problem.nativeId) { throw new Error('lanqiao-record-mismatch'); }
+			if (ref.problem.url !== value.problem.url || ref.problem.site !== value.problem.site || ref.problem.nativeId !== value.problem.nativeId) { throw new Error('oj-connect-record-mismatch'); }
 			if (view.closed) { void this.release(ref).catch(() => undefined); return; }
 			view.retry = undefined;
 			view.stop(); view.update({ record: ref, snapshot, tracking: !snapshot, message: undefined, canRetry: false });
@@ -70,6 +70,10 @@ export class RecordPanel implements vscode.Disposable {
 			},
 			finish: (outcome?: SubmissionOutcome) => {
 				if (settled) { return false; } settled = true;
+				if (outcome?.kind === 'not-sent') {
+					view.closed = true; view.stop(); this.views.delete(view); view.panel?.dispose();
+					return false;
+				}
 				// This preview owns result presentation, including closure during later async cleanup.
 				if (outcome?.kind === 'record') { view.attemptId = outcome.observed?.attemptId ?? view.attemptId; adopt(outcome.record, outcome.observed?.snapshot); return false; }
 				if (view.closed) { return false; }

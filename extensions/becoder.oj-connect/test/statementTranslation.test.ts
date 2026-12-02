@@ -81,8 +81,9 @@ test('problem panel keeps original until publication and suppresses cancelled cl
 				await panels.open(document, uri, source);
 				assert.match(notices.at(-1) ?? '', /changed.*translate again/i);
 			} else { assert.strictEqual(pendingSignal.aborted, true); assert.strictEqual(capture.state.locale, 'en'); }
-			panels.dispose();
+			capture.close();
 		}
+		panels.dispose();
 		const { OjPreferences } = require('../src/preferences');
 		for (const outcome of ['newer-selection', 'reopen']) {
 			const writes: { locale: string; finish(): void }[] = [];

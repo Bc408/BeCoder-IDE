@@ -26,6 +26,7 @@ import { locateProblemSource } from './sourceLocator';
 import { ProblemPanel } from './views/problemPanel';
 import { RecordPanel } from './views/recordPanel';
 import { LoginView } from './views/loginView';
+import { sites as accountSites } from './views/loginModel';
 import { LuoguCaptcha } from './views/luoguCaptcha';
 import { cphSamples } from './cphHost';
 import { companionContestTitle } from './importTarget';
@@ -305,23 +306,36 @@ export async function activate(context: vscode.ExtensionContext) {
 		})();
 		return value.query;
 	};
+	let preparingSubmission = false;
 	const submitDocument = async (document: vscode.TextDocument, problem?: ProblemRef) => {
+		if (preparingSubmission) { throw new OperationError('prepare', 'not-sent', 'A submission is already in progress.'); }
+		controller!.assertAvailable();
 		const input = snapshot(document), value = presentation();
-		const resolution = resolveProblem(document.uri.fsPath, directories(), adapters, workspaceRoot(document.uri.fsPath));
-		const cph = vscode.extensions.getExtension<{ readProblemAssociation?(sourceUri: string): Promise<{ url: string } | undefined> }>('becoder.cph');
-		const association = await (await cph?.activate())?.readProblemAssociation?.(input.uri);
-		if (association) {
-			let url: URL | undefined;
-			try { url = new URL(association.url); } catch { /* An invalid saved association must never fall back to the filename. */ }
-			const associated = url && ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password ? adapters.map(adapter => adapter.resolve(association.url)).find(value => !!value) : undefined;
-			if (!associated) { throw new Error(vscode.l10n.t('OJ Connect cannot submit the problem saved for this source. Open its official page to submit.')); }
-			assertProblemAssociation(resolution, associated);
-			if (problem) { assertProblemAssociation({ kind: 'problem', problem }, associated); }
-			else { problem = associated; }
-		}
-		const scope = await collectionScope();
-		const outcome = await controller!.submit(input, problem, scope, value);
-		void login.refresh();
+		let site: SiteId | undefined;
+		let scope: IBeaconCollectionScope | undefined;
+		let submission: ReturnType<SubmissionController['submit']>;
+		preparingSubmission = true;
+		try {
+			const resolution = resolveProblem(document.uri.fsPath, directories(), adapters, workspaceRoot(document.uri.fsPath));
+			const cph = vscode.extensions.getExtension<{ readProblemAssociation?(sourceUri: string): Promise<{ url: string } | undefined> }>('becoder.cph');
+			const association = await (await cph?.activate())?.readProblemAssociation?.(input.uri);
+			if (association) {
+				let url: URL | undefined;
+				try { url = new URL(association.url); } catch { /* An invalid saved association must never fall back to the filename. */ }
+				const associated = url && ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password ? adapters.map(adapter => adapter.resolve(association.url)).find(value => !!value) : undefined;
+				if (!associated) { throw new Error(vscode.l10n.t('OJ Connect cannot submit the problem saved for this source. Open its official page to submit.')); }
+				assertProblemAssociation(resolution, associated);
+				if (problem) { assertProblemAssociation({ kind: 'problem', problem }, associated); }
+				else { problem = associated; }
+			}
+			scope = await collectionScope();
+			site = problem?.site ?? (resolution.kind === 'problem' ? resolution.problem.site : resolution.site);
+			// The controller takes ownership synchronously; layout and notification waits remain independent.
+			submission = controller!.submit(input, problem, scope, value, problem => { site = problem.site; });
+		} finally { preparingSubmission = false; }
+		let outcome: Awaited<ReturnType<SubmissionController['submit']>>;
+		try { outcome = await submission; }
+		finally { if (site) { void login.refresh({ sites: [site] }); } }
 		if (outcome?.kind === 'not-sent') {
 			await notifyError(outcome.reason, { level: 'information', notSent: true });
 		}
@@ -414,9 +428,9 @@ export async function activate(context: vscode.ExtensionContext) {
 	context.subscriptions.push(problems, records, importer,
 		vscode.workspace.onDidChangeConfiguration(event => {
 			if (event.affectsConfiguration('becoder.ojConnect')) { problems.refreshPreferences(event.affectsConfiguration('becoder.ojConnect.atcoder.statementLanguage')); }
-			if (event.affectsConfiguration('workbench.browser.dataStorage')) { void login.refresh(true); }
+			if (event.affectsConfiguration('workbench.browser.dataStorage')) { void login.refresh({ reset: true }); }
 		}),
-		vscode.workspace.onDidGrantWorkspaceTrust(() => { void login.refresh(true); })
+		vscode.workspace.onDidGrantWorkspaceTrust(() => { void login.refresh({ reset: true }); })
 	);
 	const guard = (action: () => Promise<unknown>) => async () => {
 		try { await action(); }
@@ -444,9 +458,11 @@ export async function activate(context: vscode.ExtensionContext) {
 		vscode.commands.registerCommand('becoder.ojConnect.submit', guard(async () => submitDocument(currentDocument()))),
 		vscode.commands.registerCommand('becoder.ojConnect.showProblem', guard(async () => {
 			const source = currentDocument(), input = snapshot(source), value = presentation();
+			const panelCurrent = problems.captureRequest();
 			problemRead?.abort();
 			const read = new AbortController(); problemRead = read;
-			const current = () => problemRead === read && !read.signal.aborted && !source.isClosed && source.uri.toString() === input.uri && vscode.window.activeTextEditor?.document === source;
+			let ref: ProblemRef | undefined;
+			const current = () => problemRead === read && !read.signal.aborted && !source.isClosed && source.uri.toString() === input.uri && vscode.window.activeTextEditor?.document === source && panelCurrent(ref);
 			const openBrowser = async (url: string) => {
 				if (!current()) { return; }
 				await vscode.commands.executeCommand('_becoder.ojConnect.openBrowserForSource', { sourceUri: input.uri, url, ...value });
@@ -455,7 +471,6 @@ export async function activate(context: vscode.ExtensionContext) {
 				const cph = vscode.extensions.getExtension<{ readProblemAssociation?(sourceUri: string): Promise<{ url: string } | undefined> }>('becoder.cph');
 				const association = await (await cph?.activate())?.readProblemAssociation?.(input.uri);
 				if (!current()) { return; }
-				let ref: ProblemRef | undefined;
 				if (association) {
 					const url = new URL(association.url);
 					if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) { throw new Error(vscode.l10n.t('Invalid problem URL.')); }
@@ -468,15 +483,16 @@ export async function activate(context: vscode.ExtensionContext) {
 				}
 				if (association && ref) { assertProblemAssociation(resolveProblem(source.uri.fsPath, directories(), adapters, workspaceRoot(source.uri.fsPath)), ref); }
 				if (!ref || !current()) { return; }
+				const problem = ref;
 				const scope = await collectionScope();
 				if (!current()) { return; }
 				let document: ProblemDocument;
-				try { document = await adapters.find(item => item.site === ref.site)!.readProblem(ref, read.signal, { family: input.family }); }
+				try { document = await adapters.find(item => item.site === problem.site)!.readProblem(problem, read.signal, { family: input.family }); }
 				catch (error) {
 					if (!current()) { return; }
 					const reason = error instanceof Error ? error.message : String(error);
-					if (/^(?:nowcoder-unsupported-(?:problem|contest)|codeforces-practice-unavailable|lanqiao-unsupported-problem|statement-language-unavailable)$/.test(reason)) { await openBrowser(ref.url); return; }
-					await notifyError(error, { level: 'warning', openBrowser: () => openBrowser(ref.url), current });
+					if (/^(?:nowcoder-unsupported-(?:problem|contest)|codeforces-practice-unavailable|lanqiao-unsupported-problem|statement-language-unavailable)$/.test(reason)) { await openBrowser(problem.url); return; }
+					await notifyError(error, { level: 'warning', openBrowser: () => openBrowser(problem.url), current });
 					return;
 				}
 				if (!current()) { return; }
@@ -511,7 +527,14 @@ export async function activate(context: vscode.ExtensionContext) {
 			} catch { void vscode.window.showWarningMessage(vscode.l10n.t('Samples were imported, but Beacon could not acquire the full problem statement.')); }
 		}),
 		vscode.commands.registerCommand('becoder.ojConnect.continueQuery', guard(continueQuery)),
-		vscode.commands.registerCommand('becoder.ojConnect.refreshAccounts', () => login.refresh())
+		vscode.commands.registerCommand('becoder.ojConnect.refreshAccounts', (input?: unknown) => {
+			if (input === undefined) { return login.refresh({ manual: true }); }
+			if (!input || typeof input !== 'object' || Array.isArray(input)) { return; }
+			const request = input as { sites?: unknown; manual?: unknown };
+			if (!Array.isArray(request.sites) || !request.sites.length || !request.sites.every((site): site is SiteId => accountSites.includes(site))) { return; }
+			if (request.manual !== undefined && typeof request.manual !== 'boolean') { return; }
+			return login.refresh({ sites: [...new Set(request.sites)], manual: request.manual === true });
+		})
 	);
 	return {
 		resolveImportTarget,

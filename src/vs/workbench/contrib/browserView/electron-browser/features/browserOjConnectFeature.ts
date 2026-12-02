@@ -46,12 +46,19 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 		const find = (viewId: string) => [...browsers.getKnownBrowserViews().values()].find(input => input.model?.id === viewId && !input.isDisposed());
 		const generations = new AtCoderPageGeneration();
 		const watched = new Set<string>();
+		const accountRefreshSites = new Set<LoginSummary['site']>();
 		let accountRefresh: ReturnType<typeof setTimeout> | undefined;
-		const refreshAccounts = () => {
+		const refreshAccounts = (site: LoginSummary['site']) => {
+			accountRefreshSites.add(site);
 			if (accountRefresh) { clearTimeout(accountRefresh); }
-			accountRefresh = setTimeout(() => { accountRefresh = undefined; if (active()) { void _commands.executeCommand('becoder.ojConnect.refreshAccounts').catch(() => undefined); } }, 250);
+			accountRefresh = setTimeout(() => {
+				accountRefresh = undefined;
+				const sites = [...accountRefreshSites];
+				accountRefreshSites.clear();
+				if (active()) { void _commands.executeCommand('becoder.ojConnect.refreshAccounts', { sites, manual: false }).catch(() => undefined); }
+			}, 250);
 		};
-		this._register(toDisposable(() => { if (accountRefresh) { clearTimeout(accountRefresh); } }));
+		this._register(toDisposable(() => { if (accountRefresh) { clearTimeout(accountRefresh); } accountRefreshSites.clear(); }));
 		const pageListeners = this._register(new DisposableStore());
 		const siteViews = new Map<string, BrowserEditorInput>();
 		const ownedInputs = new Set<BrowserEditorInput>();
@@ -160,18 +167,13 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 		this._register(service.onDidChangeOjSession(event => {
 			if (event.windowId === owner) {
 				if (event.site === 'luogu' || event.site === 'nowcoder' || event.site === 'codeforces') { for (const [url, record] of finishedRecords) { if (record.ref.problem.site === event.site) { finishedRecords.delete(url); } } }
-				refreshAccounts();
+				refreshAccounts(event.site);
 			}
 		}));
 		const watchModel = (model: IBrowserViewModel, url = model.url) => {
 			if (!watched.has(model.id)) {
 				watched.add(model.id);
-				const refreshVisible = () => {
-					const input = find(model.id);
-					if (input && (!ownedInputs.has(input) || editors.editors.includes(input))) { refreshAccounts(); }
-				};
-				pageListeners.add(model.onDidNavigate(() => { generations.didNavigate(model.id); refreshVisible(); }));
-				if (model.onDidChangeLoadingState) { pageListeners.add(model.onDidChangeLoadingState(() => { if (!model.loading) { refreshVisible(); } })); }
+				pageListeners.add(model.onDidNavigate(() => generations.didNavigate(model.id)));
 				pageListeners.add(model.onDidClose(() => generations.didNavigate(model.id)));
 			}
 			return generations.capture({ viewId: model.id, url });

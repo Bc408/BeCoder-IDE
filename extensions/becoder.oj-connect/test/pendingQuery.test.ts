@@ -81,6 +81,7 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 	const opened: { record: RecordRef; sourceUri: string }[] = [];
 	const recordPresentations: unknown[] = [];
 	const reads: ReturnType<typeof deferred<ProblemDocument>>[] = [], shown: ProblemDocument[] = [], problemDisplayCollections: number[] = [];
+	const problemPanels = new Map<string, object>();
 	const problem = lanqiao ? { site: 'lanqiao' as const, nativeId: '254', url: 'https://www.lanqiao.cn/problems/254/learning/' } : { site: 'luogu' as const, nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' };
 	const previews: { closed: boolean; adopted: RecordRef[]; layout?: unknown }[] = [];
 	const captures: { record: IBeaconRecordWrite<'verdict'>; collectionScope: IBeaconCollectionScope }[] = [];
@@ -185,7 +186,20 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 				} };
 			}
 		} }; }
-		if (id === './views/problemPanel') { return { ProblemPanel: class { constructor(_context: unknown, private actions: ProblemActions) { problemActions = actions; } async open(document: ProblemDocument, sourceUri: string, _source: unknown, _current: unknown, presentation: Parameters<NonNullable<ProblemActions['preparePresentation']>>[1]) { const layout = await this.actions.preparePresentation?.(sourceUri, presentation); presentationOrder.push('problem'); displayedLayouts.push(layout); problemDisplayCollections.push(collections.size); shown.push(document); } updateLanguages() { } updateLanguage() { } refreshLanguages() { } refreshPreferences() { } dispose() { } } }; }
+		if (id === './views/problemPanel') { return { ProblemPanel: class {
+			constructor(_context: unknown, private actions: ProblemActions) { problemActions = actions; }
+			captureRequest(problem?: ProblemRef) {
+				const entries = new Map(problemPanels);
+				return (current = problem) => !current || !entries.has(current.url) || problemPanels.get(current.url) === entries.get(current.url);
+			}
+			async open(document: ProblemDocument, sourceUri: string, _source: unknown, current: () => boolean, presentation: Parameters<NonNullable<ProblemActions['preparePresentation']>>[1]) {
+				const layout = await this.actions.preparePresentation?.(sourceUri, presentation);
+				if (!current()) { return; }
+				if (!problemPanels.has(document.ref.url)) { problemPanels.set(document.ref.url, {}); }
+				presentationOrder.push('problem'); displayedLayouts.push(layout); problemDisplayCollections.push(collections.size); shown.push(document);
+			}
+			updateLanguages() { } updateLanguage() { } refreshLanguages() { } refreshPreferences() { } dispose() { problemPanels.clear(); }
+		} }; }
 		return original.call(this, id, ...args);
 	};
 	const subscriptions: { dispose(): void }[] = [];
@@ -207,7 +221,9 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 		importBrowser: (document: ProblemDocument, presentation?: unknown) => commands.get('_becoder.ojConnect.importFromBrowser')!(document, undefined, undefined, undefined, presentation),
 		removeSource: () => { missingSource = true; },
 		failRecordOpen: () => { failRecordOpen = true; },
+		closePreview: (index = previews.length - 1) => { previews[index].closed = true; },
 		reads, shown, browsers, readTargets, revealedSources, problemDisplayCollections, showProblem: () => commands.get('becoder.ojConnect.showProblem')!(),
+		closeProblem: () => { problemPanels.clear(); },
 		closeSource: () => { source.isClosed = true; },
 		focusOtherSource: () => { vscode.window.activeTextEditor = { document: { ...source }, viewColumn: 1 }; },
 		layouts, displayedLayouts, presentationOrder, setStatementOnLeft: (value: boolean) => { statementOnLeft = value; },
@@ -736,10 +752,10 @@ test('a query closed during reconciliation publishes its already acquired snapsh
 	assert.strictEqual(f.queries.length, 1);
 });
 
-test('a confirmed receipt still opens after its source is removed without another query or send', async t => {
+test('a confirmed receipt for a closed preview still opens after its source is removed without another query or send', async t => {
 	const f = await fixture(t);
 	const submitting = f.submit(); await f.settle(); f.notices[0].resolve(undefined); await submitting;
-	f.removeSource();
+	f.closePreview(); f.removeSource();
 	const query = f.query(); await f.settle(); f.queries[0].result.resolve(f.record('33')); await query;
 	assert.deepStrictEqual(f.opened.map(value => value.record.id), ['33']);
 	await f.query();
@@ -749,7 +765,7 @@ test('a confirmed receipt still opens after its source is removed without anothe
 test('a failed record panel can retry the confirmed receipt without reconciling or resending', async t => {
 	const f = await fixture(t);
 	const submitting = f.submit(); await f.settle(); f.notices[0].resolve(undefined); await submitting;
-	f.failRecordOpen();
+	f.closePreview(); f.failRecordOpen();
 	const query = f.query(); await f.settle(); f.queries[0].result.resolve(f.record('44')); await query;
 	await f.query();
 	assert.deepStrictEqual(f.opened.map(value => value.record.id), ['44']);
@@ -772,11 +788,29 @@ test('disposing the extension drops a late problem read', async t => {
 	assert.deepStrictEqual(f.shown, []);
 });
 
+test('closing an existing problem while its association loads prevents a late reopen but allows a new request', async t => {
+	const options: { associationPending?: ReturnType<typeof deferred<{ url: string } | undefined>> } = {};
+	const f = await fixture(t, false, options);
+	const initial = f.showProblem(); await f.settle();
+	f.reads[0].resolve(f.problemDocument('initial')); await initial;
+	options.associationPending = deferred<{ url: string } | undefined>();
+	const reading = f.showProblem(); await f.settle();
+	f.closeProblem(); options.associationPending.resolve(undefined); await reading;
+	assert.deepStrictEqual(f.shown.map(value => value.title), ['initial']);
+	assert.strictEqual(f.reads.length, 1, 'a closed request cannot begin a delayed website read');
+	options.associationPending = undefined;
+	const next = f.showProblem(); await f.settle();
+	f.reads[1].resolve(f.problemDocument('new request')); await next;
+	assert.deepStrictEqual(f.shown.map(value => value.title), ['initial', 'new request']);
+});
+
 test('an old receipt query cannot clear a newer pending attempt', async t => {
 	const f = await fixture(t);
 	const first = f.submit(); await f.settle(); f.notices[0].resolve(undefined); await first;
+	f.closePreview();
 	const querying = f.query(); await f.settle();
 	const second = f.submit(); await f.settle(); f.notices[1].resolve(undefined); await second;
+	f.closePreview();
 	f.queries[0].result.resolve(f.record('11')); await querying;
 	const latest = f.query(); await f.settle();
 	assert.deepStrictEqual(f.queries.map(query => query.attemptId), ['attempt-1', 'attempt-2']);
@@ -796,18 +830,20 @@ test('each receipt notification queries its own attempt', async t => {
 	f.queries[1].result.resolve(f.record('22')); await second;
 });
 
-test('overlapping queries for one attempt share a single reconciliation and record open', async t => {
+test('overlapping queries for one closed preview share a single reconciliation and record open', async t => {
 	const f = await fixture(t);
 	const submitting = f.submit(); await f.settle(); f.notices[0].resolve(undefined); await submitting;
+	f.closePreview();
 	const first = f.query(), second = f.query(); await f.settle();
 	assert.strictEqual(f.queries.length, 1);
 	f.queries[0].result.resolve(f.record('11')); await Promise.all([first, second]);
 	assert.strictEqual(f.opened.length, 1);
 });
 
-test('a failed reconciliation can be retried without sending code again', async t => {
+test('a failed reconciliation for a closed preview can be retried without sending code again', async t => {
 	const f = await fixture(t);
 	const submitting = f.submit(); await f.settle(); f.notices[0].resolve(undefined); await submitting;
+	f.closePreview();
 	const first = f.query(); await f.settle(); f.queries[0].result.reject(new Error('offline')); await first;
 	assert.deepStrictEqual(f.notices.at(-1)!.actions, ['Continue Querying'], 'a failed query keeps a notification recovery route');
 	f.notices.at(-1)!.resolve('Continue Querying'); await f.settle();

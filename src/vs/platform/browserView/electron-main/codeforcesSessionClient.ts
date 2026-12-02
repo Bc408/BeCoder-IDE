@@ -136,7 +136,8 @@ export class CodeforcesSessionClient {
 	}
 	async prepare(problem: ProblemRef, signal: AbortSignal): Promise<{ ownerKey: string; languages: CodeforcesForm['languages']; hasDraft: false }> {
 		const { contest, index } = codeforcesProblemParts(problem), epoch = this.generation;
-		const [form, before] = await Promise.all([this.text('submit-form', '/contest/' + contest + '/submit?problemIndex=' + index, signal).then(async html => {
+		// A transport failure on either page must not hide the other page's confirmed logout.
+		const [formResult, beforeResult] = await Promise.allSettled([this.text('submit-form', '/contest/' + contest + '/submit?problemIndex=' + index, signal).then(async html => {
 			this.trace('parse-start', { phase: 'submit-form', generation: epoch });
 			try {
 				const value = await parseCodeforcesForm(problem, html);
@@ -145,8 +146,17 @@ export class CodeforcesSessionClient {
 				const reason = error instanceof Error && ['codeforces-nonliteral-token', 'codeforces-login-required', 'codeforces-browser-verification-required', 'codeforces-practice-unavailable'].includes(error.message) ? error.message : 'codeforces-invalid-form';
 				this.trace('parse-failed', { phase: 'submit-form', generation: epoch, reason }); throw error;
 			}
-		}), this.list(problem, signal)]);
+		}), this.text('submission-list', '/contest/' + contest + '/my', signal).then(html => parseCodeforcesList(problem, html))]);
+		if (signal.aborted) { throw new Error('codeforces-operation-cancelled'); }
+		if (this.disposed) { throw new Error('codeforces-session-stopped'); }
 		this.valid(epoch, signal);
+		if (formResult.status === 'rejected' || beforeResult.status === 'rejected') {
+			const failures = [formResult, beforeResult].flatMap(result => result.status === 'rejected' ? [result.reason as unknown] : []);
+			const loginRequired = failures.find(error => error instanceof Error && error.message === 'codeforces-login-required');
+			if (loginRequired) { this.observe(undefined); }
+			throw loginRequired ?? failures[0];
+		}
+		const form = formResult.value, before = beforeResult.value;
 		if (form.ownerKey !== before.ownerKey) { throw new Error('codeforces-session-changed'); }
 		this.observe(form.ownerKey); this.valid(epoch, signal);
 		if (this.prepared.size >= 16) { this.prepared.delete(this.prepared.keys().next().value!); }

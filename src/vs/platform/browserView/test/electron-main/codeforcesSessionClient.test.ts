@@ -58,6 +58,59 @@ suite('Codeforces Session ownership and confirmation', () => {
 		assert.doesNotMatch(JSON.stringify(f.traces), /SECRET|secretTokenFromCookie|fixture-cookie/);
 		assert.strictEqual(f.posts(), 0);
 	});
+	for (const unavailable of ['submit-form', 'submission-list'] as const) {
+		test('preparation reports confirmed logout after an earlier ' + unavailable + ' transport failure', async () => {
+			let posts = 0;
+			const client = new CodeforcesSessionClient({
+				onSessionChange: () => ({ dispose() { } }), getSigningCookie: async () => undefined,
+				fetch: async url => {
+					if (url === 'https://codeforces.com/') { return new Response(cfHeader); }
+					if (url.includes('/submit?') === (unavailable === 'submit-form')) { throw new Error('offline'); }
+					await new Promise<void>(resolve => setImmediate(resolve));
+					return new Response('<html><body><div id="header"><a href="/enter">Enter</a><a href="/register">Register</a></div></body></html>');
+				},
+				post: async () => { posts++; return { status: 500, body: '' }; }
+			}); clients.push(client);
+			assert.strictEqual((await client.login(signal())).state, 'signed-in');
+			await assert.rejects(client.prepare(cfProblem, signal()), { message: 'codeforces-login-required' });
+			assert.strictEqual((await client.submit(cfProblem, payload, 'fixture', 'logged-out', signal())).kind, 'not-sent');
+			assert.strictEqual(posts, 0);
+		});
+	}
+	test('preparation keeps transport and verification failures distinct from confirmed logout', async () => {
+		for (const [html, message] of [['<title>Just a moment...</title>', 'codeforces-browser-verification-required'], ['<html><body>Unknown website response</body></html>', 'codeforces-account-unknown']] as const) {
+			const f = fixture(); f.form(html);
+			await assert.rejects(f.client.prepare(cfProblem, signal()), { message });
+			assert.strictEqual(f.posts(), 0);
+		}
+		const f = fixture(); f.hold(async () => { throw new Error('offline'); });
+		await assert.rejects(f.client.prepare(cfProblem, signal()), { message: 'offline' });
+		assert.strictEqual(f.posts(), 0);
+	});
+	for (const cause of ['caller', 'session'] as const) {
+		test('late logout evidence from a ' + cause + '-cancelled preparation cannot replace cancellation', async () => {
+			let entered!: () => void, release!: (response: Response) => void, changed!: () => void, identities = 0;
+			const started = new Promise<void>(resolve => { entered = resolve; });
+			const held = new Promise<Response>(resolve => { release = resolve; });
+			const client = new CodeforcesSessionClient({
+				onSessionChange: listener => { changed = listener; return { dispose() { } }; }, onIdentityChange: () => { identities++; },
+				getSigningCookie: async () => undefined, post: async () => { assert.fail('cancelled preparation cannot send source'); },
+				fetch: async url => {
+					if (url === 'https://codeforces.com/') { return new Response(cfHeader); }
+					if (url.includes('/submit?')) { entered(); return held; }
+					throw new Error('offline');
+				}
+			}); clients.push(client);
+			await client.login(signal());
+			const controller = new AbortController();
+			const rejected = assert.rejects(client.prepare(cfProblem, controller.signal), { message: cause === 'caller' ? 'codeforces-operation-cancelled' : 'codeforces-session-changed' });
+			await started;
+			if (cause === 'caller') { controller.abort(); } else { changed(); }
+			release(new Response('<html><body><div id="header"><a href="/enter">Enter</a><a href="/register">Register</a></div></body></html>'));
+			await rejected;
+			assert.strictEqual(identities, 0, 'obsolete login evidence cannot publish an identity change');
+		});
+	}
 	test('reads only current C/C++ form options without preparing a submission or reading account history', async () => {
 		const f = fixture(), requests: string[] = [];
 		f.hold(async url => { requests.push(url); });

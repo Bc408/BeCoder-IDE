@@ -12,6 +12,7 @@ import { defaultDirectories, readDirectories } from '../src/settings';
 import { luoguProblem } from '../src/adapters/luogu/task';
 import { atCoderProblem } from '../src/adapters/atcoder/task';
 import { OjPreferences } from '../src/preferences';
+import { OperationError } from '../src/operationError';
 
 const snapshot = { uri: 'file:///C:/cpp/luogu/P1001.cpp', fileName: 'P1001.cpp', version: 3, family: 'cpp' as const, source: 'first\r\n稿\r\n' };
 
@@ -88,6 +89,40 @@ function fixture() {
 	const preferences = new OjPreferences({ get: <T>(key: string) => values.get(key) as T | undefined, update: async (key, value) => { values.set(key, value); } });
 	return { controller: new SubmissionController(host, preferences), host, luogu, atcoder, sent, records, selected: () => selected, released: () => released, cancelled: () => cancelled };
 }
+
+for (const completion of ['record', 'login-required'] as const) {
+	test('manual problem selection reports its validated site before preparation: ' + completion, async () => {
+		const f = fixture(), problem = atCoderProblem('https://atcoder.jp/contests/abc086/tasks/abc086_a')!;
+		const selected: ProblemRef[] = [];
+		f.host.requestProblem = async () => problem;
+		const prepare = f.atcoder.prepare;
+		f.atcoder.prepare = async (...args) => {
+			assert.deepStrictEqual(selected, [problem], 'the selected site is available even when preparation fails');
+			if (completion === 'login-required') { throw new Error('atcoder-login-required'); }
+			return prepare(...args);
+		};
+		const submission = f.controller.submit({ ...snapshot, uri: 'file:///C:/cpp/scratch.cpp', fileName: 'scratch.cpp' }, undefined, undefined, undefined, value => { selected.push(value); });
+		if (completion === 'login-required') { await assert.rejects(submission, /atcoder-login-required/); }
+		else { assert.strictEqual((await submission)?.kind, 'record'); assert.strictEqual(f.sent.length, 1); }
+		assert.deepStrictEqual(selected, [problem]);
+	});
+}
+
+test('manual problem selection retains the submission lock and ignores a cancelled selection', async () => {
+	const f = fixture(), selection = Promise.withResolvers<ProblemRef | undefined>();
+	let requested = 0;
+	const selected: ProblemRef[] = [];
+	f.host.requestProblem = () => { requested++; return selection.promise; };
+	const input = { ...snapshot, uri: 'file:///C:/cpp/scratch.cpp', fileName: 'scratch.cpp' };
+	const submission = f.controller.submit(input, undefined, undefined, undefined, value => { selected.push(value); });
+	await assert.rejects(f.controller.submit(input, undefined, undefined, undefined, () => { throw new Error('concurrent callback'); }), /already in progress/);
+	assert.strictEqual(requested, 1);
+	await f.controller.cancel();
+	selection.resolve(atCoderProblem('https://atcoder.jp/contests/abc086/tasks/abc086_a'));
+	assert.strictEqual(await submission, undefined);
+	assert.deepStrictEqual(selected, []); assert.deepStrictEqual(f.sent, []);
+});
+
 test('both adapters share fixed source snapshot and remember languages separately', async () => {
 	const f = fixture(), input = { ...snapshot };
 	f.host.chooseLanguage = async options => { input.source = 'later'; return options[0].id; };
@@ -110,7 +145,7 @@ test('submission resolves a contest source from its owning workspace before a co
 	assert.deepStrictEqual(f.sent.map(value => value.site), ['atcoder']);
 });
 
-test('Lanqiao opens a pending view before preparation and upgrades only after a formal receipt', async () => {
+test('Lanqiao opens its pending view only after preparation and upgrades only after a formal receipt', async () => {
 	const f = fixture(), problem = { site: 'lanqiao' as const, nativeId: '254', url: 'https://www.lanqiao.cn/problems/254/learning/' };
 	const record = { problem, id: '6aff1ff717e87398a15a4abf', url: 'https://www.lanqiao.cn/problems/254/submissions/6aff1ff717e87398a15a4abf/' };
 	const events: string[] = [];
@@ -118,13 +153,14 @@ test('Lanqiao opens a pending view before preparation and upgrades only after a 
 	const entered = new Promise<void>(resolve => { started = resolve; });
 	f.host.beginEvaluation = value => {
 		events.push(value.phase);
-		assert.strictEqual(value.language, undefined, 'preparation does not invent a selected compiler');
+		assert.strictEqual(value.language, 'C++（g++17）');
 		return { update: next => { events.push(next.phase); }, finish: outcome => { events.push(outcome?.kind ?? 'stopped'); } };
 	};
 	const adapter: OjAdapter = { ...f.luogu, site: 'lanqiao', resolve: () => problem, prepare: async () => {
-		assert.deepStrictEqual(events, ['preparing']);
+		assert.strictEqual(events.length, 0, 'preparation must not create an empty evaluation page');
 		return { languages: [{ id: 'cpp', label: 'C++（g++17）', family: 'cpp' }], hasDraft: false,
 			send: async (_input, progress) => {
+				progress({ phase: 'sending', message: 'Submitting to Lanqiao.' });
 				progress({ phase: 'confirming', message: 'pending', evaluation: { problem, phase: 'judging', codeLength: '1 B' } });
 				started(); await new Promise<void>(resolve => { finish = resolve; });
 				return { kind: 'record', record };
@@ -134,10 +170,10 @@ test('Lanqiao opens a pending view before preparation and upgrades only after a 
 	Object.assign(f.host, { adapters: [adapter] });
 	const submitting = f.controller.submit({ ...snapshot, uri: 'file:///C:/cpp/lanqiao/254.cpp', fileName: '254.cpp' }, problem);
 	await entered;
-	assert.deepStrictEqual(events, ['preparing', 'judging']);
+	assert.deepStrictEqual(events, ['sending', 'judging']);
 	assert.deepStrictEqual(f.records, []);
 	finish(); await submitting;
-	assert.deepStrictEqual(events, ['preparing', 'judging', 'record', 'released']);
+	assert.deepStrictEqual(events, ['sending', 'judging', 'record', 'released']);
 	assert.deepStrictEqual(f.records, [record]);
 });
 
@@ -145,10 +181,70 @@ test('a closed submission preview suppresses reopening on a late formal receipt'
 	const f = fixture(), problem = { site: 'lanqiao' as const, nativeId: '254', url: 'https://www.lanqiao.cn/problems/254/learning/' };
 	const record = { problem, id: '6aff1ff717e87398a15a4abf', url: 'https://www.lanqiao.cn/problems/254/submissions/6aff1ff717e87398a15a4abf/' };
 	f.host.beginEvaluation = () => ({ update() { }, finish: () => false });
-	const adapter: OjAdapter = { ...f.luogu, site: 'lanqiao', prepare: async () => ({ languages: [{ id: 'cpp', label: 'C++（g++17）', family: 'cpp' }], hasDraft: false, send: async () => ({ kind: 'record', record }), cancel: async () => { }, dispose: async () => { } }) };
+	const adapter: OjAdapter = { ...f.luogu, site: 'lanqiao', prepare: async () => ({ languages: [{ id: 'cpp', label: 'C++（g++17）', family: 'cpp' }], hasDraft: false, send: async (_input, progress) => { progress({ phase: 'sending', message: 'Submitting.' }); return { kind: 'record', record }; }, cancel: async () => { }, dispose: async () => { } }) };
 	Object.assign(f.host, { adapters: [adapter] });
 	assert.strictEqual((await f.controller.submit({ ...snapshot, uri: 'file:///C:/cpp/lanqiao/254.cpp', fileName: '254.cpp' }, problem))?.kind, 'record');
 	assert.deepStrictEqual(f.records, [], 'closing a preview does not cancel delivery but does suppress a late reopen');
+});
+
+for (const problem of [
+	{ site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' },
+	{ site: 'atcoder', nativeId: 'abc086/abc086_a', url: 'https://atcoder.jp/contests/abc086/tasks/abc086_a' },
+	{ site: 'codeforces', nativeId: '1/A', url: 'https://codeforces.com/contest/1/problem/A' },
+	{ site: 'nowcoder', nativeId: 'problem/1001', url: 'https://ac.nowcoder.com/acm/problem/1001' },
+	{ site: 'lanqiao', nativeId: '254', url: 'https://www.lanqiao.cn/problems/254/learning/' }
+] as const) {
+	test(problem.site + ' starts one evaluation from sending progress and retains an unconfirmed attempt', async () => {
+		const f = fixture(), entered = Promise.withResolvers<void>(), complete = Promise.withResolvers<void>();
+		const starts: unknown[] = [], finishes: unknown[] = [];
+		f.host.beginEvaluation = value => { starts.push(value); return { update() { }, finish: outcome => { finishes.push(outcome); return false; } }; };
+		const adapter: OjAdapter = { ...f.luogu, site: problem.site, prepare: async () => {
+			assert.deepStrictEqual(starts, []);
+			return { languages: [{ id: problem.site === 'lanqiao' ? 'cpp' : '17', label: 'C++17', family: 'cpp' }], hasDraft: false, send: async (_input, progress) => {
+				progress({ phase: 'sending', message: 'Submitting.' }); entered.resolve(); await complete.promise;
+				return { kind: 'unconfirmed', problem, attemptId: 'pending-attempt', message: 'receipt pending' };
+			}, cancel: async () => { }, dispose: async () => { } };
+		} };
+		Object.assign(f.host, { adapters: [adapter] });
+		const submission = f.controller.submit(snapshot, problem);
+		await entered.promise;
+		try {
+			assert.deepStrictEqual(starts, [{ problem, phase: 'sending', language: 'C++17', codeLength: '10 B' }]);
+			assert.deepStrictEqual(finishes, []);
+		} finally { complete.resolve(); await submission; }
+		assert.deepStrictEqual(finishes, [{ kind: 'unconfirmed', problem, attemptId: 'pending-attempt', message: 'receipt pending' }]);
+		assert.deepStrictEqual(f.records, []);
+	});
+}
+
+for (const completion of ['prepare-error', 'language-cancel', 'draft-refused'] as const) {
+	test('Lanqiao ' + completion + ' never creates an evaluation page', async () => {
+		const f = fixture(), problem = { site: 'lanqiao' as const, nativeId: '254', url: 'https://www.lanqiao.cn/problems/254/learning/' };
+		let opened = 0, sent = 0;
+		f.host.beginEvaluation = () => { opened++; return { update() { }, finish() { } }; };
+		f.host.chooseLanguage = async () => undefined;
+		f.host.confirmDraft = async () => false;
+		const adapter: OjAdapter = { ...f.luogu, site: 'lanqiao', prepare: async () => {
+			if (completion === 'prepare-error') { throw new Error('lanqiao-login-required'); }
+			return { languages: [{ id: completion === 'language-cancel' ? '17' : 'cpp', label: completion === 'language-cancel' ? 'Custom compiler' : 'C++17', family: 'cpp' }], hasDraft: completion === 'draft-refused', send: async () => { sent++; return { kind: 'not-sent', reason: 'unused' }; }, cancel: async () => { }, dispose: async () => { } };
+		} };
+		Object.assign(f.host, { adapters: [adapter] });
+		if (completion === 'prepare-error') { await assert.rejects(f.controller.submit(snapshot, problem), error => error instanceof OperationError && error.stage === 'prepare' && error.delivery === 'not-sent' && error.message === 'lanqiao-login-required'); }
+		else { assert.strictEqual(await f.controller.submit(snapshot, problem), undefined); }
+		assert.strictEqual(opened, 0); assert.strictEqual(sent, 0);
+	});
+}
+
+test('a final authentication failure closes its temporary evaluation as not sent', async () => {
+	const f = fixture(), prepare = f.luogu.prepare, finishes: unknown[] = [];
+	f.host.beginEvaluation = () => ({ update() { }, finish: outcome => { finishes.push(outcome); return false; } });
+	f.luogu.prepare = async (...args) => ({ ...await prepare(...args), send: async (_input, progress) => {
+		progress({ phase: 'sending', message: 'Submitting.' });
+		throw new OperationError('send', 'not-sent', 'luogu-login-required');
+	} });
+	await assert.rejects(f.controller.submit(snapshot), /luogu-login-required/);
+	assert.deepStrictEqual(finishes, [{ kind: 'not-sent', reason: 'luogu-login-required' }]);
+	assert.strictEqual(f.released(), 1);
 });
 
 test('submission result presentation retains the invocation layout through asynchronous delivery', async () => {
@@ -180,7 +276,7 @@ test('a formal receipt is observed before a closed preview releases it without a
 	Object.assign(f.host, { onRecord: async (...args: unknown[]) => { observed.push(args); order.push('observed'); } });
 	f.host.beginEvaluation = () => ({ update() { }, finish: () => { order.push('closed-preview'); return false; } });
 	const adapter: OjAdapter = { ...f.luogu, site: 'lanqiao', prepare: async () => ({ languages: [{ id: 'cpp', label: 'C++17', family: 'cpp' }], hasDraft: false,
-		send: async () => ({ kind: 'record', record, observed: { attemptId: 'native-attempt', snapshot: fact } }), cancel: async () => { }, dispose: async () => { }
+		send: async (_input, progress) => { progress({ phase: 'sending', message: 'Submitting.' }); return { kind: 'record', record, observed: { attemptId: 'native-attempt', snapshot: fact } }; }, cancel: async () => { }, dispose: async () => { }
 	}), readRecord: async () => assert.fail('observation must not query the website') };
 	Object.assign(f.host, { adapters: [adapter] });
 	assert.strictEqual((await f.controller.submit(source, problem, scope))?.kind, 'record');

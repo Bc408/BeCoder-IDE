@@ -16,7 +16,7 @@ export interface LanqiaoHost {
 	release(handle: string): Promise<void>;
 	cancelPreparation?(): Promise<void>;
 	readProblem(problem: ProblemRef, signal: AbortSignal, options: ProblemReadOptions): Promise<ProblemDocument>;
-	loginSummary(): Promise<LoginSummary>;
+	loginSummary(signal?: AbortSignal): Promise<LoginSummary>;
 	readRecord(record: RecordRef): Promise<RecordSnapshot>;
 	cancelRecord?(record: RecordRef): Promise<void>;
 	reconcile(attemptId: string): Promise<SubmissionOutcome>;
@@ -31,7 +31,7 @@ export class LanqiaoAdapter implements OjAdapter {
 		this.problem(problem); signal.throwIfAborted(); const value = validateProblem(await this.host.readProblem(problem, signal, options)); signal.throwIfAborted();
 		if (value.ref.url !== problem.url) { throw new Error('lanqiao-problem-mismatch'); } return value;
 	}
-	async loginSummary(signal: AbortSignal): Promise<LoginSummary> { signal.throwIfAborted(); const value = await this.host.loginSummary(); signal.throwIfAborted(); return value; }
+	async loginSummary(signal: AbortSignal): Promise<LoginSummary> { signal.throwIfAborted(); const value = await this.host.loginSummary(signal); signal.throwIfAborted(); return value; }
 	async prepare(problem: ProblemRef, sourceUri: string, _progress: Parameters<OjAdapter['prepare']>[2], signal: AbortSignal): Promise<SubmissionSession> {
 		this.problem(problem);
 		let stopProgress: (() => void) | undefined;

@@ -4,8 +4,23 @@
  *--------------------------------------------------------------------------------------------*/
 import assert from 'assert';
 import { test } from 'node:test';
-import { CommandBrowserHost, CommandLuoguHost, CommandNowcoderHost } from '../src/browserHost';
+import { CommandBrowserHost, CommandLuoguHost, CommandNowcoderHost, CommandLanqiaoHost } from '../src/browserHost';
 import { openAccount } from '../src/views/loginModel';
+
+test('Lanqiao login cancellation reaches the fixed command and ignores its late response', async () => {
+	const controller = new AbortController(), calls: { command: string; args: unknown[] }[] = [];
+	const reply = Promise.withResolvers<unknown>();
+	const host = new CommandLanqiaoHost(async (command, ...args) => { calls.push({ command, args }); return command.endsWith('.loginSummary') ? reply.promise : undefined; });
+	const reading = Reflect.apply(host.loginSummary, host, [controller.signal]);
+	const checked = assert.rejects(reading, /cancelled/);
+	controller.abort();
+	try { assert.deepStrictEqual(calls.map(call => call.command), ['_becoder.ojConnect.lanqiao.loginSummary', '_becoder.ojConnect.lanqiao.cancelLoginSummary']); }
+	finally { reply.resolve({ site: 'lanqiao', state: 'signed-in' }); await checked; }
+	assert.match(String(calls[0].args[0]), /^[a-f0-9-]{36}$/i);
+	assert.deepStrictEqual(calls[1].args, calls[0].args);
+	reply.resolve({ site: 'lanqiao', state: 'signed-in' }); await Promise.resolve();
+	await assert.rejects(Reflect.apply(host.loginSummary, host, [controller.signal])); assert.strictEqual(calls.length, 2);
+});
 
 test('account profile survives all three command hosts and opens the personal page', async () => {
 	for (const [Host, site, profileUrl] of [[CommandLuoguHost, 'luogu', 'https://www.luogu.com.cn/user/123'], [CommandBrowserHost, 'atcoder', 'https://atcoder.jp/users/user_1'], [CommandNowcoderHost, 'nowcoder', 'https://ac.nowcoder.com/acm/contest/profile/123']] as const) {

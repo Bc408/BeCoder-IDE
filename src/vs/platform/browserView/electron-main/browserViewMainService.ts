@@ -762,6 +762,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		if (!entry) {
 			const client = new LanqiaoSessionClient({
 				transport: createLanqiaoTransport(session.electronSession),
+				trace: (event, details) => this.logService.info('[OJ Connect Lanqiao]', event, { windowId, ...details }),
 				assertCurrent: () => {
 					const window = this.windowsMainService.getWindowById(windowId);
 					if (!window || this.lanqiaoClients.get(key)?.client !== client || session.storageScope === BrowserViewStorageScope.Workspace && session.id !== 'workspace:' + window.openedWorkspace?.id) { throw new Error('lanqiao-session-owner'); }
@@ -968,8 +969,21 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		else if (operation === 'releaseLuoguRecord' && record) { assertLuoguProblem(record.problem); client.releaseRecord(record); }
 		else { throw new Error('oj-connect-operation'); }
 	}
-	async readOjLogin(id: string, windowId: number, site: 'luogu' | 'atcoder' | 'nowcoder' | 'codeforces' | 'lanqiao'): Promise<LoginSummary> {
-		if (site === 'lanqiao') { return this.lanqiaoClient(id, windowId).loginSummary(new AbortController().signal); }
+	async cancelOjLoginRead(windowId: number, requestId: string): Promise<void> {
+		if (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{1,100}$/.test(requestId)) { throw new Error('oj-login-request-id'); }
+		this.ojReads.get('login:' + windowId + ':' + requestId)?.cancel();
+	}
+	async readOjLogin(id: string, windowId: number, site: 'luogu' | 'atcoder' | 'nowcoder' | 'codeforces' | 'lanqiao', requestId = generateUuid()): Promise<LoginSummary> {
+		if (site === 'lanqiao') {
+			const client = this.lanqiaoClient(id, windowId);
+			if (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{1,100}$/.test(requestId)) { throw new Error('oj-login-request-id'); }
+			const key = 'login:' + windowId + ':' + requestId;
+			if (this.ojReads.has(key)) { throw new Error('oj-login-request-busy'); }
+			const controller = new AbortController(), entry = { windowId, sessionId: id, site, operation: 'loginLanqiao', cancel: () => controller.abort(new Error('lanqiao-login-cancelled')) };
+			this.ojReads.set(key, entry);
+			try { const result = await client.loginSummary(controller.signal); controller.signal.throwIfAborted(); if (this.lanqiaoClient(id, windowId) !== client) { throw new Error('lanqiao-session-changed'); } return result; }
+			finally { if (this.ojReads.get(key) === entry) { this.ojReads.delete(key); } }
+		}
 		if (site === 'codeforces') { return this.codeforcesClient(id, windowId).login(new AbortController().signal); }
 		if (site === 'nowcoder') { return this.nowcoderClient(id, windowId).login(new AbortController().signal); }
 		if (site === 'luogu') { return this.luoguClient(id, windowId).login(new AbortController().signal); }

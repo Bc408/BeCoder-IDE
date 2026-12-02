@@ -136,7 +136,16 @@ export class CodeforcesSessionClient {
 	}
 	async prepare(problem: ProblemRef, signal: AbortSignal): Promise<{ ownerKey: string; languages: CodeforcesForm['languages']; hasDraft: false }> {
 		const { contest, index } = codeforcesProblemParts(problem), epoch = this.generation;
-		const [form, before] = await Promise.all([this.text('submit-form', '/contest/' + contest + '/submit?problemIndex=' + index, signal).then(html => parseCodeforcesForm(problem, html)), this.list(problem, signal)]);
+		const [form, before] = await Promise.all([this.text('submit-form', '/contest/' + contest + '/submit?problemIndex=' + index, signal).then(async html => {
+			this.trace('parse-start', { phase: 'submit-form', generation: epoch });
+			try {
+				const value = await parseCodeforcesForm(problem, html);
+				this.trace('parse-complete', { phase: 'submit-form', generation: epoch }); return value;
+			} catch (error) {
+				const reason = error instanceof Error && ['codeforces-nonliteral-token', 'codeforces-login-required', 'codeforces-browser-verification-required', 'codeforces-practice-unavailable'].includes(error.message) ? error.message : 'codeforces-invalid-form';
+				this.trace('parse-failed', { phase: 'submit-form', generation: epoch, reason }); throw error;
+			}
+		}), this.list(problem, signal)]);
 		this.valid(epoch, signal);
 		if (form.ownerKey !== before.ownerKey) { throw new Error('codeforces-session-changed'); }
 		this.observe(form.ownerKey); this.valid(epoch, signal);

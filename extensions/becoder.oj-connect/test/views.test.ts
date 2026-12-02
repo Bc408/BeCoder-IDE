@@ -213,7 +213,7 @@ test('the AtCoder record panel respects the official polling interval', async ()
 	let done!: () => void;
 	const finished = new Promise<void>(resolve => { done = resolve; });
 	Module._load = function (id: string, ...args: unknown[]) {
-		if (id === 'vscode') { return { l10n: { t: (value: string) => value } }; }
+		if (id === 'vscode') { return { Uri: URI, l10n: { t: (value: string) => value } }; }
 		if (id === '../recordController') {
 			return {
 				RecordController: class extends RecordController {
@@ -336,12 +336,12 @@ test('webview state cannot terminate its script and actions cannot inject a sour
 	assert.strictEqual(panelMessage({ action: 'renderContent', format: 'markdown', content: 'x'.repeat(8 * 1024 * 1024 + 1) }), undefined);
 });
 
-test('pending Lanqiao views upgrade in place, keep retries GET-only, and ignore closed or settled updates', async () => {
+test('pending Lanqiao views upgrade in place, keep retries GET-only, and ignore closed or settled updates', async t => {
 	const Module = require('module'), original = Module._load;
 	const captures: { state: PanelState; action: (value: PanelAction) => Promise<void>; close(): void }[] = [];
 	const modulePath = require.resolve('../src/views/recordPanel'); delete require.cache[modulePath];
 	Module._load = function (id: string, ...args: unknown[]) {
-		if (id === 'vscode') { return { l10n: { t: (value: string) => value } }; }
+		if (id === 'vscode') { return { Uri: URI, l10n: { t: (value: string) => value } }; }
 		if (id === './webview') { return { labels: () => ({}), Panel: class {
 			constructor(_context: unknown, readonly state: PanelState, action: (value: PanelAction) => Promise<void>, private close: () => void) { captures.push({ state, action, close }); }
 			update(value: Partial<PanelState>) { Object.assign(this.state, value); } reveal() { } dispose() { this.close(); }
@@ -358,6 +358,7 @@ test('pending Lanqiao views upgrade in place, keep retries GET-only, and ignore 
 		const panels = new RecordPanel({}, [{ site: 'lanqiao', readRecord: async () => ++reads === 1 ? new Promise<RecordSnapshot>(resolve => { resolveFirst = resolve; }) : result }], async () => { }, async () => { releases++; }, (outcome: { attemptId: string }, _source: string, adopt: (record: RecordRef) => void) => async () => {
 			assert.strictEqual(outcome.attemptId, 'attempt'); queries++; adopt(record);
 		}, (_ref: RecordRef, _source: string, _scope: unknown, attemptId?: string) => { captureAttempts.push(attemptId); return { accept: (snapshot: RecordSnapshot) => facts.push(snapshot), finish: async () => { captureFinishes++; } }; });
+		t.after(() => panels.dispose());
 		const initial = { problem, phase: 'preparing' as const, codeLength: '12 B' };
 		const first = panels.beginEvaluation(initial, '');
 		assert.strictEqual(captures.length, 1); assert.strictEqual(reads, 0);
@@ -367,10 +368,14 @@ test('pending Lanqiao views upgrade in place, keep retries GET-only, and ignore 
 		first.update(report);
 		assert.strictEqual(first.finish({ kind: 'record', record, observed: { attemptId: 'confirmed-attempt', snapshot: result } }), false, 'the preview owns presentation and suppresses later generic reopening'); await panels.open(record);
 		const adoptedSubmission = captures[0].state.submission;
-		resolveFirst(result);
 		assert.deepStrictEqual(adoptedSubmission, report, 'formal identity adoption cannot clear known report data while the result read is pending');
 		assert.strictEqual((captures[0].state as PanelState).record?.id, record.id);
-		assert.strictEqual(captures[0].state.snapshot, undefined);
+		assert.deepStrictEqual(captures[0].state.snapshot, result, 'the verified snapshot is visible immediately');
+		assert.strictEqual(reads, 0, 'a complete verified result needs no immediate first read');
+		assert.deepStrictEqual(facts, [], 'displaying the already observed snapshot cannot publish it twice');
+		first.update({ ...initial, phase: 'sending', attemptId: 'stale-progress' });
+		const refresh = captures[0].action({ action: 'continueQuery' });
+		resolveFirst(result); await refresh;
 		await new Promise(resolve => setImmediate(resolve));
 		assert.strictEqual(captureAttempts[0], 'confirmed-attempt', 'the adopted page shares the native observation identity for mismatch notifications');
 		assert.strictEqual(captures.length, 1, 'formal confirmation reuses the same page');
@@ -397,6 +402,44 @@ test('pending Lanqiao views upgrade in place, keep retries GET-only, and ignore 
 		assert.strictEqual(stopped.state.tracking, false); assert.strictEqual(stopped.state.canRetry, true);
 		assert.match(stopped.state.message!, /Continue querying this record; no code will be resent/);
 		unavailable.dispose();
+		const seeded = new RecordPanel({}, [{ site: 'lanqiao', readRecord: async () => { throw new Error('lanqiao-request-failed'); } }], async () => { }, async () => { });
+		t.after(() => seeded.dispose());
+		await seeded.open(record, '', undefined, undefined, undefined, result);
+		const ready = captures.at(-1)!;
+		assert.deepStrictEqual(ready.state.snapshot, result);
+		await ready.action({ action: 'continueQuery' });
+		assert.deepStrictEqual(ready.state.snapshot, result, 'a failed explicit refresh keeps the verified result');
+		assert.strictEqual(ready.state.canRetry, true);
+		assert.match(ready.state.message!, /Could not update/);
+		const layout = Promise.withResolvers<undefined>(), oldRead = Promise.withResolvers<RecordSnapshot>();
+		const refreshing = new RecordPanel({}, [{ site: 'lanqiao', readRecord: () => oldRead.promise }], async () => { }, async () => { }, undefined, undefined, () => layout.promise);
+		t.after(() => refreshing.dispose());
+		await refreshing.open(record);
+		const waiting = captures.at(-1)!;
+		const opening = refreshing.open(record, 'file:///C:/254.cpp', undefined, 'fresh-attempt', undefined, result);
+		try {
+			assert.deepStrictEqual(waiting.state.snapshot, result, 'a verified seed takes over before asynchronous layout completes');
+			oldRead.resolve({ ...result, rawStatus: 'WA' }); await new Promise(resolve => setImmediate(resolve));
+			assert.deepStrictEqual(waiting.state.snapshot, result, 'the retired read cannot overwrite the verified seed');
+		} finally { layout.resolve(undefined); oldRead.resolve(result); await opening; }
+		const firstLayout = Promise.withResolvers<undefined>(); let concurrentReads = 0;
+		const concurrent = new RecordPanel({}, [{ site: 'lanqiao', readRecord: async () => { concurrentReads++; return result; } }], async () => { }, async () => { }, undefined, undefined, () => firstLayout.promise);
+		t.after(() => concurrent.dispose());
+		const beforeConcurrent = captures.length;
+		const firstOpen = concurrent.open(record, 'file:///C:/254.cpp');
+		await concurrent.open(record, '', undefined, undefined, undefined, result);
+		firstLayout.resolve(undefined); await firstOpen;
+		assert.strictEqual(captures.length, beforeConcurrent + 1, 'a stale first open cannot create a second page after a newer verified open');
+		assert.strictEqual(concurrentReads, 0, 'concurrent opens cannot start a redundant read over a terminal seed');
+		assert.deepStrictEqual(captures.at(-1)!.state.snapshot, result);
+		for (const ref of [
+			{ ...record, id: 'b'.repeat(24), url: record.url.replace(record.id, 'b'.repeat(24)) },
+			{ ...record, problem: { ...problem, nativeId: '255', url: problem.url.replace('254', '255') }, url: record.url.replace('254', '255') }
+		]) {
+			const count: number = captures.length;
+			await assert.rejects(seeded.open(ref, '', undefined, undefined, undefined, result));
+			assert.strictEqual(captures.length, count, 'foreign seeds cannot mount a page');
+		}
 	} finally { Module._load = original; delete require.cache[modulePath]; }
 });
 

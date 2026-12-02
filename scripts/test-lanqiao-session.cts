@@ -26,6 +26,7 @@ app.whenReady().then(async () => {
 		const native = session.fromPartition('lanqiao-offline-fixture');
 		await native.setProxy({ proxyRules: 'http=127.0.0.1:9;https=127.0.0.1:9', proxyBypassRules: '<-loopback>' });
 		let sourcePosts = 0, reportPosts = 0, reads = 0, unexpected = 0, account = 12;
+		let holdAccount, accountStarted;
 		let sourceObserved;
 		const sourceRequest = new Promise(resolve => { sourceObserved = resolve; });
 		const events = [];
@@ -37,7 +38,7 @@ app.whenReady().then(async () => {
 				const body = url.pathname.endsWith('1111111.js') ? fixtures.lanqiaoFixtureRuntime : url.pathname.endsWith('2222222.js') ? fixtures.lanqiaoFixtureApplication : url.pathname.endsWith('4444444.js') ? fixtures.lanqiaoFixtureLanguages : undefined;
 				if (!body) { unexpected++; return new Response('', { status: 418 }); } return new Response(body);
 			}
-			if (url.pathname === '/api/v2/user/basic/') { assert.equal(request.method, 'GET'); return Response.json({ id: account, name: 'Fixture' }); }
+			if (url.pathname === '/api/v2/user/basic/') { assert.equal(request.method, 'GET'); accountStarted?.(); await holdAccount; return Response.json({ id: account, name: 'Fixture' }); }
 			if (url.pathname === '/problems/') { return new Response(fixtures.lanqiaoFixtureHTML); }
 			if (url.pathname === '/api/v2/problems/254/new/') { return Response.json(fixtures.lanqiaoFixtureData); }
 			if (url.pathname === '/api/v2/problems/254/submissions/') { return Response.json({ results: sourcePosts ? [{ submission_id: id, language: 'cpp' }] : [] }); }
@@ -68,6 +69,21 @@ app.whenReady().then(async () => {
 		const sessionId = await host.openLanqiaoSession(1, 'global');
 		assert.equal((await host.readOjLogin(sessionId, 1, 'lanqiao')).state, 'signed-in');
 		await assert.rejects(host.readOjLogin(sessionId, 2, 'lanqiao'), /owner/);
+		let releaseAccount;
+		holdAccount = new Promise(resolve => { releaseAccount = resolve; });
+		const loginStarted = new Promise(resolve => { accountStarted = resolve; });
+		const firstLogin = host.readOjLogin(sessionId, 1, 'lanqiao', 'login-first');
+		const secondLogin = host.readOjLogin(sessionId, 1, 'lanqiao', 'login-second');
+		await loginStarted;
+		await assert.rejects(host.readOjLogin(sessionId, 1, 'lanqiao', 'login-first'), /busy/);
+		await host.cancelOjLoginRead(2, 'login-first');
+		await host.cancelOjLoginRead(1, 'unknown-login');
+		const cancelledLogin = assert.rejects(firstLogin, /cancelled/);
+		await host.cancelOjLoginRead(1, 'login-first'); await cancelledLogin;
+		releaseAccount(); holdAccount = undefined; accountStarted = undefined;
+		assert.equal((await secondLogin).state, 'signed-in');
+		await host.cancelOjLoginRead(1, 'login-second');
+		assert.equal([...host.ojReads.keys()].filter(key => key.startsWith('login:')).length, 0);
 		const document = await host.readOjStatement(1, 'global', problem, 'read', { family: 'c' });
 		assert.equal(document.limits[0].value, '2 s'); assert.deepEqual(document.samples, [{ input: '1 2\n', output: '3\n' }]);
 		const catalogue = await host.readOjLanguages(1, 'global', problem, 'catalogue'); assert.equal(catalogue.languages[0].id, 'cpp');

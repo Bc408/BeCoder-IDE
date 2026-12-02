@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { fileURLToPath } from 'url';
-import { type ISourceSnapshot, type ProblemRef, type LanguageOption, type SubmissionProgress, type SubmissionEvaluation, type SubmissionOutcome, type RecordRef, type RecordSnapshot, validateProblemRef, validateRecordRef } from './domain';
+import { type ISourceSnapshot, type ProblemRef, type LanguageOption, type SubmissionProgress, type SubmissionEvaluation, type SubmissionOutcome, type RecordRef, type RecordSnapshot, validateProblemRef, validateRecordRef, validateOutcome } from './domain';
 import type { OjAdapter, SubmissionSession } from './adapters/adapter';
 import { resolveProblem } from './problemResolver';
 import type { SiteDirectories, SiteId } from './settings';
@@ -23,7 +23,7 @@ export interface SubmissionHost {
 	onLanguages?(problem: ProblemRef, options: readonly LanguageOption[]): void;
 	confirmDraft(fileName: string): Promise<boolean>;
 	runWithProgress<T>(fileName: string, operation: (progress: (value: SubmissionProgress) => void) => Promise<T>): Promise<T>;
-	openRecord(record: RecordRef, sourceUri: string, scope?: IBeaconCollectionScope, attemptId?: string, presentation?: ImportPresentation): Promise<void>;
+	openRecord(record: RecordRef, sourceUri: string, scope?: IBeaconCollectionScope, attemptId?: string, presentation?: ImportPresentation, initial?: RecordSnapshot): Promise<void>;
 	/** Returning false from finish means the preview owns presentation; do not reopen it later. */
 	beginEvaluation?(value: SubmissionEvaluation, sourceUri: string, scope?: IBeaconCollectionScope, presentation?: ImportPresentation): { update(value: SubmissionEvaluation): void; finish(outcome?: SubmissionOutcome): boolean | void };
 	onEvaluation?(attemptId: string, evaluation: SubmissionEvaluation, sourceUri: string, scope: IBeaconCollectionScope | undefined): void;
@@ -103,6 +103,7 @@ export class SubmissionController {
 							else { evaluation = this.host.beginEvaluation?.(value.evaluation, snapshot.uri, scope, presentation); }
 						} catch { /* A preview failure cannot interrupt an already dispatched submission. */ }
 					}, signal);
+					outcome = validateOutcome(outcome);
 					if (outcome.kind === 'record' && outcome.observed) {
 						try {
 							const record = validateRecordRef(outcome.record);
@@ -129,7 +130,7 @@ export class SubmissionController {
 					await this.releaseSession(request);
 					if (this.active === request) { this.active = undefined; }
 					if (this.disposed || !revealRecord) { return outcome; }
-					try { await this.host.openRecord(record, snapshot.uri, scope, outcome.observed?.attemptId, ...(presentation ? [presentation] : [])); }
+					try { await this.host.openRecord(record, snapshot.uri, scope, outcome.observed?.attemptId, presentation, outcome.observed?.snapshot); }
 					catch (error) { throw new OperationError('track', 'record', error instanceof Error ? error.message : String(error), record); }
 				} else if (outcome.kind === 'unconfirmed') {
 					if (validateProblemRef(outcome.problem).url !== problem.url || !outcome.attemptId) { throw new OperationError('confirm', 'unconfirmed', 'The submission receipt could not be confirmed.'); }

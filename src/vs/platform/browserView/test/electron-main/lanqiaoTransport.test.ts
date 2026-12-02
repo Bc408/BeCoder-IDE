@@ -10,6 +10,32 @@ import { lanqiaoFixtureProblem as problem } from './lanqiaoFixtures.js';
 
 // eslint-disable-next-line local/code-ensure-no-disposables-leak-in-test -- Finite EventEmitter request doubles.
 suite('Lanqiao fixed native operations', () => {
+	test('network failures expose safe classification and the actual dispatch boundary', async () => {
+		for (const mode of ['create', 'dispatch', 'response'] as const) {
+			let calls = 0;
+			const factory = (() => {
+				calls++;
+				if (mode === 'create') { throw new Error('Cookie=SECRET; source=SECRET'); }
+				const req = new EventEmitter() as EventEmitter & { end(): void; abort(): void; setHeader(): void };
+				req.abort = () => { }; req.setHeader = () => { };
+				req.end = () => queueMicrotask(() => {
+					if (mode === 'dispatch') { req.emit('error', new Error('net::ERR_CONNECTION_RESET Cookie=SECRET')); }
+					else { const response = Object.assign(new EventEmitter(), { statusCode: 200 }); req.emit('response', response); response.emit('error', new Error('net::ERR_CONNECTION_CLOSED report=SECRET')); }
+				});
+				return req as unknown as Electron.ClientRequest;
+			}) as typeof import('electron').net.request;
+			await assert.rejects(createLanqiaoTransport({} as Electron.Session, factory).request({ kind: 'account' }, new AbortController().signal), error => {
+				const failure = error as Error & { operation: string; failure: string; dispatchReached: boolean; responseStatus?: number };
+				assert.strictEqual(failure.operation, 'account');
+				assert.strictEqual(failure.failure, mode === 'create' ? 'other' : 'transient-network');
+				assert.strictEqual(failure.dispatchReached, mode !== 'create');
+				assert.strictEqual(failure.responseStatus, mode === 'response' ? 200 : undefined);
+				assert.doesNotMatch(failure.message + JSON.stringify(failure), /SECRET/);
+				return true;
+			});
+			assert.strictEqual(calls, 1, 'transport must never retry');
+		}
+	});
 	test('one source dispatch uses bound Session, manual redirects and original body', async () => {
 		let calls = 0, sent = '', target: Electron.ClientRequestConstructorOptions | undefined;
 		const session = {} as Electron.Session;

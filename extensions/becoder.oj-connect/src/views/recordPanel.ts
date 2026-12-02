@@ -6,7 +6,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import type { OjAdapter } from '../adapters/adapter';
-import { type RecordRef, type RecordSnapshot, type SubmissionEvaluation, type SubmissionOutcome, validateRecordRef } from '../domain';
+import { type RecordRef, type RecordSnapshot, type SubmissionEvaluation, type SubmissionOutcome, validateRecordRef, validateRecordForRef } from '../domain';
 import type { IBeaconCollectionScope } from 'becoder-beacon';
 import { RecordController } from '../recordController';
 import { Panel, labels } from './webview';
@@ -20,43 +20,58 @@ export interface RecordCapture { accept(snapshot: RecordSnapshot): void; finish(
 
 export class RecordPanel implements vscode.Disposable {
 	private readonly panels = new Map<string, RecordView>();
+	private readonly openings = new Map<string, object>();
 	private readonly views = new Set<RecordView>();
 	private disposed = false;
-	constructor(private readonly context: vscode.ExtensionContext, private readonly adapters: readonly OjAdapter[], private readonly openLink: (url: string) => Promise<void>, private readonly release: (record: RecordRef) => Promise<void>, private readonly queryPending?: (outcome: PendingOutcome, sourceUri: string, adopt: (record: RecordRef) => void, isOpen: () => boolean, scope?: IBeaconCollectionScope, onPresentation?: (layout: SourceLayout) => void) => () => Promise<void>, private readonly capture?: (ref: RecordRef, sourceUri: string, scope: IBeaconCollectionScope | undefined, attemptId?: string) => RecordCapture, private readonly preparePresentation?: (sourceUri: string, presentation?: ImportPresentation) => Promise<SourceLayout | undefined>) { }
-	async open(input: RecordRef, sourceUri = '', scope?: IBeaconCollectionScope, attemptId?: string, presentation?: ImportPresentation): Promise<void> {
+	constructor(private readonly context: vscode.ExtensionContext, private readonly adapters: readonly OjAdapter[], private readonly openLink: (url: string) => Promise<void>, private readonly release: (record: RecordRef) => Promise<void>, private readonly queryPending?: (outcome: PendingOutcome, sourceUri: string, adopt: (record: RecordRef, initial?: RecordSnapshot) => void, isOpen: () => boolean, scope?: IBeaconCollectionScope, onPresentation?: (layout: SourceLayout) => void) => () => Promise<void>, private readonly capture?: (ref: RecordRef, sourceUri: string, scope: IBeaconCollectionScope | undefined, attemptId?: string) => RecordCapture, private readonly preparePresentation?: (sourceUri: string, presentation?: ImportPresentation) => Promise<SourceLayout | undefined>) { }
+	async open(input: RecordRef, sourceUri = '', scope?: IBeaconCollectionScope, attemptId?: string, presentation?: ImportPresentation, initial?: RecordSnapshot): Promise<void> {
 		const ref = validateRecordRef(input), existing = this.panels.get(ref.url);
-		const version = existing ? ++existing.presentationVersion : undefined;
-		const display = readPresentation(presentation);
-		const layout = sourceUri && this.preparePresentation ? await this.preparePresentation(sourceUri, display).catch(() => undefined) : undefined;
-		if (this.disposed || existing?.closed || existing && existing.presentationVersion !== version) { return; }
-		if (existing) { existing.present(layout); return; }
-		if (!this.adapters.some(item => item.site === ref.problem.site)) { throw new Error(vscode.l10n.t('This site is not available yet.')); }
-		const view = this.create({ kind: 'record', labels: labels(), record: ref, sourceName: this.sourceName(sourceUri, ref.problem.nativeId) }, sourceUri, scope, layout);
-		view.attemptId = attemptId;
-		this.panels.set(ref.url, view); void view.track();
+		const snapshot = initial === undefined ? undefined : validateRecordForRef(ref, initial);
+		const opening = {}; this.openings.set(ref.url, opening);
+		try {
+			const version = existing ? ++existing.presentationVersion : undefined;
+			if (existing && snapshot && !this.disposed && !existing.closed) { existing.attemptId = attemptId ?? existing.attemptId; this.seed(existing, ref, snapshot); }
+			const display = readPresentation(presentation);
+			const layout = sourceUri && this.preparePresentation ? await this.preparePresentation(sourceUri, display).catch(() => undefined) : undefined;
+			if (this.disposed || this.openings.get(ref.url) !== opening || this.panels.get(ref.url) !== existing || existing?.closed || existing && existing.presentationVersion !== version) { return; }
+			if (existing) { existing.present(layout); return; }
+			if (!this.adapters.some(item => item.site === ref.problem.site)) { throw new Error(vscode.l10n.t('This site is not available yet.')); }
+			const view = this.create({ kind: 'record', labels: labels(), record: ref, snapshot, sourceName: this.sourceName(sourceUri, ref.problem.nativeId) }, sourceUri, scope, layout);
+			view.attemptId = attemptId;
+			this.panels.set(ref.url, view); if (snapshot) { this.seed(view, ref, snapshot); } else { void view.track(); }
+		} finally { if (this.openings.get(ref.url) === opening) { this.openings.delete(ref.url); } }
+	}
+	private seed(view: RecordView, ref: RecordRef, snapshot: RecordSnapshot): void {
+		view.stop();
+		const stopped = ref.problem.site === 'luogu' && snapshot.phase === 'unknown';
+		view.update({ snapshot, tracking: false, canRetry: stopped, message: stopped ? snapshot.rawStatus === 'N/A' ? vscode.l10n.t('This result is hidden. Continue querying to check for updates.') : vscode.l10n.t('This result has an unrecognized status. Continue querying to check for updates.') : undefined });
+		if (snapshot.phase !== 'finished' && !stopped) { void view.track(); }
 	}
 	beginEvaluation(value: SubmissionEvaluation, sourceUri: string, scope?: IBeaconCollectionScope, presentation?: ImportPresentation) {
 		const view = this.create({ kind: 'record', labels: labels(), submission: value, sourceName: this.sourceName(sourceUri, value.problem.nativeId), tracking: true }, sourceUri, scope, undefined, readPresentation(presentation));
 		view.attemptId = value.attemptId;
 		let settled = false;
-		const adopt = (input: RecordRef) => {
+		const adopt = (input: RecordRef, initial?: RecordSnapshot) => {
 			const ref = validateRecordRef(input);
+			const snapshot = initial === undefined ? undefined : validateRecordForRef(ref, initial);
 			if (ref.problem.url !== value.problem.url || ref.problem.site !== value.problem.site || ref.problem.nativeId !== value.problem.nativeId) { throw new Error('lanqiao-record-mismatch'); }
 			if (view.closed) { void this.release(ref).catch(() => undefined); return; }
 			view.retry = undefined;
-			view.update({ record: ref, tracking: true, message: undefined, canRetry: false });
+			view.stop(); view.update({ record: ref, snapshot, tracking: !snapshot, message: undefined, canRetry: false });
 			this.panels.set(ref.url, view);
-			void view.track();
+			if (snapshot) { this.seed(view, ref, snapshot); } else { void view.track(); }
 		};
 		return {
 			update: (next: SubmissionEvaluation) => {
-				if (next.attemptId) { view.attemptId = next.attemptId; }
-				if (!settled && !view.closed && next.problem.url === value.problem.url && next.problem.site === value.problem.site && next.problem.nativeId === value.problem.nativeId) { view.update({ submission: next }); }
+				if (!settled && !view.closed && next.problem.url === value.problem.url && next.problem.site === value.problem.site && next.problem.nativeId === value.problem.nativeId) {
+					if (next.attemptId) { view.attemptId = next.attemptId; }
+					view.update({ submission: next });
+				}
 			},
 			finish: (outcome?: SubmissionOutcome) => {
 				if (settled) { return false; } settled = true;
 				// This preview owns result presentation, including closure during later async cleanup.
-				if (outcome?.kind === 'record') { view.attemptId = outcome.observed?.attemptId ?? view.attemptId; adopt(outcome.record); return false; }
+				if (outcome?.kind === 'record') { view.attemptId = outcome.observed?.attemptId ?? view.attemptId; adopt(outcome.record, outcome.observed?.snapshot); return false; }
 				if (view.closed) { return false; }
 				if (outcome?.kind === 'unconfirmed') {
 					view.attemptId = outcome.attemptId;
@@ -127,5 +142,5 @@ export class RecordPanel implements vscode.Disposable {
 		} else { mount(layout); }
 		return view;
 	}
-	dispose(): void { this.disposed = true; for (const view of this.views) { view.closed = true; view.stop(); view.panel?.dispose(); } this.views.clear(); this.panels.clear(); }
+	dispose(): void { this.disposed = true; for (const view of this.views) { view.closed = true; view.stop(); view.panel?.dispose(); } this.views.clear(); this.panels.clear(); this.openings.clear(); }
 }

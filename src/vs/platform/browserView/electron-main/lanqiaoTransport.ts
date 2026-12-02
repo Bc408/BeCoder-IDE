@@ -17,6 +17,14 @@ export type LanqiaoOperation = { kind: 'account' | 'catalogue-page' }
 	| { kind: 'report'; problem: ProblemRef; id: string };
 export interface LanqiaoResponse { readonly status: number; readonly body: string }
 export interface LanqiaoTransport { request(operation: LanqiaoOperation, signal: AbortSignal, beforeDispatch?: () => void): Promise<LanqiaoResponse> }
+export class LanqiaoRequestError extends Error {
+	constructor(readonly operation: LanqiaoOperation['kind'], readonly failure: 'transient-network' | 'timeout' | 'cancelled' | 'invalid-response' | 'other', readonly dispatchReached: boolean, readonly responseStatus?: number) {
+		super('lanqiao-request-' + (failure === 'other' ? 'failed' : failure));
+	}
+}
+function networkFailure(error: unknown): 'transient-network' | 'other' {
+	return error instanceof Error && /\bnet::ERR_(?:CONNECTION_RESET|CONNECTION_CLOSED|TIMED_OUT|NETWORK_CHANGED)\b/.test(error.message) ? 'transient-network' : 'other';
+}
 function target(operation: LanqiaoOperation): { url: string; method: 'GET' | 'POST'; body?: string } {
 	const origin = 'https://www.lanqiao.cn';
 	if (operation.kind === 'account') { return { url: origin + '/api/v2/user/basic/', method: 'GET' }; }
@@ -56,30 +64,32 @@ export function createLanqiaoTransport(session: Session, factory?: typeof import
 			const request = factory ?? (await import('electron')).net.request;
 			signal.throwIfAborted();
 			return new Promise<LanqiaoResponse>((resolve, reject) => {
-				let req: Electron.ClientRequest, done = false;
+				let req: Electron.ClientRequest, done = false, dispatched = false, responseStatus: number | undefined;
 				try { req = request({ url: endpoint.url, method: endpoint.method, session, useSessionCookies: true, redirect: 'manual', cache: 'no-store' }); }
-				catch { reject(new Error('lanqiao-request-failed')); return; }
+				catch (error) { reject(new LanqiaoRequestError(operation.kind, networkFailure(error), false)); return; }
 				const finish = (value?: LanqiaoResponse, error?: unknown) => {
 					if (done) { return; } done = true; clearTimeout(timer); signal.removeEventListener('abort', abort);
 					if (error !== undefined) { reject(error); } else { resolve(value!); }
 					try { req.abort(); } catch { /* Result already settled. */ }
 				};
-				const abort = () => finish(undefined, new Error('lanqiao-request-cancelled'));
-				const timer = setTimeout(() => finish(undefined, new Error('lanqiao-request-timeout')), 15000);
+				const abort = () => finish(undefined, new LanqiaoRequestError(operation.kind, 'cancelled', dispatched, responseStatus));
+				const timer = setTimeout(() => finish(undefined, new LanqiaoRequestError(operation.kind, 'timeout', dispatched, responseStatus)), 15000);
 				signal.addEventListener('abort', abort, { once: true });
 				req.on('redirect', status => finish({ status, body: '' }));
-				req.on('error', () => finish(undefined, new Error('lanqiao-request-failed')));
+				req.on('error', error => finish(undefined, new LanqiaoRequestError(operation.kind, networkFailure(error), dispatched, responseStatus)));
 				req.on('response', response => {
+					responseStatus = response.statusCode;
 					const chunks: Buffer[] = []; let size = 0;
-					response.on('error', () => finish(undefined, new Error('lanqiao-response-failed')));
-					response.on('data', (chunk: Buffer) => { if (done) { return; } size += chunk.length; if (size > 4 * 1024 * 1024) { finish(undefined, new Error('lanqiao-response-too-large')); } else { chunks.push(chunk); } });
+					response.on('error', error => finish(undefined, new LanqiaoRequestError(operation.kind, networkFailure(error), dispatched, responseStatus)));
+					if (responseStatus !== 200) { finish({ status: responseStatus, body: '' }); return; }
+					response.on('data', (chunk: Buffer) => { if (done) { return; } size += chunk.length; if (size > 4 * 1024 * 1024) { finish(undefined, new LanqiaoRequestError(operation.kind, 'invalid-response', dispatched, responseStatus)); } else { chunks.push(chunk); } });
 					response.on('end', () => finish({ status: response.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
 				});
 				try {
 					req.setHeader('Accept', endpoint.method === 'POST' ? 'application/json' : '*/*');
 					if (endpoint.body !== undefined) { req.setHeader('Content-Type', 'application/json'); req.setHeader('Origin', 'https://www.lanqiao.cn'); }
-					signal.throwIfAborted(); beforeDispatch?.(); req.end(endpoint.body);
-				} catch (error) { finish(undefined, error); }
+					signal.throwIfAborted(); beforeDispatch?.(); dispatched = true; req.end(endpoint.body);
+				} catch { finish(undefined, new LanqiaoRequestError(operation.kind, signal.aborted ? 'cancelled' : 'other', dispatched)); }
 			});
 		}
 	};

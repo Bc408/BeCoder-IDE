@@ -45,12 +45,15 @@ labels.status_Judging = '正在评测';
 labels.status_Compiling = '正在编译';
 const server = createServer(async (req, res) => {
 	try {
-		if (req.url === '/accounts') {
+		if (req.url === '/accounts' || req.url.startsWith('/accounts?')) {
+			const query = new URL(req.url, 'http://127.0.0.1').searchParams, english = query.get('locale') === 'en';
+			const checkState = query.get('check');
+			const text = value => english ? value : translations[value] ?? value;
 			const names = { luogu: '洛谷', atcoder: 'AtCoder', nowcoder: '牛客', codeforces: 'Codeforces', lanqiao: '蓝桥' };
-			const rows = Object.keys(names).map(site => ({ site, state: site === 'luogu' ? 'signed-in' : site === 'lanqiao' ? 'unavailable' : site === 'codeforces' ? 'unknown' : 'signed-out' }));
+			const rows = Object.keys(names).map(site => ({ site, checkState: checkState ?? 'complete', state: checkState ? 'unknown' : site === 'luogu' ? 'signed-in' : site === 'lanqiao' ? 'unavailable' : site === 'codeforces' ? 'unknown' : 'signed-out' }));
 			const icons = Object.fromEntries(Object.keys(names).map(site => [site, '/' + site + (site === 'luogu' || site === 'codeforces' ? '.svg' : '.png')]));
 			res.setHeader('Content-Type', 'text/html; charset=utf-8');
-			res.end(loginContent(rows, names, { 'signed-in': '已登录', 'signed-out': '未登录', unknown: '未检查', unavailable: '未接入' }, icons, '\'self\'', 'fixture', { enabled: false, label: translations['ACM Mode'] }, { enabled: true, label: translations['Create Subfolders for Contests'] }, { enabled: false, label: translations['Show Statement on the Left'] }).replace('<script nonce="fixture">', '<script nonce="fixture">window.__messages=[];window.acquireVsCodeApi=()=>({postMessage:m=>window.__messages.push(m)});'));
+			res.end(loginContent(rows, names, { 'signed-in': text('Signed in'), 'signed-out': text('Signed out'), unknown: text('Not checked'), unavailable: text('Not connected yet') }, icons, '\'self\'', 'fixture', { enabled: false, label: text('ACM Mode') }, { enabled: true, label: text('Create Subfolders for Contests') }, { enabled: false, label: text('Show Statement on the Left') }, { idle: '', checking: text('Checking…'), complete: '', failed: text('Check failed. Refresh to retry.') }).replace('<script nonce="fixture">', '<script nonce="fixture">window.__messages=[];window.acquireVsCodeApi=()=>({postMessage:m=>window.__messages.push(m)});'));
 		} else if (/^\/((luogu|codeforces)\.svg|(atcoder|nowcoder|lanqiao)\.png)$/.test(req.url)) {
 			res.setHeader('Content-Type', req.url.endsWith('.svg') ? 'image/svg+xml' : 'image/png');
 			res.end(await readFile(path.resolve('resources', req.url.slice(1))));
@@ -788,7 +791,7 @@ try {
 		const infoLabels = await page.locator('.record-info > div > span:first-child').allTextContents();
 		assert.ok(infoLabels.indexOf(labels.language) < infoLabels.indexOf(labels.codeLength), 'language precedes code length like upstream');
 		assert.equal(await page.getByText(labels.owner, { exact: true }).count(), site === 'luogu' ? 1 : 0, 'only Luogu retains its owner row');
-		assert.equal(await page.getByRole('button', { name: '继续查询', exact: true }).count(), 0);
+		assert.equal(await page.getByRole('button', { name: '继续查询', exact: true }).count(), 1, 'terminal records retain an explicit update action without starting another read');
 		assert.equal(await page.getByRole('button', { name: '停止跟踪', exact: true }).count(), 0);
 		assert.equal(await page.getByText('无法读取提交源码', { exact: true }).count(), 0);
 		assert.ok(await page.locator('.testcase').count() > 0);
@@ -1026,6 +1029,45 @@ try {
 	assert.ok((await page.locator('.record-info').textContent()).includes('C++（g++17）'), 'selected language survives an omitted official label');
 	assert.equal(await page.getByRole('link', { name: labels.viewSource }).count(), 1);
 	await page.screenshot({ path: path.join(output, 'lanqiao-progress-finished.png'), fullPage: true });
+	const retainedState = state, Module = require('module'), originalLoad = Module._load, recordModulePath = require.resolve('../out/views/recordPanel.js');
+	let queryAction, explicitReads = 0;
+	delete require.cache[recordModulePath];
+	Module._load = function (id, ...args) {
+		if (id === 'vscode') { return { l10n: { t: value => translations[value] ?? value } }; }
+		if (id === './webview') { return { labels: () => labels, Panel: class {
+			constructor(_context, value, action) { state = value; queryAction = action; }
+			update(value) { Object.assign(state, value); } reveal() { } dispose() { }
+		} }; }
+		return originalLoad.call(this, id, ...args);
+	};
+	let explicitPanel;
+	try {
+		const { RecordPanel } = require(recordModulePath);
+		explicitPanel = new RecordPanel({}, [{ site: 'lanqiao', readRecord: async ref => { assert.deepEqual(ref, lanqiaoRecord); explicitReads++; throw new Error('lanqiao-request-failed'); } }], async () => { }, async () => { });
+	} finally { Module._load = originalLoad; delete require.cache[recordModulePath]; }
+	try {
+		await explicitPanel.open(lanqiaoRecord, '', undefined, undefined, undefined, retainedState.snapshot);
+		assert.equal(explicitReads, 0, 'opening a complete verified snapshot never rereads it automatically');
+		await page.goto(url); await page.locator('.record-verdict').waitFor();
+		const query = page.getByRole('button', { name: labels.continueQuery, exact: true });
+		assert.equal(await query.count(), 1, 'the real terminal page exposes its explicit readonly query action');
+		await page.evaluate(() => { window.__messages = []; }); await query.click();
+		const actions = await page.evaluate(() => window.__messages.filter(value => value.data?.action === 'continueQuery').map(value => value.data));
+		assert.deepEqual(actions, [{ action: 'continueQuery' }]);
+		await queryAction(actions[0]); await updateLanqiao();
+		assert.equal(explicitReads, 1, 'one real button click reads only the original record once');
+		assert.equal(await page.locator('.record-verdict').textContent(), 'Accepted');
+		assert.equal(await page.locator('.testcase').count(), 2, 'the failed user refresh retains the official snapshot and point cards');
+		assert.equal(await page.getByRole('button', { name: labels.continueQuery, exact: true }).count(), 1);
+		assert.equal(await page.locator('.spinner').count(), 0);
+	} finally { explicitPanel.dispose(); state = retainedState; }
+	state.canRetry = true; state.message = translations['Could not update this record: {0} Continue querying this record; no code will be resent.'].replace('{0}', '网络暂时不可用。');
+	await updateLanqiao(); await page.locator('.notice').waitFor();
+	assert.equal(await page.locator('.record-verdict').textContent(), 'Accepted');
+	assert.equal(await page.locator('.testcase').count(), 2, 'a failed refresh retains the verified point cards');
+	assert.equal(await page.getByRole('button', { name: labels.continueQuery }).count(), 1);
+	assert.equal(await page.locator('.spinner').count(), 0);
+	await page.screenshot({ path: path.join(output, 'lanqiao-verified-refresh-failed.png'), fullPage: true });
 	for (const [locale, localLabels] of [['zh-cn', labels], ['en', englishLabels]]) {
 		for (const width of [320, 520]) {
 			await page.setViewportSize({ width, height: 650 });
@@ -1114,10 +1156,28 @@ try {
 	}
 	await page.getByRole('button', { name: 'AtCoder', exact: true }).click();
 	assert.deepEqual(await page.evaluate(() => window.__messages), [{ site: 'atcoder' }]);
-	await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: { rows: [{ site: 'atcoder', state: 'signed-in', text: '已登录 · fixture-user' }] } })));
+	await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: { rows: [{ site: 'atcoder', state: 'signed-in', checkState: 'complete', text: '已登录 · fixture-user' }] } })));
 	assert.equal(await page.locator('[data-site="atcoder"] img').evaluate(element => getComputedStyle(element).opacity), '1');
 	assert.equal(await page.locator('[data-site="atcoder"] .status').textContent(), '已登录 · fixture-user');
 	for (const width of [240, 320, 500]) { await page.setViewportSize({ width, height: 300 }); await page.screenshot({ path: path.join(output, 'accounts-' + width + '.png') }); }
+	for (const locale of ['en', 'zh-cn']) {
+		for (const checkState of ['checking', 'failed']) {
+			const text = value => locale === 'en' ? value : translations[value];
+			await page.goto(url + `accounts?locale=${locale}&check=${checkState}`);
+			const expected = text(checkState === 'checking' ? 'Checking…' : 'Check failed. Refresh to retry.');
+			assert.deepEqual(await page.locator('.status').allTextContents(), Array(5).fill(expected), 'SSR exposes the current probe state in both locales');
+			assert.equal(await page.locator(`[data-state="unknown"][data-check-state="${checkState}"]`).count(), 5);
+			const nextState = checkState === 'checking' ? 'failed' : 'checking';
+			const nextText = text(nextState === 'checking' ? 'Checking…' : 'Check failed. Refresh to retry.');
+			await page.evaluate(({ checkState, text }) => window.dispatchEvent(new MessageEvent('message', { data: { rows: [{ site: 'lanqiao', state: 'unknown', checkState, text }] } })), { checkState: nextState, text: nextText });
+			assert.equal(await page.locator('[data-site="lanqiao"]').getAttribute('data-check-state'), nextState);
+			assert.equal(await page.locator('[data-site="lanqiao"] .status').textContent(), nextText);
+			assert.equal(await page.locator('[data-site="lanqiao"] .status').getAttribute('title'), nextText);
+			await page.getByRole('button', { name: '蓝桥', exact: true }).click();
+			assert.deepEqual(await page.evaluate(() => window.__messages.filter(message => message.site)), [{ site: 'lanqiao' }]);
+			await page.screenshot({ path: path.join(output, `accounts-${locale}-${checkState}.png`) });
+		}
+	}
 	assert.deepEqual(errors, []);
 	console.log(JSON.stringify({ passed: true, sites: 5, acmMode: true, acmLiveToggle: true, acmRecreation: true, acmLanqiaoReceipt: true, stoppedResultQuery: true, copyIcons: true, math: true, samplesPreserved: true, hostileMarkupRejected: true, fixedActions: true, metadata: true, judgingAnimation: true, terminalStopsAnimation: true, narrowSubmission: true }));
 } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }

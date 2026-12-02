@@ -79,14 +79,18 @@ export function validateOutcome(raw: unknown): SubmissionOutcome {
 	if (value.kind === 'record') {
 		const record = validateRecordRef(value.record);
 		if (value.observed === undefined) { return { kind: 'record', record }; }
-		const observed = object(value.observed), attemptId = text(observed.attemptId, 100), snapshot = validateRecord(observed.snapshot);
-		if (snapshot.ref.url !== record.url || snapshot.ref.problem.url !== record.problem.url) { throw new Error('oj-connect-invalid-receipt'); }
+		const observed = object(value.observed), attemptId = text(observed.attemptId, 100), snapshot = validateRecordForRef(record, observed.snapshot);
 		return { kind: 'record', record, observed: { attemptId, snapshot } };
 	}
 	if (value.kind === 'not-sent') { return { kind: 'not-sent', reason: text(value.reason, 2000) }; }
 	if (value.kind === 'rejected') { return { kind: 'rejected', reason: text(value.reason, 2000) }; }
 	if (value.kind === 'unconfirmed') { return { kind: 'unconfirmed', problem: validateProblemRef(value.problem), attemptId: text(value.attemptId, 200), message: text(value.message, 2000) }; }
 	throw new Error('oj-connect-invalid-receipt');
+}
+export function validateRecordForRef(input: RecordRef, raw: unknown): RecordSnapshot {
+	const ref = validateRecordRef(input), snapshot = validateRecord(raw), actual = snapshot.ref;
+	if (actual.id !== ref.id || actual.url !== ref.url || actual.problem.site !== ref.problem.site || actual.problem.nativeId !== ref.problem.nativeId || actual.problem.url !== ref.problem.url) { throw new Error('oj-connect-invalid-record-receipt'); }
+	return snapshot;
 }
 export function validateLanguageCatalogue(raw: unknown, site: SiteId): import('becoder-oj-connect').LanguageCatalogue {
 	const value = object(raw);

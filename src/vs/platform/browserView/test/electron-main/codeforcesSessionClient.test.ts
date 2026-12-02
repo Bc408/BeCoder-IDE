@@ -38,6 +38,26 @@ suite('Codeforces Session ownership and confirmation', () => {
 		}); clients.push(client);
 		return { client, traces, posts: () => posted, reads: () => sourceReads, result: (value: Record<string, unknown>) => { protocol = value; }, owner: (value: string) => { owner = value; }, form: (value: string) => { formHtml = value; }, list: (value: string, prior = '') => { after = value; before = prior; }, contest: (value: string) => { contestRows = value; }, source: (value: string) => { recordSource = value; }, receipt: (code: number, url = location, body = '') => { status = code; location = url; responseBody = body; }, changed: () => changed(), hold: (callback: (url: string) => Promise<void>) => { onGet = callback; }, challenge: (value: boolean) => { challenge = value; }, loseReceipt: () => { lostReceipt = true; }, failRead: (value: boolean) => { readFailure = value; }, pages: (value: string) => { nextPage = value; }, page: (page: number, html: string) => { listPages.set(page, html); } };
 	}
+	test('a new client with the same account cannot restore old preparation or attempt permits', async () => {
+		const old = fixture(), prepared = await old.client.prepare(cfProblem, signal());
+		const result = await old.client.submit(cfProblem, payload, prepared.ownerKey, 'old-process', signal());
+		assert.strictEqual(result.kind, 'record'); old.client.dispose();
+		const fresh = fixture();
+		assert.strictEqual((await fresh.client.login(signal())).state, 'signed-in');
+		await assert.rejects(fresh.client.reconcile('old-process', signal()), /attempt-unowned/);
+		assert.strictEqual((await fresh.client.submit(cfProblem, payload, prepared.ownerKey, 'old-process', signal())).kind, 'not-sent');
+		if (result.kind === 'record') { await assert.rejects(fresh.client.readRecord(result.record, signal())); }
+		assert.strictEqual(fresh.posts(), 0);
+	});
+	test('a successful form GET is followed by a separate safe parse failure and no source POST', async () => {
+		const f = fixture();
+		f.form(cfForm + '<script>window._ftaa=secretTokenFromCookie("SECRET")</script>');
+		await assert.rejects(f.client.prepare(cfProblem, signal()), /codeforces-nonliteral-token/);
+		assert.ok(f.traces.some(value => value.event === 'operation-complete' && value.details.phase === 'submit-form'));
+		assert.ok(f.traces.some(value => value.event === 'parse-failed' && value.details.phase === 'submit-form' && value.details.reason === 'codeforces-nonliteral-token'));
+		assert.doesNotMatch(JSON.stringify(f.traces), /SECRET|secretTokenFromCookie|fixture-cookie/);
+		assert.strictEqual(f.posts(), 0);
+	});
 	test('reads only current C/C++ form options without preparing a submission or reading account history', async () => {
 		const f = fixture(), requests: string[] = [];
 		f.hold(async url => { requests.push(url); });

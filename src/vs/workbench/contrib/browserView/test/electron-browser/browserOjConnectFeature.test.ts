@@ -109,9 +109,13 @@ function lanqiaoFixture() {
 	let scope = BrowserViewStorageScope.Global, sends = 0, cancelled = 0;
 	let finish!: (value: unknown) => void;
 	let holdRead: (() => Promise<void>) | undefined;
+	let holdScope: (() => Promise<void>) | undefined, holdLogin: (() => Promise<void>) | undefined;
+	const loginReads: unknown[][] = [], loginCancels: unknown[][] = [];
 	const main = {
 		getChannel: () => ({
 			listen: () => Event.None, call: async (name: string, args: unknown[]) => {
+				if (name === 'readOjLogin') { loginReads.push(args); await holdLogin?.(); return { site: 'lanqiao', state: 'signed-in' }; }
+				if (name === 'cancelOjLoginRead') { loginCancels.push(args); }
 				if (name === 'openLanqiaoSession') { return String(args[1]); }
 				if (name === 'prepareLanqiaoTask') { return { ownerKey: 'owner-key', hasDraft: false, languages: [{ id: 'cpp', family: 'cpp', label: 'C++（g++17）' }] }; }
 				if (name === 'submitLanqiaoTask') { sends++; return new Promise(resolve => { finish = resolve; }); }
@@ -121,15 +125,42 @@ function lanqiaoFixture() {
 			}
 		})
 	};
-	const browsers = { getKnownBrowserViews: () => new Map(), resolveStorageScope: async () => scope, onDidChangeStorageScope: scopeChanged.event };
+	const browsers = { getKnownBrowserViews: () => new Map(), resolveStorageScope: async () => { await holdScope?.(); return scope; }, onDidChangeStorageScope: scopeChanged.event };
 	const extensions = { getExtensionsStatus: () => ({ 'becoder.oj-connect': { activationStarted: true } }), onWillStop: stopped.event, onDidChangeExtensions: Event.None, onDidChangeExtensionsStatus: Event.None };
 	const contribution = new BrowserOjConnectContribution({ editors: [] } as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[0], browsers as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[1], { executeCommand: async () => undefined } as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[2], main as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[3], extensions as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[4]);
 	const execute = async (suffix: string, ...args: unknown[]): Promise<any> => CommandsRegistry.getCommand('_becoder.ojConnect.lanqiao.' + suffix)!.handler(undefined!, ...args);
-	return { problem, record, execute, get sends() { return sends; }, get cancelled() { return cancelled; }, finish: (value: unknown) => finish(value), setScope: (value: BrowserViewStorageScope) => { scope = value; scopeChanged.fire(); }, holdRead: (value: () => Promise<void>) => { holdRead = value; }, dispose: () => { contribution.dispose(); scopeChanged.dispose(); stopped.dispose(); } };
+	return { problem, record, execute, loginReads, loginCancels, stop: () => stopped.fire(), holdScope: (value: () => Promise<void>) => { holdScope = value; }, holdLogin: (value: () => Promise<void>) => { holdLogin = value; }, get sends() { return sends; }, get cancelled() { return cancelled; }, finish: (value: unknown) => finish(value), setScope: (value: BrowserViewStorageScope) => { scope = value; scopeChanged.fire(); }, holdRead: (value: () => Promise<void>) => { holdRead = value; }, dispose: () => { contribution.dispose(); scopeChanged.dispose(); stopped.dispose(); } };
 }
 
 suite('Lanqiao storage-scope lifecycle', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
+	test('cancel before session acquisition prevents a late login dispatch', async () => {
+		const f = lanqiaoFixture(), gate = new DeferredPromise<void>();
+		try {
+			f.holdScope(() => gate.p);
+			const reading = f.execute('loginSummary', 'login-before-session'), rejected = assert.rejects(reading);
+			const cancel = CommandsRegistry.getCommand('_becoder.ojConnect.lanqiao.cancelLoginSummary');
+			assert.ok(cancel, 'login cancellation must have a fixed command');
+			await cancel.handler(undefined!, 'login-before-session'); gate.complete(); await rejected;
+			assert.strictEqual(f.loginReads.length, 0);
+		} finally { gate.complete(); f.dispose(); }
+	});
+	test('scope and lifecycle changes retire login owners and suppress late summaries', async () => {
+		for (const change of ['scope', 'stop'] as const) {
+			const f = lanqiaoFixture(), gate = new DeferredPromise<void>();
+			try {
+				f.holdLogin(() => gate.p);
+				const reading = f.execute('loginSummary', 'login-old'), rejected = assert.rejects(reading);
+				for (let i = 0; i < 20; i++) { await Promise.resolve(); }
+				assert.strictEqual(f.loginReads.length, 1);
+				assert.strictEqual(f.loginReads[0][3], 'login-old');
+				await assert.rejects(f.execute('loginSummary', 'login-old'), /busy/);
+				if (change === 'scope') { f.setScope(BrowserViewStorageScope.Workspace); } else { f.stop(); }
+				gate.complete(); await rejected;
+				assert.deepStrictEqual(f.loginCancels[0], [mainWindow.vscodeWindowId, 'login-old']);
+			} finally { gate.complete(); f.dispose(); }
+		}
+	});
 	test('changing storage scope cancels an active native transaction and suppresses its late receipt', async () => {
 		const f = lanqiaoFixture();
 		try {

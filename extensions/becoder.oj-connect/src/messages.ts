@@ -47,6 +47,7 @@ export function userError(error: unknown): string {
 	if (message === 'codeforces-login-required') { return vscode.l10n.t('Sign in to Codeforces from the OJ Connect sidebar.'); }
 	if (message === 'codeforces-browser-verification-required') { return vscode.l10n.t('Open Codeforces in the built-in browser and complete verification manually, then retry the appropriate action.'); }
 	if (message === 'codeforces-practice-unavailable') { return vscode.l10n.t('Only ordinary ended public Codeforces contest problems in practice mode are supported.'); }
+	if (message === 'codeforces-nonliteral-token') { return vscode.l10n.t('Codeforces submission preparation failed; no source was sent. The current submission form could not be safely verified.'); }
 	if (message === 'codeforces-request-timeout') { return vscode.l10n.t('The Codeforces request timed out. Check the connection and try the action again.'); }
 	if (message === 'codeforces-session-changed') { return vscode.l10n.t('The Codeforces login session changed. Refresh its account status, then try the action again.'); }
 	if (message === 'codeforces-session-stopped') { return vscode.l10n.t('The Codeforces connection stopped. Reopen OJ Connect and try the action again.'); }
@@ -57,9 +58,21 @@ export function userError(error: unknown): string {
 	if (/^nowcoder-unsupported-(?:problem|contest)$/.test(message)) { return vscode.l10n.t('Only public Nowcoder ACM standard input/output problems and ended public individual contests are supported.'); }
 	if (message === 'atcoder-browser-verification-required') { return vscode.l10n.t('AtCoder requires manual verification. Submit in the built-in browser and complete verification manually.'); }
 	if (message === 'luogu-browser-verification-required') { return vscode.l10n.t('Please submit in the built-in browser and complete verification manually.'); }
-	if (/^(?:oj-connect|oj-statement|atcoder|luogu|nowcoder|codeforces|lanqiao)[-:]/.test(message)) {
+	// Only locally defined, already localized guidance may pass through unchanged.
+	const guidance = [
+		vscode.l10n.t('Focus the C/C++ source editor.'), vscode.l10n.t('Focus a C/C++ source in a trusted local workspace.'),
+		vscode.l10n.t('Trust this workspace before importing a problem.'), vscode.l10n.t('Open a folder before importing a problem.'),
+		vscode.l10n.t('The problem import service is unavailable.'), vscode.l10n.t('The selected workspace changed.'),
+		vscode.l10n.t('The problem import destination is no longer available.'), vscode.l10n.t('Invalid problem URL.'),
+		vscode.l10n.t('The selected source is already associated with a different problem.'),
+		vscode.l10n.t('OJ Connect cannot submit the problem saved for this source. Open its official page to submit.'),
+		vscode.l10n.t('Could not load the Luogu verification image.'), vscode.l10n.t('This site is not available yet.'),
+		vscode.l10n.t('The original source is unavailable. Reopen the problem from the source editor.')
+	];
+	if (guidance.includes(message)) { return message; }
+	if (['oj-connect-operation-timeout', 'oj-connect-page-changed', 'oj-statement-timeout', 'lanqiao-request-timeout', 'lanqiao-request-failed', 'lanqiao-request-transient-network', 'lanqiao-request-invalid-response', 'lanqiao-request-cancelled'].includes(message) || /^lanqiao-http-[1-5]\d{2}$/.test(message)) {
 		console.warn('[OJ Connect]', message);
-		return vscode.l10n.t('The website operation stopped ({0}). Check login and verification, then continue the appropriate action.', message);
+		return vscode.l10n.t('The website operation stopped ({0}). Continue the appropriate action or try again later.', message);
 	}
-	return vscode.l10n.t(message);
+	return vscode.l10n.t('The website operation stopped. Continue the appropriate action or try again later.');
 }

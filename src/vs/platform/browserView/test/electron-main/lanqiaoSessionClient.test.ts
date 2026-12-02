@@ -4,8 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { EventEmitter } from 'events';
+import * as sinon from 'sinon';
 import { LanqiaoSessionClient } from '../../electron-main/lanqiaoSessionClient.js';
-import type { LanqiaoOperation, LanqiaoResponse } from '../../electron-main/lanqiaoTransport.js';
+import { createLanqiaoTransport, LanqiaoRequestError, type LanqiaoOperation, type LanqiaoResponse } from '../../electron-main/lanqiaoTransport.js';
 import { lanqiaoFixtureProblem as problem, lanqiaoFixtureData, lanqiaoFixtureHTML, lanqiaoFixtureRuntime, lanqiaoFixtureApplication, lanqiaoFixtureLanguages } from './lanqiaoFixtures.js';
 
 // eslint-disable-next-line local/code-ensure-no-disposables-leak-in-test -- Fixture clients disposed in teardown.
@@ -15,11 +17,11 @@ suite('Lanqiao Session ownership', () => {
 	function fixture() {
 		let changed!: () => void, account = 12, status = 200, accountReads = 0, rotating = 0;
 		const calls: LanqiaoOperation[] = [];
-		let reply: ((operation: LanqiaoOperation) => Promise<LanqiaoResponse>) | undefined;
+		let reply: ((operation: LanqiaoOperation, signal: AbortSignal) => Promise<LanqiaoResponse>) | undefined;
 		const client = new LanqiaoSessionClient({
 			onSessionChange(listener) { changed = listener; return { dispose() { } }; }, transport: {
-				async request(operation) {
-					calls.push(operation); if (reply) { return reply(operation); }
+				async request(operation, signal) {
+					calls.push(operation); if (reply) { return reply(operation, signal); }
 					if (operation.kind === 'account') { accountReads++; if (rotating > 0) { rotating--; changed(); } return { status, body: JSON.stringify({ id: account, name: 'Student' }) }; }
 					if (operation.kind === 'problem') { return { status: 200, body: JSON.stringify(lanqiaoFixtureData) }; }
 					if (operation.kind === 'catalogue-page') { return { status: 200, body: lanqiaoFixtureHTML }; }
@@ -30,6 +32,24 @@ suite('Lanqiao Session ownership', () => {
 		}); clients.push(client);
 		return { client, calls, change: () => changed(), account: (id: number) => { account = id; changed(); }, rotate: (count: number) => { rotating = count; }, status: (value: number) => { status = value; }, reads: () => accountReads, reply: (value: typeof reply) => { reply = value; } };
 	}
+	test('login waiters share only an active read and cancel independently', async () => {
+		const f = fixture(), a = new AbortController(), b = new AbortController();
+		let finish!: (value: LanqiaoResponse) => void, aborts = 0;
+		f.reply(async (_operation, signal) => new Promise(resolve => { finish = resolve; signal.addEventListener('abort', () => { aborts++; }, { once: true }); }));
+		const first = f.client.loginSummary(a.signal), second = f.client.loginSummary(b.signal);
+		assert.strictEqual(f.calls.length, 1);
+		const stopped = assert.rejects(first); a.abort(); await stopped;
+		assert.strictEqual(aborts, 0, 'one waiter must not cancel another');
+		finish({ status: 200, body: '{"id":12}' }); assert.strictEqual((await second).state, 'signed-in');
+		const c = new AbortController(), third = f.client.loginSummary(c.signal);
+		assert.strictEqual(f.calls.length, 2, 'completed reads are never cached');
+		const oldFinish = finish, cancelled = assert.rejects(third); c.abort(); await cancelled;
+		assert.strictEqual(aborts, 1, 'the last waiter cancels the native request');
+		const fourth = f.client.loginSummary(new AbortController().signal);
+		assert.strictEqual(f.calls.length, 3);
+		oldFinish({ status: 200, body: '{"id":99}' });
+		finish({ status: 200, body: '{"id":12}' }); assert.strictEqual((await fourth).state, 'signed-in');
+	});
 	test('first credential writes recheck identity once and continuous rotation fails closed', async () => {
 		const f = fixture(); f.rotate(1);
 		assert.strictEqual((await f.client.loginSummary(new AbortController().signal)).state, 'signed-in');
@@ -37,6 +57,24 @@ suite('Lanqiao Session ownership', () => {
 		f.rotate(3);
 		assert.strictEqual((await f.client.loginSummary(new AbortController().signal)).state, 'unknown');
 		assert.strictEqual(f.reads(), 4);
+	});
+	test('a new credential revision cannot join an older login read and its cleanup cannot retire the new read', async () => {
+		const f = fixture(), replies: ((value: LanqiaoResponse) => void)[] = [];
+		f.reply(async () => new Promise(resolve => { replies.push(resolve); }));
+		const first = f.client.loginSummary(new AbortController().signal);
+		f.change();
+		const second = f.client.loginSummary(new AbortController().signal);
+		assert.strictEqual(f.calls.length, 2);
+		replies[0]({ status: 200, body: '{"id":12}' });
+		for (let i = 0; i < 20; i++) { await Promise.resolve(); }
+		assert.strictEqual(f.calls.length, 3, 'the older read must recheck the new revision');
+		replies[2]({ status: 200, body: '{"id":12}' });
+		assert.strictEqual((await first).state, 'signed-in');
+		const third = f.client.loginSummary(new AbortController().signal);
+		assert.strictEqual(f.calls.length, 3, 'older cleanup must preserve the active new read');
+		replies[1]({ status: 200, body: '{"id":12}' });
+		assert.strictEqual((await second).state, 'signed-in');
+		assert.strictEqual((await third).state, 'signed-in');
 	});
 	test('authentication failure differs from unavailable identity', async () => {
 		const f = fixture(); f.status(401);
@@ -70,16 +108,22 @@ suite('Lanqiao one-source one-report transaction', () => {
 	teardown(() => { clients.splice(0).forEach(client => client.dispose()); });
 	const id = '6aff1ff717e87398a15a4abf';
 	const payload = { source: 'int main(){}\r\n', fileName: '254.cpp', languageId: 'cpp' };
-	function fixture() {
+	function fixture(nativePause = false, traceFailure = false) {
 		let clock = 0, sourcePosts = 0, reportPosts = 0, account = 12, mode = 'ok', changed!: () => void;
 		let afterExecution: (() => void) | undefined;
 		let detailReads = 0;
 		const operations: string[] = [];
+		const delays: number[] = [];
+		const traces: { event: string; details: Record<string, string | number | boolean> }[] = [];
+		let intercept: ((operation: LanqiaoOperation, signal: AbortSignal) => LanqiaoResponse | undefined | Promise<LanqiaoResponse | undefined>) | undefined;
+		let onPause: ((ms: number) => void) | undefined;
 		const client = new LanqiaoSessionClient({
+			trace(event, details) { traces.push({ event, details }); if (traceFailure) { throw new Error('private diagnostic failure'); } },
 			onSessionChange(listener) { changed = listener; return { dispose() { } }; },
 			transport: {
 				async request(operation, signal, dispatch) {
 					operations.push(operation.kind); signal.throwIfAborted(); dispatch?.();
+					const replacement = await intercept?.(operation, signal); if (replacement) { return replacement; }
 					if (operation.kind === 'account') { return { status: 200, body: JSON.stringify({ id: account }) }; }
 					if (operation.kind === 'problem') { return { status: 200, body: JSON.stringify(lanqiaoFixtureData) }; }
 					if (operation.kind === 'catalogue-page') { return { status: 200, body: lanqiaoFixtureHTML }; }
@@ -100,10 +144,178 @@ suite('Lanqiao one-source one-report transaction', () => {
 					throw new Error('unexpected-operation');
 				}
 			},
-			now: () => clock, pause: async (ms, signal) => { clock += ms; signal.throwIfAborted(); }
+			now: () => clock, pause: nativePause ? undefined : async (ms, signal) => { delays.push(ms); clock += ms; onPause?.(ms); signal.throwIfAborted(); }
 		}); clients.push(client);
-		return { client, operations, mode: (value: string) => { mode = value; }, sourcePosts: () => sourcePosts, reportPosts: () => reportPosts, account: (value: number) => { account = value; changed(); }, afterExecution: (value: () => void) => { afterExecution = value; } };
+		return { client, operations, delays, traces, intercept: (value: typeof intercept) => { intercept = value; }, onPause: (value: typeof onPause) => { onPause = value; }, advance: (ms: number) => { clock += ms; }, now: () => clock, rotate: () => changed(), mode: (value: string) => { mode = value; }, sourcePosts: () => sourcePosts, reportPosts: () => reportPosts, account: (value: number) => { account = value; changed(); }, afterExecution: (value: () => void) => { afterExecution = value; } };
 	}
+	test('safe diagnostics omit request content and a failing sink cannot affect dispatch or cleanup', async () => {
+		for (const throws of [false, true]) {
+			const f = fixture(false, throws), signal = new AbortController().signal;
+			const prepared = await f.client.prepare(problem, signal);
+			let failed = false;
+			f.intercept(operation => { if (operation.kind === 'execute' && !failed) { failed = true; throw new Error('private-cookie=SECRET https://private.example/'); } return undefined; });
+			assert.strictEqual((await f.client.send(problem, payload, prepared.ownerKey, 'private-attempt', signal)).kind, 'unconfirmed');
+			assert.strictEqual((await f.client.reconcile('private-attempt', signal)).kind, 'record');
+			assert.strictEqual(f.sourcePosts(), 1); assert.strictEqual(f.reportPosts(), 0);
+			assert.ok(f.traces.some(value => value.event === 'operation-failed' && value.details.operation === 'execute'));
+			assert.deepStrictEqual(f.traces.filter(value => value.event === 'send-right-consumed').map(value => value.details.operation), ['source']);
+			assert.doesNotMatch(JSON.stringify(f.traces), /SECRET|private|int main|43756|6aff1ff|https:\/\//);
+			assert.doesNotThrow(() => f.client.dispose());
+		}
+	});
+	test('a new client with the same account cannot restore old preparations, sends or record permits', async () => {
+		const signal = new AbortController().signal;
+		for (const mode of ['prepared', 'source-lost', 'ok']) {
+			const old = fixture(), prepared = await old.client.prepare(problem, signal);
+			old.mode(mode);
+			const result = mode === 'prepared' ? undefined : await old.client.send(problem, payload, prepared.ownerKey, 'old-process', signal);
+			old.client.dispose();
+			const fresh = fixture();
+			assert.strictEqual((await fresh.client.loginSummary(signal)).state, 'signed-in');
+			await assert.rejects(fresh.client.reconcile('old-process', signal));
+			assert.strictEqual((await fresh.client.send(problem, payload, prepared.ownerKey, 'old-process', signal)).kind, 'not-sent');
+			if (result?.kind === 'record') { await assert.rejects(fresh.client.readRecord(result.record, signal)); }
+			assert.strictEqual(fresh.sourcePosts(), 0); assert.strictEqual(fresh.reportPosts(), 0);
+			assert.deepStrictEqual(fresh.operations, ['account'], 'reopening can read login but cannot resume a send');
+		}
+	});
+	test('disposing during a retry delay cancels the wait immediately', async () => {
+		const timer = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }), f = fixture(true);
+		try {
+			const signal = new AbortController().signal, prepared = await f.client.prepare(problem, signal);
+			f.intercept(operation => { if (operation.kind === 'execute') { throw new LanqiaoRequestError('execute', 'transient-network', true); } return undefined; });
+			let settled = false;
+			const result = f.client.send(problem, payload, prepared.ownerKey, 'dispose-delay', signal).then(() => { settled = true; }, () => { settled = true; });
+			await timer.tickAsync(3000); f.client.dispose();
+			for (let i = 0; i < 40; i++) { await Promise.resolve(); }
+			assert.ok(settled, 'disposal must cancel the retry timer without waiting for its timeout');
+			await result; assert.strictEqual(timer.countTimers(), 0);
+		} finally { f.client.dispose(); timer.restore(); }
+	});
+	test('remaining round time aborts a hanging native read before its single-request timeout', async () => {
+		const timer = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }), f = fixture();
+		try {
+			const signal = new AbortController().signal, prepared = await f.client.prepare(problem, signal);
+			let aborted = false;
+			f.afterExecution(() => f.advance(116000));
+			f.intercept((operation, readSignal) => {
+				if (operation.kind === 'account' && f.now() >= 119000) { return new Promise(() => { readSignal.addEventListener('abort', () => { aborted = true; }, { once: true }); }); }
+				return undefined;
+			});
+			const result = f.client.send(problem, payload, prepared.ownerKey, 'remaining-time', signal);
+			await timer.tickAsync(999); assert.strictEqual(aborted, false);
+			await timer.tickAsync(1); assert.strictEqual(aborted, true);
+			assert.strictEqual((await result).kind, 'unconfirmed'); assert.strictEqual(f.reportPosts(), 0); assert.strictEqual(timer.countTimers(), 0);
+		} finally { f.client.dispose(); timer.restore(); }
+	});
+	test('transient allowed reads recover twice with one retry owner and preserve single sends', async () => {
+		for (const kind of ['account', 'execute', 'record', 'records'] as const) {
+			const f = fixture(), signal = new AbortController().signal, prepared = await f.client.prepare(problem, signal);
+			let failures = 0;
+			f.intercept(operation => { if (operation.kind === kind && failures < 2) { failures++; throw new LanqiaoRequestError(kind, 'transient-network', true); } return undefined; });
+			const outcome = await f.client.send(problem, payload, prepared.ownerKey, 'retry-' + kind, signal);
+			assert.strictEqual(outcome.kind, 'record', kind);
+			assert.strictEqual(failures, 2); assert.deepStrictEqual(f.delays.filter(ms => ms < 3000), [1000, 2000]);
+			assert.strictEqual(f.sourcePosts(), 1); assert.strictEqual(f.reportPosts(), 1);
+		}
+	});
+	test('read timeouts and HTTP 5xx share the same two recoveries', async () => {
+		const f = fixture(), signal = new AbortController().signal, prepared = await f.client.prepare(problem, signal);
+		let reads = 0;
+		f.intercept(operation => { if (operation.kind === 'execute') { reads++; if (reads === 1) { return { status: 503, body: '{}' }; } if (reads === 2) { throw new LanqiaoRequestError('execute', 'timeout', true); } } return undefined; });
+		assert.strictEqual((await f.client.send(problem, payload, prepared.ownerKey, 'retry-http', signal)).kind, 'record');
+		assert.strictEqual(reads, 3); assert.deepStrictEqual(f.delays, [3000, 1000, 2000]);
+	});
+	test('persistent failure exits the outer round and reconciliation remains read only', async () => {
+		const f = fixture(), signal = new AbortController().signal, prepared = await f.client.prepare(problem, signal);
+		let reads = 0;
+		f.intercept(operation => { if (operation.kind === 'execute') { reads++; throw new LanqiaoRequestError('execute', 'transient-network', true); } return undefined; });
+		assert.strictEqual((await f.client.send(problem, payload, prepared.ownerKey, 'persistent', signal)).kind, 'unconfirmed');
+		assert.strictEqual(reads, 3); assert.deepStrictEqual(f.delays, [3000, 1000, 2000]);
+		f.intercept(undefined); assert.strictEqual((await f.client.reconcile('persistent', signal)).kind, 'record');
+		assert.strictEqual(f.sourcePosts(), 1); assert.strictEqual(f.reportPosts(), 0);
+	});
+	test('credential rotation and network recovery share three physical account reads', async () => {
+		const f = fixture(), signal = new AbortController().signal, prepared = await f.client.prepare(problem, signal);
+		let reads = 0;
+		f.intercept(operation => {
+			if (operation.kind !== 'account') { return undefined; }
+			reads++;
+			if (reads === 2) { f.rotate(); return { status: 200, body: '{"id":12}' }; }
+			throw new LanqiaoRequestError('account', 'transient-network', true);
+		});
+		assert.strictEqual((await f.client.send(problem, payload, prepared.ownerKey, 'rotate-retry', signal)).kind, 'not-sent');
+		assert.strictEqual(reads, 3); assert.strictEqual(f.sourcePosts(), 0);
+	});
+	test('deadline forbids another dispatch or backoff beyond the round budget', async () => {
+		const f = fixture(), signal = new AbortController().signal, prepared = await f.client.prepare(problem, signal);
+		let reads = 0;
+		f.intercept(operation => { if (operation.kind === 'execute') { reads++; f.advance(116000); throw new LanqiaoRequestError('execute', 'transient-network', true); } return undefined; });
+		assert.strictEqual((await f.client.send(problem, payload, prepared.ownerKey, 'deadline', signal)).kind, 'unconfirmed');
+		assert.strictEqual(reads, 1); assert.ok(f.now() <= 120000); assert.strictEqual(f.reportPosts(), 0);
+	});
+	test('cancellation during either retry delay prevents later GETs and POSTs', async () => {
+		for (const delay of [1000, 2000]) {
+			const f = fixture(), controller = new AbortController(), prepared = await f.client.prepare(problem, controller.signal);
+			let reads = 0;
+			f.intercept(operation => { if (operation.kind === 'execute') { reads++; throw new LanqiaoRequestError('execute', 'transient-network', true); } return undefined; });
+			f.onPause(ms => { if (ms === delay) { controller.abort(); } });
+			assert.strictEqual((await f.client.send(problem, payload, prepared.ownerKey, 'cancel-delay', controller.signal)).kind, 'unconfirmed');
+			assert.strictEqual(reads, delay === 1000 ? 1 : 2); assert.strictEqual(f.sourcePosts(), 1); assert.strictEqual(f.reportPosts(), 0);
+		}
+	});
+	test('nonrecoverable reads never retry or reinterpret identity and structure failures', async () => {
+		for (const failure of [401, 403, 429, 'unknown', 'invalid-response', 'json', 'cancelled'] as const) {
+			const f = fixture(), signal = new AbortController().signal, prepared = await f.client.prepare(problem, signal);
+			let reads = 0;
+			f.intercept(operation => {
+				if (operation.kind !== 'execute') { return undefined; } reads++;
+				if (typeof failure === 'number') { return { status: failure, body: '{}' }; }
+				if (failure === 'json') { return { status: 200, body: 'not-json' }; }
+				if (failure === 'unknown') { throw new Error('unclassified'); }
+				throw new LanqiaoRequestError('execute', failure, true);
+			});
+			assert.strictEqual((await f.client.send(problem, payload, prepared.ownerKey, 'permanent', signal)).kind, 'unconfirmed');
+			assert.strictEqual(reads, 1); assert.deepStrictEqual(f.delays, [3000]); assert.strictEqual(f.reportPosts(), 0);
+		}
+	});
+	test('malformed official lists exit the round while valid missing records keep the existing polling interval', async () => {
+		for (const body of [{}, { results: 'invalid' }, { results: Array(101).fill({ submission_id: id, language: 'cpp' }) }]) {
+			const f = fixture(), signal = new AbortController().signal, prepared = await f.client.prepare(problem, signal);
+			let reads = 0;
+			f.intercept(operation => { if (operation.kind === 'records') { reads++; return { status: 200, body: JSON.stringify(body) }; } return undefined; });
+			assert.strictEqual((await f.client.send(problem, payload, prepared.ownerKey, 'invalid-list', signal)).kind, 'unconfirmed');
+			assert.strictEqual(reads, 1, 'invalid list structure must not become a pending-record polling loop');
+			assert.deepStrictEqual(f.delays, [3000]); assert.strictEqual(f.sourcePosts(), 1); assert.strictEqual(f.reportPosts(), 1);
+		}
+		const f = fixture(), signal = new AbortController().signal, prepared = await f.client.prepare(problem, signal);
+		let reads = 0;
+		f.intercept(operation => { if (operation.kind === 'records' && ++reads === 1) { return { status: 200, body: '{"results":[]}' }; } return undefined; });
+		assert.strictEqual((await f.client.send(problem, payload, prepared.ownerKey, 'pending-list', signal)).kind, 'record');
+		assert.strictEqual(reads, 2); assert.deepStrictEqual(f.delays, [3000, 2000]);
+	});
+	test('denied HTTP headers followed by a broken body cannot gain network recovery', async () => {
+		for (const status of [401, 403, 429]) {
+			let dispatches = 0;
+			const factory = (() => {
+				dispatches++;
+				const req = new EventEmitter() as EventEmitter & { end(): void; abort(): void; setHeader(): void };
+				req.abort = () => { }; req.setHeader = () => { };
+				req.end = () => queueMicrotask(() => {
+					const response = Object.assign(new EventEmitter(), { statusCode: status });
+					req.emit('response', response); response.emit('error', new Error('net::ERR_CONNECTION_RESET'));
+				});
+				return req as unknown as Electron.ClientRequest;
+			}) as typeof import('electron').net.request;
+			const transport = createLanqiaoTransport({} as Electron.Session, factory);
+			const f = fixture(), signal = new AbortController().signal, prepared = await f.client.prepare(problem, signal);
+			f.intercept((operation, signal) => operation.kind === 'execute' ? transport.request(operation, signal) : undefined);
+			assert.strictEqual((await f.client.send(problem, payload, prepared.ownerKey, 'denied-headers', signal)).kind, 'unconfirmed');
+			assert.strictEqual(dispatches, 1); assert.deepStrictEqual(f.delays, [3000]); assert.strictEqual(f.reportPosts(), 0);
+			assert.ok(f.traces.some(value => value.event === 'operation-failed' && value.details.operation === 'execute' && value.details.responseReceived === true));
+			assert.ok(f.traces.some(value => value.event === 'operation-response' && value.details.operation === 'execute' && value.details.status === status));
+		}
+	});
 	test('source and report are consumed once before dispatch, and provisional execution becomes a matched formal receipt', async () => {
 		const f = fixture(), signal = new AbortController().signal;
 		const prepared = await f.client.prepare(problem, signal);

@@ -224,6 +224,7 @@ test('a native receipt and its fallback result panel keep the same observation a
 	await f.controller.submit(snapshot);
 	assert.strictEqual(opened.length, 1);
 	assert.strictEqual(opened[0][3], 'native-attempt', 'the fallback panel must not create a second mismatch observation');
+	assert.deepStrictEqual(opened[0][5], { ref: opened[0][0], phase: 'finished', rawStatus: 'WA', sourceVerification: 'mismatch' }, 'the fallback panel receives the verified first snapshot');
 });
 
 test('native evaluation evidence is independent of a closed preview and keeps the acquisition scope', async () => {

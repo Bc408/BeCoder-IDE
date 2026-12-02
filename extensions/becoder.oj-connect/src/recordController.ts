@@ -3,7 +3,7 @@
  *  Licensed under the GPL-3.0-or-later license. See LICENSE in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { type RecordRef, type RecordSnapshot, validateRecord, validateRecordRef } from './domain';
+import { type RecordRef, type RecordSnapshot, validateRecordForRef, validateRecordRef } from './domain';
 import { OperationError } from './operationError';
 
 function pause(ms: number, signal: AbortSignal): Promise<void> {
@@ -35,8 +35,7 @@ export class RecordController {
 					value = await Promise.race([this.read(ref, combined), new Promise<never>((_resolve, reject) => { abort = () => reject(combined.reason); combined.addEventListener('abort', abort, { once: true }); })]);
 				} finally { combined.removeEventListener('abort', abort); }
 				combined.throwIfAborted();
-				const snapshot = validateRecord(value);
-				if (snapshot.ref.url !== ref.url || snapshot.ref.problem.url !== ref.problem.url) { throw new Error('The record identity changed during tracking.'); }
+				const snapshot = validateRecordForRef(ref, value);
 				onUpdate(snapshot);
 				if (snapshot.phase === 'finished' || (ref.problem.site === 'luogu' && snapshot.phase === 'unknown')) { return; }
 				await (this.options.sleep ?? pause)(this.options.intervalMs ?? (ref.problem.site === 'atcoder' ? snapshot.pollAfterMs : undefined) ?? 2000, combined);

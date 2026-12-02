@@ -81,6 +81,17 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 		const codeforcesSessions = new Map<string, string>();
 		const lanqiaoSessions = new Map<string, string>();
 		let lanqiaoEpoch = 0;
+		const lanqiaoLoginReads = new Map<string, { cancelled: boolean }>();
+		const cancelLanqiaoLogin = (requestId: string) => {
+			if (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{1,100}$/.test(requestId)) { throw new Error('oj-login-request-id'); }
+			const read = lanqiaoLoginReads.get(requestId);
+			if (!read) { return Promise.resolve(); }
+			read.cancelled = true; return service.cancelOjLoginRead(owner, requestId);
+		};
+		const stopLanqiaoLogins = () => {
+			for (const requestId of lanqiaoLoginReads.keys()) { void cancelLanqiaoLogin(requestId).catch(() => undefined); }
+			lanqiaoLoginReads.clear();
+		};
 		const rememberLanqiao = (outcome: SubmissionOutcome, sessionId: string) => {
 			if (outcome.kind === 'record') { lanqiaoSessions.set(outcome.record.url, sessionId); }
 			else if (outcome.kind === 'unconfirmed') { lanqiaoSessions.set(outcome.attemptId, sessionId); }
@@ -267,8 +278,22 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 			const currentScope = await browsers.resolveStorageScope(); assertLifecycle(epoch); if (!active() || currentScope !== scope) { throw new Error('oj-connect-session-scope-changed'); }
 			return document;
 		};
-		const loginSummary = async (site: 'luogu' | 'atcoder' | 'nowcoder' | 'codeforces' | 'lanqiao'): Promise<LoginSummary> => {
-			if (site === 'lanqiao') { return service.readOjLogin(await lanqiaoSessionId(), owner, site); }
+		const loginSummary = async (site: 'luogu' | 'atcoder' | 'nowcoder' | 'codeforces' | 'lanqiao', requestId = generateUuid()): Promise<LoginSummary> => {
+			if (site === 'lanqiao') {
+				if (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{1,100}$/.test(requestId)) { throw new Error('oj-login-request-id'); }
+				if (lanqiaoLoginReads.has(requestId)) { throw new Error('oj-login-request-busy'); }
+				const read = { cancelled: false }, epoch = lifecycleEpoch, sessionEpoch = lanqiaoEpoch;
+				lanqiaoLoginReads.set(requestId, read);
+				const current = () => { assertLifecycle(epoch); if (read.cancelled || sessionEpoch !== lanqiaoEpoch || lanqiaoLoginReads.get(requestId) !== read || !active()) { throw new Error('lanqiao-login-cancelled'); } };
+				try {
+					current(); const scope = await browsers.resolveStorageScope(); current();
+					const id = await service.openLanqiaoSession(owner, scope); current();
+					const result = await service.readOjLogin(id, owner, site, requestId); current();
+					const currentScope = await browsers.resolveStorageScope(); current();
+					if (currentScope !== scope) { throw new Error('oj-connect-session-scope-changed'); }
+					return result;
+				} finally { if (lanqiaoLoginReads.get(requestId) === read) { lanqiaoLoginReads.delete(requestId); } }
+			}
 			if (site === 'codeforces') { return service.readOjLogin(await codeforcesSessionId(), owner, site); }
 			if (site === 'nowcoder') { return service.readOjLogin(await nowcoderSessionId(), owner, site); }
 			if (site === 'luogu') { return service.readOjLogin(await luoguSessionId(), owner, site); }
@@ -495,9 +520,9 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 			}
 		});
 		this.lanqiaoBridge = createLanqiaoBridge();
-		const resetLanqiao = () => { lanqiaoEpoch++; const previous = this.lanqiaoBridge; lanqiaoSessions.clear(); this.lanqiaoBridge = createLanqiaoBridge(); void previous.dispose(); };
+		const resetLanqiao = () => { lanqiaoEpoch++; stopLanqiaoLogins(); const previous = this.lanqiaoBridge; lanqiaoSessions.clear(); this.lanqiaoBridge = createLanqiaoBridge(); void previous.dispose(); };
 		if (browsers.onDidChangeStorageScope) { this._register(browsers.onDidChangeStorageScope(() => { void service.cancelLanqiaoOperations(owner).catch(() => undefined); resetLanqiao(); })); }
-		this._register(toDisposable(() => { lanqiaoSessions.clear(); void this.lanqiaoBridge.dispose(); }));
+		this._register(toDisposable(() => { stopLanqiaoLogins(); lanqiaoSessions.clear(); void this.lanqiaoBridge.dispose(); }));
 		this.codeforcesBridge = createCodeforcesBridge();
 		this.luoguBridge = createLuoguBridge();
 		this.nowcoderBridge = createNowcoderBridge();
@@ -568,7 +593,8 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 		this._register(CommandsRegistry.registerCommand(lanqiaoPrefix + 'cancelPreparation', cancelPreparation));
 		this._register(CommandsRegistry.registerCommand(lanqiaoPrefix + 'readProblem', (_accessor, problem: ProblemRef, requestId: string, options: ProblemReadOptions) => readProblem(problem, 'lanqiao', requestId, options)));
 		this._register(CommandsRegistry.registerCommand(lanqiaoPrefix + 'cancelStatementRead', (_accessor, id: string) => service.cancelOjStatementRead(owner, id)));
-		this._register(CommandsRegistry.registerCommand(lanqiaoPrefix + 'loginSummary', () => loginSummary('lanqiao')));
+		this._register(CommandsRegistry.registerCommand(lanqiaoPrefix + 'loginSummary', (_accessor, requestId?: string) => loginSummary('lanqiao', requestId)));
+		this._register(CommandsRegistry.registerCommand(lanqiaoPrefix + 'cancelLoginSummary', (_accessor, requestId: string) => cancelLanqiaoLogin(requestId)));
 		this._register(CommandsRegistry.registerCommand(lanqiaoPrefix + 'login', async () => {
 			await lanqiaoSessionId();
 			const input = await openPage('https://passport.lanqiao.cn/login/', undefined, await browsers.resolveStorageScope(), false, false);

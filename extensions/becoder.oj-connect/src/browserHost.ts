@@ -171,7 +171,20 @@ export class CommandLanqiaoHost implements LanqiaoHost {
 		const record = validateRecordRef(input); if (record.problem.site !== 'lanqiao') { invalid(); }
 		const value = validateRecord(await this.call('readRecord', record)); if (value.ref.url !== record.url) { invalid(); } return value;
 	}
-	async loginSummary(): Promise<LoginSummary> { return loginSummary(await this.call('loginSummary'), 'lanqiao'); }
+	async loginSummary(signal?: AbortSignal): Promise<LoginSummary> {
+		signal?.throwIfAborted();
+		const requestId = randomUUID();
+		let abort: (() => void) | undefined;
+		try {
+			const raw = await new Promise<unknown>((resolve, reject) => {
+				abort = () => { void this.call('cancelLoginSummary', requestId).catch(() => undefined); reject(new Error('lanqiao-login-cancelled')); };
+				signal?.addEventListener('abort', abort, { once: true });
+				if (signal?.aborted) { abort(); return; }
+				void this.call('loginSummary', requestId).then(resolve, reject);
+			});
+			signal?.throwIfAborted(); return loginSummary(raw, 'lanqiao');
+		} finally { if (abort) { signal?.removeEventListener('abort', abort); } }
+	}
 	async reconcile(attemptId: string): Promise<SubmissionOutcome> { return this.outcome(await this.call('reconcile', attemptId)); }
 	async cancel(handle: string): Promise<void> { await this.call('cancel', handle); }
 	async cancelRecord(record: RecordRef): Promise<void> { await this.call('cancelRecord', record); }

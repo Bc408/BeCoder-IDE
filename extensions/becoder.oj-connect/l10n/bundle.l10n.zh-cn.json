@@ -1,4 +1,9 @@
 {
+	"Checking…": "正在检查…",
+	"Check failed. Refresh to retry.": "检查失败，请刷新重试。",
+	"Codeforces submission preparation failed; no source was sent. The current submission form could not be safely verified.": "Codeforces 提交准备失败，源码未发送。无法安全核验当前提交表单。",
+	"The website operation stopped ({0}). Continue the appropriate action or try again later.": "网站操作已停止（{0}）。请继续对应操作或稍后重试。",
+	"The website operation stopped. Continue the appropriate action or try again later.": "网站操作已停止。请继续对应操作或稍后重试。",
 	"Open a single local folder before using Get Problem or statement source actions.": "请打开单个本地文件夹后，再使用获取题目或题面源码操作。",
 	"No matching C/C++ source was found in this problem directory. Import its samples to CPH to create a source first.": "在本题应有目录中找不到匹配的 C/C++ 源码，请先导入样例到 CPH 以创建源码。",
 	"Multiple C/C++ sources match this problem in its directory. Keep one matching source, then try again.": "本题目录中存在多个匹配的 C/C++ 源码，请保留唯一匹配文件后重试。",

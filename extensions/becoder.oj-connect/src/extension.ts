@@ -33,7 +33,7 @@ import { OperationError } from './operationError';
 import { userError } from './messages';
 import { OjPreferences } from './preferences';
 import { readPresentation, type ImportPresentation, type SourceLayout } from './presentation';
-import { validateLanguageCatalogue, validateProblemRef, type LanguageCatalogue, type ProblemRef, type ProblemDocument, type RecordRef, type RecordSnapshot, type SubmissionOutcome, type ISourceSnapshot } from './domain';
+import { validateLanguageCatalogue, validateProblemRef, validateOutcome, type LanguageCatalogue, type ProblemRef, type ProblemDocument, type RecordRef, type RecordSnapshot, type SubmissionOutcome, type ISourceSnapshot } from './domain';
 
 export async function readProblemLanguages(problem: ProblemRef, signal: AbortSignal): Promise<LanguageCatalogue> {
 	if (signal.aborted) { throw new Error('oj-connect-operation-cancelled'); }
@@ -229,9 +229,9 @@ export async function activate(context: vscode.ExtensionContext) {
 		return { ...value, statementOnLeft: value.statementOnLeft ?? vscode.workspace.getConfiguration('becoder.ojConnect').get<boolean>('statementOnLeft', false) === true };
 	};
 	const prepareLayout = async (sourceUri: string, value: ImportPresentation): Promise<SourceLayout> => vscode.commands.executeCommand<SourceLayout>('_becoder.ojConnect.prepareLayout', { sourceUri, ...value });
-	const openRecord = async (record: RecordRef, sourceUri: string, scope?: IBeaconCollectionScope, attemptId?: string, value?: ImportPresentation) => {
+	const openRecord = async (record: RecordRef, sourceUri: string, scope?: IBeaconCollectionScope, attemptId?: string, value?: ImportPresentation, initial?: RecordSnapshot) => {
 		// The official receipt remains useful when its original local source was removed.
-		await records.open(record, sourceUri, scope, attemptId, presentation(value));
+		await records.open(record, sourceUri, scope, attemptId, presentation(value), initial);
 	};
 	const requestProblem = async (fileName: string, site?: SiteId): Promise<ProblemRef | undefined> => {
 		const candidates = adapters.filter(adapter => !site || adapter.site === site);
@@ -272,7 +272,7 @@ export async function activate(context: vscode.ExtensionContext) {
 		if (!vscode.workspace.isTrusted || document.uri.scheme !== 'file' || !['c', 'cpp'].includes(document.languageId)) { throw new Error(vscode.l10n.t('Focus a C/C++ source in a trusted local workspace.')); }
 		return { uri: document.uri.toString(), fileName: path.basename(document.uri.fsPath), version: document.version, family: document.languageId as 'c' | 'cpp', source: document.getText() };
 	};
-	type Pending = { outcome: Extract<SubmissionOutcome, { kind: 'unconfirmed' }>; sourceUri: string; scope?: IBeaconCollectionScope; query?: Promise<void>; record?: RecordRef; resolved?: boolean; onRecord?: (record: RecordRef) => void; isOpen?: () => boolean; onPresentation?: (layout: SourceLayout) => void };
+	type Pending = { outcome: Extract<SubmissionOutcome, { kind: 'unconfirmed' }>; sourceUri: string; scope?: IBeaconCollectionScope; query?: Promise<void>; record?: RecordRef; initial?: RecordSnapshot; resolved?: boolean; onRecord?: (record: RecordRef, initial?: RecordSnapshot) => void; isOpen?: () => boolean; onPresentation?: (layout: SourceLayout) => void };
 	let pending: Pending | undefined;
 	const continueQuery = async (value = pending, presentationOwned = false): Promise<void> => {
 		if (!value || value.resolved) { return; }
@@ -288,12 +288,14 @@ export async function activate(context: vscode.ExtensionContext) {
 					if (layout && value.isOpen?.()) { value.onPresentation?.(layout); }
 				}
 				const adapter = adapters.find(item => item.site === value.outcome.problem.site)!;
-				const outcome: SubmissionOutcome = value.record ? { kind: 'record', record: value.record } : await adapter.reconcile(value.outcome.attemptId, new AbortController().signal);
+				const outcome = validateOutcome(value.record ? { kind: 'record', record: value.record } : await adapter.reconcile(value.outcome.attemptId, new AbortController().signal));
 				if (outcome.kind === 'record') {
+					if (outcome.record.problem.url !== value.outcome.problem.url || outcome.record.problem.site !== value.outcome.problem.site || outcome.record.problem.nativeId !== value.outcome.problem.nativeId) { throw new Error('oj-connect-invalid-receipt'); }
 					value.record = outcome.record;
+					value.initial = outcome.observed?.snapshot ?? value.initial;
 					if (outcome.observed) { try { publishObservedRecord(outcome.observed.snapshot, value.sourceUri, value.scope, outcome.observed.attemptId); } catch { /* Storage cannot undo a confirmed query. */ } }
-					if (onRecord) { onRecord(outcome.record); }
-					else { await openRecord(outcome.record, value.sourceUri, value.scope, value.outcome.attemptId, display); }
+					if (onRecord) { onRecord(outcome.record, value.initial); }
+					else { await openRecord(outcome.record, value.sourceUri, value.scope, value.outcome.attemptId, display, value.initial); }
 					value.resolved = true;
 					if (pending === value) { pending = undefined; }
 				} else { await vscode.window.showWarningMessage(vscode.l10n.t('The submission is still unconfirmed. Open its official record in the same browser and continue querying. No code was resent.')); }

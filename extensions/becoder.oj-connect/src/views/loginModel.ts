@@ -6,6 +6,7 @@
 import type { OjAdapter } from '../adapters/adapter';
 import type { LoginSummary, SiteId } from '../domain';
 export const sites: readonly SiteId[] = ['luogu', 'atcoder', 'codeforces', 'nowcoder', 'lanqiao'];
+export interface LoginRow extends LoginSummary { readonly checkState: 'idle' | 'checking' | 'complete' | 'failed' }
 export async function openAccount(row: LoginSummary, execute: (command: string) => Promise<unknown>, refresh: () => Promise<void>, open: (url: string) => Promise<void>): Promise<boolean> {
 	if (row.state === 'unavailable') { return false; }
 	const profiles = { codeforces: /^https:\/\/codeforces\.com\/profile\/[a-zA-Z0-9_.-]+$/, luogu: /^https:\/\/www\.luogu\.com\.cn\/user\/[1-9]\d*$/, atcoder: /^https:\/\/atcoder\.jp\/users\/[a-zA-Z0-9_]+$/, nowcoder: /^https:\/\/ac\.nowcoder\.com\/acm\/contest\/profile\/[1-9]\d*$/ };
@@ -16,11 +17,20 @@ export async function openAccount(row: LoginSummary, execute: (command: string) 
 	finally { await refresh(); }
 	return true;
 }
-export async function loginRows(adapters: readonly OjAdapter[], signal: AbortSignal): Promise<LoginSummary[]> {
+export async function loginRows(adapters: readonly OjAdapter[], signal: AbortSignal, onUpdate?: (row: LoginRow) => void): Promise<LoginRow[]> {
 	return Promise.all(sites.map(async site => {
 		const adapter = adapters.find(item => item.site === site);
-		if (!adapter) { return { site, state: 'unavailable' as const }; }
-		try { const value = await adapter.loginSummary(signal); signal.throwIfAborted(); return value.site === site ? value : { site, state: 'unknown' as const }; }
-		catch { return { site, state: 'unknown' as const }; }
+		let row: LoginRow, abort: (() => void) | undefined;
+		try {
+			signal.throwIfAborted();
+			if (!adapter) { row = { site, state: 'unavailable', checkState: 'complete' }; }
+			else {
+				const value = await Promise.race([adapter.loginSummary(signal), new Promise<never>((_resolve, reject) => { abort = () => reject(signal.reason); signal.addEventListener('abort', abort, { once: true }); if (signal.aborted) { abort(); } })]);
+				row = value.site === site && ['signed-in', 'signed-out', 'unknown', 'unavailable'].includes(value.state) ? { ...value, checkState: value.state === 'unknown' ? 'failed' : 'complete' } : { site, state: 'unknown', checkState: 'failed' };
+			}
+		} catch { row = { site, state: 'unknown', checkState: 'failed' }; }
+		finally { if (abort) { signal.removeEventListener('abort', abort); } }
+		if (!signal.aborted) { onUpdate?.(row); }
+		return row;
 	}));
 }

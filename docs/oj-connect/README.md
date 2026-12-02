@@ -2,6 +2,8 @@
 
 [文档目录](../README.md) · [技术架构](architecture.md) · [产品方向](../../VISION.md)
 
+2026-12-02，负责人确认本批可靠性 stage 的稳定性显著改善、五站提交体验达到基线，并授权提交及推送 `BeCoder_Perf`。蓝桥首次提交仍有回执未确认，随后提交正常；CF 历史故障与蓝桥历史记录的协议解释仍待证。实际验证、逐项重开待验及后续交互需求见[本批证据](session-submission-reliability-evidence-2026-12-01.md)。
+
 2026-12-01，负责人因仍有 P1 问题移除 2.2.1 Release，已确认[使用规则修正方案](../superpowers/specs/2026-12-01-oj-connect-workflow-correction-design.md)并授权源码修正与新 stage。Get 沿用原网页会话、仅使用单文件夹窗口；源码改为当前目录规则下的朴素文件名查找，Get 与 CPH 独立。现行操作以[扩展说明](../../extensions/becoder.oj-connect/README.md)为准；下方历史“原绑定”“多根选择”等记录不覆盖本轮要求。实现、检查、stage 与负责人验收分别记录。
 
 2026-11-30 第二轮发布前复审已补齐跨窗口解析前的导入占用：提前选择实际工作区根、复用 CPH 规范根 pipe，后续 Get／Import 接续同一 permit，取消／关闭不允许旧请求晚回写入。检查和交付边界见[第二轮报告](../release-2.2.0-review-round2-2026-11-30.md)。第一轮移除旧 Beacon 页面桥、同窗口跨标签门禁及中间产物清单保留在[第一轮记录](../release-2.2.0-review-2026-11-30.md)，其中的跨窗口缺口已由本轮源码闭环。

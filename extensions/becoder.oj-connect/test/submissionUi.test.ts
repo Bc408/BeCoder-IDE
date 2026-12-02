@@ -185,5 +185,9 @@ test('native failures retain the specific cause for submission diagnosis', () =>
 		assert.match(userError('codeforces-session-changed'), /session changed.*account status/);
 		assert.match(userError('codeforces-session-stopped'), /connection stopped/);
 		assert.match(userError('codeforces-operation-cancelled'), /was cancelled/);
+		assert.match(userError('codeforces-nonliteral-token'), /preparation failed.*no source was sent/i);
+		for (const secret of ['lanqiao-error Cookie=SECRET', 'codeforces-SECRET', '<html>SECRET</html>']) {
+			assert.doesNotMatch(userError(new Error(secret)), /SECRET|Check login/);
+		}
 	} finally { Module._load = original; }
 });

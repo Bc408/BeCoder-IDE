@@ -33,6 +33,16 @@
 
 其余固定操作：主站basic GET `/api/v2/user/basic/`；题面GET `/api/v2/problems/{id}/new/`；本人列表GET `/api/v2/problems/{id}/submissions/`；正式详情GET `/api/v2/problems/{id}/submissions/{sid}/`。source POST `/api/v2/problems/{id}/submit/`仅含`language,submit_content,judge_client:2,is_submit:true`；report POST `/api/v2/problems/{id}/submit-report/`仅含`submission_id,is_submit:true,problem_type:6,judge_client:2`。两项POST各一次，未决/取消后只GET，报告缺失不补发。执行`data.execute_status>=2`仅停止执行查询，不代表AC；初始3秒后有界退避，总跟踪约120秒，单请求15秒/4MiB。账号用basic主站id；不同SSO字段不互换，403/网络错误为unknown。
 
+## 当前可靠性候选（2026-12-02）
+
+沿上述已冻结端点，提交执行及正式记录核对中的 account／execute／record／records GET 每个逻辑阶段首读加最多两次恢复，仅暂时网络故障、单请求超时及 HTTP 5xx 可恢复，等待 1／2 秒。同阶段的凭据重读与网络恢复共享至多三次物理 GET，耗尽直接退出，不在外层重新获得预算。401／403／429、非法目标、JSON／字段结构失败和身份／源码／语言不匹配不作网络恢复；详情 404／本人列表未出现沿原有 pending 规则。登录、目录及题面不新增这项恢复策略。
+
+非 200 响应在收到状态时立即分类，正文中断不能把 401／403／429 转成暂时网络故障；200 响应正文失败仍保留已收到状态的诊断事实。本人列表缺少数组或超过 100 项属于结构错误，立即结束当前轮；只有形状合法但没有同 ID／语言记录时才沿原间隔等待。
+
+send／reconcile／readRecord 各轮从入口起使用同一约 120 秒绝对期限，单请求至多 15 秒并受剩余期限夹紧，退避和请求均可取消。source／report 各最多一次；取消、超时、受理不明后继续查询只能 GET，不恢复 report 发送权。已核验首次正式快照直接交接给结果页，后续读取失败保留快照与点卡。账号摘要仅合并同上下文活跃读取，最后等待者取消时终止底层；完成后下一次查询仍重新读取，提交身份核验独立。
+
+以上为当前源码候选及受控回归所覆盖的行为，仍待负责人对新构建验收；不修改既有 Fail／Pass 判词映射，不推断再次提交改变前一记录，见[本批证据](session-submission-reliability-evidence-2026-12-01.md)。
+
 ## 证据与限制
 
 静态目录提取的脚本与输出保存在本地忽略的 SDD 工作区；真实产品登录、固定读取和一次官网 C++ AC 的范围与限制见[真实产品会话验证](lanqiao-native-session-evidence-2026-11-19.md)及[阶段二官网实交](lanqiao-authenticated-evidence-2026-11-19.md)。执行 pathname 的后续补证以上述2026-11-20记录为准；这些历史读取证据不授权额外真实提交。

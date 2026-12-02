@@ -11,13 +11,24 @@ import { loginContent } from '../src/views/loginContent';
 
 const defaultWorkspace = { getConfiguration: () => ({ get: (_key: string, fallback: unknown) => fallback }), onDidChangeConfiguration: () => ({ dispose() { } }) };
 
+test('fast login probes publish before slow Lanqiao and failures remain unknown', async () => {
+	const pending = Promise.withResolvers<import('../src/domain').LoginSummary>(), updates: unknown[] = [];
+	const adapters = sites.map(site => ({ site, loginSummary: async () => site === 'lanqiao' ? pending.promise : site === 'atcoder' ? Promise.reject(new Error('offline')) : { site, state: 'signed-in' } })) as unknown as OjAdapter[];
+	const reading = Reflect.apply(loginRows, undefined, [adapters, new AbortController().signal, (row: unknown) => updates.push(row)]);
+	try {
+		await new Promise(resolve => setImmediate(resolve));
+		assert.strictEqual(updates.length, 4);
+		assert.ok(updates.some(row => Reflect.get(row as object, 'site') === 'atcoder' && Reflect.get(row as object, 'state') === 'unknown' && Reflect.get(row as object, 'checkState') === 'failed'));
+	} finally { pending.resolve({ site: 'lanqiao', state: 'signed-in' }); await reading; }
+});
+
 test('ACM checkbox follows all accounts, sends a boolean action and updates without replacing focused controls', () => {
 	const { JSDOM } = require('jsdom');
 	const names = { luogu: 'Luogu', atcoder: 'AtCoder', codeforces: 'Codeforces', nowcoder: 'Nowcoder', lanqiao: 'Lanqiao' };
 	const icons = Object.fromEntries(sites.map(site => [site, 'https://local.test/' + site + '.png'])) as typeof names;
 	for (const enabled of [false, true]) {
 		const messages: unknown[] = [];
-		const dom = new JSDOM(loginContent(sites.map(site => ({ site, state: 'signed-out' })), names, { 'signed-in': 'Signed in', 'signed-out': 'Signed out', unknown: 'Unknown', unavailable: 'Unavailable' }, icons, 'https://local.test', 'test-nonce', { enabled, label: 'ACM <Mode>' }, { enabled: !enabled, label: 'Contests <Folders>' }), { runScripts: 'dangerously', beforeParse(window: any) { window.acquireVsCodeApi = () => ({ postMessage: (value: unknown) => messages.push(value) }); } });
+		const dom = new JSDOM(loginContent(sites.map(site => ({ site, state: 'signed-out', checkState: 'complete' })), names, { 'signed-in': 'Signed in', 'signed-out': 'Signed out', unknown: 'Unknown', unavailable: 'Unavailable' }, icons, 'https://local.test', 'test-nonce', { enabled, label: 'ACM <Mode>' }, { enabled: !enabled, label: 'Contests <Folders>' }), { runScripts: 'dangerously', beforeParse(window: any) { window.acquireVsCodeApi = () => ({ postMessage: (value: unknown) => messages.push(value) }); } });
 		try {
 			const document = dom.window.document;
 			const checkbox = document.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
@@ -377,7 +388,7 @@ test('rapid statement-side clicks persist the latest intent after the active wri
 
 test('account HTML has isolated name buttons, inert states, local icons and live updates', () => {
 	const { JSDOM } = require('jsdom');
-	const rows = sites.map(site => ({ site, state: site === 'luogu' ? 'signed-in' as const : site === 'codeforces' ? 'unavailable' as const : 'signed-out' as const, label: site === 'luogu' ? '<script>unsafe</script>' : undefined }));
+	const rows = sites.map(site => ({ site, checkState: 'complete' as const, state: site === 'luogu' ? 'signed-in' as const : site === 'codeforces' ? 'unavailable' as const : 'signed-out' as const, label: site === 'luogu' ? '<script>unsafe</script>' : undefined }));
 	const names = { luogu: 'Luogu', atcoder: 'AtCoder', codeforces: 'Codeforces', nowcoder: 'Nowcoder', lanqiao: 'Lanqiao' };
 	const icons = Object.fromEntries(sites.map(site => [site, 'https://local.test/' + site + '.png'])) as typeof names;
 	const html = loginContent(rows, names, { 'signed-in': 'Signed in', 'signed-out': 'Signed out', unknown: 'Unknown', unavailable: 'Unavailable' }, icons, 'https://local.test', 'test-nonce');
@@ -465,13 +476,19 @@ test('a late account check cannot replace newer state or post after view disposa
 		const view = { visible: true, webview: { options: {}, html: '', cspSource: 'https://local.test', asWebviewUri: (uri: unknown) => uri, postMessage: async (value: unknown) => { posts.push(value); return true; }, onDidReceiveMessage: (listener: typeof message) => { message = listener; return disposable(); } }, onDidChangeVisibility: disposable, onDidDispose: disposable };
 		login = new LoginView({ extensionUri: {} }, adapters, async () => undefined, async () => undefined);
 		login!.resolveWebviewView(view as unknown as import('vscode').WebviewView);
+		assert.strictEqual(posts.at(-1).rows[0].checkState, 'checking', 'checking is visible before any result');
 		const current = login!.refresh();
-		reads[1]({ site: 'luogu', state: 'signed-in', label: 'new-user' }); await current;
+		for (let i = 0; i < 10; i++) { void login!.refresh(); }
+		assert.strictEqual(reads.length, 1, 'a burst shares the current round');
+		reads[0]({ site: 'luogu', state: 'signed-in', label: 'new-user' }); await current;
+		await new Promise(resolve => setImmediate(resolve));
+		assert.strictEqual(reads.length, 2, 'the whole burst starts only one trailing round');
+		reads[1]({ site: 'luogu', state: 'signed-in', label: 'new-user' }); await new Promise(resolve => setImmediate(resolve));
 		message({ ready: true });
 		assert.strictEqual(posts.at(-1).rows[0].state, 'signed-in', 'a recreated DOM receives the latest summary');
 		const count = posts.length;
 		login!.dispose();
-		reads[0]({ site: 'luogu', state: 'signed-out' }); await new Promise(resolve => setTimeout(resolve, 0));
+		reads[1]({ site: 'luogu', state: 'signed-out' }); await new Promise(resolve => setTimeout(resolve, 0));
 		assert.strictEqual(posts.length, count, 'obsolete completion cannot overwrite or contact a disposed view');
 	} finally { login?.dispose(); Module._load = original; }
 });

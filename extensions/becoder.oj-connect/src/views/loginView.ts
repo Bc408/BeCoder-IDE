@@ -7,7 +7,7 @@ import * as vscode from 'vscode';
 import { randomBytes } from 'crypto';
 import type { OjAdapter } from '../adapters/adapter';
 import type { LoginSummary, SiteId } from '../domain';
-import { openAccount, loginRows, sites, type LoginRow } from './loginModel';
+import { openAccount, loginRows, loginText, sites, type LoginRow } from './loginModel';
 import { loginContent } from './loginContent';
 import { userError } from '../messages';
 
@@ -20,7 +20,7 @@ export class LoginView implements vscode.WebviewViewProvider, vscode.Disposable 
 	private subscriptions: vscode.Disposable[] = [];
 	private readonly preferenceWrites = new Map<'groupByContest' | 'statementOnLeft', { desired: boolean }>();
 	private readonly states = { 'signed-in': vscode.l10n.t('Signed in'), 'signed-out': vscode.l10n.t('Signed out'), unknown: vscode.l10n.t('Not checked'), unavailable: vscode.l10n.t('Not connected yet') };
-	private readonly checks = { idle: '', checking: vscode.l10n.t('Checking…'), complete: '', failed: vscode.l10n.t('Check failed. Refresh to retry.') };
+	private readonly checks = { idle: '', checking: vscode.l10n.t('Checking…'), complete: '', failed: vscode.l10n.t('Temporarily unable to confirm. Refresh to retry.') };
 	constructor(private readonly context: vscode.ExtensionContext, private readonly adapters: readonly OjAdapter[], private readonly execute: (command: string) => Promise<unknown>, private readonly open: (url: string) => Promise<void>, private readonly onSignedIn: (site: SiteId) => void = () => undefined) {
 		this.rows = sites.map(site => ({ site, state: adapters.some(adapter => adapter.site === site) ? 'unknown' : 'unavailable', checkState: adapters.some(adapter => adapter.site === site) ? 'idle' : 'complete' }));
 	}
@@ -55,14 +55,16 @@ export class LoginView implements vscode.WebviewViewProvider, vscode.Disposable 
 	private startRound(trailing: boolean): Promise<void> {
 		const round = { controller: new AbortController(), promise: Promise.resolve(), again: false, trailing };
 		this.round = round;
-		this.rows = sites.map(site => this.adapters.some(adapter => adapter.site === site) ? { site, state: 'unknown', checkState: 'checking' } : { site, state: 'unavailable', checkState: 'complete' });
+		this.rows = sites.map(site => this.adapters.some(adapter => adapter.site === site) ? { ...this.completed.get(site), site, state: this.completed.get(site)?.state ?? 'unknown', checkState: 'checking' } : { site, state: 'unavailable', checkState: 'complete' });
 		this.update();
 		round.promise = loginRows(this.adapters, round.controller.signal, row => {
 			if (this.disposed || this.round !== round || round.controller.signal.aborted) { return; }
 			const previous = this.completed.get(row.site);
-			this.rows = this.rows.map(value => value.site === row.site ? row : value);
-			this.completed.set(row.site, row); this.update();
-			if (row.state === 'signed-in' && previous?.state !== 'signed-in') { this.onSignedIn(row.site); }
+			const display = row.checkState === 'failed' && previous ? { ...previous, checkState: row.checkState } : row;
+			this.rows = this.rows.map(value => value.site === row.site ? display : value);
+			if (row.checkState === 'complete') { this.completed.set(row.site, row); }
+			this.update();
+			if (row.state === 'signed-in' && (previous?.state !== 'signed-in' || previous.label !== row.label || previous.profileUrl !== row.profileUrl)) { this.onSignedIn(row.site); }
 		}).then(() => undefined).finally(() => {
 			if (this.round !== round) { return; }
 			this.round = undefined;
@@ -94,6 +96,6 @@ export class LoginView implements vscode.WebviewViewProvider, vscode.Disposable 
 		}
 		finally { this.preferenceWrites.delete(key); }
 	}
-	private update(): void { void this.view?.webview.postMessage({ rows: this.rows.map(row => ({ site: row.site, state: row.state, checkState: row.checkState, text: this.checks[row.checkState] || this.states[row.state] + (row.label ? ' · ' + row.label : '') })), acmMode: this.acmMode(), groupByContest: this.groupByContest(), statementOnLeft: this.statementOnLeft() }); }
+	private update(): void { void this.view?.webview.postMessage({ rows: this.rows.map(row => ({ site: row.site, state: row.state, checkState: row.checkState, text: loginText(row, this.states, this.checks) })), acmMode: this.acmMode(), groupByContest: this.groupByContest(), statementOnLeft: this.statementOnLeft() }); }
 	dispose(): void { this.disposed = true; this.cancelRound(); this.subscriptions.splice(0).forEach(value => value.dispose()); this.view = undefined; }
 }

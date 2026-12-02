@@ -63,6 +63,10 @@ test('shortcut sends with noncancelable status and preserves the manual verifica
 	const cancelled: unknown[][] = [];
 	const warnings: string[] = [];
 	const errors: string[] = [];
+	const notices: { message: string; actions: string[] }[] = [], nativeActions: string[] = [];
+	let chooseAction: string | undefined, prepareFailure: string | undefined;
+	let problemFailure = 'lanqiao-login-required';
+	const browserSources: { url: string }[] = [];
 	const status = { text: '', tooltip: '', command: '', show: () => { shown = true; }, dispose: () => { disposed = true; } };
 	const disposable = () => ({ dispose() { } });
 	let configurationChanged!: (event: { affectsConfiguration: (section: string) => boolean }) => void;
@@ -77,8 +81,11 @@ test('shortcut sends with noncancelable status and preserves the manual verifica
 		l10n: { t: (value: string, ...args: string[]) => value.replace('{0}', args[0]) }, ProgressLocation: { Window: 10, Notification: 15 },
 		commands: {
 			registerCommand: (id: string, fn: () => Promise<void>) => { commands.set(id, fn); return disposable(); }, executeCommand: async (id: string, ...args: unknown[]) => {
-				if (id === '_becoder.ojConnect.lanqiao.readProblem') { assert.deepStrictEqual(args[2], { family: 'cpp' }); throw new Error('lanqiao-login-required'); }
-				if (id.endsWith('.prepare')) { return { handle: 'prepared', languages: [{ id: '27', family: 'cpp', label: 'C++' }], ownerKey: '123', hasDraft: false }; }
+				if (id.endsWith('.login') || id === 'workbench.action.browser.open') { nativeActions.push(id); return; }
+				if (id === '_becoder.ojConnect.openBrowserForSource') { browserSources.push(args[0] as { url: string }); return; }
+				if (id.endsWith('.openTask') && prepareFailure) { throw new Error(prepareFailure); }
+				if (id === '_becoder.ojConnect.lanqiao.readProblem') { assert.deepStrictEqual(args[2], { family: 'cpp' }); throw new Error(problemFailure); }
+				if (id.endsWith('.prepare')) { if (prepareFailure) { throw new Error(prepareFailure); } return { handle: 'prepared', languages: [{ id: '27', family: 'cpp', label: 'C++' }], ownerKey: '123', hasDraft: false }; }
 				if (id.endsWith('.send')) { entered(); return new Promise(resolve => { finish = resolve; }); }
 				if (id.endsWith('.cancel')) { cancelled.push(args); finish({ kind: 'not-sent', reason: 'Verification cancelled.' }); }
 				return undefined;
@@ -87,9 +94,9 @@ test('shortcut sends with noncancelable status and preserves the manual verifica
 		workspace: { isTrusted: true, getWorkspaceFolder: () => undefined, getConfiguration: () => ({ get: () => undefined, inspect: () => undefined, update: async () => { if (migrationWrite) { migrationWrite = false; throw new Error('settings write failed'); } } }), onDidChangeConfiguration: (listener: typeof configurationChanged) => { configurationChanged = listener; return disposable(); }, onDidGrantWorkspaceTrust: (listener: typeof trustGranted) => { trustGranted = listener; return disposable(); } },
 		window: {
 			createStatusBarItem: () => status,
-			showWarningMessage: async (message: string) => { warnings.push(message); },
+			showWarningMessage: async (message: string, ...actions: string[]) => { warnings.push(message); notices.push({ message, actions }); const choice = chooseAction; chooseAction = undefined; return choice; },
 			showInformationMessage: async () => undefined,
-			showErrorMessage: async (message: string) => { errors.push(message); },
+			showErrorMessage: async (message: string, ...actions: string[]) => { errors.push(message); notices.push({ message, actions }); const choice = chooseAction; chooseAction = undefined; return choice; },
 			activeTextEditor: { document: source, viewColumn: 1 }, registerWebviewViewProvider: (_id: string, provider: typeof login) => { login = provider; return disposable(); },
 			showQuickPick: async (options: unknown[]) => options[0],
 			withProgress: async (options: { location: number }, operation: (progress: unknown, token: unknown) => Promise<void>) => {
@@ -132,7 +139,7 @@ test('shortcut sends with noncancelable status and preserves the manual verifica
 		await sendingAgain;
 		finish({ kind: 'not-sent', reason: 'luogu-browser-verification-required' });
 		await limited;
-		assert.deepStrictEqual(warnings, ['Please submit in the built-in browser and complete verification manually.']);
+		assert.deepStrictEqual(warnings, ['No code was submitted: Please submit in the built-in browser and complete verification manually.']);
 		assert.strictEqual(disposed, true, 'bounded verification releases the shortcut status');
 		warnings.length = 0;
 		disposed = false;
@@ -158,9 +165,36 @@ test('shortcut sends with noncancelable status and preserves the manual verifica
 		warnings.length = 0;
 		source.uri.fsPath = 'C:/practice/lanqiao/1.cpp';
 		source.uri.toString = () => 'file:///C:/practice/lanqiao/1.cpp';
+		chooseAction = 'Sign In';
 		await commands.get('becoder.ojConnect.showProblem')!();
 		assert.deepStrictEqual(errors, []);
 		assert.deepStrictEqual(warnings, ['OJ Connect: Sign in to Lanqiao from the OJ Connect sidebar.']);
+		assert.deepStrictEqual(notices.at(-1)!.actions, ['Sign In'], 'problem reads provide the same site login action as submissions');
+		assert.strictEqual(nativeActions.at(-1), '_becoder.ojConnect.lanqiao.login');
+		problemFailure = 'offline Cookie=SECRET'; chooseAction = 'Open in Integrated Browser';
+		await commands.get('becoder.ojConnect.showProblem')!();
+		assert.deepStrictEqual(notices.at(-1)!.actions, ['Open in Integrated Browser'], 'unknown problem failures retain the official problem fallback');
+		assert.doesNotMatch(notices.at(-1)!.message, /SECRET|Sign in/i);
+		assert.strictEqual(browserSources.length, 1);
+		assert.strictEqual(browserSources[0].url, 'https://www.lanqiao.cn/problems/1/learning/');
+		for (const [site, file, reason, name] of [
+			['luogu', 'P1001', 'Sign in to Luogu in the browser.', 'Luogu'],
+			['atcoder', 'abc086_a', 'atcoder-login-required', 'AtCoder'],
+			['codeforces', '4_a', 'codeforces-login-required', 'Codeforces'],
+			['nowcoder', '18204', 'nowcoder-login-required', 'Nowcoder'],
+			['lanqiao', '1', 'lanqiao-login-required', 'Lanqiao']
+		]) {
+			source.uri.fsPath = `C:/practice/${site}/${file}.cpp`;
+			source.uri.toString = () => 'file:///' + source.uri.fsPath;
+			prepareFailure = reason; chooseAction = 'Sign In';
+			await commands.get('becoder.ojConnect.submit')!();
+			assert.ok(notices.at(-1)!.message.includes(name), `each confirmed login failure identifies ${site}: ${JSON.stringify(notices.at(-1))}`);
+			assert.deepStrictEqual(notices.at(-1)!.actions, ['Sign In']);
+			assert.strictEqual(nativeActions.at(-1), `_becoder.ojConnect.${site}.login`);
+		}
+		prepareFailure = 'offline Cookie=SECRET'; await commands.get('becoder.ojConnect.submit')!();
+		assert.deepStrictEqual(notices.at(-1)!.actions, [], 'unknown failures never claim a login cause');
+		assert.doesNotMatch(notices.at(-1)!.message, /SECRET|Sign in/i);
 		await extension.deactivate();
 	} finally { Module._load = original; }
 });

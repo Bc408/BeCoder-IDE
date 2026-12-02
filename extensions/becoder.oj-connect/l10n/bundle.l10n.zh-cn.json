@@ -1,4 +1,12 @@
 {
+	"Temporarily unable to confirm. Refresh to retry.": "暂时无法确认，请刷新重试。",
+	"Sign in to Luogu from the OJ Connect sidebar.": "请从 OJ Connect 侧栏登录洛谷。",
+	"The submission receipt is still unconfirmed. Continue querying this attempt; no code will be resent.": "提交回执尚未确认。可继续查询本次尝试，不会重新发送代码。",
+	"The submission receipt is still unconfirmed. Use the notification to continue querying; no code will be resent.": "提交回执尚未确认。可通过通知继续查询，不会重新发送代码。",
+	"Could not update this record: {0} Use the notification to continue querying; no code will be resent.": "无法更新本条记录：{0} 可通过通知继续查询，不会重新发送代码。",
+	"This result is hidden. Check its official page for updates.": "该评测结果已隐藏。可在官网记录页查看更新。",
+	"This result has an unrecognized status. Check its official page for updates.": "暂不识别该评测状态。可在官网记录页查看更新。",
+	"Sign In": "登录",
 	"Checking…": "正在检查…",
 	"Check failed. Refresh to retry.": "检查失败，请刷新重试。",
 	"Codeforces submission preparation failed; no source was sent. The current submission form could not be safely verified.": "Codeforces 提交准备失败，源码未发送。无法安全核验当前提交表单。",

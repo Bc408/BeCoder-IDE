@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { test } from 'node:test';
+import { test, beforeEach } from 'node:test';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -18,6 +18,9 @@ import { ImportController, type ImportHost } from '../src/importController';
 import { AtCoderAdapter } from '../src/adapters/atcoder/adapter';
 import { defaultDirectories } from '../src/settings';
 import { locateProblemSource } from '../src/sourceLocator';
+
+beforeEach(() => { delete require.cache[require.resolve('../src/messages')]; });
+
 
 for (const family of ['cpp', 'c'] as const) {
 	test(`statement actions resolve the current ${family} source after its original editor closes`, async t => {
@@ -162,7 +165,7 @@ test('a synchronous evaluation owner retains early updates and suppresses a defe
 	const entry = require.resolve('../src/views/recordPanel'); delete require.cache[entry];
 	const created: PanelState[] = [], resolve: ((value: { sourceColumn: number; readingColumn: number }) => void)[] = [];
 	Module._load = function (id: string, ...args: unknown[]) {
-		if (id === 'vscode') { return { l10n: { t: (value: string) => value }, Uri: { parse: () => ({ fsPath: 'C:/p.cpp' }) } }; }
+		if (id === 'vscode') { return { window: { showWarningMessage: async () => undefined }, l10n: { t: (value: string) => value }, Uri: { parse: () => ({ fsPath: 'C:/p.cpp' }) } }; }
 		if (id === './webview') { return { labels: () => ({}), Panel: class { constructor(_context: unknown, readonly state: PanelState) { created.push(structuredClone(state)); } update() { } dispose() { } } }; }
 		return original.call(this, id, ...args);
 	};
@@ -186,7 +189,7 @@ test('an explicit result reopen supersedes its older deferred evaluation placeme
 	const entry = require.resolve('../src/views/recordPanel'); delete require.cache[entry];
 	const columns: number[] = [], resolve: ((value: { sourceColumn: number; readingColumn: number }) => void)[] = [];
 	Module._load = function (id: string, ...args: unknown[]) {
-		if (id === 'vscode') { return { l10n: { t: (value: string) => value }, Uri: { parse: () => ({ fsPath: 'C:/p.cpp' }) } }; }
+		if (id === 'vscode') { return { window: { showWarningMessage: async () => undefined }, l10n: { t: (value: string) => value }, Uri: { parse: () => ({ fsPath: 'C:/p.cpp' }) } }; }
 		if (id === './webview') { return { labels: () => ({}), Panel: class { constructor(_context: unknown, readonly state: PanelState, _action: unknown, _close: unknown, column: number) { columns.push(column); } update() { } reveal(column: number) { columns.push(column); } dispose() { } } }; }
 		return original.call(this, id, ...args);
 	};
@@ -213,7 +216,7 @@ test('the AtCoder record panel respects the official polling interval', async ()
 	let done!: () => void;
 	const finished = new Promise<void>(resolve => { done = resolve; });
 	Module._load = function (id: string, ...args: unknown[]) {
-		if (id === 'vscode') { return { Uri: URI, l10n: { t: (value: string) => value } }; }
+		if (id === 'vscode') { return { window: { showWarningMessage: async () => undefined }, Uri: URI, l10n: { t: (value: string) => value } }; }
 		if (id === '../recordController') {
 			return {
 				RecordController: class extends RecordController {
@@ -242,7 +245,7 @@ test('record tracking ends independently of its capture finish', async () => {
 	const saving = Promise.withResolvers<void>(), reading = Promise.withResolvers<RecordSnapshot>();
 	let reads = 0, finishes = 0;
 	Module._load = function (id: string, ...args: unknown[]) {
-		if (id === 'vscode') { return { l10n: { t: (value: string) => value } }; }
+		if (id === 'vscode') { return { window: { showWarningMessage: async () => undefined }, l10n: { t: (value: string) => value } }; }
 		if (id === './webview') { return { labels: () => ({}), Panel: class {
 			constructor(_context: unknown, readonly state: PanelState, action: (value: PanelAction) => Promise<void>, close: () => void) { captures.push({ state, action, close }); }
 			update(value: Partial<PanelState>) { Object.assign(this.state, value); } reveal() { } dispose() { }
@@ -275,7 +278,7 @@ test('Luogu stopped results retain their snapshot, offer a manual query, and ign
 	const captures: { state: PanelState; action: (value: PanelAction) => Promise<void>; close: () => void }[] = [];
 	const modulePath = require.resolve('../src/views/recordPanel'); delete require.cache[modulePath];
 	Module._load = function (id: string, ...args: unknown[]) {
-		if (id === 'vscode') { return { l10n: { t: (value: string) => value } }; }
+		if (id === 'vscode') { return { window: { showWarningMessage: async () => undefined }, l10n: { t: (value: string) => value } }; }
 		if (id === './webview') {
 			return {
 				labels: () => ({}), Panel: class {
@@ -341,7 +344,7 @@ test('pending Lanqiao views upgrade in place, keep retries GET-only, and ignore 
 	const captures: { state: PanelState; action: (value: PanelAction) => Promise<void>; close(): void }[] = [];
 	const modulePath = require.resolve('../src/views/recordPanel'); delete require.cache[modulePath];
 	Module._load = function (id: string, ...args: unknown[]) {
-		if (id === 'vscode') { return { Uri: URI, l10n: { t: (value: string) => value } }; }
+		if (id === 'vscode') { return { window: { showWarningMessage: async () => undefined }, Uri: URI, l10n: { t: (value: string) => value } }; }
 		if (id === './webview') { return { labels: () => ({}), Panel: class {
 			constructor(_context: unknown, readonly state: PanelState, action: (value: PanelAction) => Promise<void>, private close: () => void) { captures.push({ state, action, close }); }
 			update(value: Partial<PanelState>) { Object.assign(this.state, value); } reveal() { } dispose() { this.close(); }
@@ -400,7 +403,7 @@ test('pending Lanqiao views upgrade in place, keep retries GET-only, and ignore 
 		assert.deepStrictEqual(stopped.state.submission, report, 'a failed first result read cannot remove an already visible report');
 		assert.strictEqual(stopped.state.snapshot, undefined);
 		assert.strictEqual(stopped.state.tracking, false); assert.strictEqual(stopped.state.canRetry, true);
-		assert.match(stopped.state.message!, /Continue querying this record; no code will be resent/);
+		assert.match(stopped.state.message!, /notification to continue querying; no code will be resent/);
 		unavailable.dispose();
 		const seeded = new RecordPanel({}, [{ site: 'lanqiao', readRecord: async () => { throw new Error('lanqiao-request-failed'); } }], async () => { }, async () => { });
 		t.after(() => seeded.dispose());
@@ -840,7 +843,7 @@ test('record read failures keep the original ID and direct recovery to querying 
 	const captures: { state: PanelState; action: (value: PanelAction) => Promise<void> }[] = [];
 	let stoppedReading: (() => void) | undefined;
 	Module._load = function (id: string, ...args: unknown[]) {
-		if (id === 'vscode') { return { l10n: { t: (value: string, ...args: string[]) => value.replace('{0}', args[0]) } }; }
+		if (id === 'vscode') { return { window: { showWarningMessage: async () => undefined }, l10n: { t: (value: string, ...args: string[]) => value.replace('{0}', args[0]) } }; }
 		if (id === './webview') { return { labels: () => ({}), Panel: class {
 			constructor(_context: unknown, readonly state: PanelState, action: (value: PanelAction) => Promise<void>, private close: () => void) { captures.push({ state, action }); }
 			update(value: Partial<PanelState>) { Object.assign(this.state, value); if (value.tracking === false) { stoppedReading?.(); } } dispose() { this.close(); }
@@ -858,7 +861,7 @@ test('record read failures keep the original ID and direct recovery to querying 
 		assert.strictEqual(capture.state.canRetry, true);
 		assert.strictEqual(capture.state.snapshot, undefined);
 		assert.match(capture.state.message!, /Sign in to Codeforces/);
-		assert.match(capture.state.message!, /Continue querying this record/);
+		assert.match(capture.state.message!, /notification to continue querying/);
 		assert.doesNotMatch(capture.state.message!, /submit again|resubmit/i);
 		await capture.action({ action: 'continueQuery' });
 		assert.strictEqual(reads, 2); assert.strictEqual(capture.state.snapshot!.rawStatus, 'Accepted');
@@ -965,4 +968,45 @@ test('ACM mode updates every open panel from current settings without invoking a
 		assert.strictEqual(actions, 0, 'switching presentation never invokes submission or record-query actions');
 		second.dispose(); assert.strictEqual(changes.size, 0);
 	} finally { Module._load = original; delete require.cache[modulePath]; }
+});
+test('failed record queries recover only through current notifications and retain their snapshots', async () => {
+	const Module = require('module'), original = Module._load, entry = require.resolve('../src/views/recordPanel'), messages = require.resolve('../src/messages');
+	delete require.cache[entry]; delete require.cache[messages];
+	const views: { state: PanelState; action: (value: PanelAction) => Promise<void>; close(): void }[] = [];
+	const notices: { actions: string[]; choose: (choice?: string) => void }[] = [];
+	Module._load = function (id: string, ...args: unknown[]) {
+		if (id === 'vscode') { return { l10n: { t: (value: string, ...args: string[]) => value.replace('{0}', args[0]) }, window: { showWarningMessage: (_message: string, ...actions: string[]) => new Promise(resolve => notices.push({ actions, choose: resolve })) } }; }
+		if (id === './webview') { return { labels: () => ({}), Panel: class {
+			constructor(_context: unknown, readonly state: PanelState, action: (value: PanelAction) => Promise<void>, close: () => void) { views.push({ state, action, close }); }
+			update(value: Partial<PanelState>) { Object.assign(this.state, value); } reveal() { } dispose() { }
+		} }; }
+		return original.call(this, id, ...args);
+	};
+	try {
+		const { RecordPanel } = require('../src/views/recordPanel');
+		for (const problem of [
+			{ site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001', record: 'https://www.luogu.com.cn/record/55' },
+			{ site: 'atcoder', nativeId: 'abc086/abc086_a', url: 'https://atcoder.jp/contests/abc086/tasks/abc086_a', record: 'https://atcoder.jp/contests/abc086/submissions/55' },
+			{ site: 'codeforces', nativeId: '4/A', url: 'https://codeforces.com/contest/4/problem/A', record: 'https://codeforces.com/contest/4/submission/55' },
+			{ site: 'nowcoder', nativeId: 'problem/18204', url: 'https://ac.nowcoder.com/acm/problem/18204', record: 'https://ac.nowcoder.com/acm/contest/view-submission?submissionId=55' },
+			{ site: 'lanqiao', nativeId: '254', url: 'https://www.lanqiao.cn/problems/254/learning/', record: 'https://www.lanqiao.cn/problems/254/submissions/6aff1ff717e87398a15a4abf/' }
+		]) {
+			const { record: url, ...task } = problem;
+			const ref = { problem: task, id: task.site === 'lanqiao' ? '6aff1ff717e87398a15a4abf' : '55', url } as RecordRef;
+			const result: RecordSnapshot = { ref, phase: 'finished', rawStatus: 'AC', sourceVerification: 'matched' };
+			let reads = 0;
+			const panels = new RecordPanel({}, [{ site: task.site, readRecord: async (record: RecordRef) => { assert.deepStrictEqual(record, ref); if (++reads === 1) { throw new Error('offline'); } return result; } }], async () => undefined, async () => undefined);
+			await panels.open(ref); await new Promise(resolve => setImmediate(resolve));
+			const notice = notices.at(-1)!, view = views.at(-1)!;
+			assert.deepStrictEqual(notice.actions, ['Continue Querying']);
+			notice.choose('Continue Querying'); await new Promise(resolve => setImmediate(resolve));
+			assert.strictEqual(reads, 2); assert.deepStrictEqual(view.state.snapshot, result);
+			panels.dispose();
+			const closed = new RecordPanel({}, [{ site: task.site, readRecord: async () => { reads++; throw new Error('offline'); } }], async () => undefined, async () => undefined);
+			await closed.open(ref); await new Promise(resolve => setImmediate(resolve));
+			const old = notices.at(-1)!;
+			views.at(-1)!.close(); old.choose('Continue Querying'); await new Promise(resolve => setImmediate(resolve));
+			assert.strictEqual(reads, 3, 'closing the page retires its notification'); closed.dispose();
+		}
+	} finally { for (const notice of notices) { notice.choose(); } Module._load = original; delete require.cache[entry]; delete require.cache[messages]; }
 });

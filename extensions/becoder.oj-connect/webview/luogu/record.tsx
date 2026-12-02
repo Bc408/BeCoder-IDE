@@ -13,7 +13,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import React from 'react';
-import { VSCodeButton } from './uiToolkit';
 import type { PanelState } from '../../src/views/model';
 import type { SiteId } from '../../src/domain';
 import send from '../request';
@@ -146,8 +145,6 @@ function scoreColor(score: number): string {
 // Cropped from record/app.tsx: information rows, subtasks and original testcase cards/hover details.
 export default function Record({ state }: { state: PanelState }) {
 	const record = state.record, submission = state.submission, snapshot = state.snapshot, labels = state.labels;
-	const canQuery = !state.tracking && (state.canRetry || !!record && snapshot?.phase === 'finished');
-	const queryButton = canQuery && <VSCodeButton onClick={() => { void send({ action: 'continueQuery' }).catch(() => undefined); }}>{labels.continueQuery}</VSCodeButton>;
 	const acm = state.acmMode === true;
 	const problem = record?.problem ?? submission!.problem;
 	const problemName = problem.site === 'nowcoder' ? problem.nativeId.replace(/^problem\//, 'NC').replace(/^contest\//, '').replace('/', ' / ') : problem.nativeId;
@@ -183,7 +180,7 @@ export default function Record({ state }: { state: PanelState }) {
 			{snapshot?.phase === 'finished' && (snapshot.time !== undefined || snapshot.memory !== undefined) && <div><span>{labels.resources}</span><span>{[resourceText(snapshot.time, true), resourceText(snapshot.memory)].filter(Boolean).join(' / ')}</span></div>}
 			{snapshot?.source !== undefined && <div><span>{labels.source}</span><a href={'#'} title={problem.site === 'nowcoder' ? labels.sentSource : labels.officialSource} onClick={event => { event.preventDefault(); event.stopPropagation(); void send({ action: 'viewSource' }).catch(() => undefined); }}>{labels.viewSource}</a></div>}
 		</div>
-		{state.message ? <p role={'status'} className={'notice'}>{state.message} {queryButton}</p> : queryButton && <p>{queryButton}</p>}
+		{state.message && <p role={'status'} className={'notice'}>{state.message}</p>}
 		{snapshot?.sourceVerification === 'mismatch' && <p className={'notice'}>{labels.verification_mismatch}</p>}
 		{(!!groups.length || !!summary) && <>
 			<hr /><div className={'testCaseData'}><h2>{labels.testCases}</h2>

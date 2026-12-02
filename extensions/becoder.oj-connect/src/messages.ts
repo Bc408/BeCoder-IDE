@@ -4,8 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
-export function userError(error: unknown): string {
+function errorCode(error: unknown): string {
 	const message = error instanceof Error ? error.message : String(error);
+	return message === 'Sign in to Luogu in the browser.' ? 'luogu-login-required' : message;
+}
+export function userError(error: unknown): string {
+	const message = errorCode(error);
 	if (message === 'oj-connect-single-folder-required') { return vscode.l10n.t('Open a single local folder before using Get Problem or statement source actions.'); }
 	if (message === 'oj-connect-source-missing') { return vscode.l10n.t('No matching C/C++ source was found in this problem directory. Import its samples to CPH to create a source first.'); }
 	if (message === 'oj-connect-source-ambiguous') { return vscode.l10n.t('Multiple C/C++ sources match this problem in its directory. Keep one matching source, then try again.'); }
@@ -39,6 +43,8 @@ export function userError(error: unknown): string {
 	if (message.startsWith('statement-cache-')) { return vscode.l10n.t('The translation could not be saved. The original statement is retained. Check available storage and reopen the problem before trying again.'); }
 	if (message.startsWith('statement-')) { return vscode.l10n.t('The statement is unavailable for translation. Reopen the problem and select the language again.'); }
 	if (message.startsWith('translation-')) { return vscode.l10n.t('The translation service failed. The original statement is retained. Check the network or choose another translation service, then try again.'); }
+	if (message === 'luogu-login-required') { return vscode.l10n.t('Sign in to Luogu from the OJ Connect sidebar.'); }
+	if (message === 'oj-connect-receipt-unconfirmed') { return vscode.l10n.t('The submission receipt is still unconfirmed. Continue querying this attempt; no code will be resent.'); }
 	if (message === 'lanqiao-login-required') { return vscode.l10n.t('Sign in to Lanqiao from the OJ Connect sidebar.'); }
 	if (message === 'lanqiao-unsupported-problem') { return vscode.l10n.t('Only accessible public Lanqiao C/C++ standard input/output practice problems are supported.'); }
 	if (message === 'lanqiao-receipt-unconfirmed') { return vscode.l10n.t('The Lanqiao submission is unconfirmed. Continue querying this attempt; no code or report will be sent again.'); }
@@ -75,4 +81,24 @@ export function userError(error: unknown): string {
 		return vscode.l10n.t('The website operation stopped ({0}). Continue the appropriate action or try again later.', message);
 	}
 	return vscode.l10n.t('The website operation stopped. Continue the appropriate action or try again later.');
+}
+
+export async function notifyError(error: unknown, options: { level?: 'error' | 'warning' | 'information'; notSent?: boolean; query?: () => Promise<void>; openBrowser?: () => Promise<void>; current?: () => boolean } = {}): Promise<void> {
+	const code = errorCode(error);
+	const login = /^(luogu|atcoder|codeforces|nowcoder|lanqiao)-login-required$/.exec(code)?.[1];
+	const verification = /^(luogu|atcoder|codeforces|nowcoder)-browser-verification-required$/.exec(code)?.[1];
+	const signIn = vscode.l10n.t('Sign In'), browser = vscode.l10n.t('Open in Integrated Browser'), query = vscode.l10n.t('Continue Querying');
+	const actions = [...(login ? [signIn] : verification || options.openBrowser ? [browser] : []), ...(options.query ? [query] : [])];
+	const message = options.notSent ? vscode.l10n.t('No code was submitted: {0}', userError(error)) : vscode.l10n.t('OJ Connect: {0}', userError(error));
+	const level = login || verification ? 'warning' : options.level ?? 'error';
+	const choice = await (level === 'warning' ? vscode.window.showWarningMessage(message, ...actions) : level === 'information' ? vscode.window.showInformationMessage(message, ...actions) : vscode.window.showErrorMessage(message, ...actions));
+	if (options.current && !options.current()) { return; }
+	try {
+		if (login && choice === signIn) { await vscode.commands.executeCommand('_becoder.ojConnect.' + login + '.login'); }
+		else if (options.openBrowser && choice === browser) { await options.openBrowser(); }
+		else if (verification && choice === browser) {
+			const urls: Record<string, string> = { luogu: 'https://www.luogu.com.cn/', atcoder: 'https://atcoder.jp/', codeforces: 'https://codeforces.com/', nowcoder: 'https://ac.nowcoder.com/' };
+			await vscode.commands.executeCommand('workbench.action.browser.open', { url: urls[verification], openToSide: true });
+		} else if (options.query && choice === query) { await options.query(); }
+	} catch (next) { await notifyError(next, { ...options, level: 'error', notSent: false }); }
 }

@@ -7,7 +7,7 @@ import * as vscode from 'vscode';
 import markdownService from '../markdownService';
 import { randomBytes } from 'crypto';
 import { panelMessage, safeState, type PanelState, type PanelAction } from './model';
-import { userError } from '../messages';
+import { notifyError, userError } from '../messages';
 
 export function labels(): Record<string, string> {
 	return {
@@ -55,7 +55,7 @@ export class Panel implements vscode.Disposable {
 			const respond = (error?: string, data?: unknown) => { if (request && !this.closed) { void webview.postMessage({ uuid: request.uuid, data, error }); } };
 			const operation = value.action === 'renderContent' ? value.format === 'markdown' ? markdownService.renderTree(value.content, this.state.problem?.ref.site === 'lanqiao') : markdownService.renderHtmlTree(value.content, this.state.problem?.ref.url ?? 'https://invalid.invalid/') : action(value);
 			void operation.then(data => respond(undefined, data), error => {
-				const message = userError(error); void vscode.window.showErrorMessage(vscode.l10n.t('OJ Connect: {0}', message)); respond(message);
+				const message = userError(error); void notifyError(error); respond(message);
 			});
 		}), vscode.workspace.onDidChangeConfiguration(event => {
 			if (event.affectsConfiguration('becoder.ojConnect.acmMode')) { this.update({ acmMode: vscode.workspace.getConfiguration('becoder.ojConnect').get<boolean>('acmMode', false) === true }); }

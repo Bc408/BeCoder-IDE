@@ -30,7 +30,7 @@ import { LuoguCaptcha } from './views/luoguCaptcha';
 import { cphSamples } from './cphHost';
 import { companionContestTitle } from './importTarget';
 import { OperationError } from './operationError';
-import { userError } from './messages';
+import { notifyError, userError } from './messages';
 import { OjPreferences } from './preferences';
 import { readPresentation, type ImportPresentation, type SourceLayout } from './presentation';
 import { validateLanguageCatalogue, validateProblemRef, validateOutcome, type LanguageCatalogue, type ProblemRef, type ProblemDocument, type RecordRef, type RecordSnapshot, type SubmissionOutcome, type ISourceSnapshot } from './domain';
@@ -298,7 +298,9 @@ export async function activate(context: vscode.ExtensionContext) {
 					else { await openRecord(outcome.record, value.sourceUri, value.scope, value.outcome.attemptId, display, value.initial); }
 					value.resolved = true;
 					if (pending === value) { pending = undefined; }
-				} else { await vscode.window.showWarningMessage(vscode.l10n.t('The submission is still unconfirmed. Open its official record in the same browser and continue querying. No code was resent.')); }
+				} else { void notifyError('oj-connect-receipt-unconfirmed', { level: 'warning', query: () => continueQuery(value), current: () => !value.resolved }); }
+			} catch (error) {
+				void notifyError(error, { level: 'warning', query: () => continueQuery(value), current: () => !value.resolved });
 			} finally { value.query = undefined; }
 		})();
 		return value.query;
@@ -321,14 +323,12 @@ export async function activate(context: vscode.ExtensionContext) {
 		const outcome = await controller!.submit(input, problem, scope, value);
 		void login.refresh();
 		if (outcome?.kind === 'not-sent') {
-			if (outcome.reason === 'luogu-browser-verification-required' || outcome.reason === 'nowcoder-browser-verification-required') { await vscode.window.showWarningMessage(userError(outcome.reason)); }
-			else { await vscode.window.showInformationMessage(vscode.l10n.t('No code was submitted: {0}', userError(outcome.reason))); }
+			await notifyError(outcome.reason, { level: 'information', notSent: true });
 		}
-		else if (outcome?.kind === 'rejected') { await vscode.window.showWarningMessage(userError(outcome.reason)); }
+		else if (outcome?.kind === 'rejected') { await notifyError(outcome.reason, { level: 'warning' }); }
 		else if (outcome?.kind === 'unconfirmed') {
 			const value: Pending = pending?.outcome.attemptId === outcome.attemptId && pending.outcome.problem.url === outcome.problem.url ? pending : { outcome, sourceUri: input.uri, scope }; pending = value;
-			const query = vscode.l10n.t('Continue Querying');
-			if (await vscode.window.showWarningMessage(vscode.l10n.t('Submission receipt unconfirmed: {0}. Continue querying instead of submitting again.', userError(outcome.message)), query) === query) { await continueQuery(value); }
+			await notifyError('oj-connect-receipt-unconfirmed', { level: 'warning', query: () => continueQuery(value), current: () => !value.resolved });
 		}
 	};
 	const problems = new ProblemPanel(context, {
@@ -422,7 +422,7 @@ export async function activate(context: vscode.ExtensionContext) {
 		try { await action(); }
 		catch (error) {
 			if (error instanceof OperationError && error.record) { await records.open(error.record); return; }
-			await vscode.window.showErrorMessage(vscode.l10n.t('OJ Connect: {0}', userError(error)));
+			await notifyError(error);
 		}
 	};
 	const currentDocument = () => { const document = vscode.window.activeTextEditor?.document; if (!document) { throw new Error(vscode.l10n.t('Focus the C/C++ source editor.')); } return document; };
@@ -476,8 +476,7 @@ export async function activate(context: vscode.ExtensionContext) {
 					if (!current()) { return; }
 					const reason = error instanceof Error ? error.message : String(error);
 					if (/^(?:nowcoder-unsupported-(?:problem|contest)|codeforces-practice-unavailable|lanqiao-unsupported-problem|statement-language-unavailable)$/.test(reason)) { await openBrowser(ref.url); return; }
-					const action = vscode.l10n.t('Open in Integrated Browser');
-					if (await vscode.window.showWarningMessage(vscode.l10n.t('OJ Connect: {0}', userError(error)), action) === action) { await openBrowser(ref.url); }
+					await notifyError(error, { level: 'warning', openBrowser: () => openBrowser(ref.url), current });
 					return;
 				}
 				if (!current()) { return; }

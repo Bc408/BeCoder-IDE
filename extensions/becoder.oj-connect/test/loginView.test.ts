@@ -565,3 +565,39 @@ test('only a current transition to signed-in refreshes the matching compiler pan
 		state = 'signed-in'; await login!.refresh(); assert.deepStrictEqual(sites, ['atcoder', 'atcoder']);
 	} finally { login?.dispose(); Module._load = original; }
 });
+
+test('same-session refresh retains the last confirmed account through failures and replaces it on logout or account change', async () => {
+	const Module = require('module'), original = Module._load, modulePath = require.resolve('../src/views/loginView');
+	delete require.cache[modulePath];
+	const disposable = () => ({ dispose() { } });
+	Module._load = function (id: string, ...args: unknown[]) { return id === 'vscode' ? { l10n: { t: (value: string) => value }, workspace: defaultWorkspace, Uri: { joinPath: () => ({ toString: () => 'https://local.test/icon.png' }) } } : original.call(this, id, ...args); };
+	let login: import('../src/views/loginView').LoginView | undefined;
+	try {
+		const { LoginView } = require('../src/views/loginView');
+		const reads: ReturnType<typeof Promise.withResolvers<any>>[] = [], posts: any[] = [], signedIn: string[] = [];
+		const adapters = [{ site: 'luogu', loginSummary: () => { const read = Promise.withResolvers<any>(); reads.push(read); return read.promise; } }] as unknown as OjAdapter[];
+		const view = { webview: { options: {}, html: '', cspSource: 'https://local.test', asWebviewUri: (uri: unknown) => uri, postMessage: async (value: unknown) => { posts.push(value); return true; }, onDidReceiveMessage: disposable }, onDidChangeVisibility: disposable, onDidDispose: disposable };
+		login = new LoginView({ extensionUri: {} }, adapters, async () => undefined, async () => undefined, (site: string) => signedIn.push(site));
+		login!.resolveWebviewView(view as unknown as import('vscode').WebviewView);
+		reads[0].resolve({ site: 'luogu', state: 'signed-in', label: 'Alice', profileUrl: 'https://www.luogu.com.cn/user/1' });
+		await new Promise(resolve => setImmediate(resolve));
+		const checking = login!.refresh();
+		assert.match(posts.at(-1).rows[0].text, /Alice.*Checking/);
+		reads[1].reject(new Error('offline')); await checking;
+		assert.match(posts.at(-1).rows[0].text, /Alice.*Temporarily unable to confirm/);
+		assert.strictEqual(posts.at(-1).rows[0].checkState, 'failed');
+		const recovering = login!.refresh();
+		assert.match(posts.at(-1).rows[0].text, /Alice.*Checking/);
+		reads[2].resolve({ site: 'luogu', state: 'signed-in', label: 'Alice', profileUrl: 'https://www.luogu.com.cn/user/1' }); await recovering;
+		assert.deepStrictEqual(signedIn, ['luogu'], 'a transient failure does not restart signed-in work');
+		const switching = login!.refresh();
+		reads[3].resolve({ site: 'luogu', state: 'signed-in', label: 'Bob', profileUrl: 'https://www.luogu.com.cn/user/2' }); await switching;
+		assert.doesNotMatch(posts.at(-1).rows[0].text, /Alice/);
+		assert.match(posts.at(-1).rows[0].text, /Bob/);
+		assert.deepStrictEqual(signedIn, ['luogu', 'luogu'], 'a different confirmed account refreshes its compiler panels');
+		const logout = login!.refresh(); reads[4].resolve({ site: 'luogu', state: 'signed-out' }); await logout;
+		assert.doesNotMatch(posts.at(-1).rows[0].text, /Alice|Bob/);
+		const failedLogout = login!.refresh(); reads[5].reject(new Error('offline')); await failedLogout;
+		assert.doesNotMatch(posts.at(-1).rows[0].text, /Alice|Bob/, 'a later failure cannot resurrect a logged-out identity');
+	} finally { login?.dispose(); Module._load = original; delete require.cache[modulePath]; }
+});

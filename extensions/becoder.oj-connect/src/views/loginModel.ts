@@ -7,6 +7,10 @@ import type { OjAdapter } from '../adapters/adapter';
 import type { LoginSummary, SiteId } from '../domain';
 export const sites: readonly SiteId[] = ['luogu', 'atcoder', 'codeforces', 'nowcoder', 'lanqiao'];
 export interface LoginRow extends LoginSummary { readonly checkState: 'idle' | 'checking' | 'complete' | 'failed' }
+export function loginText(row: LoginRow, states: Record<LoginSummary['state'], string>, checks: Record<LoginRow['checkState'], string>): string {
+	const summary = row.state === 'unknown' ? '' : row.checkState !== 'complete' && row.label ? row.label : states[row.state] + (row.label ? ' · ' + row.label : '');
+	return checks[row.checkState] ? [summary, checks[row.checkState]].filter(Boolean).join(' · ') : summary || states[row.state];
+}
 export async function openAccount(row: LoginSummary, execute: (command: string) => Promise<unknown>, refresh: () => Promise<void>, open: (url: string) => Promise<void>): Promise<boolean> {
 	if (row.state === 'unavailable') { return false; }
 	const profiles = { codeforces: /^https:\/\/codeforces\.com\/profile\/[a-zA-Z0-9_.-]+$/, luogu: /^https:\/\/www\.luogu\.com\.cn\/user\/[1-9]\d*$/, atcoder: /^https:\/\/atcoder\.jp\/users\/[a-zA-Z0-9_]+$/, nowcoder: /^https:\/\/ac\.nowcoder\.com\/acm\/contest\/profile\/[1-9]\d*$/ };

@@ -74,7 +74,7 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 	const commands = new Map<string, (...args: any[]) => Promise<any>>();
 	let problemActions!: ProblemActions;
 	const imports: unknown[] = [];
-	const notices: ReturnType<typeof deferred<string | undefined>>[] = [];
+	const notices: (ReturnType<typeof deferred<string | undefined>> & { message: string; actions: string[] })[] = [];
 	const warnings: string[] = [], information: string[] = [];
 	const errors: string[] = [], prepared: ProblemRef[] = [], sentInputs: unknown[] = [];
 	const queries: { attemptId: string; result: ReturnType<typeof deferred<SubmissionOutcome>> }[] = [];
@@ -165,12 +165,12 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 			createStatusBarItem: () => ({ show() { }, dispose() { } }),
 			createOutputChannel: () => ({ appendLine() { }, dispose() { } }),
 			showQuickPick: async (options: unknown[]) => options[0], showTextDocument: async (document: typeof source) => { presentationOrder.push('source'); revealedSources.push(document.uri.toString()); vscode.window.activeTextEditor = { document, viewColumn: 1 }; },
-			showWarningMessage: (message: string, ...actions: string[]) => { if (!actions.length) { warnings.push(message); return Promise.resolve(undefined); } const notice = deferred<string | undefined>(); notices.push(notice); return notice.promise; },
+			showWarningMessage: (message: string, ...actions: string[]) => { if (!actions.length) { warnings.push(message); return Promise.resolve(undefined); } const notice = Object.assign(deferred<string | undefined>(), { message, actions }); notices.push(notice); return notice.promise; },
 			showErrorMessage: async (message: string) => { errors.push(message); return undefined; },
 			showInformationMessage: async (message: string) => { information.push(message); return undefined; }
 		}
 	};
-	const extensionPath = require.resolve('../src/extension'); delete require.cache[extensionPath];
+	const extensionPath = require.resolve('../src/extension'), messagesPath = require.resolve('../src/messages'); delete require.cache[extensionPath]; delete require.cache[messagesPath];
 	Module._load = function (id: string, ...args: unknown[]) {
 		if (id === 'vscode') { return vscode; }
 		if (id === './views/recordPanel') { return { RecordPanel: class {
@@ -190,7 +190,7 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 	};
 	const subscriptions: { dispose(): void }[] = [];
 	const extension = require('../src/extension'); const api = await extension.activate({ subscriptions, globalState: { get: () => undefined, update: async () => { } } });
-	t.after(async () => { await extension.deactivate(); subscriptions.forEach(value => value.dispose()); Module._load = original; delete require.cache[extensionPath]; });
+	t.after(async () => { await extension.deactivate(); subscriptions.forEach(value => value.dispose()); Module._load = original; delete require.cache[extensionPath]; delete require.cache[messagesPath]; });
 	return {
 		queries, opened, recordPresentations, notices, warnings, information, errors, prepared, sentInputs, previews, captures, problemCaptures, collections, collectionEvents, imports, statements, api,
 		captureRecord: (snapshot: RecordSnapshot, attemptId?: string, sourceUri = source.uri.toString()) => captureRecord(snapshot.ref, sourceUri, options.scopeError ? undefined : options.scope, attemptId),
@@ -809,10 +809,27 @@ test('a failed reconciliation can be retried without sending code again', async 
 	const f = await fixture(t);
 	const submitting = f.submit(); await f.settle(); f.notices[0].resolve(undefined); await submitting;
 	const first = f.query(); await f.settle(); f.queries[0].result.reject(new Error('offline')); await first;
-	const retry = f.query(); await f.settle();
+	assert.deepStrictEqual(f.notices.at(-1)!.actions, ['Continue Querying'], 'a failed query keeps a notification recovery route');
+	f.notices.at(-1)!.resolve('Continue Querying'); await f.settle();
 	assert.deepStrictEqual(f.queries.map(query => query.attemptId), ['attempt-1', 'attempt-1']);
-	f.queries[1].result.resolve(f.record('11')); await retry;
+	f.queries[1].result.resolve(f.record('11')); await f.settle();
 	assert.strictEqual(f.opened.length, 1);
+	assert.strictEqual(f.sentInputs.length, 1);
+});
+
+test('an unconfirmed query keeps a single clear notification and recovers the original attempt', async t => {
+	const f = await fixture(t, true);
+	const submitting = f.submit(); await f.settle();
+	assert.strictEqual((f.notices[0].message.match(/unconfirmed/g) ?? []).length, 1, 'the cause is not wrapped in another unconfirmed explanation');
+	f.notices[0].resolve('Continue Querying'); await f.settle();
+	f.queries[0].result.resolve({ kind: 'unconfirmed', problem: { site: 'lanqiao', nativeId: '254', url: 'https://www.lanqiao.cn/problems/254/learning/' }, attemptId: 'attempt-1', message: 'lanqiao-receipt-unconfirmed' });
+	await submitting; await f.settle();
+	assert.deepStrictEqual(f.notices[1].actions, ['Continue Querying']);
+	f.notices[1].resolve('Continue Querying'); await f.settle();
+	assert.deepStrictEqual(f.queries.map(query => query.attemptId), ['attempt-1', 'attempt-1']);
+	f.queries[1].result.resolve(f.record('a'.repeat(24))); await f.settle();
+	assert.strictEqual(f.sentInputs.length, 1);
+	assert.strictEqual(f.previews[0].adopted.length, 1);
 });
 
 test('a query started before closing the pending preview cannot reopen it on a late receipt', async t => {

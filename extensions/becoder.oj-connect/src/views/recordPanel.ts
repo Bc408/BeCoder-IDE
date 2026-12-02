@@ -10,7 +10,7 @@ import { type RecordRef, type RecordSnapshot, type SubmissionEvaluation, type Su
 import type { IBeaconCollectionScope } from 'becoder-beacon';
 import { RecordController } from '../recordController';
 import { Panel, labels } from './webview';
-import { userError } from '../messages';
+import { notifyError, userError } from '../messages';
 import type { PanelState } from './model';
 import { readPresentation, type ImportPresentation, type SourceLayout } from '../presentation';
 
@@ -44,7 +44,7 @@ export class RecordPanel implements vscode.Disposable {
 	private seed(view: RecordView, ref: RecordRef, snapshot: RecordSnapshot): void {
 		view.stop();
 		const stopped = ref.problem.site === 'luogu' && snapshot.phase === 'unknown';
-		view.update({ snapshot, tracking: false, canRetry: stopped, message: stopped ? snapshot.rawStatus === 'N/A' ? vscode.l10n.t('This result is hidden. Continue querying to check for updates.') : vscode.l10n.t('This result has an unrecognized status. Continue querying to check for updates.') : undefined });
+		view.update({ snapshot, tracking: false, canRetry: stopped, message: stopped ? snapshot.rawStatus === 'N/A' ? vscode.l10n.t('This result is hidden. Check its official page for updates.') : vscode.l10n.t('This result has an unrecognized status. Check its official page for updates.') : undefined });
 		if (snapshot.phase !== 'finished' && !stopped) { void view.track(); }
 	}
 	beginEvaluation(value: SubmissionEvaluation, sourceUri: string, scope?: IBeaconCollectionScope, presentation?: ImportPresentation) {
@@ -76,7 +76,7 @@ export class RecordPanel implements vscode.Disposable {
 				if (outcome?.kind === 'unconfirmed') {
 					view.attemptId = outcome.attemptId;
 					view.retry = this.queryPending?.(outcome, sourceUri, adopt, () => !view.closed, scope, layout => { if (!view.closed) { view.presentationVersion++; view.present(layout); } });
-					view.update({ tracking: false, canRetry: !!view.retry, message: vscode.l10n.t('The submission receipt is still unconfirmed. Continue querying; no code will be resent.') });
+					view.update({ tracking: false, canRetry: !!view.retry, message: vscode.l10n.t('The submission receipt is still unconfirmed. Use the notification to continue querying; no code will be resent.') });
 				} else {
 					view.update({ tracking: false, canRetry: false, message: outcome ? userError(outcome.reason) : vscode.l10n.t('No confirmed submission result is available.') });
 				}
@@ -86,14 +86,15 @@ export class RecordPanel implements vscode.Disposable {
 	}
 	private sourceName(sourceUri: string, fallback: string): string { return sourceUri ? path.basename(vscode.Uri.parse(sourceUri).fsPath) : fallback; }
 	private create(state: PanelState, sourceUri: string, scope?: IBeaconCollectionScope, layout?: SourceLayout, deferredPresentation?: ImportPresentation): RecordView {
-		let active: AbortController | undefined;
-		const stop = () => { active?.abort(); active = undefined; };
+		let active: AbortController | undefined, generation = 0;
+		const stop = () => { generation++; active?.abort(); active = undefined; };
 		const update = (value: Partial<PanelState>) => { if (!view.closed) { Object.assign(state, value); view.panel?.update(value); } };
 		const track = async () => {
 			const ref = state.record;
 			if (!ref || view.closed) { return; }
 			const adapter = this.adapters.find(item => item.site === ref.problem.site)!;
 			stop(); const controller = new AbortController(); active = controller;
+			const current = generation;
 			update({ tracking: true, message: undefined, canRetry: false });
 			const evidence = this.capture?.(ref, sourceUri, scope, view.attemptId);
 			try {
@@ -101,10 +102,15 @@ export class RecordPanel implements vscode.Disposable {
 					if (active !== controller || controller.signal.aborted) { return; }
 					evidence?.accept(snapshot);
 					const stopped = ref.problem.site === 'luogu' && snapshot.phase === 'unknown';
-					update({ snapshot, canRetry: stopped, message: stopped ? snapshot.rawStatus === 'N/A' ? vscode.l10n.t('This result is hidden. Continue querying to check for updates.') : vscode.l10n.t('This result has an unrecognized status. Continue querying to check for updates.') : undefined });
+					update({ snapshot, canRetry: stopped, message: stopped ? snapshot.rawStatus === 'N/A' ? vscode.l10n.t('This result is hidden. Check its official page for updates.') : vscode.l10n.t('This result has an unrecognized status. Check its official page for updates.') : undefined });
 				}, controller.signal);
 			}
-			catch (error) { if (active === controller && !controller.signal.aborted) { update({ canRetry: true, message: vscode.l10n.t('Could not update this record: {0} Continue querying this record; no code will be resent.', userError(error)) }); } }
+			catch (error) {
+				if (active === controller && !controller.signal.aborted) {
+					update({ canRetry: true, message: vscode.l10n.t('Could not update this record: {0} Use the notification to continue querying; no code will be resent.', userError(error)) });
+					void notifyError(error, { level: 'warning', query, current: () => !view.closed && !active && generation === current });
+				}
+			}
 			finally {
 				if (active === controller) { active = undefined; update({ tracking: false }); }
 				try { void evidence?.finish().catch(() => { console.warn('[OJ Connect] record observation cleanup failed'); }); }
@@ -112,15 +118,19 @@ export class RecordPanel implements vscode.Disposable {
 			}
 		};
 		const view: RecordView = { stop, track, update, present: value => { if (!view.closed) { if (view.panel) { view.panel.reveal(value?.readingColumn); } else { mount(value); } } }, presentationVersion: 0, closed: this.disposed };
+		const query = async () => {
+			if (view.closed) { return; }
+			const version = ++view.presentationVersion;
+			const layout = this.preparePresentation ? await this.preparePresentation(sourceUri).catch(() => undefined) : undefined;
+			if (view.closed || view.presentationVersion !== version) { return; }
+			if (layout) { view.present(layout); }
+			if (view.retry) { await view.retry(); } else { await track(); }
+		};
 		const mount = (layout?: SourceLayout) => {
 			if (view.closed || this.disposed) { return; }
 			const panel = new Panel(this.context, state, async value => {
 				if (value.action === 'continueQuery') {
-					const version = ++view.presentationVersion;
-					const layout = this.preparePresentation ? await this.preparePresentation(sourceUri).catch(() => undefined) : undefined;
-					if (view.closed || view.presentationVersion !== version) { return; }
-					if (layout) { view.present(layout); }
-					if (view.retry) { await view.retry(); } else { await track(); }
+					await query();
 				}
 				else if (value.action === 'openLink') { await this.openLink(value.url); }
 				else if (value.action === 'viewSource' && state.snapshot?.source !== undefined) {

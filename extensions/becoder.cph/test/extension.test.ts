@@ -304,7 +304,6 @@ test('judge streams individual results, preserves other results through saves, a
 	const api = {
 		workspace: { isTrusted: true, getConfiguration: () => ({ get: (_key: string, fallback: unknown) => fallback }), openTextDocument: async () => ({ save: async () => true }) },
 		extensions: { getExtension: (id: string) => { assert.strictEqual(id, 'becoder.runner'); return { activate: async () => ({
-			prepareCompilation: () => { throw new Error('CPH must use the captured compilation API.'); },
 			prepareCapturedCompilation: (source: string, output: string, session: string) => ({ compiler: 'shared-gcc', args: [source, output], environment: { TEMP: session } }),
 			createInputSession: async (request: any) => ({ launch: { file: 'runner-owned-helper', args: [request.executable, request.inputPath] }, armStartupTimeout() {}, stop() {}, fail() {}, async result() { return { stopped: false }; }, async dispose() {} })
 		}) }; } },

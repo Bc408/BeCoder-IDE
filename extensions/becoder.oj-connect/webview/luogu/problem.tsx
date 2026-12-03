@@ -27,7 +27,7 @@ import CopyablePre from './copyablePre';
 import { installCodeCopyButtons } from './codeCopy';
 import { CphIcon, RetranslateIcon, Spinner, Tag, resourceText } from './presentation';
 
-// Fixed picker statuses follow the displayed statement, independently of the UI locale.
+// Each picker option uses its own language for translation status.
 const statementStatus = {
 	// allow-any-unicode-next-line
 	'zh-CN': { missing: '未翻译', translated: '译文' },
@@ -74,7 +74,6 @@ export default function Problem({ state: inputState }: { state: PanelState }) {
 	const data = inputState.problem!, problemId = data.ref.site === 'nowcoder' ? data.ref.nativeId.replace(/^problem\//, 'NC').replace(/^contest\//, '').replace('/', ' / ') : data.ref.nativeId.split('/').at(-1)!, languagesList = ['zh-CN', 'en'] as const;
 	const choosedLanguage = inputState.locale ?? data.bodies[0]?.locale;
 	const problemContent = data.bodies.find(body => body.locale === choosedLanguage) ?? data.bodies[0];
-	const statusLabels = statementStatus[problemContent?.locale === 'zh-CN' ? 'zh-CN' : 'en'];
 	const scope = useId() + (problemContent?.locale ?? '');
 	const state = { ...inputState, labels: localizeLabels(message => problemContent?.locale === 'zh-CN' ? translations[message] ?? message : message) };
 	const title = problemContent?.title ?? data.title;
@@ -93,6 +92,7 @@ export default function Problem({ state: inputState }: { state: PanelState }) {
 						onChange={event => { void send({ action: 'selectLocale', locale: event.target.value as 'zh-CN' | 'en' }).catch(() => undefined); }}>
 						{languagesList.map(locale => {
 							const body = data.bodies.find(body => body.locale === locale);
+							const statusLabels = statementStatus[locale];
 							const status = !body ? statusLabels.missing : body.origin === 'translation' ? statusLabels.translated : undefined;
 							return <VSCodeOption value={locale} key={locale}>{locale + (status ? '(' + status + ')' : '')}</VSCodeOption>;
 						})}

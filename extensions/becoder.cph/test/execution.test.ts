@@ -26,7 +26,7 @@ function inputSession(helper: string): CreateInputSession {
 	return (request, callbacks) => createRunnerInputSession(helper, request, callbacks);
 }
 const compilerRoot = path.resolve(process.env.BECODER_TEST_TOOLCHAIN_ROOT ?? '../VSCode-win32-x64/data/toolchains/ucrt64');
-const settings = { cStandard: 'c17', cppStandard: 'c++20', cFlags: [], cppFlags: [] };
+const settings = { cStandard: 'c17', cppStandard: 'c++20', cFlags: ['-O2', '-Wall', '-DDEBUG'], cppFlags: ['-O2', '-Wall', '-DDEBUG'] };
 function prepareCompilation(source: string, output: string, session: string, standard = 'c++20'): CompilationPlan {
 	const language = /\.c$/i.test(source) ? 'c' : 'cpp';
 	const compiler = path.join(compilerRoot, 'bin', language === 'c' ? 'gcc.exe' : 'g++.exe');
@@ -235,12 +235,15 @@ test('external Python checker receives input and actual output, reports logs and
 	assert.deepStrictEqual(fs.readdirSync(sessions), []);
 });
 
-test('shared compiler policy retains required flags without CPH or static linking', () => {
+test('shared compiler policy uses editable defaults without CPH or static linking', () => {
 	const cpp = prepareCompilation('a.cpp', 'private/program.exe', 'private').args;
 	for (const flag of ['-O2', '-Wall', '-DDEBUG', '-std=c++20', '-finput-charset=UTF-8', '-fexec-charset=UTF-8']) { assert.ok(cpp.includes(flag)); }
 	assert.ok(!cpp.some(flag => /CPH|static|ONLINE_JUDGE/.test(flag)));
 	assert.ok(!prepareCompilation('a.c', 'private/program.exe', 'private').args.includes('-include'));
-	for (const flag of ['-o', '-O0', '-UDEBUG', '-Bother-compiler', '-c', '@options']) {
+	for (const flag of ['-O0', '-UDEBUG']) {
+		assert.ok(buildCompilerArguments({ path: 'a.cpp', language: 'cpp' }, { ...settings, cppFlags: [flag] }, 'private/program.exe').includes(flag));
+	}
+	for (const flag of ['-o', '-Bother-compiler', '-c', '@options']) {
 		assert.throws(() => buildCompilerArguments({ path: 'a.cpp', language: 'cpp' }, { ...settings, cppFlags: [flag] }, 'private/program.exe'));
 	}
 });

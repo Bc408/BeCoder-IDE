@@ -105,7 +105,7 @@ try {
 			await page.locator('.sample-grid pre button').first().waitFor();
 			await page.locator('article pre button').waitFor();
 			assert.equal(await page.locator('.problemContent h2').textContent(), 'Samples', 'English statement copy ignores the host locale');
-			assert.deepEqual(await page.locator('.statement-language option').allTextContents(), ['zh-CN(translated)', 'en'], 'language-option status follows the displayed statement');
+			assert.deepEqual(await page.locator('.statement-language option').allTextContents(), ['zh-CN(译文)', 'en'], 'language-option status uses its own language independently of the host and displayed statement');
 			assert.deepEqual(await page.locator('.sample-grid h3').allTextContents(), ['Input#1', 'Output#1']);
 			assert.equal(await page.locator('.problem-limit > div').first().textContent(), 'Time Limit');
 			assert.equal(await page.locator('.problem-action-cph').getAttribute('title'), 'Send to CPH');
@@ -114,7 +114,7 @@ try {
 				state.locale = locale; await updateAcmState();
 				await page.waitForFunction(text => document.querySelector('.problemContent h2')?.textContent === text, expected.samples);
 				assert.deepEqual(await page.locator('.sample-grid h3').allTextContents(), [expected.input, expected.output]);
-				assert.deepEqual(await page.locator('.statement-language option').allTextContents(), [locale === 'zh-CN' ? 'zh-CN(译文)' : 'zh-CN(translated)', 'en']);
+				assert.deepEqual(await page.locator('.statement-language option').allTextContents(), ['zh-CN(译文)', 'en']);
 				assert.equal(await page.locator('.problem-limit > div').first().textContent(), expected.limit);
 				assert.equal(await page.locator('.problem-action-cph').getAttribute('title'), expected.importCph);
 				assert.ok(await page.evaluate(() => window.__samplePre === document.querySelector('.sample-grid pre')), 'language updates preserve mounted sample content');
@@ -133,7 +133,7 @@ try {
 			state.locale = 'zh-CN'; state.problem.bodies = state.problem.bodies.filter(body => body.locale === 'en'); await updateAcmState();
 			await page.waitForFunction(() => document.querySelector('.problemContent h2')?.textContent === 'Samples');
 			assert.equal(await page.locator('.sample-grid pre button').first().getAttribute('title'), 'Copy', 'missing selected body falls back to the actual displayed body');
-			assert.deepEqual(await page.locator('.statement-language option').allTextContents(), ['zh-CN(not translated yet)', 'en']);
+			assert.deepEqual(await page.locator('.statement-language option').allTextContents(), ['zh-CN(未翻译)', 'en']);
 		}
 	}
 	for (const localLabels of [labels, englishLabels]) {
@@ -144,7 +144,7 @@ try {
 			await page.addStyleTag({ content: 'body { --vscode-button-background:#4b83ff;--vscode-button-hoverBackground:#3971eb;--vscode-button-foreground:#fff;--vscode-input-background:#1e2127;--vscode-input-foreground:#ddd;--vscode-focusBorder:#8db3ff; }' });
 			const picker = page.locator('.statement-language');
 			assert.equal(await page.getByRole('button', { name: sourceLabels.retranslate, exact: true }).count(), 0, 'official language has no retranslation button');
-			assert.deepStrictEqual(await picker.locator('option').allTextContents(), sourceLocale === 'en' ? ['zh-CN(not translated yet)', 'en'] : ['zh-CN', 'en(未翻译)']);
+			assert.deepStrictEqual(await picker.locator('option').allTextContents(), sourceLocale === 'en' ? ['zh-CN(未翻译)', 'en'] : ['zh-CN', 'en(not translated yet)']);
 			assert.equal(await page.locator('.statement-origin').count(), 0, 'translation status stays inside the language picker');
 			await page.evaluate(() => { window.__messages = []; });
 			await picker.focus(); await picker.press(sourceLocale === 'en' ? 'ArrowUp' : 'ArrowDown'); await picker.press('Enter');
@@ -212,7 +212,7 @@ try {
 			state = { kind: 'problem', labels: localLabels, sourceName: 'a.cpp', acmMode: true, problem: { ref: problem, title: 'ACM fixture', bodies: [{ locale: 'en', sections: [{ format: 'markdown', content: 'Preserved statement.' }] }], difficulty: { label: 'Hard', color: '#ff0000' }, tags: [{ label: 'Hidden algorithm' }], limits: [{ label: 'Time Limit', value: '2.00s' }], samples: [{ input: '1 2', output: '3' }], interactive: false } };
 			await page.goto(url); await page.locator('h1').waitFor();
 			assert.strictEqual(await page.locator('.statement-language').count(), 1, 'Two statement languages are always visible');
-			assert.deepStrictEqual(await page.locator('.statement-language option').allTextContents(), ['zh-CN(not translated yet)', 'en'], 'a missing language shows its untranslated status');
+			assert.deepStrictEqual(await page.locator('.statement-language option').allTextContents(), ['zh-CN(未翻译)', 'en'], 'a missing language shows its untranslated status in its own language');
 			assert.equal(await page.locator('.problem-difficulty, .problem-tags').count(), 0, 'ACM mode removes difficulty and tags for every site');
 			assert.equal(await page.locator('.problem-limit').count(), 1);
 			await page.getByText('Preserved statement.', { exact: true }).waitFor();

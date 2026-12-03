@@ -61,15 +61,6 @@ export function getBeCoderToolchainRoot(context: vscode.ExtensionContext): strin
 	return path.join(getBeCoderDataRoot(context), 'toolchains');
 }
 
-export function getInstalledToolchainPaths(context: vscode.ExtensionContext): { compiler: string; cCompiler: string; clangd: string } {
-	const root = getBeCoderToolchainRoot(context);
-	return {
-		compiler: path.join(root, 'ucrt64', 'bin', 'g++.exe'),
-		cCompiler: path.join(root, 'ucrt64', 'bin', 'gcc.exe'),
-		clangd: path.join(root, 'clangd', 'clangd_22.1.6', 'bin', 'clangd.exe')
-	};
-}
-
 async function sha256(filePath: string): Promise<string> {
 	return new Promise((resolve, reject) => {
 		const hash = crypto.createHash('sha256');
@@ -195,8 +186,4 @@ export function initializeInstalledToolchain(context: vscode.ExtensionContext): 
 			await vscode.env.openExternal(setupUrl);
 		}
 	}, error => console.error('BeCoder toolchain health check failed.', error));
-}
-
-export async function openLatestBeCoderSetup(): Promise<void> {
-	await vscode.env.openExternal(setupUrl);
 }

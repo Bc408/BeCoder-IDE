@@ -56,7 +56,6 @@ export type CreateInputSession = (request: RunnerInputRequest, callbacks: Runner
 
 export interface RunnerCompilerApi {
 	createInputSession: CreateInputSession;
-	prepareCompilation(source: string, output: string, session: string): CompilationPlan;
 	prepareCapturedCompilation(source: string, output: string, session: string): Promise<CompilationPlan & { readonly sourceSnapshot: CompilationSourceSnapshot }>;
 	createEvidence(handle: string, producer: 'runner' | 'cph', failed: (error: unknown) => void): RuntimeEvidence;
 }

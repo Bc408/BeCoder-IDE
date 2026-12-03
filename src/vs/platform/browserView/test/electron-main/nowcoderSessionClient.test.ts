@@ -16,6 +16,7 @@ suite('Nowcoder native session', () => {
 	teardown(() => { clients.splice(0).forEach(client => client.dispose()); });
 	function fixture() {
 		let posts = 0, mode = 'ok', changed!: () => void, pageContent = page, account: string | undefined = '123', accountReads = 0, identityChanges = 0;
+		let nickname: unknown = 'Student';
 		const reads: string[] = [];
 		let languageResponse: (init: RequestInit) => Promise<Response> = async () => new Response(env);
 		let accountResponse: (() => Promise<Response>) | undefined;
@@ -23,7 +24,7 @@ suite('Nowcoder native session', () => {
 			onIdentityChange: () => { identityChanges++; },
 			onSessionChange: listener => { changed = listener; return { dispose() { } }; }, fetch: async (url, init) => {
 				reads.push(url);
-				if (url.includes('global/pc')) { accountReads++; return accountResponse ? accountResponse() : Response.json(account ? { code: 0, data: { userId: account } } : { code: 999 }); }
+				if (url.includes('global/pc')) { accountReads++; return accountResponse ? accountResponse() : Response.json(account ? { code: 0, data: { userId: account, nickname } } : { code: 999 }); }
 				if (url.endsWith('/env.js')) { return languageResponse(init); }
 				if (url === problem.url) { return new Response(pageContent); }
 				if (url.includes('/submit_cd')) {
@@ -37,8 +38,41 @@ suite('Nowcoder native session', () => {
 				return Response.json({ code: 0, id: 12345, status: 5 });
 			}
 		}); clients.push(client);
-		return { client, reads, posts: () => posts, accountReads: () => accountReads, identityChanges: () => identityChanges, account: (value: string | undefined) => { account = value; }, accountReply: (response: typeof accountResponse) => { accountResponse = response; }, changed: () => changed(), mode: (value: string) => { mode = value; }, languages: (response: typeof languageResponse) => { languageResponse = response; }, page: (content: string) => { pageContent = content; } };
+		return { client, reads, posts: () => posts, accountReads: () => accountReads, identityChanges: () => identityChanges, account: (value: string | undefined, name?: unknown) => { account = value; nickname = name; }, accountReply: (response: typeof accountResponse) => { accountResponse = response; }, changed: () => changed(), mode: (value: string) => { mode = value; }, languages: (response: typeof languageResponse) => { languageResponse = response; }, page: (content: string) => { pageContent = content; } };
 	}
+	test('login displays the official nickname while profile and submission identity retain the numeric ID', async () => {
+		const f = fixture(), signal = new AbortController().signal;
+		f.account('123', '竞赛选手');
+		assert.deepStrictEqual(await f.client.login(signal), { site: 'nowcoder', state: 'signed-in', label: '竞赛选手', profileUrl: 'https://ac.nowcoder.com/acm/contest/profile/123' });
+		assert.strictEqual(f.accountReads(), 1, 'nickname uses the same account response');
+		assert.strictEqual((await f.client.prepare(problem, signal)).ownerKey, '123');
+	});
+	test('missing or invalid nicknames retain confirmed login without using the numeric ID as a name', async () => {
+		for (const nickname of [undefined, null, '', '  \t', 123, {}, 'a'.repeat(513)]) {
+			const f = fixture(); f.account('123', nickname);
+			assert.deepStrictEqual(await f.client.login(new AbortController().signal), { site: 'nowcoder', state: 'signed-in', profileUrl: 'https://ac.nowcoder.com/acm/contest/profile/123' });
+		}
+		const f = fixture(); f.account('123', '007');
+		assert.strictEqual((await f.client.login(new AbortController().signal)).label, '007', 'a genuine numeric nickname is still a display name');
+	});
+	test('a nickname change preserves the prepared submission for the same account', async () => {
+		const f = fixture(), signal = new AbortController().signal, form = await f.client.prepare(problem, signal);
+		f.account('123', 'Renamed student');
+		assert.strictEqual((await f.client.login(signal)).label, 'Renamed student');
+		assert.strictEqual(f.identityChanges(), 0);
+		assert.strictEqual((await f.client.submit(problem, payload, form.ownerKey, 'same-owner-new-name', signal)).kind, 'record');
+		assert.strictEqual(f.posts(), 1);
+	});
+	test('switching accounts and signing out cannot retain the previous nickname', async () => {
+		const f = fixture(), signal = new AbortController().signal;
+		assert.strictEqual((await f.client.login(signal)).label, 'Student');
+		f.account('124', null);
+		assert.deepStrictEqual(await f.client.login(signal), { site: 'nowcoder', state: 'signed-in', profileUrl: 'https://ac.nowcoder.com/acm/contest/profile/124' });
+		f.account('125', 'Next student');
+		assert.strictEqual((await f.client.login(signal)).label, 'Next student');
+		f.account(undefined);
+		assert.deepStrictEqual(await f.client.login(signal), { site: 'nowcoder', state: 'signed-out' });
+	});
 	test('problem reads return the actual language catalogue without account lookup or preparing a submission', async () => {
 		const f = fixture(), signal = new AbortController().signal;
 		const document = await f.client.readProblem(problem, signal);
@@ -129,7 +163,7 @@ suite('Nowcoder native session', () => {
 	test('same-account cookie changes preserve a prepared submission and coalesce identity checks', async () => {
 		const f = fixture(), signal = new AbortController().signal, form = await f.client.prepare(problem, signal), before = f.accountReads();
 		f.changed(); f.changed(); f.changed();
-		assert.strictEqual((await f.client.login(signal)).label, '123');
+		assert.strictEqual((await f.client.login(signal)).label, 'Student');
 		assert.strictEqual(f.accountReads() - before, 1);
 		assert.strictEqual(f.identityChanges(), 0);
 		assert.strictEqual((await f.client.submit(problem, payload, form.ownerKey, 'same-owner', signal)).kind, 'record');
@@ -156,23 +190,23 @@ suite('Nowcoder native session', () => {
 		const rejected = assert.rejects(first, /caller cancelled/);
 		await Promise.resolve();
 		cancelled.abort(new Error('caller cancelled'));
-		finish(Response.json({ code: 0, data: { userId: 123 } }));
+		finish(Response.json({ code: 0, data: { userId: 123, nickname: 'Student' } }));
 		await rejected;
-		assert.strictEqual((await second).label, '123');
+		assert.strictEqual((await second).label, 'Student');
 		assert.strictEqual(f.accountReads(), 1);
 		const stale = f.client.login(new AbortController().signal), staleRejected = assert.rejects(stale, /session-changed/);
 		await Promise.resolve();
 		f.client.invalidate();
-		finish(Response.json({ code: 0, data: { userId: 123 } }));
+		finish(Response.json({ code: 0, data: { userId: 123, nickname: 'Obsolete student' } }));
 		await staleRejected;
-		f.accountReply(undefined); f.account('124');
-		assert.strictEqual((await f.client.login(new AbortController().signal)).label, '124');
+		f.accountReply(undefined); f.account('124', 'Next student');
+		assert.strictEqual((await f.client.login(new AbortController().signal)).label, 'Next student');
 		assert.strictEqual(f.identityChanges(), 0, 'late old identity must not become the baseline');
 	});
 	test('a cookie event during the account response cannot recursively start another identity check', async () => {
 		const f = fixture();
-		f.accountReply(async () => { if (f.accountReads() === 1) { f.changed(); } return Response.json({ code: 0, data: { userId: 123 } }); });
-		assert.strictEqual((await f.client.login(new AbortController().signal)).label, '123');
+		f.accountReply(async () => { if (f.accountReads() === 1) { f.changed(); } return Response.json({ code: 0, data: { userId: 123, nickname: 'Student' } }); });
+		assert.strictEqual((await f.client.login(new AbortController().signal)).label, 'Student');
 		assert.strictEqual(f.accountReads(), 2, 'a changed cookie requires one bounded confirmation of the latest credentials');
 		assert.strictEqual(f.identityChanges(), 0);
 	});
@@ -185,13 +219,13 @@ suite('Nowcoder native session', () => {
 			f.accountReply(() => { entered(); return new Promise<Response>(resolve => { finish = resolve; }); });
 			const oldIdentity = f.client.login(signal);
 			await started;
-			f.accountReply(undefined); f.account('124'); f.changed();
+			f.accountReply(undefined); f.account('124', 'Next student'); f.changed();
 			const before = f.accountReads();
 			const reading = operation === 'record' && accepted?.kind === 'record' ? f.client.readRecord(accepted.record, signal) : undefined;
 			const rejected = reading ? assert.rejects(reading, /session-changed|record-unowned/) : undefined;
 			const sending = operation === 'send' ? f.client.submit(problem, payload, form.ownerKey, 'changed-credentials', signal) : undefined;
-			finish(Response.json({ code: 0, data: { userId: 123 } }));
-			assert.strictEqual((await oldIdentity).label, '124', 'the shared lookup must confirm the latest cookie revision');
+			finish(Response.json({ code: 0, data: { userId: 123, nickname: 'Obsolete student' } }));
+			assert.strictEqual((await oldIdentity).label, 'Next student', 'the shared lookup must confirm the latest cookie revision');
 			assert.strictEqual(f.accountReads() - before, 1);
 			if (sending) { assert.strictEqual((await sending).kind, 'not-sent'); }
 			await rejected;

@@ -63,7 +63,7 @@ test('Runner input API binds its installed helper and preserves existing capabil
 	}, exports);
 	const extensionPath = path.join(os.tmpdir(), 'Runner installed with spaces');
 	const api = exports.activate({ subscriptions: [], extensionPath });
-	for (const name of ['runNotebook', 'runNotebookProgramGroup', 'prepareCompilation', 'prepareCapturedCompilation', 'createEvidence', 'createInputSession']) {
+	for (const name of ['runNotebookProgramGroup', 'prepareCapturedCompilation', 'createEvidence', 'createInputSession']) {
 		assert.strictEqual(typeof api[name], 'function', name);
 	}
 	const program = path.join(os.tmpdir(), 'program with spaces.exe'), input = path.join(os.tmpdir(), 'input snapshot');
@@ -125,10 +125,12 @@ for (const [producer, reason] of [
 	});
 }
 
-test('Runner compiler API reads current shared settings and returns the Run command', () => {
+test('Runner captured compiler API reads current shared settings and returns the Run command', async t => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-compiler-api-'));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	const entry = path.resolve(__dirname, '../src/extension.js');
 	const nativeRequire = createRequire(entry);
-	const settings: RunnerSettings = { cStandard: 'c17', cppStandard: 'c++20', cFlags: [], cppFlags: ['-DUSER_FLAG'] };
+	const settings: RunnerSettings = { cStandard: 'c17', cppStandard: 'c++20', cFlags: ['-DC_USER_FLAG'], cppFlags: ['-DUSER_FLAG'] };
 	const exports: any = {};
 	const disposable = { dispose() { } };
 	new vm.Script(`(function(require,exports){${fs.readFileSync(entry, 'utf8')}\n})`).runInThisContext()((id: string) => {
@@ -140,13 +142,17 @@ test('Runner compiler API reads current shared settings and returns the Run comm
 		return nativeRequire(id);
 	}, exports);
 	const api = exports.activate({ subscriptions: [] });
-	for (const standard of ['c++20', 'c++17']) {
-		Object.assign(settings, { cppStandard: standard });
-		const plan = api.prepareCompilation('C:\\src\\a.cpp', 'C:\\private\\a.exe', 'C:\\private');
-		assert.deepStrictEqual(plan.args, buildCompilerArguments({ path: 'C:\\src\\a.cpp', language: 'cpp' }, settings, 'C:\\private\\a.exe'));
-		assert.ok(plan.environment.PATH.startsWith('C:\\BeCoder\\bin'));
+	for (const language of ['c', 'cpp'] as const) {
+		const source = path.join(root, `a.${language}`), output = path.join(root, 'a.exe');
+		fs.writeFileSync(source, 'int main() { return 0; }');
+		for (const standard of language === 'c' ? ['c17', 'c11'] : ['c++20', 'c++17']) {
+			Object.assign(settings, language === 'c' ? { cStandard: standard } : { cppStandard: standard });
+			const plan = await api.prepareCapturedCompilation(source, output, root);
+			assert.deepStrictEqual(plan.args, buildCompilerArguments({ path: plan.sourceSnapshot.path, originalPath: source, language }, settings, output));
+			assert.ok(plan.environment.PATH.startsWith('C:\\BeCoder\\bin'));
+		}
 	}
-	assert.throws(() => api.prepareCompilation('a.py', 'a.exe', 'private'));
+	await assert.rejects(api.prepareCapturedCompilation('a.py', 'a.exe', root));
 });
 
 test('Runner captured compiler API exposes the exact bytes used by its private plan', async t => {

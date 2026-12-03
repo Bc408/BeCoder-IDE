@@ -16,7 +16,7 @@ import { buildCompilerArguments, buildPrecompiledHeaderArguments, buildPrecompil
 import { captureCompilationSource, CompilationSourceSnapshot } from './compilationSnapshot';
 import { BeaconEvidence, RuntimeEvidence } from './beaconEvidence';
 import { createRunnerInputSession, type RunnerInputCallbacks, type RunnerInputRequest, type RunnerInputSession } from './runnerInputControl';
-import { runNotebookProgram, runNotebookProgramGroup, NotebookRunRequest, NotebookRunCallbacks, NotebookRunResult, type NotebookProgramGroupRequest, type NotebookProgramCallbacks, type IExecutionProgramResult } from './notebookProcess';
+import { runNotebookProgramGroup, type NotebookProgramGroupRequest, type NotebookProgramCallbacks, type IExecutionProgramResult } from './notebookProcess';
 
 export interface CompilationPlan {
 	readonly compiler: string;
@@ -26,9 +26,7 @@ export interface CompilationPlan {
 
 export interface RunnerCompilerApi {
 	createInputSession(request: RunnerInputRequest, callbacks: RunnerInputCallbacks): Promise<RunnerInputSession>;
-	runNotebook(request: NotebookRunRequest, signal: AbortSignal, callbacks: NotebookRunCallbacks): Promise<NotebookRunResult>;
 	runNotebookProgramGroup(request: NotebookProgramGroupRequest, signal: AbortSignal, callbacks: NotebookProgramCallbacks): Promise<IExecutionProgramResult>;
-	prepareCompilation(source: string, output: string, session: string): CompilationPlan;
 	prepareCapturedCompilation(source: string, output: string, session: string): Promise<CompilationPlan & { readonly sourceSnapshot: CompilationSourceSnapshot }>;
 	createEvidence(handle: string, producer: 'runner' | 'cph' | 'notebook', failed: (error: unknown) => void): RuntimeEvidence;
 }
@@ -83,20 +81,7 @@ export function activate(context: vscode.ExtensionContext): RunnerCompilerApi {
 				return { compiler, args: buildCompilerArguments({ path: source, originalPath: path.join(cwd, path.basename(source)), language }, settings, output), environment: privateRunnerEnvironment(session, compiler) };
 			});
 		},
-		runNotebook(request, signal, callbacks) {
-			const settings = runnerSettings();
-			return runNotebookProgram(request, signal, callbacks, path.join(context.extensionPath, 'dist', 'runner-input.exe'), (source, output, session, language, cwd) => {
-				const compiler = bundledCompiler(context, language);
-				return { compiler, args: buildCompilerArguments({ path: source, originalPath: path.join(cwd, path.basename(source)), language }, settings, output), environment: privateRunnerEnvironment(session, compiler) };
-			});
-		},
 		createEvidence: (handle, producer, failed) => new BeaconEvidence(handle, producer, (operation, input) => vscode.commands.executeCommand('_becoder.beacon.context', operation, input), failed),
-		prepareCompilation(source, output, session) {
-			if (!/\.(c|cpp|cc|cxx)$/i.test(source)) { throw new Error('Unsupported C/C++ source.'); }
-			const language = /\.c$/i.test(source) ? 'c' : 'cpp';
-			const compiler = bundledCompiler(context, language);
-			return { compiler, args: buildCompilerArguments({ path: source, language }, runnerSettings(), output), environment: privateRunnerEnvironment(session, compiler) };
-		},
 		async prepareCapturedCompilation(source, output, session) {
 			if (!/\.(c|cpp|cc|cxx)$/i.test(source)) { throw new Error('Unsupported C/C++ source.'); }
 			const language = /\.c$/i.test(source) ? 'c' : 'cpp';

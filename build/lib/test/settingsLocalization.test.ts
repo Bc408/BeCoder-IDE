@@ -104,6 +104,9 @@ suite('Bundled settings localization', () => {
 			assert.strictEqual(properties('becoder.cph')[key], undefined);
 		}
 		assert.strictEqual(properties('becoder.cph')['becoder.cph.general.timeOut'].scope, 'application');
+		for (const language of ['c', 'cpp']) {
+			assert.strictEqual(properties('becoder.cph')[`becoder.cph.language.${language}.Args`], undefined);
+		}
 		assert.strictEqual(properties('becoder.oj-connect')['becoder.ojConnect.directories'].scope, 'application');
 		assert.strictEqual(setup['becoder.templateEnabled'].default, false);
 		assert.deepStrictEqual(setup['becoder.template'].required, ['body']);
@@ -125,13 +128,13 @@ suite('Bundled settings localization', () => {
 	});
 	test('covers the actual Windows extension payload without restoring excluded features', () => {
 		assert.deepStrictEqual(extensionConfigurations.map(({ folder, manifest }) => [folder, configurations(manifest).reduce((count, configuration) => count + Object.keys(configuration.properties).length, 0)]), [
-			['aadityanarayan.code-snap', 11], ['becoder.beacon', 2], ['becoder.cph', 9], ['becoder.notebook', 1], ['becoder.oj-connect', 15], ['becoder.setup', 10], ['danielpinto8zz6.c-cpp-compile-run', 1], ['ipynb', 2], ['json-language-features', 9], ['markdown-language-features', 42], ['markdown-math', 2], ['mathematic.vscode-pdf', 2], ['mermaid-markdown-features', 8]
+			['aadityanarayan.code-snap', 11], ['becoder.beacon', 2], ['becoder.cph', 7], ['becoder.notebook', 1], ['becoder.oj-connect', 15], ['becoder.setup', 10], ['danielpinto8zz6.c-cpp-compile-run', 1], ['ipynb', 2], ['json-language-features', 9], ['markdown-language-features', 42], ['markdown-math', 2], ['mathematic.vscode-pdf', 2], ['mermaid-markdown-features', 8]
 		]);
-		assert.strictEqual(extensionConfigurations.flatMap(({ manifest }) => configurations(manifest).flatMap(configuration => Object.keys(configuration.properties))).length, 114);
+		assert.strictEqual(extensionConfigurations.flatMap(({ manifest }) => configurations(manifest).flatMap(configuration => Object.keys(configuration.properties))).length, 112);
 	});
 
 	for (const locale of ['en', 'zh-cn'] as const) {
-		test(`all 114 ${locale} settings have explicit resolved titles`, () => {
+		test(`all 112 ${locale} settings have explicit resolved titles`, () => {
 			const missing: string[] = [];
 			for (const { folder, manifest } of extensionConfigurations) {
 				for (const configuration of configurations(localized(folder, manifest, locale))) {

@@ -76,22 +76,6 @@
 					"scope": "machine",
 					"description": "%pythonCommand%"
 				},
-				"becoder.cph.language.c.Args": {
-					"title": "%becoder.cph.language.c.Args.title%",
-					"type": "string",
-					"default": "",
-					"scope": "resource",
-					"description": "%compilerArgs%",
-					"deprecationMessage": "%compilerArgsDeprecated%"
-				},
-				"becoder.cph.language.cpp.Args": {
-					"title": "%becoder.cph.language.cpp.Args.title%",
-					"type": "string",
-					"default": "",
-					"scope": "resource",
-					"description": "%compilerArgs%",
-					"deprecationMessage": "%compilerArgsDeprecated%"
-				},
 				"becoder.cph.general.retainWebviewContext": {
 					"title": "%becoder.cph.general.retainWebviewContext.title%",
 					"type": "boolean",

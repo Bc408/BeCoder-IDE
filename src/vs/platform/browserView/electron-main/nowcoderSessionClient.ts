@@ -14,6 +14,11 @@ export interface NowcoderSessionPorts {
 	onSessionChange(listener: () => void): { dispose(): void };
 	onIdentityChange?(): void;
 }
+interface NowcoderAccount {
+	readonly owner: string | undefined;
+	readonly revision: number;
+	readonly label?: string;
+}
 const origin = 'https://ac.nowcoder.com';
 const accountURL = 'https://gw-c.nowcoder.com/api/sparta/user/info/global/pc';
 
@@ -33,7 +38,7 @@ export class NowcoderSessionClient {
 	private busy = false;
 	private owner: string | null | undefined;
 	private credentialRevision = 0;
-	private accountRead: Promise<{ owner: string | undefined; revision: number }> | undefined;
+	private accountRead: Promise<NowcoderAccount> | undefined;
 	private readonly requests = new Set<AbortController>();
 	private readonly prepared = new Map<string, { page: NowcoderPage; ownerKey: string; generation: number; languages: Awaited<ReturnType<typeof nowcoderLanguages>> }>();
 	private readonly records = new Map<string, { ref: RecordRef; generation: number; source: string; language: string; owner: string; problemTitle: string }>();
@@ -65,12 +70,13 @@ export class NowcoderSessionClient {
 			throw controller.signal.aborted ? controller.signal.reason : error;
 		} finally { clearTimeout(timer); this.requests.delete(controller); outer?.removeEventListener('abort', abort); }
 	}
-	private async readAccount(signal: AbortSignal): Promise<{ owner: string | undefined; revision: number }> {
+	private async readAccount(signal: AbortSignal): Promise<NowcoderAccount> {
 		const epoch = this.generation;
 		for (let attempt = 0; attempt < 2; attempt++) {
 			const revision = this.credentialRevision;
 			const value = nowcoderObject(JSON.parse(await this.text(accountURL, { signal, cache: 'no-store' })));
-			const id = value.code === 0 ? nowcoderObject(value.data).userId : undefined;
+			const data = value.code === 0 ? nowcoderObject(value.data) : undefined;
+			const id = data?.userId;
 			if (value.code !== 999 && ((typeof id !== 'number' || !Number.isSafeInteger(id)) && typeof id !== 'string' || !/^[1-9]\d*$/.test(String(id)))) { throw new Error('nowcoder-account-unknown'); }
 			signal.throwIfAborted(); if (epoch !== this.generation || this.disposed) { throw new Error('nowcoder-session-changed'); }
 			if (revision !== this.credentialRevision) { continue; }
@@ -78,11 +84,13 @@ export class NowcoderSessionClient {
 			if (this.owner !== undefined && this.owner !== next) {
 				this.invalidate(); this.owner = next; this.ports.onIdentityChange?.();
 			} else { this.owner = next; }
-			return { owner, revision };
+			const nickname = data?.nickname;
+			const label = owner && typeof nickname === 'string' && nickname.length <= 512 && nickname.trim() ? nickname : undefined;
+			return { owner, revision, label };
 		}
 		throw new Error('nowcoder-account-unstable');
 	}
-	private async account(signal: AbortSignal): Promise<string | undefined> {
+	private async account(signal: AbortSignal): Promise<NowcoderAccount> {
 		signal.throwIfAborted();
 		if (!this.accountRead) {
 			const epoch = this.generation;
@@ -94,12 +102,12 @@ export class NowcoderSessionClient {
 		}
 		const result = await cancellable(this.accountRead, signal);
 		if (result.revision !== this.credentialRevision) { throw new Error('nowcoder-account-unstable'); }
-		return result.owner;
+		return result;
 	}
 	async refreshIdentity(): Promise<void> { this.credentialRevision++; await this.account(new AbortController().signal); }
 	async login(signal: AbortSignal): Promise<LoginSummary> {
-		const owner = await this.account(signal);
-		return owner ? { site: 'nowcoder', state: 'signed-in', label: owner, profileUrl: 'https://ac.nowcoder.com/acm/contest/profile/' + owner } : { site: 'nowcoder', state: 'signed-out' };
+		const { owner, label } = await this.account(signal);
+		return owner ? { site: 'nowcoder', state: 'signed-in', ...(label ? { label } : {}), profileUrl: 'https://ac.nowcoder.com/acm/contest/profile/' + owner } : { site: 'nowcoder', state: 'signed-out' };
 	}
 	private async page(problem: ProblemRef, signal: AbortSignal): Promise<NowcoderPage> {
 		assertNowcoderProblem(problem); return parseNowcoderPage(problem, await this.text(problem.url, { signal }));
@@ -120,7 +128,7 @@ export class NowcoderSessionClient {
 	}
 	async prepare(problem: ProblemRef, signal: AbortSignal) {
 		assertNowcoderProblem(problem); const epoch = this.generation;
-		const [page, ownerKey] = await Promise.all([this.page(problem, signal), this.account(signal)]);
+		const [page, { owner: ownerKey }] = await Promise.all([this.page(problem, signal), this.account(signal)]);
 		if (!ownerKey) { throw new Error('nowcoder-login-required'); }
 		if (!page.languageURL) { throw new Error('nowcoder-language-config-missing'); }
 		const languages = await nowcoderLanguages(await this.text(page.languageURL, { signal }));
@@ -140,7 +148,7 @@ export class NowcoderSessionClient {
 			this.busy = true;
 			try {
 				await this.ports.synchronizeSession?.();
-				const owner = await this.account(signal);
+				const { owner } = await this.account(signal);
 				signal.throwIfAborted();
 				if (prepared.generation !== this.generation || this.disposed || owner !== prepared.ownerKey) { throw new Error('nowcoder-session-changed'); }
 				const { page } = prepared;
@@ -172,7 +180,7 @@ export class NowcoderSessionClient {
 		signal.addEventListener('abort', abort, { once: true }); if (signal.aborted) { abort(); }
 		let reads = this.reads.get(record.url); if (!reads) { reads = new Set(); this.reads.set(record.url, reads); } reads.add(controller);
 		try {
-			const owner = await this.account(controller.signal);
+			const { owner } = await this.account(controller.signal);
 			if (epoch !== this.generation || owner !== accepted.owner) { throw new Error('nowcoder-session-changed'); }
 			const subTagId = record.problem.nativeId.startsWith('contest/') ? '1' : '0';
 			const raw = JSON.parse(await this.text(origin + '/nccommon/status?' + new URLSearchParams({ submissionId: record.id, tagId: '4', subTagId }), { signal: controller.signal }));

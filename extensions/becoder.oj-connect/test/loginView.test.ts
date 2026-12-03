@@ -412,6 +412,27 @@ test('account HTML has isolated name buttons, inert states, local icons and live
 		assert.strictEqual(document.activeElement, button, 'summary refresh does not rebuild the focused button');
 	} finally { dom.window.close(); }
 });
+test('all five sites share localized sign-in text and preserve the original account name', () => {
+	const { JSDOM } = require('jsdom');
+	const names = { luogu: 'Luogu', atcoder: 'AtCoder', codeforces: 'Codeforces', nowcoder: 'Nowcoder', lanqiao: 'Lanqiao' };
+	const icons = Object.fromEntries(sites.map(site => [site, 'https://local.test/' + site + '.png'])) as typeof names;
+	for (const signedIn of ['Signed in', '已登录']) {
+		for (const label of ['选手 <Name> & "007"', undefined]) {
+			const rows = sites.map(site => ({ site, state: 'signed-in' as const, checkState: 'complete' as const, label }));
+			const dom = new JSDOM(loginContent(rows, names, { 'signed-in': signedIn, 'signed-out': 'Signed out', unknown: 'Unknown', unavailable: 'Unavailable' }, icons, 'https://local.test', 'test-nonce'));
+			try {
+				const expected = label ? signedIn + ' · ' + label : signedIn;
+				for (const site of sites) {
+					const row = dom.window.document.querySelector('[data-site="' + site + '"]');
+					assert.strictEqual(row.querySelector('.identity').textContent, expected);
+					assert.strictEqual(row.querySelector('.status').title, expected);
+					assert.strictEqual(row.querySelector('.confirmation').textContent, '');
+				}
+			} finally { dom.window.close(); }
+		}
+	}
+});
+
 test('login summaries keep failures unknown and unsupported sites unavailable', async () => {
 	const rows = await loginRows([{ site: 'luogu', loginSummary: async () => ({ site: 'luogu', state: 'signed-in', label: 'User' }) }, { site: 'atcoder', loginSummary: async () => { throw new Error('offline'); } }] as unknown as OjAdapter[], new AbortController().signal);
 	assert.deepStrictEqual(rows.map(row => [row.site, row.state]), [['luogu', 'signed-in'], ['atcoder', 'unknown'], ['codeforces', 'unavailable'], ['nowcoder', 'unavailable'], ['lanqiao', 'unavailable']]);

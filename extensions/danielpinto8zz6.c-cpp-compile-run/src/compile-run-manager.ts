@@ -29,6 +29,7 @@ type ActiveRequest = {
 	showExecutableRemoved?: boolean;
 	exitCode?: number;
 	readonly pseudoterminal: BcTerminal;
+	readonly omitSuccessStatus: boolean;
 };
 
 class RunnerCancellationError extends Error { }
@@ -260,7 +261,7 @@ export class CompileRunManager implements vscode.Disposable {
 		}, {
 			evidence,
 			write: text => pseudoterminal.writeProcessOutput(text),
-			beforeProgramStart: () => pseudoterminal.writeStatus('Compilation Successful, Running', 'success'),
+			beforeProgramStart: () => { if (!request.omitSuccessStatus) { pseudoterminal.writeStatus('Compilation Successful, Running', 'success'); } },
 			setPhase: phase => {
 				if (!this.lifecycle.setPhase(phase)) {
 					return;
@@ -283,7 +284,7 @@ export class CompileRunManager implements vscode.Disposable {
 			request.exitCode = presentation.exitCode;
 			switch (presentation.outcome) {
 				case 'run-complete':
-					pseudoterminal.writeStatus('Run Complete', 'success');
+					if (!request.omitSuccessStatus) { pseudoterminal.writeStatus('Run Complete', 'success'); }
 					break;
 				case 'runtime-error':
 					pseudoterminal.writeStatus(`Runtime Error (exit code ${request.exitCode ?? 1})`, 'error');
@@ -317,7 +318,8 @@ export class CompileRunManager implements vscode.Disposable {
 			this.rejectBusy();
 			return undefined;
 		}
-		const request = { cancelled: false, pseudoterminal };
+		const setting = vscode.workspace.getConfiguration('becoder.runner').inspect<boolean>('omitSuccessStatus');
+		const request = { cancelled: false, pseudoterminal, omitSuccessStatus: setting?.globalValue ?? setting?.defaultValue ?? false };
 		this.activeRequest = request;
 		pseudoterminal.setPhase('preparing');
 		return request;
@@ -347,7 +349,7 @@ export class CompileRunManager implements vscode.Disposable {
 		this.lifecycle.finish();
 		this.activeRequest = undefined;
 		if (!this.disposed && this.terminals.has(request.pseudoterminal)) {
-			if (request.showExecutableRemoved && !request.cancelled) { request.pseudoterminal.writeStatus('Executable Program Removed', 'success'); }
+			if (request.showExecutableRemoved && !request.cancelled && !request.omitSuccessStatus) { request.pseudoterminal.writeStatus('Executable Program Removed', 'success'); }
 			request.pseudoterminal.setPhase('ready');
 			request.pseudoterminal.setProgramInputEnabled(true);
 			request.pseudoterminal.finishCommand(request.exitCode);

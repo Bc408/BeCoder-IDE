@@ -16,5 +16,17 @@
 	"command.configureAutoFormat": "配置自动格式化",
 	"command.generateGchCache": "生成 gch 缓存",
 	"command.showAllFiles": "显示所有文件",
-	"command.hideSetupFiles": "隐藏配置和可执行文件"
+	"command.hideSetupFiles": "隐藏配置和可执行文件",
+	"becoder.runner.cStandard.title": "C 语言标准",
+	"configuration.cStandard": "Runner、CPH 和 Notebook 共用的 C 标准。",
+	"becoder.runner.cppStandard.title": "C++ 语言标准",
+	"configuration.cppStandard": "Runner、CPH 和 Notebook 共用的 C++ 标准。",
+	"becoder.runner.cppFlags.title": "C++ 编译参数",
+	"configuration.cppFlags": "Runner、CPH 和 Notebook 共用的 C++ 编译参数。默认 -O2、-Wall、-DDEBUG；可修改、删除或清空，按顺序使用。语言标准、路径和内部头文件由应用管理。",
+	"becoder.runner.cFlags.title": "C 编译参数",
+	"configuration.cFlags": "Runner、CPH 和 Notebook 共用的 C 编译参数。默认 -O2、-Wall、-DDEBUG；可修改、删除或清空，按顺序使用。语言标准、路径和内部头文件由应用管理。",
+	"becoder.templateEnabled.title": "启用源码模板",
+	"configuration.templateEnabled": "为“获取题目”和“导入 CPH”本次新建的源码应用原生代码片段模板。已有源码保持原样。",
+	"becoder.template.title": "源码模板",
+	"configuration.template": "在 settings.json 中编辑 body 字符串或逐行数组，支持原生代码片段语法。C、C++ 共用，仅保存于个人用户设置；是否保存源码遵循自动保存设置。"
 }

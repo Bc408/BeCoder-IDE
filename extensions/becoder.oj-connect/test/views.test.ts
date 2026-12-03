@@ -17,7 +17,6 @@ import { RecordController } from '../src/recordController';
 import { ImportController, type ImportHost } from '../src/importController';
 import { AtCoderAdapter } from '../src/adapters/atcoder/adapter';
 import { defaultDirectories } from '../src/settings';
-import { locateProblemSource } from '../src/sourceLocator';
 
 beforeEach(() => { delete require.cache[require.resolve('../src/messages')]; });
 
@@ -43,14 +42,14 @@ for (const family of ['cpp', 'c'] as const) {
 			const submitted: unknown[] = [], imported: string[] = [], lookups: boolean[] = [];
 			const fresh = { ...source, uri: URI.file(path.join(root, 'p2753.' + family)), languageId: family, isClosed: false, getText: () => 'current unsaved draft' };
 			const panels = new ProblemPanel({}, {
-				preferredLanguage: () => undefined, resolveSource: async (_problem: unknown, create: boolean) => { lookups.push(create); return fresh; },
+				preferredLanguage: () => undefined, resolveSource: async () => { lookups.push(false); return fresh; },
 				loadLanguages: () => new Promise(resolve => { catalogue = resolve; }),
-				submit: async (document: unknown) => { submitted.push(document); }, importCph: async (uri: string) => { imported.push(uri); }
+				submit: async (document: unknown) => { submitted.push(document); }, importCph: async () => { imported.push(fresh.uri.toString()); }
 			});
 			await panels.open({ ref: { site: 'atcoder', nativeId: 'abc086/abc086_a', url: 'https://atcoder.jp/contests/abc086/tasks/abc086_a' }, title: 'Product', bodies: [], samples: [], limits: [], interactive: false }, source.uri.toString(), source);
 			source.isClosed = true;
 			await action({ action: 'submit' }); await action({ action: 'importCph' });
-			assert.deepStrictEqual(lookups, [false, true]);
+			assert.deepStrictEqual(lookups, [false]);
 			assert.strictEqual(submitted[0], fresh);
 			assert.deepStrictEqual(imported, [fresh.uri.toString()]);
 			assert.strictEqual(currentState.sourceName, 'p2753.' + family);
@@ -92,16 +91,17 @@ test('browser Get opens its editor URI, reuses the shortcut panel and retains CP
 		for (const [directory, byContest] of [['plain', false], ['practice % # 中文', true]] as const) {
 			const workspace = path.join(root, directory); fs.mkdirSync(workspace);
 			const layouts: string[] = [], imports: string[] = [];
+			const { createSourceServiceFixture } = require(path.resolve('extensions/becoder.setup/out-test/test/sourceServiceFixture.js'));
+			const shared = createSourceServiceFixture();
 			const panels = new ProblemPanel({}, { preferredLanguage: () => undefined,
 				preparePresentation: async (uri: string) => { layouts.push(uri); return { sourceColumn: 1, readingColumn: 2 }; },
 				resolveSource: async () => {
-					const located = locateProblemSource(workspace, problem.ref, { byContest, directories: defaultDirectories }, adapter.fileName(problem.ref));
-					assert.ok(located.sourcePath);
-					return openTextDocument(URI.file(located.sourcePath));
+					return openTextDocument(URI.parse(layouts.at(-1)!));
 				},
-				importCph: async (uri: string) => { imports.push(uri); return { sourceColumn: 1, readingColumn: 2 }; }
+				importCph: async () => { imports.push(layouts.at(-1)!); return { sourceColumn: 1, readingColumn: 2 }; }
 			});
 			const host: ImportHost = { folders: () => [workspace], directories: () => defaultDirectories, byContest: () => byContest,
+				sources: async () => shared, acquireLease: async root => ({ root, assertCurrent() { }, async release() { } }), withoutSourceFollowing: async operation => operation(),
 				open: async (uri, document, signal, presentation) => { await panels.open(document, uri, await openTextDocument(URI.parse(uri)), () => !signal.aborted, presentation); }
 			};
 			const importer = new ImportController([adapter], host);
@@ -750,7 +750,7 @@ test('actual problem and result panels create and reuse the supplied reading sid
 		const ref = { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' };
 		const document = { ref, title: 'A+B', bodies: [{ locale: 'en', sections: [] }], samples: [], limits: [], interactive: false };
 		const prepare = async (_sourceUri: string, value?: { statementOnLeft?: boolean }) => value?.statementOnLeft === false ? { sourceColumn: 1, readingColumn: 2 } : { sourceColumn: 2, readingColumn: 1 };
-		const problems = new ProblemPanel({ extensionUri: 'extension' }, { preferredLanguage: () => undefined, preparePresentation: prepare, resolveSource: async () => source, mergeStatement: async () => { await merged; return document; }, importCph: async () => ({ sourceColumn: 2, readingColumn: 1 }) });
+		const problems = new ProblemPanel({ extensionUri: 'extension' }, { preferredLanguage: () => undefined, preparePresentation: prepare, resolveSource: async () => ({ document: source, sourceCreated: false }), mergeStatement: async () => { await merged; return document; }, importCph: async () => ({ sourceColumn: 2, readingColumn: 1 }) });
 		const opening = problems.open(document, source.uri.toString(), source, () => true, { statementOnLeft: true });
 		merge(); await opening;
 		assert.strictEqual(native[0].viewColumn, 1, 'cache merging must not replace the explicit reading column with the active editor group');
@@ -811,7 +811,7 @@ test('reopening a statement replaces content and action data while retaining sou
 			resolveSource: async () => source,
 			loadLanguages: (_problem: unknown, signal: AbortSignal) => new Promise(resolve => reads.push({ signal, resolve })),
 			submit: async (source: unknown, problem: unknown) => { actions.push({ source, problem }); },
-			importCph: async (source: unknown, problem: unknown) => { actions.push({ source, problem }); }
+			importCph: async (problem: unknown) => { actions.push({ source, problem }); }
 		}, preferences);
 		const ref = { site: 'atcoder', nativeId: 'abc086/abc086_a', url: 'https://atcoder.jp/contests/abc086/tasks/abc086_a' };
 		const old = { ref, title: 'Old', bodies: [{ locale: 'en', sections: [{ format: 'html', content: '<p>Old statement</p>' }] }], samples: [{ input: 'old\n', output: 'old\n' }], limits: [], interactive: true, difficulty: { label: 'Old difficulty' }, tags: [{ label: 'Old tag' }] };
@@ -832,7 +832,7 @@ test('reopening a statement replaces content and action data while retaining sou
 		assert.deepStrictEqual(capture.state.problem!.samples, fresh.samples);
 		await capture.action({ action: 'submit' }); await capture.action({ action: 'importCph' });
 		assert.strictEqual(actions[0].source, source);
-		assert.strictEqual(actions[1].source, uri);
+		assert.strictEqual(actions[1].source, source);
 		for (const action of actions) { assert.strictEqual(action.problem, capture.state.problem, 'actions use the same current document as the view'); }
 		deferSetting = true;
 		const selecting = capture.action({ action: 'selectLocale', locale: 'zh-CN' });

@@ -81,6 +81,7 @@
 					"description": "%acmMode%"
 				},
 				"becoder.ojConnect.directories": {
+					"scope": "application",
 					"title": "%becoder.ojConnect.directories.title%",
 					"type": "object",
 					"additionalProperties": false,
@@ -293,5 +294,8 @@
 	},
 	"overrides": {
 		"katex": "$katex"
-	}
+	},
+	"extensionDependencies": [
+		"becoder.becoder-setup"
+	]
 }

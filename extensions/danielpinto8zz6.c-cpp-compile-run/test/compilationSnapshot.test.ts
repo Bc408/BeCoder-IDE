@@ -17,6 +17,28 @@ import { captureCompilationSource, CompilerPathMapper } from '../src/compilation
 const settings = { cStandard: 'c17', cppStandard: 'c++20', cFlags: [] as string[], cppFlags: [] as string[] };
 const compilerRoot = process.env.BECODER_TEST_TOOLCHAIN_ROOT ?? path.resolve(__dirname, '../../../../../../../VSCode-win32-x64/data/toolchains/ucrt64');
 
+test('real GCC respects DEBUG selection and empty or O0 flags for C and C++', { timeout: 110000 }, async t => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-flags-'));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	for (const language of ['c', 'cpp'] as const) {
+		const source = path.join(root, `main.${language}`);
+		fs.writeFileSync(source, '#include<stdio.h>\nint main(){\n#ifdef DEBUG\nputs("DEBUG");\n#else\nputs("plain");\n#endif\n}\n');
+		const compiler = path.join(compilerRoot, 'bin', language === 'c' ? 'gcc.exe' : 'g++.exe');
+		assert.ok(fs.existsSync(compiler), compiler);
+		const env = privateRunnerEnvironment(root, compiler);
+		for (const name of ['TEMP', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA']) { fs.mkdirSync(env[name], { recursive: true }); }
+		for (const flags of [[], ['-O0'], ['-DDEBUG'], ['-DDEBUG', '-UDEBUG']]) {
+			const executable = path.join(root, `${language}.exe`);
+			const args = buildCompilerArguments({ path: source, language }, { ...settings, cFlags: flags, cppFlags: flags }, executable);
+			const built = spawnSync(compiler, [...args], { cwd: root, env, windowsHide: true, timeout: 30000, encoding: 'utf8' });
+			assert.strictEqual(built.status, 0, built.stderr);
+			const run = spawnSync(executable, [], { cwd: root, env, windowsHide: true, timeout: 5000, encoding: 'utf8' });
+			assert.strictEqual(run.status, 0, run.stderr);
+			assert.strictEqual(run.stdout.trim(), flags.includes('-DDEBUG') && !flags.includes('-UDEBUG') ? 'DEBUG' : 'plain');
+		}
+	}
+});
+
 test('snapshot preserves exact bytes, hash, timestamp and the original file', async t => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-snapshot-bytes-'));
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -61,7 +83,7 @@ for (const standard of ['c++11', 'c++14', 'c++17', 'c++20', 'c++23']) {
 		const environment = privateRunnerEnvironment(root, compiler);
 		for (const name of ['TEMP', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA']) { fs.mkdirSync(environment[name], { recursive: true }); }
 		const compile = (input: string, executable: string, originalPath?: string) => {
-			const args = buildCompilerArguments({ path: input, language: 'cpp', originalPath }, { ...settings, cppStandard: standard }, executable);
+			const args = buildCompilerArguments({ path: input, language: 'cpp', originalPath }, { ...settings, cppStandard: standard, cppFlags: ['-O2', '-Wall', '-DDEBUG'] }, executable);
 			const result = spawnSync(compiler, [...args, '-H', '-Winvalid-pch'], { cwd: directory, env: environment, windowsHide: true, timeout: 30000, encoding: 'utf8' });
 			assert.strictEqual(result.status, 0, result.stderr);
 			if (fs.existsSync(path.join(compilerRoot, 'include', 'c++', '16.2.0', 'x86_64-w64-mingw32', 'bits', 'stdc++.h.gch'))) {

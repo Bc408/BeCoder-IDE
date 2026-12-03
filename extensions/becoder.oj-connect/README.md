@@ -14,9 +14,17 @@ Get Problem requires a single trusted local folder. Missing folders, restricted 
 
 Get, statement submission and statement-to-CPH import share the same lookup: determine this problem's directory from the current folder and site/contest settings, then match its filename with `.c`, `.cpp`, `.cc` or `.cxx`. Reuse a unique match and its unsaved editor contents. Multiple matches stop with a conflict. Without a match, Get creates `.cpp`, submission stops with a source-missing notice, and CPH import creates a source before importing samples. Closing an editor does not break lookup. Moved or renamed files are not tracked, and other directories are not searched. Subsequent actions use the current directory settings.
 
-浏览器 Import to CPH 对已接入站点也复用唯一同名 `.c`／`.cpp`／`.cc`／`.cxx`，没有匹配时按原模板设置新建 `.cpp`。已有源码无对应 CPH 数据时直接导入，有对应数据时询问是否替换样例；不改写源码或未保存稿。多个源码匹配时提示冲突并结束。
+浏览器 Import to CPH 对已接入站点也复用唯一同名 `.c`／`.cpp`／`.cc`／`.cxx`，没有匹配时按共享模板新建 `.cpp`。已有源码无对应 CPH 数据时直接导入，有对应数据时询问是否替换样例；不改写源码或未保存稿。多个源码匹配时提示冲突并结束。
 
-For supported sites, browser Import to CPH also reuses a unique `.c`, `.cpp`, `.cc` or `.cxx` match. With no match, it creates `.cpp` using the existing template settings. An existing source without CPH data imports directly; existing CPH data requires sample replacement confirmation. Source contents and unsaved edits are preserved. Multiple source matches stop with a conflict.
+For supported sites, browser Import to CPH also reuses a unique `.c`, `.cpp`, `.cc` or `.cxx` match. With no match, it creates `.cpp` using the shared source template. An existing source without CPH data imports directly; existing CPH data requires sample replacement confirmation. Source contents and unsaved edits are preserved. Multiple source matches stop with a conflict.
+
+在 **BeCoder IDE 功能**设置页启用源码模板（`becoder.templateEnabled`），默认关闭；通过“在 settings.json 中编辑”修改 `becoder.template` 的 `body`（字符串或字符串数组）。仅采用个人用户值，不读取工作区、文件夹或语言覆盖；获取题目、浏览器及题面的导入 CPH、普通 CPH 导入共用同一源码准备服务。新建统一 `.cpp`；五站使用站点／比赛命名，其他题源使用题名。只有本次实际新建且仍为空、未编辑的源码应用原生 snippet，支持 `$0`、占位符、变量、转换和 Tab 跳转；C、C++ 共用模板，由用户保证内容适用。已有源码、未保存稿及创建竞争中的外来文件均不初始化。应用不主动保存；自动保存遵循编辑器设置。取消后的已创建文件保留，不重插模板，也不继续题面或样例操作。
+
+Enable the source template under **BeCoder IDE Features** (`becoder.templateEnabled`, off by default). Use **Edit in settings.json** to change `becoder.template.body`, a string or string array. Only personal user values apply; workspace, folder and language overrides are ignored. Get Problem and every CPH import entry share the same source preparation service. New files use `.cpp`: site/contest names for the five connected sites, problem titles for other sources. Native snippets run only for files created by the current request that remain empty and unedited, supporting tab stops, placeholders, variables and transforms. C and C++ share the template; users choose suitable contents. Existing sources, unsaved drafts and files created by another operation are preserved. The application does not save the edit; editor Auto Save settings still apply. Cancellation retains the created file without reinserting the snippet or continuing to statement/sample actions.
+
+五站目录和文件名由 OJ Connect 决定，新建源码仍为 `.cpp`。站点目录名称也是个人用户级，不采用工作区或语言覆盖。普通 CPH 导入也统一新建 `.cpp`，不再提供默认语言设置或语言选择弹窗；文件名固定按 Unicode 字母和数字分词，题名按原默认规则移除首个 ` - ` 前缀。旧短名、正则和题号命名设置不再读取，不自动重命名已有文件。CPH 的“运行时限（毫秒）”也为个人用户级，默认 `3000`。
+
+OJ Connect owns the five sites' directories and filenames; new sources remain `.cpp`. Site directory names also use personal settings and ignore workspace and language overrides. Ordinary CPH imports also create `.cpp`, with no default-language setting or language picker. Filenames use fixed Unicode letter and number tokens, and titles drop the first ` - ` prefix using the original default rule. Former short-name, regex and problem-index settings are no longer read; existing files are not renamed. CPH's **Time Limit (ms)** also uses personal settings and defaults to `3000`.
 
 比赛目录使用简短确定性名称：CF 普通 `cf1060_d2`／`cf1060_d12`、Educational `cfedu186_d2`、Global `cfglobal30`，其他回退 `cf_官网比赛ID`；AtCoder 使用官网比赛标识，如 `abc386`／`arc234`／`agc079`／`ahc075`；洛谷官方 LGR 如 `lgr311_d2`。牛客和洛谷自建赛清理完整日期、非法字符及多余分隔符后保留名称与 ID，例如 `河北科技师范学院acm集训_144885`；独立年度、学校、轮次和组别不删除。洛谷必须有明确比赛上下文并核对返回 ID。官网题面标题保持正式原文。
 
@@ -80,7 +88,7 @@ AtCoder 题面首次默认英文，主动选择的日／英偏好跨题、跨重
 
 内置浏览器的 OJ Connect 分体按钮固定执行 **Get Problem**：按当前题页在工作区的站点子目录创建／打开 `.cpp`，同时打开共同题面，不自动初始化 CPH。右侧菜单保留 **Get Problem** 和 **Import to CPH** 两项；主按钮不支持当前页面时置灰，箭头仍可展开。Import to CPH 继续使用 Competitive Companion 解析页面；已接入站点支持题目采用相同站点目录和 adapter 文件名，其他题源保留 CPH 默认行为。
 
-题面上的 CPH 图标将结构化样例导入本次按规则找到的源码，缺失源码则创建规范 `.cpp` 后导入。已有源码和未保存稿保留；浏览器 Import to CPH 新建源码保留其模板设置，题面创建沿用 Get 的空源码规则。替换已有样例仍需确认。缺失限制会在 CPH 明示使用本地默认限制，不伪造网站数据。
+题面上的 CPH 图标将结构化样例导入本次按规则找到的源码，缺失源码则使用与 Get Problem 相同的共享模板创建规范 `.cpp` 后导入。已有源码和未保存稿保留。替换已有样例仍需确认。缺失限制会在 CPH 明示使用本地默认限制，不伪造网站数据。
 
 Beacon协作将用户Get Problem／支持的CPH导入／提交事实与模型只读取材分开：正常所选Beacon根内三档持续采集，Blackout仅禁Beacon消费。problem队列只保存五站oj／problemId、关联代码路径与查看时间，不保存题面正文；模型通过fetchProblem按题号与语种优先读取独立应用缓存，缺失时联网取得题面，与聊天搜索开关互不影响。OJ真实评测完整终态进入verdict队列，同站同题可靠提交代码严格相同则替换旧项；采集不额外查询或重交。Beacon不读取打开题面／判题页作备用证据，模型取题复用现有解析器及adapter只读接口，不获得登录、提交、建源码或导入副作用。见[实现状态](../../docs/beacon/implementation-status.md)，本扩展原有用户流程保留。
 

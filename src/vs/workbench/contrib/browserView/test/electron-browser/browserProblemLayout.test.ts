@@ -134,6 +134,36 @@ function fixture(store: Pick<DisposableStore, 'add'>) {
 
 suite('OJ source and reading layout', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	for (const statementOnLeft of [false, true]) {
+		test(`readonly layout reports the prepared pair without any mutations, statementOnLeft=${statementOnLeft}`, async () => {
+			const f = fixture(store), reading = f.main.groups[0];
+			const expected = await f.run('prepareLayout', { sourceUri: sourceUri.toString(), readingGroupId: reading.id, statementOnLeft });
+			const active = f.groups.activeGroup, opens = f.opens.length, moves = f.moves.length, groups = [...f.groups.groups];
+			f.activate(reading);
+			assert.deepStrictEqual(await f.run('readLayout', { sourceUri: sourceUri.toString(), readingGroupId: reading.id, statementOnLeft }), expected);
+			assert.strictEqual(f.groups.activeGroup, reading);
+			assert.strictEqual(f.opens.length, opens); assert.strictEqual(f.moves.length, moves);
+			assert.deepStrictEqual(f.groups.groups, groups);
+			f.activate(active);
+			assert.deepStrictEqual(await f.run('readLayout', { sourceUri: sourceUri.toString(), statementOnLeft }), expected);
+			f.main.removeGroup(reading);
+			await assert.rejects(f.run('readLayout', { sourceUri: sourceUri.toString(), readingGroupId: reading.id, statementOnLeft }), /closed/i);
+			assert.strictEqual(f.opens.length, opens); assert.strictEqual(f.moves.length, moves);
+		});
+	}
+	test('readonly layout rejects an absent source and stays within the active auxiliary part', async () => {
+		const f = fixture(store);
+		await assert.rejects(f.run('readLayout', { sourceUri: sourceUri.toString() }), /changed/i);
+		assert.strictEqual(f.groups.groups.length, 1); assert.deepStrictEqual(f.opens, []);
+		await f.run('prepareLayout', { sourceUri: sourceUri.toString() });
+		const auxiliary = f.makePart(), reading = f.add(auxiliary, []);
+		f.activate(reading);
+		const expected = await f.run('prepareLayout', { sourceUri: sourceUri.toString(), readingGroupId: reading.id, statementOnLeft: true });
+		const opens = f.opens.length, moves = f.moves.length;
+		assert.deepStrictEqual(await f.run('readLayout', { sourceUri: sourceUri.toString(), readingGroupId: reading.id, statementOnLeft: true }), expected);
+		assert.strictEqual(f.groups.getPart(f.groups.activeGroup), auxiliary);
+		assert.strictEqual(f.opens.length, opens); assert.strictEqual(f.moves.length, moves);
+	});
 	test('a retired Get cannot start a delayed layout or move the source', async () => {
 		const f = fixture(store), reading = f.main.groups[0];
 		await assert.rejects(f.run('prepareLayout', { sourceUri: sourceUri.toString(), readingGroupId: reading.id, browserGetRequestId: 'retired-get' }), /cancel|unavailable/i);

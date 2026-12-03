@@ -43,6 +43,8 @@ Supports **64-bit Windows 10 and later**. Download Setup from [GitHub Releases](
 
 Local sample results and official judge results are shown separately. Submission is initiated by you and includes unsaved source edits. The browser's **Import to CPH** action supports additional problem sources; that coverage is maintained separately from OJ Connect's five-site submission support.
 
+Manage shared C/C++ compiler settings for Runner, CPH and Notebook under **Settings → Extensions → BeCoder IDE Features**. Both default to `-O2`, `-Wall`, `-DDEBUG`; you can edit or clear the flags. Get Problem and Import to CPH share a personal source template, disabled by default. Enable it and edit the native snippet in `becoder.template.body` through settings JSON. Both actions create `.cpp` files and preserve code and unsaved drafts when reusing existing `.c`, `.cpp`, `.cc` or `.cxx` files. See the [user guide (Chinese)](docs/getting-started.md).
+
 Reinstallation deletes and replaces the entire existing installation directory, including `data` and any files you put there. Back up everything you need first. Only workspaces, `.beaconWork` and `.notebook` outside that directory are unaffected. See [installation, data and removal (Chinese)](docs/getting-started.md).
 
 ## Documentation and development

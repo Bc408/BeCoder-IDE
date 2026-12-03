@@ -18,6 +18,39 @@ import { test } from 'node:test';
 import { buildCompilerArguments } from '../src/compilation';
 import type { RunnerSettings } from '../src/compiler';
 
+test('shared compiler preferences use personal values and defaults across platforms', () => {
+	const entry = path.resolve(__dirname, '../src/compiler.js');
+	const nativeRequire = createRequire(entry), exports: any = {};
+	let globalValue: unknown = 'c++23';
+	new vm.Script(`(function(require,exports){${fs.readFileSync(entry, 'utf8')}\n})`).runInThisContext()((id: string) => {
+		if (id === 'vscode') { return { workspace: { getConfiguration: () => ({ get: () => 'workspace override', inspect: (key: string) => ({ globalValue: key.endsWith('cppStandard') ? globalValue : undefined, defaultValue: key.endsWith('Standard') ? 'c17' : [] as string[], workspaceValue: 'c++11', workspaceFolderValue: 'c++14', globalLanguageValue: 'c++20' }) }) } }; }
+		return nativeRequire(id);
+	}, exports);
+	assert.strictEqual(exports.runnerSettings().cppStandard, 'c++23');
+	globalValue = undefined;
+	assert.strictEqual(exports.runnerSettings().cppStandard, 'c17');
+	assert.deepStrictEqual(exports.runnerSettings().cppFlags, []);
+});
+
+test('personal compiler defaults preserve explicit empty arrays', () => {
+	const entry = path.resolve(__dirname, '../src/compiler.js');
+	const nativeRequire = createRequire(entry), exports: any = {};
+	let globalValue: string[] | undefined;
+	new vm.Script(`(function(require,exports){${fs.readFileSync(entry, 'utf8')}\n})`).runInThisContext()((id: string) => {
+		if (id === 'vscode') {
+			return { workspace: { getConfiguration: () => ({ inspect: () => ({ globalValue, workspaceValue: ['-O3'], workspaceFolderValue: ['-O0'], globalLanguageValue: ['-UDEBUG'] }) }) } };
+		}
+		return nativeRequire(id);
+	}, exports);
+	assert.deepStrictEqual(exports.runnerSettings().cFlags, ['-O2', '-Wall', '-DDEBUG']);
+	assert.deepStrictEqual(exports.runnerSettings().cppFlags, ['-O2', '-Wall', '-DDEBUG']);
+	globalValue = [];
+	assert.deepStrictEqual(exports.runnerSettings().cFlags, []);
+	assert.deepStrictEqual(exports.runnerSettings().cppFlags, []);
+	globalValue = ['-O0', '-UDEBUG', '-O0'];
+	assert.deepStrictEqual(exports.runnerSettings().cppFlags, globalValue);
+});
+
 test('Runner input API binds its installed helper and preserves existing capabilities', async () => {
 	const entry = path.resolve(__dirname, '../src/extension.js');
 	const nativeRequire = createRequire(entry), exports: any = {};

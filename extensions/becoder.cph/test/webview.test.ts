@@ -27,10 +27,10 @@ test('sample time preserves missing duration separately from actual zero millise
 		dom.window.eval(fs.readFileSync(judgeScript, 'utf8'));
 		await until(() => messages.some(message => message.command === 'ready'));
 		const state = { revision: 'timing', source: 'a.cpp', name: 'A', busy: false, message: '',
-			cases: [undefined, 0, 12.5].map((time, id) => ({ id, testcase: { id, input: '', output: '' }, result: { pass: false, verdict: 'runtime-error', stdout: '', stderr: '', signal: null, timeOut: false, time } })) };
+			cases: [undefined, 0, 6.9216, 12.5].map((time, id) => ({ id, testcase: { id, input: '', output: '' }, result: { pass: false, verdict: 'runtime-error', stdout: '', stderr: '', signal: null, timeOut: false, time } })) };
 		dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: { command: 'state', state } }));
-		await until(() => dom.window.document.querySelectorAll('.exec-time').length === 3);
-		assert.deepStrictEqual([...dom.window.document.querySelectorAll('.exec-time')].map((item: any) => item.textContent), ['—', '0ms', '12.5ms']);
+		await until(() => dom.window.document.querySelectorAll('.exec-time').length === 4);
+		assert.deepStrictEqual([...dom.window.document.querySelectorAll('.exec-time')].map((item: any) => item.textContent), ['—', '0ms', '7ms', '13ms']);
 	} finally { dom.window.close(); }
 });
 

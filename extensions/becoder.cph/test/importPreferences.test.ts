@@ -8,7 +8,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { test } from 'node:test';
-import { fillTemplate, problemFileStem, problemDisplayName } from '../src/importPreferences';
+import { problemFileStem, problemDisplayName } from '../src/importPreferences';
 import { ImportedProblem } from '../src/problem';
 import { ProblemStore } from '../src/problemStore';
 import { diffOutput } from '../src/diffOutput';
@@ -16,28 +16,30 @@ import { diffOutput } from '../src/diffOutput';
 const problem: ImportedProblem = { name: 'A - Theatre Square', group: 'CF', url: 'https://codeforces.com/problemset/problem/1/A', timeLimit: 1000, memoryLimit: 256,
 	interactive: false, tests: [{ input: '1\n', output: '2\n' }], batch: { id: 'a', size: 1 }, input: { type: 'stdin' }, output: { type: 'stdout' }, testType: 'single' };
 
-test('upstream naming and template substitutions respect selected preferences', () => {
-	assert.strictEqual(problemFileStem(problem, (_key, fallback) => fallback), 'Theatre_Square');
-	assert.strictEqual(problemFileStem(problem, (key, fallback) => key === 'general.useShortCodeForcesName' ? true as typeof fallback : fallback), '1A');
-	assert.strictEqual(fillTemplate('$name$ $url$ $date$', problem, new Date(2026, 8, 19)), `${problem.name} ${problem.url} 2026-09-19`);
-	assert.throws(() => problemFileStem(problem, (key, fallback) => key === 'general.wordRegex' ? '[' as typeof fallback : fallback));
-	assert.strictEqual(problemDisplayName(problem, false), 'Theatre Square');
-	assert.strictEqual(fillTemplate('$name$ $srcPath$ $name$', { ...problem, name: problemDisplayName(problem, false), srcPath: 'a.cpp' }), 'Theatre Square a.cpp $name$');
+test('fixed naming preserves the existing default rules', () => {
+	assert.strictEqual(problemFileStem(problem), 'Theatre_Square');
+	assert.strictEqual(problemDisplayName(problem), 'Theatre Square');
+	assert.strictEqual(problemDisplayName({ name: 'A - B - C' }), 'B,C');
+	assert.strictEqual(problemFileStem({ name: 'A - B - C' }), 'B_C');
+	assert.strictEqual(problemFileStem({ name: '中文 123' }), '中文_123');
+
 });
 
-test('template initializes only new source and checker survives edits and repeat import', async t => {
+test('existing C association survives reimport and keeps checker', async t => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-cph-settings-'));
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-	const store = new ProblemStore(root);
-	const created = await store.importProblem(problem, async () => true, undefined, { language: 'c', contents: 'user template', stem: '1A' });
-	assert.strictEqual(path.extname(created.problem.srcPath), '.c');
-	assert.strictEqual(fs.readFileSync(created.problem.srcPath, 'utf8'), 'user template');
-	const saved = await store.saveSamples(store.load(created.problem.srcPath)!, problem.tests.map((item, id) => ({ ...item, id })), 'checker.py');
-	assert.strictEqual(store.load(created.problem.srcPath)!.problem.customCheckerPath, 'checker.py');
+	const store = new ProblemStore(root), source = path.join(root, '1A.c');
+	fs.writeFileSync(source, 'user template');
+	await store.importProblem(problem, async () => true, undefined, { source });
+	const association = store.readImportSource(problem)!;
+	assert.ok(association.sourceUri.endsWith('/1A.c')); association.assertCurrent();
+	const saved = await store.saveSamples(store.load(source)!, problem.tests.map((item, id) => ({ ...item, id })), 'checker.py');
+	assert.throws(association.assertCurrent, /changed/);
 	await assert.rejects(store.saveSamples(saved, saved.problem.tests, 'bad\0path'));
-	await store.importProblem(problem, async () => true, undefined, { language: 'cpp', contents: 'must not overwrite', stem: 'other' });
-	assert.strictEqual(fs.readFileSync(created.problem.srcPath, 'utf8'), 'user template');
-	assert.strictEqual(store.load(created.problem.srcPath)!.problem.customCheckerPath, 'checker.py');
+	await store.importProblem(problem, async () => true, undefined, { source });
+	assert.strictEqual(fs.readFileSync(source, 'utf8'), 'user template');
+	assert.strictEqual(store.load(source)!.problem.customCheckerPath, 'checker.py');
+	assert.strictEqual(fs.existsSync(path.join(root, '1A.cpp')), false);
 });
 
 test('upstream difference tokens and bounded large-output fallback', () => {

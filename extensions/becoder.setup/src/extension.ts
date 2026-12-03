@@ -9,6 +9,8 @@ import { FileVisibilityState, hideBeCoderFiles, isBeCoderHideActiveInAllScopes, 
 import { registerSimpleSettings } from './simpleSettings';
 import { initializeInstalledToolchain } from './toolchain';
 import { registerGchGeneration, stopGchGeneration } from './gchGeneration';
+import type { BeCoderIdeApi } from 'becoder-source';
+import { SourcePreparation } from './sourcePreparation';
 
 const LEGACY_FILE_EXCLUDES_MIGRATION = 'becoder.fileExcludes.v4';
 const FILE_EXCLUDES_MIGRATION = 'becoder.fileExcludes.v5';
@@ -19,7 +21,7 @@ export async function deactivate(): Promise<void> {
 	await stopGchGeneration();
 }
 
-export async function activate(context: vscode.ExtensionContext): Promise<void> {
+export async function activate(context: vscode.ExtensionContext): Promise<BeCoderIdeApi> {
 	registerSimpleSettings(context);
 	registerGchGeneration(context);
 	if (!context.globalState.get<boolean>(FILE_EXCLUDES_MIGRATION)) {
@@ -62,6 +64,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(updateHiddenFilesContext));
 
 	initializeInstalledToolchain(context);
+	return { sources: new SourcePreparation() };
 }
 
 function getGlobalFileExcludes(): Record<string, unknown> {

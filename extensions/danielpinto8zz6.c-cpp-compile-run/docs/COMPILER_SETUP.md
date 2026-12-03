@@ -4,16 +4,26 @@ Runner、CPH 和 Notebook 共用 BeCoder 随包的 GCC 编译策略。无需安�
 
 ## 当前设置
 
-在用户设置中配置；Windows 上 Runner 只读取用户级值，不采用工作区覆盖。
+在 **BeCoder IDE 功能**设置页配置以下四项。Runner、CPH 和 Notebook 共用这组个人用户级设置，不采用工作区、文件夹或语言覆盖；原设置键保留。
+
+Configure these four shared compiler options under **BeCoder IDE Features**. Runner, CPH and Notebook use the same personal settings and ignore workspace, folder and language overrides. Existing setting keys are retained.
 
 | 设置 | 默认值 | 可选值或含义 |
 | --- | --- | --- |
 | `becoder.runner.cStandard` | `c17` | `c11`、`c17`、`c23` |
 | `becoder.runner.cppStandard` | `c++20` | `c++11`、`c++14`、`c++17`、`c++20`、`c++23` |
-| `becoder.runner.cFlags` | `[]` | 逐项校验的额外 C 参数 |
-| `becoder.runner.cppFlags` | `[]` | 逐项校验的额外 C++ 参数 |
+| `becoder.runner.cFlags` | `["-O2", "-Wall", "-DDEBUG"]` | 逐项校验的 C 参数，可修改或清空 |
+| `becoder.runner.cppFlags` | `["-O2", "-Wall", "-DDEBUG"]` | 逐项校验的 C++ 参数，可修改或清空 |
 
-编译策略固定加入 `-O2`、`-Wall`、`-DDEBUG` 和 UTF-8 字符集参数。C++ 依次强制包含 `bits/stdc++.h` 与 `bits/debugger.h`；C 不包含这两个 C++ 头文件。不隐式加入 `CPH`、`ONLINE_JUDGE` 宏或解答程序的静态链接参数。CPH 旧的 C/C++ Args 设置不参与此策略。Runner 在私有子进程环境内使用工具链，不修改用户环境变量。
+C、C++ 参数默认均为 `-O2`、`-Wall`、`-DDEBUG`，按用户顺序传给 GCC，保留重复项；清空为 `[]` 后不自动补回。标准、源码／输出路径、UTF-8 字符集参数仍由应用管理。C++ 依次强制包含 `bits/stdc++.h` 与 `bits/debugger.h`；C 不包含这两个 C++ 头文件。`-DDEBUG` 定义 `DEBUG` 宏，启用 debugger.h 中的 `debug(...)`、`dout` 等定义；去掉它后这些定义不会提供，使用相关调用的源码需要自行调整。不隐式加入 `CPH`、`ONLINE_JUDGE` 宏或解答程序的静态链接参数。CPH 旧的 C/C++ Args 设置不参与此策略。Runner 在私有子进程环境内使用工具链，不修改用户环境变量。
+
+Both C and C++ default to `-O2`, `-Wall`, `-DDEBUG`. Flags retain their order and duplicates; an explicit `[]` stays empty. The application still manages the standard, source/output paths, UTF-8 options and C++ header includes. Runner, CPH, Notebook and gch generation consume the same personal compiler settings.
+
+## Runner 成功提示
+
+**Runner** 设置页仅提供“省略成功状态提示”（`becoder.runner.omitSuccessStatus`），默认关闭，采用个人用户级值。开启后省略编译成功、运行完成、可执行文件清理完成三种绿色 `===` 提示；程序 stdout／stderr、编译和运行错误、清理失败继续显示。设置在请求受理时固定，本次运行中更改只影响下一次；不改变编译、取消、清理或占用释放。
+
+The **Runner** settings page contains only **Omit Success Status Messages** (`becoder.runner.omitSuccessStatus`), a personal setting that defaults to off. Enabling it omits the three green `===` messages for compilation success, run completion and executable cleanup. Program stdout/stderr, compiler and runtime errors, and cleanup failures remain visible. Each accepted request snapshots the option; changes apply to the next request and do not alter compilation, cancellation, cleanup or activity release.
 
 ## 主动生成 gch
 

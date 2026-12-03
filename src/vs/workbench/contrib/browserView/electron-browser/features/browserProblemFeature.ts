@@ -169,7 +169,8 @@ export class BrowserProblemContribution extends BrowserEditorContribution {
 		}
 		let failed = false;
 		try {
-			const settings = { byContest: this.configuration.getValue<unknown>('becoder.ojConnect.groupByContest') !== false, directories: { luogu: 'luogu', codeforces: 'codeforces', atcoder: 'atcoder', lanqiao: 'lanqiao', nowcoder: 'nowcoder', ...this.configuration.getValue<Record<string, string>>('becoder.ojConnect.directories') } };
+			const directories = this.configuration.inspect<Record<string, string>>('becoder.ojConnect.directories');
+			const settings = { byContest: this.configuration.getValue<unknown>('becoder.ojConnect.groupByContest') !== false, directories: { luogu: 'luogu', codeforces: 'codeforces', atcoder: 'atcoder', lanqiao: 'lanqiao', nowcoder: 'nowcoder', ...(directories.userValue ?? directories.defaultValue) } };
 			const reserved = await this.commands.executeCommand<boolean>(kind === 'get' ? '_becoder.ojConnect.beginBrowserGet' : '_becoder.cph.beginBrowserImport', requestId);
 			check();
 			if (!reserved) { return; }

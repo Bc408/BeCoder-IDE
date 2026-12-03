@@ -16,6 +16,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import type { StatementRead, StatementTranslationTicket, StatementVersion } from 'becoder-oj-connect';
+import type { SourcePreparationApi } from 'becoder-source';
 
 function deferred<T>() {
 	let resolve!: (value: T) => void, reject!: (error: Error) => void;
@@ -90,6 +91,7 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 	const translationJobs: { ticket: StatementTranslationTicket; reject(error: Error): void }[] = [], translationRetries: string[] = [];
 	const browsers: unknown[] = [], readTargets: unknown[] = [];
 	const revealedSources: unknown[] = [];
+	const readLayouts: unknown[] = [];
 	const layouts: unknown[] = [], displayedLayouts: unknown[] = [], presentationOrder: string[] = [];
 	let statementOnLeft = false, blockedSamples = false;
 	const collections = new Set<string>(), collectionEvents: { operation: string; input: unknown }[] = [];
@@ -98,23 +100,46 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 	let attempts = 0, missingSource = false, failRecordOpen = false;
 	const disposable = () => ({ dispose() { } });
 	const sourcePath = options.sourcePath ?? (lanqiao ? 'C:/practice/lanqiao/254.cpp' : 'C:/practice/luogu/P1001.cpp');
-	let sourceText = 'int main() {}';
-	const source = { uri: { scheme: 'file', fsPath: sourcePath, toString: () => options.sourceUri ?? (options.importRoot ? pathToFileURL(sourcePath).href : 'file:///' + sourcePath) }, languageId: 'cpp', version: 1, isClosed: false, getText: () => sourceText };
+	let sourceText = options.importRoot ? '' : 'int main() {}';
+	const source = { uri: { scheme: 'file', fsPath: sourcePath, toString: () => options.sourceUri ?? (options.importRoot ? pathToFileURL(sourcePath).href : 'file:///' + sourcePath) }, languageId: 'cpp', version: 1, isDirty: false, isClosed: false, getText: () => sourceText };
+	let beforeSourceLayout: ((document: typeof source) => void) | undefined;
 	const openedDocuments = new Map<string, typeof source>();
+	const visibleEditors: { document: typeof source; viewColumn: number }[] = [];
+	const nativeSnippetCalls: { sourceUri: string; column: number; created: boolean }[] = [];
 	const uri = (value: string) => ({ scheme: 'file', fsPath: fileURLToPath(value), toString: () => value });
 	const record = (id: string): Extract<SubmissionOutcome, { kind: 'record' }> => {
 		const ref = { problem, id, url: lanqiao ? 'https://www.lanqiao.cn/problems/254/submissions/' + id + '/' : 'https://www.luogu.com.cn/record/' + id };
 		return { kind: 'record', record: ref, ...(lanqiao ? { observed: { attemptId: 'attempt-1', snapshot: { ref, phase: 'finished' as const, rawStatus: 'AC', sourceVerification: options.verification ?? 'matched' } } } : {}) };
 	};
 	const vscode = {
-		extensions: { getExtension: () => ({ activate: async () => ({ acquireImportLease: async () => async () => { }, withoutSourceFollowing: async <T>(operation: () => Promise<T>) => operation(), assertImportAvailable: () => { if (blockedSamples) { throw new Error('unsaved-samples'); } }, readProblemAssociation: async () => options.associationPending ? options.associationPending.promise : options.association ? { url: options.association } : undefined }) }) },
+		extensions: { getExtension: (id: string) => ({ activate: async () => id === 'becoder.becoder-setup' ? { sources: shared } : {
+			acquireImportLease: async (root: string) => ({ root, assertCurrent() { }, async release() { } }),
+			readImportSource: async () => undefined,
+			importSamplesForSource: async (sourceUri: string, problem: unknown) => { presentationOrder.push('cph'); imports.push({ sourceUri, problem }); return true; },
+			withoutSourceFollowing: async <T>(operation: () => Promise<T>) => operation(), assertImportAvailable: () => { if (blockedSamples) { throw new Error('unsaved-samples'); } },
+			readProblemAssociation: async () => options.associationPending ? options.associationPending.promise : options.association ? { url: options.association } : undefined
+		} }) },
+		Position: class { constructor(readonly line: number, readonly character: number) { } }, SnippetString: class { constructor(readonly value: string) { } },
 		ConfigurationTarget: { Global: 1 },
 		EventEmitter: class { event = disposable; fire() { } dispose() { } },
 		l10n: { t: (value: string, ...args: string[]) => value.replace('{0}', args[0]) },
 		Uri: { parse: uri, file: (fsPath: string) => ({ scheme: 'file', fsPath, toString: () => options.importRoot ? pathToFileURL(fsPath).href : 'file:///' + fsPath }) }, ViewColumn: { One: 1 },
 		commands: {
 			registerCommand: (id: string, action: (...args: any[]) => Promise<any>) => { commands.set(id, action); return disposable(); }, executeCommand: async (id: string, ...args: unknown[]) => {
-				if (id === '_becoder.ojConnect.prepareLayout') { layouts.push(structuredClone(args[0])); presentationOrder.push('prepare'); const left = (args[0] as { statementOnLeft?: boolean }).statementOnLeft; return { sourceColumn: left ? 2 : 1, readingColumn: left ? 1 : 2 }; }
+				if (id === '_becoder.ojConnect.prepareLayout') {
+					layouts.push(structuredClone(args[0])); presentationOrder.push('prepare');
+					const value = args[0] as { sourceUri: string; statementOnLeft?: boolean }, sourceColumn = value.statementOnLeft ? 2 : 1;
+					const document = value.sourceUri === source.uri.toString() ? source : openedDocuments.get(path.resolve(fileURLToPath(value.sourceUri))) ?? source;
+					visibleEditors.splice(0, visibleEditors.length, { document, viewColumn: sourceColumn });
+					beforeSourceLayout?.(document);
+					return { sourceColumn, readingColumn: value.statementOnLeft ? 1 : 2 };
+				}
+				if (id === '_becoder.ojConnect.readLayout') {
+					if (!layouts.length) { throw new Error('The source editor layout changed.'); }
+					readLayouts.push(structuredClone(args[0])); presentationOrder.push('read-layout');
+					const value = args[0] as { statementOnLeft?: boolean };
+					return { sourceColumn: value.statementOnLeft ? 2 : 1, readingColumn: value.statementOnLeft ? 1 : 2 };
+				}
 				if (id === '_becoder.ojConnect.openBrowserForSource') { browsers.push(args[0]); return; }
 				if (id === 'workbench.action.browser.open') { browsers.push(args[0]); return undefined; }
 				if (id === '_becoder.ojConnect.statementCache') {
@@ -150,7 +175,7 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 				return undefined;
 			}
 		},
-		workspace: { isTrusted: true, workspaceFolders: options.importRoot ? [{ uri: { scheme: 'file', fsPath: options.importRoot } }] : [], getWorkspaceFolder: () => options.workspaceRoot || options.importRoot ? { uri: { scheme: 'file', fsPath: options.workspaceRoot ?? options.importRoot } } : undefined, getConfiguration: () => ({ get: (key: string) => key === 'directories' ? options.directories : key === 'statementOnLeft' ? statementOnLeft : undefined, update: async () => { } }), onDidChangeConfiguration: () => ({ dispose() { } }), onDidGrantWorkspaceTrust: () => ({ dispose() { } }), openTextDocument: async (requested: ReturnType<typeof uri>) => {
+		workspace: { get textDocuments() { return [source, ...openedDocuments.values()]; }, isTrusted: true, workspaceFolders: options.importRoot ? [{ uri: { scheme: 'file', fsPath: options.importRoot } }] : [], getWorkspaceFolder: () => options.workspaceRoot || options.importRoot ? { uri: { scheme: 'file', fsPath: options.workspaceRoot ?? options.importRoot } } : undefined, getConfiguration: () => ({ inspect: (key: string) => ({ globalValue: key === 'directories' ? options.directories : key === 'becoder.templateEnabled' ? true : key === 'becoder.template' ? { body: '// native template\n$0' } : undefined }), get: (key: string) => key === 'directories' ? options.directories : key === 'statementOnLeft' ? statementOnLeft : undefined, update: async () => { } }), onDidChangeConfiguration: () => ({ dispose() { } }), onDidGrantWorkspaceTrust: () => ({ dispose() { } }), openTextDocument: async (requested: ReturnType<typeof uri>) => {
 			if (missingSource) { throw new Error('source-removed'); }
 			if (!options.importRoot) { return source; }
 			if (path.resolve(requested.fsPath) === path.resolve(sourcePath) && !source.isClosed) { return source; }
@@ -161,16 +186,23 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 			openedDocuments.set(key, opened); return opened;
 		} },
 		window: {
+			visibleTextEditors: visibleEditors,
 			activeTextEditor: { document: source, viewColumn: 1 },
 			registerWebviewViewProvider: disposable,
 			createStatusBarItem: () => ({ show() { }, dispose() { } }),
 			createOutputChannel: () => ({ appendLine() { }, dispose() { } }),
-			showQuickPick: async (options: unknown[]) => options[0], showTextDocument: async (document: typeof source) => { presentationOrder.push('source'); revealedSources.push(document.uri.toString()); vscode.window.activeTextEditor = { document, viewColumn: 1 }; },
+			showQuickPick: async (options: unknown[]) => options[0], showTextDocument: async (document: typeof source, options?: { viewColumn?: number }) => {
+				const viewColumn = options?.viewColumn ?? 1;
+				const editor = { document, viewColumn, insertSnippet: async () => { nativeSnippetCalls.push({ sourceUri: document.uri.toString(), column: viewColumn, created: true }); return true; } };
+				visibleEditors.splice(0, visibleEditors.length, editor); return editor;
+			},
 			showWarningMessage: (message: string, ...actions: string[]) => { if (!actions.length) { warnings.push(message); return Promise.resolve(undefined); } const notice = Object.assign(deferred<string | undefined>(), { message, actions }); notices.push(notice); return notice.promise; },
 			showErrorMessage: async (message: string) => { errors.push(message); return undefined; },
 			showInformationMessage: async (message: string) => { information.push(message); return undefined; }
 		}
 	};
+	const { createSourceServiceFixture } = require(path.resolve('extensions/becoder.setup/out-test/test/sourceServiceFixture.js'));
+	const shared: SourcePreparationApi = createSourceServiceFixture({ api: vscode });
 	const extensionPath = require.resolve('../src/extension'), messagesPath = require.resolve('../src/messages'); delete require.cache[extensionPath]; delete require.cache[messagesPath];
 	Module._load = function (id: string, ...args: unknown[]) {
 		if (id === 'vscode') { return vscode; }
@@ -206,10 +238,14 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 	const extension = require('../src/extension'); const api = await extension.activate({ subscriptions, globalState: { get: () => undefined, update: async () => { } } });
 	t.after(async () => { await extension.deactivate(); subscriptions.forEach(value => value.dispose()); Module._load = original; delete require.cache[extensionPath]; delete require.cache[messagesPath]; });
 	return {
-		queries, opened, recordPresentations, notices, warnings, information, errors, prepared, sentInputs, previews, captures, problemCaptures, collections, collectionEvents, imports, statements, api,
+		queries, opened, recordPresentations, notices, warnings, information, errors, prepared, sentInputs, previews, captures, problemCaptures, collections, collectionEvents, imports, statements, api, nativeSnippetCalls,
 		captureRecord: (snapshot: RecordSnapshot, attemptId?: string, sourceUri = source.uri.toString()) => captureRecord(snapshot.ref, sourceUri, options.scopeError ? undefined : options.scope, attemptId),
-		importCph: (document: ProblemDocument) => problemActions.importCph(source.uri.toString(), document),
-		resolveSource: (document: ProblemDocument, create: boolean) => problemActions.resolveSource!(document, create),
+		importCph: (document: ProblemDocument) => problemActions.importCph(document, () => { }),
+		resolveSource: (document: ProblemDocument) => problemActions.resolveSource!(document, () => { }),
+		importResolvedCph: async (document: ProblemDocument) => {
+			await problemActions.importCph(document, () => { });
+			return (await problemActions.resolveSource(document, () => { })).uri.toString();
+		},
 		beginGet: (requestId: string) => commands.get('_becoder.ojConnect.beginBrowserGet')!(requestId),
 		endGet: (requestId: string) => commands.get('_becoder.ojConnect.endBrowserGet')!(requestId),
 		setFolders: (folders: string[]) => { vscode.workspace.workspaceFolders = folders.map(fsPath => ({ uri: { scheme: 'file', fsPath } })); },
@@ -226,7 +262,9 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 		closeProblem: () => { problemPanels.clear(); },
 		closeSource: () => { source.isClosed = true; },
 		focusOtherSource: () => { vscode.window.activeTextEditor = { document: { ...source }, viewColumn: 1 }; },
-		layouts, displayedLayouts, presentationOrder, setStatementOnLeft: (value: boolean) => { statementOnLeft = value; },
+		layouts, readLayouts, displayedLayouts, presentationOrder, setStatementOnLeft: (value: boolean) => { statementOnLeft = value; },
+		setSourceInitiallyDirty: () => { source.isDirty = true; },
+		setBeforeSourceLayout: (callback: (document: { isDirty: boolean; version: number }) => void) => { beforeSourceLayout = callback; },
 		blockSamples: () => { blockedSamples = true; },
 		editSource: (text: string) => { sourceText = text; source.version++; },
 		dispose: () => subscriptions.forEach(value => value.dispose()),
@@ -239,26 +277,25 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 }
 
 for (const extension of ['c', 'cpp', 'cc', 'cxx']) {
-	test(`browser CPH target resolves its unique .${extension} source without creating a cpp duplicate`, async t => {
+		test(`browser CPH naming leaves existing .${extension} source lookup to the shared service`, async t => {
 		const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oj-browser-cph-target-')));
 		t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 		const folder = path.join(root, 'luogu'); fs.mkdirSync(folder);
 		const source = path.join(folder, 'p1001.' + extension); fs.writeFileSync(source, 'user solution');
 		const f = await fixture(t, false, { importRoot: root });
 		const target = f.api.resolveImportTarget('https://www.luogu.com.cn/problem/P1001', '{}', root, { byContest: false, directories: { luogu: 'luogu', atcoder: 'atcoder', codeforces: 'codeforces', nowcoder: 'nowcoder', lanqiao: 'lanqiao' } }, new AbortController().signal, () => { });
-		assert.deepStrictEqual(target, { directory: 'luogu', fileName: 'p1001.' + extension, create: false });
+		assert.deepStrictEqual(target, { directories: ['luogu'], stem: 'p1001' });
 		assert.deepStrictEqual(fs.readdirSync(folder), [path.basename(source)]); assert.strictEqual(fs.readFileSync(source, 'utf8'), 'user solution');
 	});
 }
 
-test('browser CPH target rejects ambiguous sources before creating contest state', async t => {
+test('browser CPH target returns naming data without selecting an ambiguous source', async t => {
 	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oj-browser-cph-ambiguous-')));
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	const folder = path.join(root, 'codeforces', 'cf_4'); fs.mkdirSync(folder, { recursive: true });
 	fs.writeFileSync(path.join(folder, '4_a.c'), 'C'); fs.writeFileSync(path.join(folder, '4_a.cpp'), 'C++');
 	const f = await fixture(t, false, { importRoot: root });
-	assert.throws(() => f.api.resolveImportTarget('https://codeforces.com/contest/4/problem/A', '{}', root, { byContest: true, directories: { luogu: 'luogu', atcoder: 'atcoder', codeforces: 'codeforces', nowcoder: 'nowcoder', lanqiao: 'lanqiao' } }, new AbortController().signal, () => { }), /multiple|matching|ambiguous/i);
-	assert.deepStrictEqual(fs.readdirSync(path.join(root, 'codeforces')), ['cf_4']);
+	assert.deepStrictEqual(f.api.resolveImportTarget('https://codeforces.com/contest/4/problem/A', '{}', root, { byContest: true, directories: { luogu: 'luogu', atcoder: 'atcoder', codeforces: 'codeforces', nowcoder: 'nowcoder', lanqiao: 'lanqiao' } }, new AbortController().signal, () => { }), { directories: ['codeforces', 'cf_4'], stem: '4_a' });
 	assert.deepStrictEqual(fs.readdirSync(folder).sort(), ['4_a.c', '4_a.cpp']);
 });
 
@@ -292,15 +329,16 @@ test('shortcut uses the actual workspace site before a colliding contest folder'
 	f.reads[0].resolve({ ...f.problemDocument('A'), ref: { ...ref, site: 'atcoder' } }); await opening;
 });
 
-test('shortcut captures the side before loading and passes the prepared layout into the actual statement open', async t => {
+test('shortcut captures the side and prepares a reading group before statement open', async t => {
 	const f = await fixture(t);
 	f.setStatementOnLeft(true);
 	const opening = f.showProblem(); await f.settle();
 	f.setStatementOnLeft(false);
 	f.reads[0].resolve(f.problemDocument('statement')); await opening;
 	assert.deepStrictEqual(f.layouts, [{ sourceUri: 'file:///C:/practice/luogu/P1001.cpp', statementOnLeft: true }]);
+	assert.deepStrictEqual(f.readLayouts, [{ sourceUri: 'file:///C:/practice/luogu/P1001.cpp', statementOnLeft: true }]);
 	assert.deepStrictEqual(f.displayedLayouts, [{ sourceColumn: 2, readingColumn: 1 }]);
-	assert.ok(f.presentationOrder.indexOf('prepare') < f.presentationOrder.indexOf('problem'));
+	assert.ok(f.presentationOrder.indexOf('read-layout') < f.presentationOrder.indexOf('problem'));
 });
 
 test('browser Get prepares the originating reading pair before showing the imported source', async t => {
@@ -333,36 +371,64 @@ test('Get preflight ignores CPH draft state while its explicit sample import rem
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-get-cph-independent-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	const f = await fixture(t, false, { importRoot: root }); f.blockSamples();
 	assert.strictEqual(await f.beginGet('get-during-cph-draft'), true); await f.endGet('get-during-cph-draft');
-	await assert.rejects(f.resolveSource(f.problemDocument('Samples'), true), /unsaved-samples/);
+		await assert.rejects(f.importCph(f.problemDocument('Samples')), /unsaved-samples/);
 	assert.deepStrictEqual(fs.readdirSync(root), []); assert.deepStrictEqual(f.imports, []);
 });
 
 test('actual panel source resolution reports missing source without writes and creates only on explicit import', async t => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-panel-source-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	const sourcePath = path.join(root, 'luogu', 'p1001.cpp'), f = await fixture(t, false, { importRoot: root, sourcePath });
-	await assert.rejects(f.resolveSource(f.problemDocument('P1001'), false), /source-missing/);
+	await assert.rejects(f.resolveSource(f.problemDocument('P1001')), /source-missing/);
 	assert.deepStrictEqual(fs.readdirSync(root), []);
-	const source = await f.resolveSource(f.problemDocument('P1001'), true);
+	await f.importCph(f.problemDocument('P1001'));
+	const source = await f.resolveSource(f.problemDocument('P1001'));
 	assert.strictEqual(source.uri.fsPath, sourcePath); assert.strictEqual(fs.existsSync(sourcePath), true);
 	assert.deepStrictEqual(fs.readdirSync(root), ['luogu']); assert.deepStrictEqual(fs.readdirSync(path.dirname(sourcePath)), ['p1001.cpp']);
 	f.closeSource(); fs.writeFileSync(sourcePath, '// disk after close');
-	const reopened = await f.resolveSource(f.problemDocument('P1001'), false);
+	const reopened = await f.resolveSource(f.problemDocument('P1001'));
 	assert.notStrictEqual(reopened, source); assert.strictEqual(reopened.isClosed, false); assert.strictEqual(reopened.getText(), '// disk after close');
-	assert.deepStrictEqual(f.prepared, []); assert.deepStrictEqual(f.layouts, []);
+	assert.deepStrictEqual(f.prepared, []); assert.strictEqual(f.layouts.length, 1);
 });
 
 test('structured statement sample import prepares its pair and ends focused on its original source', async t => {
-	const f = await fixture(t);
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-sample-layout-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const f = await fixture(t, false, { importRoot: root });
 	f.setStatementOnLeft(true);
 	const layout = await f.importCph(f.problemDocument('Samples'));
-	assert.deepStrictEqual(f.layouts, [{ sourceUri: 'file:///C:/practice/luogu/P1001.cpp', statementOnLeft: true }]);
+	assert.deepStrictEqual(f.layouts, [{ sourceUri: pathToFileURL(path.join(root, 'luogu', 'p1001.cpp')).href, statementOnLeft: true }]);
 	assert.deepStrictEqual(layout, { sourceColumn: 2, readingColumn: 1 });
-	assert.deepStrictEqual(f.presentationOrder, ['cph', 'prepare'], 'native preparation focuses the source after CPH has applied its dirty-sample guard');
+	assert.deepStrictEqual(f.presentationOrder, ['prepare', 'cph', 'read-layout'], 'shared preparation completes before samples use its source');
 	assert.deepStrictEqual(f.revealedSources, [], 'the extension must not reuse a numeric source column after native group moves');
 });
 
+for (const action of ['get', 'panel-cph'] as const) {
+	test(`${action} initializes the cursor only for its newly created source in the prepared column`, async t => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-template-cursor-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+		const f = await fixture(t, false, { importRoot: root }); f.setStatementOnLeft(true);
+		const document = f.problemDocument('A - B - C');
+		const first = action === 'get' ? (await f.importBrowser(document)).sourceUri : await f.importResolvedCph(document);
+		assert.deepStrictEqual(f.nativeSnippetCalls, [{ sourceUri: first, column: 2, created: true }]);
+		if (action === 'get') { assert.deepStrictEqual(f.imports, []); }
+		if (action === 'get') { await f.importBrowser(document); } else { await f.importResolvedCph(document); }
+		assert.strictEqual(f.nativeSnippetCalls.length, 1, 'a reused source never enters cursor initialization');
+		assert.deepStrictEqual(f.revealedSources, [], 'snippet initialization uses the prepared editor without refocusing');
+	});
+	for (const changed of ['edited and saved', 'initially dirty then saved'] as const) {
+		test(`${action} keeps cursor initialization ineligible after the new source is ${changed} during layout`, async t => {
+			const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-template-edited-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+			const f = await fixture(t, false, { importRoot: root });
+			if (changed === 'initially dirty then saved') { f.setSourceInitiallyDirty(); }
+			f.setBeforeSourceLayout(document => { if (changed === 'edited and saved') { document.version++; } document.isDirty = false; });
+			const document = f.problemDocument('Edited source');
+			if (action === 'get') { await f.importBrowser(document); } else { await f.importResolvedCph(document); }
+			assert.deepStrictEqual(f.nativeSnippetCalls, [], 'saving must not restore permission to initialize a user-modified document');
+		});
+	}
+}
+
 test('structured sample refusal preserves the existing editor layout before any source focus', async t => {
-	const f = await fixture(t); f.blockSamples();
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-sample-refusal-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const f = await fixture(t, false, { importRoot: root }); f.blockSamples();
 	await assert.rejects(f.importCph(f.problemDocument('Samples')), /unsaved-samples/);
 	assert.deepStrictEqual(f.layouts, []);
 	assert.deepStrictEqual(f.revealedSources, []);
@@ -509,7 +575,8 @@ test('shortcut statement completion cannot steal focus after another source beco
 });
 
 test('Get publishes the application statement without a Beacon root while model reads and sample import stay read only', async t => {
-	const f = await fixture(t), document = f.problemDocument('A+B');
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-cache-readonly-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const f = await fixture(t, false, { importRoot: root }), document = f.problemDocument('A+B');
 	const getting = f.showProblem(); await f.settle(); f.reads[0].resolve(document); await getting;
 	assert.deepStrictEqual(f.statements, [document]); assert.deepStrictEqual(f.problemCaptures, []);
 	await f.importCph(document);
@@ -544,6 +611,7 @@ for (const scopeError of [false, true]) {
 			const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-scope-'));
 			t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 			const f = await fixture(t, true, { scopeError, importRoot: root, confirmedSend: true });
+			if (action === 'submit-final') { f.editSource('int main() {}'); }
 			for (const count of [1, 2]) {
 				const document = f.problemDocument('A+B');
 				if (action === 'get') {

@@ -190,6 +190,7 @@ textarea:active {
 
 .case-metadata {
     display: flex;
+    align-items: center;
 }
 
 .right {
@@ -201,7 +202,12 @@ textarea:active {
 }
 
 .toggle-minimize {
-    flex-grow: 1;
+    display: flex;
+    flex: 1 1 0;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    min-width: 0;
     padding: 8px;
     margin: -8px;
     margin-right: 0px;
@@ -213,6 +219,14 @@ textarea:active {
 
 .time {
     color: rgb(185, 185, 84);
+    flex-shrink: 0;
+}
+
+.case-number,
+.result-data,
+.running-text,
+.exec-time {
+    white-space: nowrap;
 }
 
 .fail {

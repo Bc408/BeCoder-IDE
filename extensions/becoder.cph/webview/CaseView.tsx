@@ -150,7 +150,7 @@ export default function CaseView(props: {
     }
     const caseClassName =
         'case ' + (running || checking ? 'running' : result?.pass ? 'passed' : result ? 'failed' : '');
-    const timeText = result?.timeOut ? t('timedOut') : result?.time === undefined ? '—' : result.time + 'ms';
+    const timeText = result?.timeOut ? t('timedOut') : result?.time === undefined ? '—' : Math.round(result.time) + 'ms';
 
     return (
         <div className={caseClassName}>
@@ -180,7 +180,7 @@ export default function CaseView(props: {
                     )}
                     {result && !running && !checking && (
                         <>
-                            <span className='result-data'>
+                            <span className='result-data' data-becoder-tooltip={t(result.verdict)}>
                                 <span
                                     className={
                                         result.pass
@@ -188,8 +188,7 @@ export default function CaseView(props: {
                                             : 'result-fail'
                                     }
                                 >
-                                    &nbsp; &nbsp;
-                                    {t(result.verdict)}
+                                    {result.pass ? 'Passed' : 'Failed'}
                                 </span>
                             </span>
                             <span className='exec-time'>{timeText}</span>

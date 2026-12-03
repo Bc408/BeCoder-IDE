@@ -296,7 +296,12 @@ export default defineConfig(
 	},
 	{
 		// CPH is GPL-derived code, not Microsoft MIT code. Preserve its attribution.
-		files: ['extensions/becoder.cph/{src,test}/**/*.ts', 'extensions/becoder.cph/webview/*.{ts,tsx}', 'extensions/becoder.cph/build-parsers.mts'],
+		files: [
+			'extensions/becoder.cph/{src,test}/**/*.ts', 'extensions/becoder.cph/webview/*.{ts,tsx}', 'extensions/becoder.cph/build-parsers.mts',
+			'extensions/becoder.setup/src/{sourcePaths,sourceLocator,sourceStore,sourcePreparation,sourceTemplate}.ts',
+			'extensions/becoder.setup/test/{sourcePaths,sourceLocator,sourceStore,sourcePreparation,sourceTemplate}.test.ts',
+			'extensions/becoder.setup/test/sourceServiceFixture.ts'
+		],
 		rules: {
 			'header/header': ['error', 'block', { pattern: '^(?=[\\s\\S]*Copyright \\(c\\))(?=[\\s\\S]*GPL-3\\.0-or-later)[\\s\\S]*$' }]
 		}

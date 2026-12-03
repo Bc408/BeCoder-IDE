@@ -4,7 +4,7 @@
 	"description": "%description%",
 	"version": "0.1.0",
 	"publisher": "becoder",
-	"license": "MIT",
+	"license": "MIT AND GPL-3.0-or-later",
 	"engines": {
 		"vscode": "^1.129.0"
 	},
@@ -40,13 +40,17 @@
 			"window.systemColorTheme": "auto",
 			"window.titleBarStyle": "custom",
 			"workbench.iconTheme": "vs-seti",
-			"workbench.startupEditor": "welcomePage",
-			"becoder.runner.cppFlags": ["-O2", "-Wall", "-DDEBUG"],
-			"becoder.runner.cFlags": ["-O2", "-Wall", "-DDEBUG"]
+			"workbench.startupEditor": "welcomePage"
 		},
 		"configuration": {
 			"title": "%configuration.title%",
 			"properties": {
+				"becoder.runner.cStandard": {"title": "%becoder.runner.cStandard.title%", "type": "string", "enum": ["c11", "c17", "c23"], "default": "c17", "description": "%configuration.cStandard%", "scope": "application"},
+				"becoder.runner.cppStandard": {"title": "%becoder.runner.cppStandard.title%", "type": "string", "enum": ["c++11", "c++14", "c++17", "c++20", "c++23"], "default": "c++20", "description": "%configuration.cppStandard%", "scope": "application"},
+				"becoder.runner.cppFlags": {"title": "%becoder.runner.cppFlags.title%", "type": "array", "items": {"type": "string"}, "default": ["-O2", "-Wall", "-DDEBUG"], "description": "%configuration.cppFlags%", "scope": "application"},
+				"becoder.runner.cFlags": {"title": "%becoder.runner.cFlags.title%", "type": "array", "items": {"type": "string"}, "default": ["-O2", "-Wall", "-DDEBUG"], "description": "%configuration.cFlags%", "scope": "application"},
+				"becoder.templateEnabled": {"title": "%becoder.templateEnabled.title%", "type": "boolean", "default": false, "scope": "application", "description": "%configuration.templateEnabled%"},
+				"becoder.template": {"title": "%becoder.template.title%", "type": "object", "properties": {"body": {"type": ["string", "array"], "items": {"type": "string"}}}, "required": ["body"], "additionalProperties": false, "default": {"body": ["#include<bits/stdc++.h>", "using namespace std;", "using i64=int64_t;", "int main() {", "\tcin.tie(0)->sync_with_stdio(0);", "\t$0", "\treturn 0;", "}"]}, "scope": "application", "description": "%configuration.template%"},
 				"becoder.displayLanguage": {
 					"type": "string",
 					"default": "zh-cn",

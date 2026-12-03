@@ -20,6 +20,7 @@ import { NullLogger } from '../../../../../platform/log/common/log.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { DefaultSettings } from '../../../../services/preferences/common/preferencesModels.js';
 import { SettingsTreeGroupElement, SettingsTreeSettingElement } from '../../../preferences/browser/settingsTreeModels.js';
+import { SettingValueType } from '../../../../services/preferences/common/preferences.js';
 
 suite('BeCoder shipped setting labels', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -31,7 +32,7 @@ suite('BeCoder shipped setting labels', () => {
 	const translations = new Map(pack.contributes.localizations[0].translations.map(item => [item.id, path.join(languagePack, item.path)]));
 
 	for (const [round, locale] of ['en', 'zh-cn', 'en'].entries()) {
-		test(`all 118 settings reach the display model in ${locale}, round ${round + 1}`, () => {
+		test(`all 114 settings reach the display model in ${locale}, round ${round + 1}`, () => {
 			const registry = Registry.as<IConfigurationRegistry>(Extensions.Configuration);
 			const nodes: IConfigurationNode[] = [];
 			for (const folder of folders) {
@@ -70,10 +71,13 @@ suite('BeCoder shipped setting labels', () => {
 					assert.strictEqual(element.displayCategory, node.title, key);
 					assert.strictEqual(/[\u3400-\u9fff]/.test(element.displayLabel), locale === 'zh-cn', key);
 					assert.deepStrictEqual(setting.value, property.default, key);
+					if (key === 'becoder.template') {
+						assert.strictEqual(element.valueType, SettingValueType.Complex, 'the native settings UI offers Edit in settings.json');
+					}
 					checked++;
 				}
 			}
-			assert.strictEqual(checked, 118);
+			assert.strictEqual(checked, 114);
 		});
 	}
 });

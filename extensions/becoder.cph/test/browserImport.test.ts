@@ -162,11 +162,11 @@ test('a borrowed browser permit cannot bypass a foreign or already released stor
 	const problem = { name: 'A', group: 'extra', url: 'https://example.com/problem', timeLimit: 1000, memoryLimit: 256, interactive: false,
 		tests: [], batch: { id: 'one', size: 1 }, input: { type: 'stdin' as const }, output: { type: 'stdout' as const }, testType: 'single' as const };
 	await imports.begin('owned'); const lease = imports.claim('owned');
-	await assert.rejects(new ProblemStore(two).importProblem(problem, async () => true, undefined, undefined, undefined, lease), { code: 'changed' });
+	await assert.rejects(new ProblemStore(two).importProblem(problem, async () => true, undefined, { source: path.join(two, 'existing.cpp') }, lease), { code: 'changed' });
 	assert.deepStrictEqual(fs.readdirSync(two), [], 'foreign permits fail before creating metadata directories');
 	await assert.rejects(acquireWorkspaceLease(one), { code: 'busy' });
 	await lease.release();
-	await assert.rejects(new ProblemStore(one).importProblem(problem, async () => true, undefined, undefined, undefined, lease), { name: 'AbortError' });
+	await assert.rejects(new ProblemStore(one).importProblem(problem, async () => true, undefined, { source: path.join(one, 'existing.cpp') }, lease), { name: 'AbortError' });
 	assert.deepStrictEqual(fs.readdirSync(one), []);
 	await imports.dispose();
 });

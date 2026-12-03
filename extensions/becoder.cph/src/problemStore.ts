@@ -8,8 +8,8 @@ import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { ImportedProblem, parseImportedProblem, problemIdentity, sourceProblemIdentity, sampleProblem, CphSampleProblem } from './problem';
 import { acquireWorkspaceLease } from './workspaceLease';
-import { SourcePreferences } from './importPreferences';
-import type { BrowserImportLease } from 'becoder-oj-connect';
+import { pathToFileURL } from 'url';
+import type { SourceImportLease } from 'becoder-source';
 
 export interface StoredProblem extends ImportedProblem {
 	readonly localLimitDefaults?: readonly ('time' | 'memory')[];
@@ -21,7 +21,6 @@ export interface StoredProblem extends ImportedProblem {
 export interface ImportResult {
 	readonly kind: 'created' | 'replaced' | 'kept';
 	readonly problem: StoredProblem;
-	readonly sourceCreated?: true;
 }
 
 export interface ProblemSnapshot {
@@ -90,17 +89,31 @@ export class ProblemStore {
 
 	assertCurrent(): void { this.checkRoot(); }
 
-	/** Only a validated direct child of the explicitly selected workspace. */
-	child(directory: string): ProblemStore {
+	private childPath(directory: string): string {
 		if (!directory || directory === '.' || directory === '..' || directory.length > 255 || directory.trim() !== directory || /[<>:"/\\|?*\x00-\x1f]/.test(directory) || /[. ]$/.test(directory) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(directory)) {
 			throw new ProblemStoreError('unsafe-path', 'Invalid import destination.');
 		}
 		this.checkRoot();
-		const target = path.join(this.root, directory);
-		try { fs.mkdirSync(target); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') { throw error; } }
-		this.checkRoot(); ordinary(target, true);
+		return path.join(this.root, directory);
+	}
+
+	/** Read metadata scope without creating any directories ahead of source preparation. */
+	readChild(directory: string): ProblemStore | undefined {
+		const target = this.childPath(directory);
+		try { ordinary(target, true); } catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'ENOENT') { return undefined; }
+			throw error;
+		}
+		this.checkRoot();
 		if (fs.realpathSync(target) !== target) { throw new ProblemStoreError('unsafe-path', 'Invalid import destination.'); }
 		return new ProblemStore(target, this);
+	}
+
+	/** Only a validated direct child of the explicitly selected workspace. */
+	child(directory: string): ProblemStore {
+		const target = this.childPath(directory);
+		try { fs.mkdirSync(target); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') { throw error; } }
+		return this.readChild(directory)!;
 	}
 
 	private checkDataDirectory(): void {
@@ -158,7 +171,7 @@ export class ProblemStore {
 			if (value.local === true) {
 				continue;
 			}
-			if (problemIdentity(value.url) !== url) {
+			if (sourceProblemIdentity(value.url) !== sourceProblemIdentity(url)) {
 				continue;
 			}
 			if (found) {
@@ -169,6 +182,28 @@ export class ProblemStore {
 			found = { file, raw, problem };
 		}
 		return found;
+	}
+
+	/** The current same-problem record is a readonly candidate, never a fallback hint. */
+	readImportSource(problem: ImportedProblem): { readonly sourceUri: string; assertCurrent(): void } | undefined {
+		this.checkRoot();
+		if (!fs.existsSync(this.dataDirectory)) { return undefined; }
+		const directory = fs.lstatSync(this.dataDirectory, { bigint: true });
+		const found = this.find(problemIdentity(problem.url));
+		if (!found) { return undefined; }
+		const source = this.existingSource(found.problem.srcPath);
+		const identity = fs.lstatSync(source, { bigint: true });
+		const metadata = fs.lstatSync(found.file, { bigint: true });
+		return Object.freeze({ sourceUri: pathToFileURL(source).href, assertCurrent: () => {
+			this.checkDataDirectory();
+			const currentDirectory = fs.lstatSync(this.dataDirectory, { bigint: true });
+			const currentMetadata = fs.lstatSync(found.file, { bigint: true });
+			const currentSource = fs.lstatSync(this.existingSource(source), { bigint: true });
+			if (currentDirectory.dev !== directory.dev || currentDirectory.ino !== directory.ino || currentMetadata.dev !== metadata.dev || currentMetadata.ino !== metadata.ino
+				|| currentSource.dev !== identity.dev || currentSource.ino !== identity.ino || readMetadata(found.file) !== found.raw) {
+				throw new ProblemStoreError('changed', 'The problem association changed.');
+			}
+		} });
 	}
 
 	/** Resolve only a case alias of the same ordinary file in this exact directory. */
@@ -272,31 +307,35 @@ export class ProblemStore {
 		}
 	}
 
-	async importSamplesForSource(source: string, input: CphSampleProblem, confirmReplacement: (existing: StoredProblem) => Promise<boolean>, signal?: AbortSignal): Promise<ImportResult> {
+	async importSamplesForSource(source: string, input: CphSampleProblem, confirmReplacement: (existing: StoredProblem) => Promise<boolean>, signal?: AbortSignal, lease?: SourceImportLease, assertCurrent?: () => void): Promise<ImportResult> {
+		assertCurrent?.();
 		this.checkRoot();
 		if (path.dirname(source) !== this.root || !/\.(c|cpp|cc|cxx)$/i.test(source)) { throw new ProblemStoreError('unsafe-path', source); }
 		source = this.existingSource(source);
 		const parsed = sampleProblem(input);
-		return this.importProblem(parsed.problem, confirmReplacement, signal, undefined, { source, defaults: parsed.defaults });
+		return this.importProblem(parsed.problem, confirmReplacement, signal, { source, defaults: parsed.defaults }, lease, assertCurrent);
 	}
 
 	async importProblem(
 		input: ImportedProblem,
 		confirmReplacement: (existing: StoredProblem) => Promise<boolean>,
-		signal?: AbortSignal,
-		sourcePreferences?: SourcePreferences,
-		target?: { source: string; defaults?: readonly ('time' | 'memory')[]; create?: boolean },
-		browserLease?: BrowserImportLease
+		signal: AbortSignal | undefined,
+		target: { readonly source: string; readonly defaults?: readonly ('time' | 'memory')[] },
+		lease?: SourceImportLease,
+		assertCurrent?: () => void
 	): Promise<ImportResult> {
+		assertCurrent?.();
 		// Revalidate even if invoked from a future internal command rather than browser.
-		const problem = parseImportedProblem(JSON.stringify({ ...input, name: sourcePreferences?.name ?? input.name }), input.url);
+		const problem = parseImportedProblem(JSON.stringify(input), input.url);
 		this.checkRoot();
-		if (browserLease) {
-			browserLease.assertCurrent();
-			const root = fs.realpathSync(browserLease.root);
+		if (lease) {
+			lease.assertCurrent();
+			const root = fs.realpathSync(lease.root);
 			if ((process.platform === 'win32' ? root.toLowerCase() !== this.root.toLowerCase() : root !== this.root) || signal?.aborted) { throw new ProblemStoreError('changed', 'The selected workspace changed.'); }
 		}
-		if (target && (path.dirname(target.source) !== this.root || !/\.(?:c|cpp|cc|cxx)$/i.test(target.source))) { throw new ProblemStoreError('unsafe-path', 'Invalid import destination.'); }
+		if (!target || path.dirname(target.source) !== this.root || !/\.(?:c|cpp|cc|cxx)$/i.test(target.source)) { throw new ProblemStoreError('unsafe-path', 'Invalid import destination.'); }
+		target = { ...target, source: this.existingSource(target.source) };
+		const sourceIdentity = fs.lstatSync(target.source, { bigint: true });
 		try {
 			fs.mkdirSync(this.dataDirectory);
 		} catch (error) {
@@ -307,11 +346,14 @@ export class ProblemStore {
 		this.checkDataDirectory();
 		const directoryIdentity = ordinary(this.dataDirectory, true);
 		const token = randomUUID();
-		const release = browserLease ? undefined : await acquireWorkspaceLease(this.root);
+		const release = lease ? undefined : await acquireWorkspaceLease(this.root);
 		const check = () => {
 			signal?.throwIfAborted();
-			browserLease?.assertCurrent();
+			assertCurrent?.();
+			lease?.assertCurrent();
 			this.checkDataDirectory();
+			const source = fs.lstatSync(this.existingSource(target.source), { bigint: true });
+			if (source.dev !== sourceIdentity.dev || source.ino !== sourceIdentity.ino) { throw new ProblemStoreError('changed', target.source); }
 			const current = ordinary(this.dataDirectory, true);
 			if (current.dev !== directoryIdentity.dev || current.ino !== directoryIdentity.ino) {
 				throw new ProblemStoreError('changed', this.dataDirectory);
@@ -319,10 +361,10 @@ export class ProblemStore {
 		};
 		try {
 			check();
-			if (target && fs.existsSync(target.source)) { target = { ...target, source: this.existingSource(target.source) }; }
-			const exact = target ? this.load(target.source) : undefined;
-			if (target && exact && !exact.problem.local && sourceProblemIdentity(exact.problem.url) !== sourceProblemIdentity(problem.url)) { throw new ProblemStoreError('invalid-data', 'The selected source is already associated with a different problem.'); }
-			const existing = target ? exact && { file: exact.metadataPath, raw: readMetadata(exact.metadataPath), problem: exact.problem } : this.find(problem.url);
+			const exact = this.load(target.source);
+			if (exact && !exact.problem.local && sourceProblemIdentity(exact.problem.url) !== sourceProblemIdentity(problem.url)) { throw new ProblemStoreError('invalid-data', 'The selected source is already associated with a different problem.'); }
+
+			const existing = exact && { file: exact.metadataPath, raw: readMetadata(exact.metadataPath), problem: exact.problem };
 			if (existing) {
 				const accepted = await confirmReplacement(structuredClone(existing.problem));
 				check();
@@ -354,19 +396,9 @@ export class ProblemStore {
 				}
 				return { kind: 'replaced', problem: replacement };
 			}
-			const stem = safeSourceName(sourcePreferences?.stem ?? problem.name);
-			const source = target?.source ?? path.join(this.root, `${stem}.${sourcePreferences?.language ?? 'cpp'}`);
-			const stored = { ...this.withSource(problem, source), ...(target?.defaults ? { localLimitDefaults: target.defaults } : {}) };
+			const source = target.source;
+			const stored = { ...this.withSource(problem, source), ...(target.defaults ? { localLimitDefaults: target.defaults } : {}) };
 			check();
-			let sourceCreated: true | undefined;
-			if ((!target || target.create) && !fs.existsSync(source)) {
-				const contents = sourcePreferences?.initialize?.(stored) ?? sourcePreferences?.contents ?? '';
-				check();
-				try { fs.writeFileSync(source, contents, { flag: 'wx' }); sourceCreated = true; }
-				catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') { throw error; } }
-			}
-			// CPH reuses the named source. Never truncate or initialize an existing file.
-			const sourceIdentity = ordinary(source);
 			const metadata = path.join(this.dataDirectory, metadataName(source));
 			const previous = fs.existsSync(metadata) ? readMetadata(metadata) : undefined;
 			if (previous !== undefined) { this.decode(previous); }
@@ -376,7 +408,7 @@ export class ProblemStore {
 			let published = false;
 			try {
 				check();
-				const current = ordinary(source);
+				const current = fs.lstatSync(this.existingSource(source), { bigint: true });
 				if (current.dev !== sourceIdentity.dev || current.ino !== sourceIdentity.ino) { throw new ProblemStoreError('changed', source); }
 				if (previous === undefined) {
 					// Exclusive creation also protects metadata appearing after the initial check.
@@ -392,7 +424,7 @@ export class ProblemStore {
 					this.removeTemporary(temporary, identity);
 				}
 			}
-			return { kind: previous === undefined ? 'created' : 'replaced', problem: stored, ...(sourceCreated ? { sourceCreated } : {}) };
+			return { kind: previous === undefined ? 'created' : 'replaced', problem: stored };
 		} finally {
 			await release?.();
 		}

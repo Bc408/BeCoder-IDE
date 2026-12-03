@@ -12,6 +12,9 @@ import { createRequire } from 'module';
 import { test } from 'node:test';
 import { ProblemStore } from '../src/problemStore';
 import { CphExecutionOptions } from '../src/execution';
+import type { CphSampleProblem } from '../src/problem';
+import { fileURLToPath, pathToFileURL } from 'url';
+import type { SourceImportLease, SourcePreparationApi } from 'becoder-source';
 
 test('extension command binds imports to trusted local workspace and disposes registrations', async t => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-cph-host-'));
@@ -22,26 +25,33 @@ test('extension command binds imports to trusted local workspace and disposes re
 	const revealOptions: unknown[] = [];
 	const layouts: unknown[] = [];
 	const judgeFocusRequests: string[] = [];
+	let focused = 'source';
 	const delivered: unknown[] = [];
 	const settings: Record<string, unknown> = {};
 	const errors: string[] = [];
 	let editorChange: (editor: unknown) => void = () => undefined;
 	let documentClose: (document: any) => void = () => undefined;
 	let provider: any;
-	let cursor = -1;
-	let edits = 0, cursorReveals = 0;
+	let edits = 0;
 	let beforeOpen: (() => Promise<void>) | undefined, beforeReveal: (() => Promise<void>) | undefined, beforeEdit: (() => Promise<void>) | undefined, beforeLayout: (() => Promise<void>) | undefined;
+	let initiallyDirty = false;
+	let openedDocument: { isDirty: boolean; version: number } | undefined;
+	const documents: any[] = [], visibleEditors: any[] = [];
+	const snippets: string[] = [];
 	const subscriptions: { dispose(): void }[] = [];
 	const workspace = {
+		textDocuments: documents,
 		onDidCloseTextDocument: (listener: (document: any) => void) => { documentClose = listener; return { dispose() { } }; },
-		getConfiguration: () => ({ get: (key: string, fallback: unknown) => settings[key] ?? fallback }),
+		getConfiguration: () => ({ get: (key: string, fallback: unknown) => settings[key] ?? fallback, inspect: (key: string) => ({ globalValue: settings[key] }) }),
 		isTrusted: true,
 		workspaceFolders: [{ uri: { scheme: 'file', fsPath: root } }],
+		getWorkspaceFolder: () => ({ uri: { scheme: 'file', fsPath: root } }),
 		onDidChangeTextDocument: () => ({ dispose() { } }),
-		openTextDocument: async (uri: { fsPath: string }) => { opened.push(uri.fsPath); await beforeOpen?.(); return { uri, getText: () => fs.readFileSync(uri.fsPath, 'utf8'), positionAt: (offset: number) => offset }; }
+		openTextDocument: async (uri: { fsPath: string }) => { opened.push(uri.fsPath); await beforeOpen?.(); const document = { uri, isDirty: initiallyDirty, isClosed: false, version: 1, getText: () => fs.readFileSync(uri.fsPath, 'utf8') }; documents.push(document); openedDocument = document; return document; }
 	};
 	const api = {
 		workspace,
+		extensions: { getExtension: (id: string) => { assert.strictEqual(id, 'becoder.becoder-setup'); return { activate: async () => ({ sources: shared }) }; } },
 		EventEmitter: class {
 			readonly event = () => undefined;
 			fire(value: unknown) { delivered.push(value); }
@@ -53,31 +63,34 @@ test('extension command binds imports to trusted local workspace and disposes re
 				return { dispose: () => { commands.delete(id); } };
 			},
 			executeCommand: async (id: string, value?: unknown) => {
-				if (id === '_becoder.ojConnect.prepareLayout') { layouts.push(value); await beforeLayout?.(); return { sourceColumn: 3, readingColumn: 2 }; }
+				if (id === '_becoder.ojConnect.prepareLayout' || id === '_becoder.ojConnect.readLayout') { layouts.push({ id, value }); await beforeLayout?.(); return { sourceColumn: 3, readingColumn: 2 }; }
+				if (id === '_becoder.beacon.context') { return undefined; }
 				assert.strictEqual(id, 'becoder.cph.judge.focus');
 				judgeFocusRequests.push(id);
+				if (!(value as { preserveFocus?: boolean })?.preserveFocus) { focused = 'judge'; }
 				return undefined;
 			}
 		},
 		window: {
+			visibleTextEditors: visibleEditors,
 			onDidChangeActiveTextEditor: (listener: (editor: unknown) => void) => { editorChange = listener; return { dispose() { } }; },
 			registerWebviewViewProvider: (_id: string, value: unknown) => { provider = value; return { dispose() { } }; },
-			showTextDocument: async (document: any, options: unknown) => { revealed.push(document.uri.fsPath); revealOptions.push(options); await beforeReveal?.(); return { edit: async (callback: any) => {
+			showTextDocument: async (document: any, options: unknown) => { revealed.push(document.uri.fsPath); revealOptions.push(options); await beforeReveal?.(); const editor = { document, insertSnippet: async (snippet: { value: string }) => {
 				edits++;
-				callback({ delete: (range: any) => fs.writeFileSync(document.uri.fsPath, document.getText().slice(0, range.start) + document.getText().slice(range.end)) });
+				snippets.push(snippet.value);
+				document.version++; document.isDirty = true;
 				await beforeEdit?.();
 				return true;
-			}, set selection(value: any) { cursor = value.start; }, revealRange() { cursorReveals++; } }; },
+			} }; visibleEditors.splice(0, visibleEditors.length, editor); return editor; },
 			showErrorMessage: async (message: string) => { errors.push(message); },
 			showWarningMessage: async () => undefined,
-			showQuickPick: async () => assert.fail('single root must not prompt'),
+			showQuickPick: async () => assert.fail('a single root import must not prompt for a language'),
 			showInformationMessage: async () => assert.fail('workspace already open')
 		},
-		Uri: { file: (fsPath: string) => ({ fsPath, toString: () => require('url').pathToFileURL(fsPath).href }), parse: (value: string) => ({ scheme: value.startsWith('file:') ? 'file' : 'https', fsPath: value.replace(/^file:\/\//, '') }) },
+		Uri: { file: (fsPath: string) => ({ scheme: 'file', fsPath, toString: () => pathToFileURL(fsPath).href }), parse: (value: string) => ({ scheme: value.startsWith('file:') ? 'file' : 'https', fsPath: value.startsWith('file:') ? fileURLToPath(value) : value, toString: () => value }) },
 		ViewColumn: { Beside: -2 },
-		Range: class { constructor(public start: number, public end: number) { } },
-		Selection: class { constructor(public start: number, public end: number) { } },
-		TextEditorRevealType: { InCenter: 0 },
+		Position: class { constructor(public line: number, public character: number) { } },
+		SnippetString: class { constructor(public value: string) { } },
 		l10n: { t: (text: string) => text }
 	};
 	const entry = path.resolve(__dirname, '../src/extension.js');
@@ -88,14 +101,17 @@ test('extension command binds imports to trusted local workspace and disposes re
 		if (id === 'vscode') { return api; }
 		if (id === './judgeView') {
 			const viewExports = {};
-			const viewEntry = path.join(path.dirname(entry), 'judgeView.js');
+			const viewEntry = path.join(path.dirname(entry), id + '.js');
 			new vm.Script(`(function(require,exports){${fs.readFileSync(viewEntry, 'utf8')}\n})`, { filename: viewEntry }).runInThisContext()(mockRequire, viewExports);
 			return viewExports;
 		}
 		return nativeRequire(id);
 	};
 	wrapper(mockRequire, exports);
-	const extension = exports.activate!({ subscriptions, extensionPath: path.resolve('extensions/becoder.cph'), globalStorageUri: { fsPath: path.join(root, 'storage') } }) as { readProblemAssociation?: (sourceUri: string) => Promise<{ url: string } | undefined>; acquireImportLease(folder: string): Promise<() => Promise<void>> };
+	const { createSourceServiceFixture } = require(path.resolve('extensions/becoder.setup/out-test/test/sourceServiceFixture.js'));
+	const shared: SourcePreparationApi = createSourceServiceFixture({ api });
+	const extension = exports.activate!({ subscriptions, extensionPath: path.resolve('extensions/becoder.cph'), globalStorageUri: { fsPath: path.join(root, 'storage') } }) as { readProblemAssociation?: (sourceUri: string) => Promise<{ url: string } | undefined>; acquireImportLease(folder: string): Promise<SourceImportLease>; importSamplesForSource(sourceUri: string, problem: CphSampleProblem, signal: AbortSignal, lease?: SourceImportLease): Promise<unknown> };
+	t.after(() => subscriptions.forEach(disposable => disposable.dispose()));
 	const importCommand = commands.get('_becoder.cph.importProblem')!;
 	const command = async (...args: any[]) => {
 		const requestId = args[3];
@@ -120,7 +136,7 @@ test('extension command binds imports to trusted local workspace and disposes re
 	await assert.rejects(importCommand(json, url, undefined, 'orphaned-request', { scope: undefined, trigger: 'import-cph' }), /no longer available/i);
 	const releaseImport = await extension.acquireImportLease(root);
 	await assert.rejects(extension.acquireImportLease(root), { code: 'busy' });
-	await releaseImport();
+	await releaseImport.release();
 	await assert.rejects(extension.acquireImportLease(path.dirname(root)));
 	await assert.rejects(command({}, url), /Invalid problem/);
 	await command(json, url);
@@ -130,12 +146,31 @@ test('extension command binds imports to trusted local workspace and disposes re
 	assert.strictEqual(typeof extension.readProblemAssociation, 'function');
 	const layoutsBeforeLoad = layouts.length;
 	const judgeFocusBeforeImport = judgeFocusRequests.length;
+	focused = 'source';
 	beforeOpen = async () => { assert.strictEqual(layouts.length, layoutsBeforeLoad, 'load the source document before capturing current editor columns'); };
 	try { await command(JSON.stringify({ ...JSON.parse(json), name: 'Browser Pair', url: 'https://example.com/pair' }), 'https://example.com/pair', undefined, 'paired-browser', { scope: undefined, trigger: 'import-cph' }, { readingGroupId: 7, statementOnLeft: true }); }
 	finally { beforeOpen = undefined; }
 	const expectedLayout = { sourceUri: require('url').pathToFileURL(opened.at(-1)!).href, readingGroupId: 7, statementOnLeft: true };
-	assert.deepStrictEqual(layouts, [expectedLayout, expectedLayout], 'browser imports prepare their pair before display and revalidate it after opening the judge');
-	assert.strictEqual(judgeFocusRequests.length, judgeFocusBeforeImport + 1, 'successful browser import explicitly opens the CPH sidebar before restoring source focus');
+	assert.deepStrictEqual(layouts, [{ id: '_becoder.ojConnect.prepareLayout', value: expectedLayout }, { id: '_becoder.ojConnect.readLayout', value: expectedLayout }, { id: '_becoder.ojConnect.readLayout', value: expectedLayout }], 'source preparation owns layout writes and sample presentation only reads the prepared pair');
+	assert.strictEqual(judgeFocusRequests.length, judgeFocusBeforeImport + 1, 'successful browser import shows the CPH sidebar while preserving source focus');
+	assert.strictEqual(focused, 'source', 'showing browser import samples must preserve the prepared source focus');
+	await commands.get('_becoder.cph.importSamplesForSource')!({ sourceUri: pathToFileURL(opened.at(-1)!).href, problem: { ...JSON.parse(json), url: 'https://example.com/pair', timeLimitMs: 1000, memoryLimitMiB: 256 } });
+	assert.strictEqual(focused, 'source', 'statement sample import must also preserve the native snippet focus');
+	await t.test('statement cancellation during child metadata admission prevents publication', async () => {
+		const child = path.join(fs.realpathSync(root), 'cancelled-child'); fs.mkdirSync(child);
+		const childSource = path.join(child, 'p1002.cpp'); fs.writeFileSync(childSource, '// keep');
+		const leaseModule = nativeRequire('./workspaceLease') as typeof import('../src/workspaceLease');
+		const acquire = leaseModule.acquireWorkspaceLease;
+		let current = true;
+		leaseModule.acquireWorkspaceLease = async folder => { const release = await acquire(folder); current = false; return release; };
+		try {
+			await assert.rejects(extension.importSamplesForSource(pathToFileURL(childSource).href, { ...JSON.parse(json), timeLimitMs: 1000, memoryLimitMiB: 256 }, new AbortController().signal, {
+				root, assertCurrent: () => { if (!current) { throw new DOMException('Panel closed', 'AbortError'); } }, release: async () => assert.fail('the borrowed root belongs to the caller')
+			}), { name: 'AbortError' });
+			assert.deepStrictEqual(fs.readdirSync(path.join(child, '.cph')), [], 'a closed statement cannot publish samples after child admission');
+			assert.strictEqual(fs.readFileSync(childSource, 'utf8'), '// keep');
+		} finally { leaseModule.acquireWorkspaceLease = acquire; }
+	});
 	assert.deepStrictEqual(revealOptions.at(-1), { preview: false, viewColumn: 3, preserveFocus: true });
 	assert.strictEqual((await extension.readProblemAssociation!('file://' + opened[0]))?.url, url, 'source URL is available without Beacon');
 	workspace.isTrusted = false;
@@ -146,30 +181,23 @@ test('extension command binds imports to trusted local workspace and disposes re
 	assert.strictEqual(await extension.readProblemAssociation!('file://' + local), undefined, 'local sample sets have no website to open');
 	assert.strictEqual(await extension.readProblemAssociation!('https://example.com/problem'), undefined);
 	settings['autoShowJudge'] = false;
-	const template = path.join(root, 'template.txt');
-	fs.writeFileSync(template, '// $name$ $srcPath$\n$CURSOR_PLACEHOLDER');
-	settings['general.defaultLanguageTemplateFileLocation'] = template;
-	settings['general.doTemplateFileVariableReplacement'] = true;
-	const next = JSON.parse(json);
-	next.name = 'B - Template'; next.url = 'https://example.com/template';
+	settings['becoder.templateEnabled'] = true;
+	settings['becoder.template'] = { body: '// native template\n$0' };
+	const next = { ...JSON.parse(json), name: 'B - Template', url: 'https://example.com/template' };
 	await command(JSON.stringify(next), next.url);
 	const source = path.join(fs.realpathSync(root), 'Template.cpp');
-	assert.strictEqual(fs.readFileSync(source, 'utf8'), fillExpected(source));
-	assert.strictEqual(cursor, fillExpected(source).length);
-	fs.unlinkSync(template);
+	assert.strictEqual(fs.readFileSync(source, 'utf8'), '', 'native insertion never actively saves the source');
+	assert.deepStrictEqual(snippets, ['// native template\n$0']);
 	await command(JSON.stringify(next), next.url);
-	assert.strictEqual(errors.length, 0, 'existing source must not load missing template');
-	next.name = 'C - Missing'; next.url = 'https://example.com/missing';
-	await command(JSON.stringify(next), next.url);
-	assert.strictEqual(errors.length, 1);
-	assert.strictEqual(fs.readFileSync(path.join(root, 'Missing.cpp'), 'utf8'), '');
+	assert.strictEqual(snippets.length, 1, 'an existing source never receives the template');
+	assert.strictEqual(errors.length, 0);
 	editorChange({ document: { uri: { scheme: 'file', fsPath: source }, languageId: 'cpp' } });
 	await new Promise(resolve => setImmediate(resolve));
 	assert.strictEqual(provider.source, source, 'disabled auto-show still follows associated files');
 	editorChange(undefined);
 	await new Promise(resolve => setImmediate(resolve));
 	assert.strictEqual(provider.source, source, 'CPH focus retains the source');
-	editorChange({ document: { uri: { scheme: 'file', fsPath: template }, languageId: 'plaintext' } });
+	editorChange({ document: { uri: { scheme: 'file', fsPath: path.join(root, 'notes.txt') }, languageId: 'plaintext' } });
 	await new Promise(resolve => setImmediate(resolve));
 	assert.strictEqual(provider.source, source, 'auxiliary editors retain the source');
 	documentClose({ uri: { scheme: 'file', fsPath: source } });
@@ -179,7 +207,25 @@ test('extension command binds imports to trusted local workspace and disposes re
 	editorChange({ document: { uri: { scheme: 'file', fsPath: unrelated }, languageId: 'cpp' } });
 	await new Promise(resolve => setImmediate(resolve));
 	assert.strictEqual(provider.source, undefined);
-	fs.writeFileSync(template, '$CURSOR_PLACEHOLDER');
+
+	for (const changed of ['edited and saved', 'initially dirty then saved'] as const) {
+		await t.test(`browser import skips native snippet when its new source is ${changed} during layout`, async () => {
+			const previousEdits = edits;
+			initiallyDirty = changed === 'initially dirty then saved';
+			beforeLayout = async () => {
+				assert.ok(openedDocument);
+				if (changed === 'edited and saved') { openedDocument.version++; }
+				openedDocument.isDirty = false;
+				fs.writeFileSync(opened.at(-1)!, '// user code\n$CURSOR_PLACEHOLDER');
+			};
+			const problem = { ...JSON.parse(json), name: changed, url: 'https://example.com/' + encodeURIComponent(changed) };
+			try {
+				await command(JSON.stringify(problem), problem.url, undefined, 'changed-' + changed, { scope: undefined, trigger: 'import-cph' }, { readingGroupId: 7, statementOnLeft: true });
+				assert.strictEqual(edits, previousEdits);
+				assert.strictEqual(fs.readFileSync(opened.at(-1)!, 'utf8'), '// user code\n$CURSOR_PLACEHOLDER');
+			} finally { initiallyDirty = false; beforeLayout = undefined; }
+		});
+	}
 	for (const phase of ['open', 'reveal', 'edit']) {
 		await t.test('browser cancellation during delayed document ' + phase + ' prevents later focus and judge publication', async () => {
 			let entered!: () => void, release!: () => void;
@@ -189,7 +235,7 @@ test('extension command binds imports to trusted local workspace and disposes re
 			beforeOpen = phase === 'open' ? hold : undefined;
 			beforeReveal = phase === 'reveal' ? hold : undefined;
 			beforeEdit = phase === 'edit' ? hold : undefined;
-			const previous = { delivered: delivered.length, revealed: revealed.length, edits, cursor, cursorReveals, source: provider.source };
+			const previous = { delivered: delivered.length, revealed: revealed.length, edits, source: provider.source };
 			const requestId = 'delayed-' + phase;
 			const problem = { ...JSON.parse(json), name: 'Cancelled ' + phase, url: 'https://example.com/cancelled-' + phase };
 			const pending = command(JSON.stringify(problem), problem.url, undefined, requestId, { scope: undefined, trigger: 'import-cph' });
@@ -200,9 +246,7 @@ test('extension command binds imports to trusted local workspace and disposes re
 			try {
 				await cancelled;
 				assert.strictEqual(revealed.length, previous.revealed + (phase === 'open' ? 0 : 1), 'a cancelled document load must not initiate an editor reveal');
-				assert.strictEqual(edits, previous.edits + (phase === 'edit' ? 1 : 0), 'a cancelled editor reveal must not initiate placeholder edits');
-				assert.strictEqual(cursor, previous.cursor);
-				assert.strictEqual(cursorReveals, previous.cursorReveals);
+				assert.strictEqual(edits, previous.edits + (phase === 'edit' ? 1 : 0), 'a cancelled editor reveal must not initiate snippet insertion');
 				assert.strictEqual(delivered.length, previous.delivered, 'cancelled imports must not publish their event');
 				assert.strictEqual(provider.source, previous.source, 'the judge remains bound to its earlier source');
 				assert.ok(fs.existsSync(opened.at(-1)!), 'the already imported source remains available');
@@ -230,12 +274,12 @@ test('extension command binds imports to trusted local workspace and disposes re
 			assert.strictEqual(judgeFocusRequests.length, previousFocusRequests + 1);
 		} finally { beforeReveal = undefined; provider.view = undefined; settings['autoShowJudge'] = previousAutoShow; }
 	});
-	await t.test('cancelling the final paired source focus cannot report browser import success', async () => {
+	await t.test('cancelling the final paired layout read cannot report browser import success', async () => {
 		let entered!: () => void, release!: () => void;
 		const started = new Promise<void>(resolve => { entered = resolve; });
 		const barrier = new Promise<void>(resolve => { release = resolve; });
 		const priorLayouts = layouts.length;
-		beforeLayout = async () => { if (layouts.length === priorLayouts + 2) { entered(); await barrier; } };
+		beforeLayout = async () => { if (layouts.length === priorLayouts + 3) { entered(); await barrier; } };
 		const problem = { ...JSON.parse(json), name: 'Final Reveal', url: 'https://example.com/final-reveal' };
 		const pending = command(JSON.stringify(problem), problem.url, undefined, 'final-reveal', { scope: undefined, trigger: 'import-cph' }, { readingGroupId: 7, statementOnLeft: true });
 		const cancelled = assert.rejects(pending, { name: 'AbortError' });
@@ -247,10 +291,6 @@ test('extension command binds imports to trusted local workspace and disposes re
 	for (const disposable of subscriptions) { disposable.dispose(); }
 	assert.strictEqual(commands.size, 0);
 });
-
-function fillExpected(source: string): string {
-	return `// Template ${JSON.stringify(source).slice(1, -1)}\n`;
-}
 
 test('judge streams individual results, preserves other results through saves, and forwards shortcut drafts', async t => {
 	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-cph-view-')));
@@ -327,7 +367,8 @@ test('missing Runner input factory reports the localized dependency error', asyn
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-cph-input-api-'));
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	let options!: CphExecutionOptions;
-	const api = { extensions: { getExtension: () => ({ activate: async () => ({}) }) }, l10n: { t: (text: string) => text === 'BeCoder Runner input control is unavailable.' ? 'BeCoder Runner 输入控制服务不可用。' : text } };
+	let personalTime: number | undefined = 1234;
+	const api = { workspace: { getConfiguration: () => ({ get: (key: string, fallback: unknown) => key === 'general.timeOut' ? 9999 : key === 'general.ignoreSTDERROR' ? false : fallback, inspect: () => ({ globalValue: personalTime, defaultValue: 3000, workspaceValue: 9999, workspaceFolderValue: 8888, globalLanguageValue: 7777 }) }) }, Uri: { file: (fsPath: string) => ({ fsPath }) }, extensions: { getExtension: () => ({ activate: async () => ({}) }) }, l10n: { t: (text: string) => text === 'BeCoder Runner input control is unavailable.' ? 'BeCoder Runner 输入控制服务不可用。' : text } };
 	const entry = path.resolve(__dirname, '../src/judgeView.js');
 	const nativeRequire = createRequire(entry);
 	const exports: any = {};
@@ -339,6 +380,10 @@ test('missing Runner input factory reports the localized dependency error', asyn
 	const view = new exports.JudgeView({ extensionPath: root, globalStorageUri: { fsPath: root } });
 	t.after(() => view.dispose());
 	await assert.rejects(options.createInputSession({ executable: 'private.exe', inputPath: 'input' }, { canResume: () => true, onFailure() {} }), /BeCoder Runner 输入控制服务不可用/);
+	assert.strictEqual(options.preferences!(path.join(root, 'a.cpp')).timeOut, 1234);
+	assert.strictEqual(options.preferences!(path.join(root, 'a.cpp')).ignoreSTDERROR, false);
+	personalTime = undefined;
+	assert.strictEqual(options.preferences!(path.join(root, 'a.cpp')).timeOut, 3000);
 });
 
 test('stopping while the judge prepares prevents a queued run from reaching the executor', async t => {

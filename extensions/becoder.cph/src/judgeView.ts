@@ -42,11 +42,12 @@ const labels: Record<string, [string, string]> = {
 	'time-limit': ['Time limit', '超时'], cancelled: ['Cancelled', '已取消'], 'output-limit': ['Output limit', '输出超限'],
 	copiedToClipboard: ['Copied', '已复制'], copy: ['Copy', '复制'], expand: ['Expand', '展开'], minimize: ['Collapse', '折叠'],
 	copyFailed: ['Could not copy. Select the text and copy manually.', '复制失败，请选中文本手动复制。'],
-	running: ['Running', '运行中'], checking: ['Checking', '检查中'], runAgain: ['Run this sample', '运行本例'], deleteTestcase: ['Delete sample', '删除样例'],
+	// CPH phase tokens intentionally stay English; controls and verdict details remain localized.
+	running: ['Running', 'Running'], checking: ['Checking', 'Checking'], runAgain: ['Run this sample', '运行本例'], deleteTestcase: ['Delete sample', '删除样例'],
 	inputLabel: ['Input:', '输入：'], expectedOutputLabel: ['Expected Output:', '预期输出：'], receivedOutputLabel: ['Received Output:', '实际输出：'],
 	standardError: ['Standard Error (debug)', '标准错误（调试）'], runToShowOutput: ['Run to show output', '运行后显示输出'],
-	setAsExpectedOutput: ['Use as expected output', '设为期望输出'], set: ['Set', '设为期望'], timedOut: ['Timed out', '超时'],
-	compiling: ['Compiling', '编译中'], importTestcases: ['Import Testcases', '导入测试用例'], importTooltip: ['Import testcases from JSON', '从 JSON 导入测试用例'],
+	setAsExpectedOutput: ['Use as expected output', '设为期望输出'], set: ['Set', '设为期望'], timedOut: ['Timed Out', 'Timed Out'],
+	compiling: ['Compiling', 'Compiling'], importTestcases: ['Import Testcases', '导入测试用例'], importTooltip: ['Import testcases from JSON', '从 JSON 导入测试用例'],
 	testcasesImported: ['Imported {count} testcase(s).', '已导入 {count} 个测试用例。'], invalidImport: ['Invalid testcase JSON.', '测试用例 JSON 无效。'],
 	importTooLarge: ['The testcase file is too large.', '测试用例文件过大。'], tooManyCases: ['At most 100 testcases are supported.', '最多支持 100 个测试用例。']
 };
@@ -134,7 +135,8 @@ export class JudgeView implements vscode.WebviewViewProvider, vscode.Disposable 
 			},
 			preferences: source => {
 				const config = vscode.workspace.getConfiguration('becoder.cph', vscode.Uri.file(source));
-				return { timeOut: config.get('general.timeOut', 3000), ignoreSTDERROR: config.get('general.ignoreSTDERROR', true), pythonCommand: config.get('language.python.Command', 'python3') };
+				const timeOut = config.inspect<number>('general.timeOut');
+				return { timeOut: timeOut?.globalValue ?? timeOut?.defaultValue ?? 3000, ignoreSTDERROR: config.get('general.ignoreSTDERROR', true), pythonCommand: config.get('language.python.Command', 'python3') };
 			} });
 		this.session = new JudgeSession(executor, async source => {
 			if (!vscode.workspace.isTrusted) { throw new Error(vscode.l10n.t('Trust this workspace before running samples.')); }
@@ -159,8 +161,8 @@ export class JudgeView implements vscode.WebviewViewProvider, vscode.Disposable 
 		};
 	}
 
-	async open(problem: StoredProblem): Promise<void> {
-		await this.openSource(problem.srcPath, vscode.workspace.getConfiguration('becoder.cph').get<boolean>('autoShowJudge', true));
+	async open(problem: StoredProblem, preserveFocus = false): Promise<void> {
+		await this.openSource(problem.srcPath, vscode.workspace.getConfiguration('becoder.cph').get<boolean>('autoShowJudge', true), preserveFocus);
 	}
 
 	async openAssociated(source: string): Promise<void> {
@@ -241,7 +243,7 @@ export class JudgeView implements vscode.WebviewViewProvider, vscode.Disposable 
 		if (source === this.source) { await this.view?.webview.postMessage({ command: 'sourceStatus', sourceChanged: this.sourceChanged() }); }
 	}
 
-	async openSource(source: string, focus = true): Promise<void> {
+	async openSource(source: string, focus = true, preserveFocus = false): Promise<void> {
 		if (this.isBusy) { throw new Error(vscode.l10n.t('CPH is busy. Stop the current request first.')); }
 		if (this.hasUnsavedEdits) { throw new Error(vscode.l10n.t('Save the edited samples before opening another problem.')); }
 		this.remember();
@@ -249,7 +251,7 @@ export class JudgeView implements vscode.WebviewViewProvider, vscode.Disposable 
 		this.displayedSource = source;
 		this.session.open(source);
 		this.restore();
-		if (focus) { await vscode.commands.executeCommand(`${JudgeView.id}.focus`); }
+		if (focus) { await vscode.commands.executeCommand(`${JudgeView.id}.focus`, { preserveFocus }); }
 		await this.publish();
 	}
 

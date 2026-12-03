@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { test } from 'node:test';
 import { URI } from 'vscode-uri';
-import type { PanelState } from '../src/views/model';
+import type { PanelState, PanelAction } from '../src/views/model';
 
 for (const phase of ['association', 'read', 'merge', 'layout'] as const) {
 	test(`closing a statement during ${phase} prevents a late reopen but allows a new explicit request`, async () => {
@@ -53,4 +53,97 @@ for (const phase of ['association', 'read', 'merge', 'layout'] as const) {
 			panels.dispose();
 		} finally { Module._load = original; delete require.cache[entry]; }
 	});
+}
+
+test('a sample import cannot reveal an obsolete layout after the same panel is refreshed', async () => {
+	const Module = require('module'), original = Module._load;
+	const entry = require.resolve('../src/views/problemPanel'); delete require.cache[entry];
+	let action!: (value: PanelAction) => Promise<void>;
+	const reveals: number[] = [];
+	const event = () => ({ dispose() { } });
+	Module._load = function (id: string, ...args: unknown[]) {
+		if (id === 'vscode') { return { env: { language: 'en' }, Uri: URI, l10n: { t: (value: string) => value }, workspace: { onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event } }; }
+		if (id === './webview') { return { labels: () => ({}), Panel: class {
+			constructor(_context: unknown, readonly state: PanelState, receive: typeof action) { action = receive; }
+			update(value: Partial<PanelState>) { Object.assign(this.state, value); }
+			reveal(column: number) { reveals.push(column); } dispose() { }
+		} }; }
+		return original.call(this, id, ...args);
+	};
+	try {
+		const { ProblemPanel } = require('../src/views/problemPanel');
+		const source = { uri: URI.file('C:/practice/luogu/P1001.cpp'), languageId: 'cpp', isClosed: false };
+		const document = { ref: { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' }, title: 'A+B', bodies: [], samples: [], limits: [], interactive: false };
+		let enter!: () => void, release!: () => void;
+		const entered = new Promise<void>(resolve => { enter = resolve; }), gate = new Promise<void>(resolve => { release = resolve; });
+		let assertCurrent!: () => void;
+		const panels = new ProblemPanel({}, {
+			preferredLanguage: () => undefined,
+			preparePresentation: async () => ({ sourceColumn: 1, readingColumn: 2 }),
+			importCph: async (problem: unknown, current: () => void) => {
+				assert.deepStrictEqual(problem, document); assertCurrent = current; enter(); await gate;
+				return { sourceColumn: 2, readingColumn: 1 };
+			}
+		});
+		await panels.open(document, source.uri.toString(), source);
+		const importing = action({ action: 'importCph' }); await entered;
+		await panels.open({ ...document, title: 'refreshed' }, source.uri.toString(), source);
+		assert.throws(assertCurrent, /cancelled/);
+		const before = reveals.length; release(); await importing;
+		assert.strictEqual(reveals.length, before);
+		panels.dispose();
+	} finally { Module._load = original; delete require.cache[entry]; }
+});
+
+for (const requestedAction of ['submit', 'importCph'] as const) {
+	for (const change of ['background languages', 'prepared languages', 'reopen', 'close'] as const) {
+		test(`${requestedAction} waiting for its source survives ${change} only while the same statement remains open`, async () => {
+			const Module = require('module'), original = Module._load;
+			const entry = require.resolve('../src/views/problemPanel'); delete require.cache[entry];
+			let action!: (value: PanelAction) => Promise<void>, close!: () => void;
+			let panelState!: PanelState;
+			const event = () => ({ dispose() { } });
+			Module._load = function (id: string, ...args: unknown[]) {
+				if (id === 'vscode') { return { env: { language: 'en' }, Uri: URI, l10n: { t: (value: string) => value }, workspace: { onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event } }; }
+				if (id === './webview') { return { labels: () => ({}), Panel: class {
+					constructor(_context: unknown, readonly state: PanelState, receive: typeof action, disposed: () => void) { panelState = this.state; action = receive; close = disposed; }
+					update(value: Partial<PanelState>) { Object.assign(this.state, value); }
+					reveal() { } dispose() { close(); }
+				} }; }
+				return original.call(this, id, ...args);
+			};
+			try {
+				const { ProblemPanel } = require('../src/views/problemPanel');
+				const source = { uri: URI.file('C:/practice/atcoder/abc086_a.cpp'), languageId: 'cpp', isClosed: false };
+				const document = { ref: { site: 'atcoder', nativeId: 'abc086/abc086_a', url: 'https://atcoder.jp/contests/abc086/tasks/abc086_a' }, title: 'Product', bodies: [], samples: [], limits: [], interactive: false };
+				const languages = [{ id: '23', label: 'C++23', family: 'cpp' as const }];
+				const read = Promise.withResolvers<{ languages: typeof languages }>();
+				const reached = Promise.withResolvers<void>(), gate = Promise.withResolvers<void>();
+				let calls = 0;
+				const panels = new ProblemPanel({}, {
+					preferredLanguage: () => undefined,
+					loadLanguages: () => read.promise,
+					resolveSource: async () => { reached.resolve(); await gate.promise; return source; },
+					submit: async () => { calls++; },
+					importCph: async (_problem: unknown, current: () => void) => {
+						reached.resolve(); await gate.promise;
+						try { current(); } catch { return; }
+						calls++;
+					}
+				});
+				try {
+					await panels.open(document, source.uri.toString(), source);
+					const previous = panelState.problem;
+					const pending = action({ action: requestedAction }); await reached.promise;
+					if (change === 'background languages') { read.resolve({ languages }); await new Promise(resolve => setImmediate(resolve)); }
+					if (change === 'prepared languages') { panels.updateLanguages(document.ref, languages); }
+					if (change === 'reopen') { await panels.open({ ...document, title: 'refreshed', languages }, source.uri.toString(), source); }
+					if (change === 'close') { close(); }
+					if (change !== 'close') { assert.notStrictEqual(panelState.problem, previous, 'the update must replace the document object'); }
+					gate.resolve(); await pending;
+					assert.strictEqual(calls, change === 'background languages' || change === 'prepared languages' ? 1 : 0);
+				} finally { panels.dispose(); }
+			} finally { Module._load = original; delete require.cache[entry]; }
+		});
+	}
 }

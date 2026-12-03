@@ -72,7 +72,7 @@ function fixture(store: Pick<DisposableStore, 'add'>, sharedCommands?: Construct
 	const contribution = store.add(new BrowserProblemContribution(editor as never, context, service as never,
 		commandService,
 		{ info: (message: string) => messages.push(message), error: (error: unknown) => errors.push(error) } as never,
-		{ getValue: (key: string) => key.endsWith('groupByContest') ? settings.byContest : key.endsWith('statementOnLeft') ? settings.statementOnLeft : settings.directories } as never,
+		{ getValue: (key: string) => key.endsWith('groupByContest') ? settings.byContest : key.endsWith('statementOnLeft') ? settings.statementOnLeft : { atcoder: 'workspace-atcoder' }, inspect: () => ({ userValue: settings.directories }) } as never,
 		{ onDidChangeStorageScope: storage.event } as never,
 		{ isWorkspaceTrusted: () => trusted } as never));
 	attached.fire({ model });
@@ -262,11 +262,12 @@ suite('Browser problem actions', () => {
 	for (const kind of ['get', 'cph'] as const) {
 		test(`${kind} captures import settings before the first asynchronous preparation`, async () => {
 			const f = fixture(store); await f.settled();
+			f.settings.directories.atcoder = 'personal-atcoder';
 			f.setExecute(async id => { if (id === '_becoder.beacon.context') { f.settings.byContest = false; f.settings.directories.atcoder = 'changed'; } });
 			await f.contribution.run(kind);
 			const command = f.commands.find(command => command.id === (kind === 'get' ? '_becoder.ojConnect.importFromBrowser' : '_becoder.ojConnect.importTarget'))!;
 			const captured = command.args[kind === 'get' ? 3 : 2];
-			assert.deepStrictEqual(captured, { byContest: true, directories: { luogu: 'luogu', codeforces: 'codeforces', atcoder: 'atcoder', nowcoder: 'nowcoder', lanqiao: 'lanqiao' } });
+			assert.deepStrictEqual(captured, { byContest: true, directories: { luogu: 'luogu', codeforces: 'codeforces', atcoder: 'personal-atcoder', nowcoder: 'nowcoder', lanqiao: 'lanqiao' } });
 		});
 	}
 	for (const [site, url, session] of [

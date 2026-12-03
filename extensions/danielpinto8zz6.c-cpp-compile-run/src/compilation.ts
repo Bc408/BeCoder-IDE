@@ -69,9 +69,7 @@ function cppCompilationOptions(settings: RunnerSettings): readonly string[] {
 }
 
 function validatedCompilerFlags(requestedFlags: readonly string[]): readonly string[] {
-	const requiredFlags = ['-O2', '-Wall', '-DDEBUG'];
-	const flags = requestedFlags.map(validateCompilerFlag).filter(flag => !requiredFlags.includes(flag));
-	return [...requiredFlags, ...flags];
+	return requestedFlags.map(validateCompilerFlag);
 }
 
 export function privateRunnerEnvironment(sessionRoot: string, compilerPath: string): Record<string, string> {
@@ -106,12 +104,6 @@ export function privateRunnerEnvironment(sessionRoot: string, compilerPath: stri
 }
 
 function validateCompilerFlag(candidate: string): string {
-	if ((candidate.startsWith('-O') && candidate !== '-O2')
-		|| candidate === '-UDEBUG'
-		|| candidate.startsWith('-DDEBUG=')
-		|| candidate === '-Wno-all') {
-		throw new Error(`Compiler flag cannot override a required BeCoder Runner flag: ${candidate}`);
-	}
 	const warning = /^-W(?:no-)?[A-Za-z0-9][A-Za-z0-9+_.=-]*$/.test(candidate) && !/^-W[alp](?:,|=|$)/.test(candidate);
 	const allowed = /^-O(?:0|1|2|3|g|s|fast)$/.test(candidate)
 		|| warning

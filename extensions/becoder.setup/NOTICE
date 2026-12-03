@@ -1,0 +1,19 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 BeCoder contributors.
+ *  Licensed under the GPL-3.0-or-later license. See LICENSE in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+BeCoder IDE Features / Setup extension
+
+Existing MIT-licensed files and LICENSE retain their original terms.
+
+sourcePaths.ts, sourceLocator.ts, sourceStore.ts, sourcePreparation.ts and
+sourceTemplate.ts, and their tests, are GPL-3.0-or-later, Copyright (c) 2026
+BeCoder contributors. The source path, identity and exclusive creation code
+derives from BeCoder OJ Connect; source association and preparation preserve
+the BeCoder CPH ownership boundary. Original GPL headers remain in these files.
+The full GPL-3.0-or-later license is in the repository root LICENSE.
+
+Corresponding source: https://github.com/Bc408/BeCoder-IDE
+Source path: extensions/becoder.setup
+Shared contract: src/typings/becoder-source.d.ts

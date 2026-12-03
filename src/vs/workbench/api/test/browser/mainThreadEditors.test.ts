@@ -67,7 +67,9 @@ import { SingleProxyRPCProtocol } from '../common/testRPCProtocol.js';
 import { ITextResourcePropertiesService } from '../../../../editor/common/services/textResourceConfiguration.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { TestClipboardService } from '../../../../platform/clipboard/test/common/testClipboardService.js';
-import { createTestCodeEditor } from '../../../../editor/test/browser/testCodeEditor.js';
+import { createTestCodeEditor, ITestCodeEditor } from '../../../../editor/test/browser/testCodeEditor.js';
+import { SnippetController2 } from '../../../../editor/contrib/snippet/browser/snippetController2.js';
+import { DeferredPromise } from '../../../../base/common/async.js';
 
 suite('MainThreadEditors', () => {
 
@@ -81,6 +83,8 @@ suite('MainThreadEditors', () => {
 	let editors: MainThreadTextEditors;
 	let editorLocator: IMainThreadEditorLocator;
 	let testEditor: MainThreadTextEditor;
+	let codeEditor: ITestCodeEditor;
+	let clipboard: TestClipboardService;
 
 	const movedResources = new Map<URI, URI>();
 	const copiedResources = new Map<URI, URI>();
@@ -124,7 +128,8 @@ suite('MainThreadEditors', () => {
 		services.set(ILifecycleService, new TestLifecycleService());
 		services.set(IWorkingCopyService, new TestWorkingCopyService());
 		services.set(IEditorGroupsService, new TestEditorGroupsService());
-		services.set(IClipboardService, new TestClipboardService());
+		clipboard = new TestClipboardService();
+		services.set(IClipboardService, clipboard);
 		services.set(ITextFileService, new class extends mock<ITextFileService>() {
 			override isDirty() { return false; }
 			// eslint-disable-next-line local/code-no-any-casts
@@ -217,16 +222,19 @@ suite('MainThreadEditors', () => {
 		modelService = instaService.invokeFunction(accessor => accessor.get(IModelService));
 
 		// Create a test code editor using the helper
-		const model = modelService.createModel('Hello world!', null, existingResource);
+		const model = disposables.add(modelService.createModel('Hello world!', null, existingResource));
 		const testCodeEditor = disposables.add(createTestCodeEditor(model));
+		codeEditor = testCodeEditor;
+		codeEditor.registerAndInstantiateContribution(SnippetController2.ID, SnippetController2);
 
-		testEditor = disposables.add(instaService.createInstance(
-			MainThreadTextEditor,
+		testEditor = disposables.add(new MainThreadTextEditor(
 			editorId,
 			model,
 			testCodeEditor,
 			{ onGainedFocus() { }, onLostFocus() { } },
-			documents
+			documents,
+			modelService,
+			clipboard
 		));
 	});
 
@@ -235,6 +243,60 @@ suite('MainThreadEditors', () => {
 	});
 
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('native snippet insertion retains variables, mirrors, choices, tab stops and one-step undo', async () => {
+		const model = modelService.getModel(existingResource)!;
+		model.setValue('');
+		const options = { undoStopBefore: true, undoStopAfter: true };
+		const inserted = await editors.$tryInsertSnippet(editorId, model.getVersionId(), '${TM_FILENAME} ${1:name} $1 ${2|left,right|} \\$ ${TM_FILENAME/(.*)/${1:/upcase}/} $0', [new Range(1, 1, 1, 1)], options);
+		assert.strictEqual(inserted, true);
+		assert.strictEqual(model.getValue(), 'existing name name left $ EXISTING ');
+		assert.strictEqual(codeEditor.getSelections()!.length, 2, 'the mirrored placeholder stays editable');
+		codeEditor.trigger('test', 'type', { text: 'value' });
+		assert.strictEqual(model.getValue(), 'existing value value left $ EXISTING ');
+		const controller = SnippetController2.get(codeEditor)!;
+		controller.next();
+		assert.strictEqual(model.getValueInRange(codeEditor.getSelection()!), 'left');
+		controller.next();
+		assert.strictEqual(controller.isInSnippet(), false);
+		assert.strictEqual(codeEditor.getPosition()!.column, model.getLineMaxColumn(1));
+		await model.undo();
+		assert.strictEqual(model.getValue(), 'existing name name left $ EXISTING ');
+		await model.undo();
+		assert.strictEqual(model.getValue(), '');
+	});
+
+	test('native snippet insertion reads CLIPBOARD and rejects an edit during that await', async () => {
+		const model = modelService.getModel(existingResource)!;
+		model.setValue('');
+		await clipboard.writeText('clipboard text');
+		assert.strictEqual(await editors.$tryInsertSnippet(editorId, model.getVersionId(), '${CLIPBOARD} $0', [new Range(1, 1, 1, 1)], { undoStopBefore: true, undoStopAfter: true }), true);
+		assert.strictEqual(model.getValue(), 'clipboard text ');
+		await model.undo();
+		assert.strictEqual(model.getValue(), '');
+		const pendingClipboard = new DeferredPromise<string>();
+		clipboard.readText = () => pendingClipboard.p;
+		const pending = editors.$tryInsertSnippet(editorId, model.getVersionId(), '$CLIPBOARD', [new Range(1, 1, 1, 1)], { undoStopBefore: true, undoStopAfter: true });
+		model.applyEdits([EditOperation.insert(new Position(1, 1), 'user edit')]);
+		await pendingClipboard.complete('late clipboard');
+		assert.strictEqual(await pending, false);
+		assert.strictEqual(model.getValue(), 'user edit');
+	});
+
+	test('native snippet insertion preserves both models when its editor is detached', async () => {
+		const model = modelService.getModel(existingResource)!;
+		model.setValue('');
+		const pendingClipboard = new DeferredPromise<string>();
+		clipboard.readText = () => pendingClipboard.p;
+		const pending = editors.$tryInsertSnippet(editorId, model.getVersionId(), '$CLIPBOARD', [new Range(1, 1, 1, 1)], { undoStopBefore: true, undoStopAfter: true });
+		const replacement = disposables.add(modelService.createModel('another editor', null, resource));
+		codeEditor.setModel(replacement);
+		await pendingClipboard.complete('late clipboard');
+		// Model detachment clears the native editor; the pending clipboard insertion rejects.
+		await assert.rejects(pending, TypeError);
+		assert.strictEqual(model.getValue(), '');
+		assert.strictEqual(replacement.getValue(), 'another editor');
+	});
 
 	test(`applyWorkspaceEdit returns false if model is changed by user`, () => {
 

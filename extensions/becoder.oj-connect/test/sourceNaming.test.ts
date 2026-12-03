@@ -9,7 +9,14 @@ import * as os from 'os';
 import * as path from 'path';
 import { test, type TestContext } from 'node:test';
 import type { ProblemRef } from '../src/domain';
-import { locateProblemSource } from '../src/sourceLocator';
+import { problemImportTarget } from '../src/importTarget';
+const { locateSourceFile } = require(path.resolve('extensions/becoder.setup/out-test/src/sourceLocator.js'));
+function locateProblemSource(root: string, ref: ProblemRef, settings: ProblemImportSettings, fileName: string, contestTitle?: string) {
+	if (!/\.cpp$/i.test(fileName)) { throw new Error('Invalid source filename.'); }
+	const target = problemImportTarget(ref, settings.directories[ref.site], fileName, { root, byContest: settings.byContest, contestTitle, readOnly: true });
+	const found = locateSourceFile({ root, target: { directories: [target.directory, ...(target.subdirectory ? [target.subdirectory] : [])], stem: target.fileName.slice(0, -4) }, signal: new AbortController().signal, assertCurrent() {}, async assertAssociation() {} });
+	return { target, ...(found.sourcePath ? { sourcePath: found.sourcePath } : {}) };
+}
 import { resolveContestDirectory } from '../src/contestDirectoryStore';
 import { defaultDirectories, type ProblemImportSettings } from '../src/settings';
 

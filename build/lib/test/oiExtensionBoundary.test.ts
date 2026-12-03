@@ -1098,6 +1098,16 @@ suite('OI extension boundary', () => {
 			}
 		}
 		const clangd = components.find(component => component.id === 'clangd-windows');
+		const setup = components.find(component => component.id === 'becoder.becoder-setup');
+		assert.strictEqual(setup?.spdxIdentifier, 'MIT AND GPL-3.0-or-later');
+		assert.strictEqual(setup?.thirdPartyNoticesPath, 'extensions/becoder.setup/NOTICE');
+		const setupManifest = readJson<{ license: string }>(path.join(extensionsRoot, 'becoder.setup', 'package.json'));
+		assert.strictEqual(setupManifest.license, setup.spdxIdentifier);
+		assert.match(fs.readFileSync(path.join(repositoryRoot, setup.thirdPartyNoticesPath), 'utf8'), /derives from BeCoder OJ Connect/);
+		for (const file of ['sourcePaths', 'sourceLocator', 'sourceStore', 'sourcePreparation', 'sourceTemplate']) {
+			assert.match(fs.readFileSync(path.join(extensionsRoot, 'becoder.setup', 'src', `${file}.ts`), 'utf8'), /GPL-3\.0-or-later/);
+		}
+		assert.ok(fs.existsSync(path.join(repositoryRoot, 'src', 'typings', 'becoder-source.d.ts')));
 		assert.strictEqual(clangd?.sha256, 'ce54f16e0b4fd76d450eeda9664420b195360b73febcfe40e661108fa57f2ce1');
 		assert.strictEqual(clangd?.archiveLicenseEntry, 'clangd_22.1.6/LICENSE.TXT');
 		const electron = components.find(component => component.id === 'electron');

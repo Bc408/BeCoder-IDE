@@ -43,6 +43,8 @@ Beacon 需要自行配置模型服务；模型与网络能力取决于服务商�
 
 本地样例通过与官网评测结果分别显示；提交由你主动发起，包含源码的未保存修改。浏览器的 **导入 CPH（Import to CPH）** 可导入更多站点的样例，其覆盖范围与 OJ Connect 的五站交题能力分别维护。
 
+在 **设置 → 扩展 → BeCoder IDE 功能** 统一管理 Runner／CPH／Notebook 的 C、C++ 编译设置，默认参数为 `-O2`、`-Wall`、`-DDEBUG`，可修改或清空。“获取题目”和“导入 CPH”共用个人源码模板，默认关闭；开启后在设置 JSON 的 `becoder.template.body` 中编辑原生 snippet。两入口新建 `.cpp`，复用已有 `.c`／`.cpp`／`.cc`／`.cxx` 时保留代码和未保存稿。详见[使用指南](docs/getting-started.md)。
+
 重新安装会完整删除并替换已有安装目录，包括其中的 `data` 和自行存放的文件，请先备份。只有安装目录外的工作区、`.beaconWork` 与 `.notebook` 不在替换范围内。详见[安装、数据与卸载](docs/getting-started.md)。
 
 ## 文档与开发

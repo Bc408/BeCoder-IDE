@@ -16,5 +16,17 @@
 	"command.configureAutoFormat": "Configure Automatic Formatting",
 	"command.generateGchCache": "Generate gch Cache",
 	"command.showAllFiles": "Show All Files",
-	"command.hideSetupFiles": "Hide Configuration and Executable Files"
+	"command.hideSetupFiles": "Hide Configuration and Executable Files",
+	"becoder.runner.cStandard.title": "C Standard",
+	"configuration.cStandard": "C standard shared by Runner, CPH, and Notebook.",
+	"becoder.runner.cppStandard.title": "C++ Standard",
+	"configuration.cppStandard": "C++ standard shared by Runner, CPH, and Notebook.",
+	"becoder.runner.cppFlags.title": "C++ Compiler Flags",
+	"configuration.cppFlags": "C++ compiler flags shared by Runner, CPH, and Notebook. Defaults to -O2, -Wall, -DDEBUG; edit, remove, or clear them. Order is preserved. Standards, paths, and internal headers are managed by the application.",
+	"becoder.runner.cFlags.title": "C Compiler Flags",
+	"configuration.cFlags": "C compiler flags shared by Runner, CPH, and Notebook. Defaults to -O2, -Wall, -DDEBUG; edit, remove, or clear them. Order is preserved. Standards, paths, and internal headers are managed by the application.",
+	"becoder.templateEnabled.title": "Enable Source Template",
+	"configuration.templateEnabled": "Apply the native snippet template to source files newly created by Get Problem and Import to CPH. Existing sources are preserved.",
+	"becoder.template.title": "Source Template",
+	"configuration.template": "Edit body as a string or an array of lines in settings.json, using native snippet syntax. Shared by C and C++, in personal user settings only. Source saving follows the existing auto-save setting."
 }

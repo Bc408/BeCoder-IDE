@@ -9,10 +9,10 @@ import * as vscode from 'vscode';
 import { ImportController, type ImportDestination, type ImportPresentation } from './importController';
 import { ImportResult, ProblemStore } from './problemStore';
 import { JudgeView } from './judgeView';
-import { fillTemplate, problemFileStem, problemDisplayName } from './importPreferences';
-import { CphSampleProblem } from './problem';
+import { CphSampleProblem, sampleProblem } from './problem';
 import { acquireWorkspaceLease } from './workspaceLease';
-import { BrowserImports } from './browserImport';
+import { BrowserImports, captureBrowserRoot } from './browserImport';
+import type { BeCoderIdeApi, SourceTarget, SourceImportLease } from 'becoder-source';
 
 export const importProblemCommand = '_becoder.cph.importProblem';
 
@@ -89,7 +89,7 @@ export function activate(context: vscode.ExtensionContext) {
 		workspaceFolders, selectFolder, requestWorkspace,
 		claimBrowserImport: requestId => browserImports.claim(requestId),
 		resolveDestination: async (folder, problem, destination, signal, assertCurrent) => {
-			const oj = vscode.extensions.getExtension<{ resolveImportTarget(url: string, json: string, root: string, settings: unknown, signal: AbortSignal, assertCurrent: () => void): ImportDestination | undefined }>('becoder.oj-connect');
+			const oj = vscode.extensions.getExtension<{ resolveImportTarget(url: string, json: string, root: string, settings: unknown, signal: AbortSignal, assertCurrent: () => void): SourceTarget | undefined }>('becoder.oj-connect');
 			if (!oj || !destination.settings) { throw new Error(vscode.l10n.t('The problem import destination is no longer available.')); }
 			const api = await oj.activate();
 			assertCurrent(); signal.throwIfAborted();
@@ -97,31 +97,10 @@ export function activate(context: vscode.ExtensionContext) {
 			if (!resolved) { throw new Error(vscode.l10n.t('The problem import destination is no longer available.')); }
 			return resolved;
 		},
-		sourcePreferences: async (problem, folder, forcedLanguage) => {
-			const configuration = vscode.workspace.getConfiguration('becoder.cph', vscode.Uri.file(folder));
-			let language = configuration.get<string>('general.defaultLanguage', 'cpp');
-			const useTemplate = language !== 'none';
-			language = forcedLanguage ?? language;
-			if (language === 'none') {
-				language = await vscode.window.showQuickPick(['cpp', 'c'], { placeHolder: vscode.l10n.t('Choose the source language') }) ?? '';
-				if (!language) { return undefined; }
-			}
-			if (language !== 'cpp' && language !== 'c') { throw new Error(vscode.l10n.t('Only C and C++ are supported.')); }
-			const template = configuration.get<string>('general.defaultLanguageTemplateFileLocation', '');
-			return { language, contents: '', stem: problemFileStem(problem, (key, fallback) => configuration.get(key, fallback)),
-				name: problemDisplayName(problem, configuration.get('general.includeProblemIndex', false)),
-				initialize: stored => {
-					if (!useTemplate || !template) { return ''; }
-					const filename = path.resolve(folder, template);
-					if (!fs.existsSync(filename)) {
-						void vscode.window.showErrorMessage(vscode.l10n.t('Template file does not exist: {0}', filename));
-						return '';
-					}
-					const stat = fs.statSync(filename);
-					if (!stat.isFile() || stat.size > 8 * 1024 * 1024) { throw new Error(vscode.l10n.t('Invalid template file.')); }
-					const contents = fs.readFileSync(filename, 'utf8');
-					return configuration.get('general.doTemplateFileVariableReplacement', false) ? fillTemplate(contents, stored) : contents;
-				} };
+		sources: async () => {
+			const ide = vscode.extensions.getExtension<BeCoderIdeApi>('becoder.becoder-setup');
+			if (!ide) { throw new Error(vscode.l10n.t('The problem import service is unavailable.')); }
+			return (await ide.activate()).sources;
 		},
 		confirmReplacement: async problem => {
 			const replace = vscode.l10n.t('Replace Samples');
@@ -133,28 +112,13 @@ export function activate(context: vscode.ExtensionContext) {
 		showProblem: async (result, signal, presentation) => {
 			signal.throwIfAborted();
 			const source = vscode.Uri.file(result.problem.srcPath);
-			const document = await vscode.workspace.openTextDocument(source);
-			signal.throwIfAborted();
-			const layout = presentation ? await vscode.commands.executeCommand<{ sourceColumn: number; readingColumn: number }>('_becoder.ojConnect.prepareLayout', { sourceUri: source.toString(), ...presentation }) : undefined;
-			signal.throwIfAborted();
-			if (presentation && (!layout || !Number.isSafeInteger(layout.sourceColumn) || layout.sourceColumn < 1)) { throw new Error(vscode.l10n.t('Invalid problem import request.')); }
-			const editor = await vscode.window.showTextDocument(document, { preview: false, viewColumn: layout?.sourceColumn ?? vscode.ViewColumn.Beside, preserveFocus: !!presentation });
-			signal.throwIfAborted();
-			const placeholder = '$CURSOR_PLACEHOLDER';
-			const index = document.getText().indexOf(placeholder);
-			if (result.sourceCreated && !document.isDirty && index !== -1) {
-				const start = document.positionAt(index);
-				await editor.edit(edit => edit.delete(new vscode.Range(start, document.positionAt(index + placeholder.length))));
-				signal.throwIfAborted();
-				editor.selection = new vscode.Selection(start, start);
-				editor.revealRange(new vscode.Range(start, start), vscode.TextEditorRevealType.InCenter);
-			}
+			if (presentation) { await vscode.commands.executeCommand('_becoder.ojConnect.readLayout', { sourceUri: source.toString(), ...presentation }); }
 			signal.throwIfAborted();
 			imported.fire(result);
 			signal.throwIfAborted();
-			await judgeView.open(result.problem);
+			await judgeView.open(result.problem, !!presentation);
 			signal.throwIfAborted();
-			if (presentation) { await vscode.commands.executeCommand('_becoder.ojConnect.prepareLayout', { sourceUri: source.toString(), ...presentation }); }
+			if (presentation) { await vscode.commands.executeCommand('_becoder.ojConnect.readLayout', { sourceUri: source.toString(), ...presentation }); }
 			signal.throwIfAborted();
 		}
 	});
@@ -188,23 +152,37 @@ export function activate(context: vscode.ExtensionContext) {
 		}
 		return result;
 	}));
+	const importSamplesForSource = async (sourceUri: string, problem: CphSampleProblem, signal: AbortSignal, lease?: SourceImportLease): Promise<ImportResult> => {
+		assertImportAvailable(); signal.throwIfAborted(); lease?.assertCurrent();
+		const uri = vscode.Uri.parse(sourceUri);
+		const folder = uri.scheme === 'file' ? vscode.workspace.getWorkspaceFolder(uri) : undefined;
+		if (!folder || folder.uri.scheme !== 'file') { throw new Error(vscode.l10n.t('The source must be inside an open workspace folder.')); }
+		const checkRoot = captureBrowserRoot(folder.uri.fsPath);
+		const check = () => { signal.throwIfAborted(); checkRoot(); lease?.assertCurrent(); };
+		preciseImport = true;
+		try {
+			let store = new ProblemStore(folder.uri.fsPath);
+			const relative = path.relative(store.root, path.dirname(uri.fsPath));
+			if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) { throw new Error(vscode.l10n.t('The source must be inside an open workspace folder.')); }
+			for (const segment of relative ? relative.split(path.sep) : []) { check(); store = store.child(segment); }
+			const borrowed = lease && fs.realpathSync(lease.root).toLowerCase() === store.root.toLowerCase() ? lease : undefined;
+			const result = await store.importSamplesForSource(uri.fsPath, problem, async existing => {
+				const replace = vscode.l10n.t('Replace Samples');
+				const accepted = await vscode.window.showWarningMessage(vscode.l10n.t('This problem already exists. Replace its samples? Your source code will be kept.'), { modal: true, detail: existing.srcPath }, replace) === replace;
+				check(); return accepted;
+			}, signal, borrowed, check);
+			check();
+			if (result.problem.localLimitDefaults?.length) { void vscode.window.showInformationMessage(vscode.l10n.t('Missing website limits use CPH local defaults: time {0} ms, memory {1} MiB.', String(result.problem.timeLimit), String(result.problem.memoryLimit))); }
+			imported.fire(result); check(); await judgeView.open(result.problem, true); check(); return result;
+		} finally { preciseImport = false; }
+	};
 	context.subscriptions.push(vscode.commands.registerCommand('_becoder.cph.importSamplesForSource', async (raw: unknown) => {
 		assertImportAvailable();
 		if (!raw || typeof raw !== 'object' || typeof (raw as { sourceUri?: unknown }).sourceUri !== 'string') { throw new Error(vscode.l10n.t('Invalid problem import request.')); }
-		const input = raw as { sourceUri: string; problem: CphSampleProblem }, uri = vscode.Uri.parse(input.sourceUri);
-		if (uri.scheme !== 'file' || !vscode.workspace.getWorkspaceFolder(uri)) { throw new Error(vscode.l10n.t('The source must be inside an open workspace folder.')); }
-		preciseImport = true;
-		try {
-			const result = await new ProblemStore(path.dirname(uri.fsPath)).importSamplesForSource(uri.fsPath, input.problem, async existing => {
-				const replace = vscode.l10n.t('Replace Samples');
-				return await vscode.window.showWarningMessage(vscode.l10n.t('This problem already exists. Replace its samples? Your source code will be kept.'), { modal: true, detail: existing.srcPath }, replace) === replace;
-			});
-			if (result.problem.localLimitDefaults?.length) { void vscode.window.showInformationMessage(vscode.l10n.t('Missing website limits use CPH local defaults: time {0} ms, memory {1} MiB.', String(result.problem.timeLimit), String(result.problem.memoryLimit))); }
-			// Do not run the source-template or placeholder initialization used by direct imports.
-			imported.fire(result); await judgeView.open(result.problem); return result;
-		} finally { preciseImport = false; }
+		const input = raw as { sourceUri: string; problem: CphSampleProblem };
+		return importSamplesForSource(input.sourceUri, input.problem, new AbortController().signal);
 	}));
-	return { onDidImportProblem: imported.event,
+	return { importSamplesForSource, onDidImportProblem: imported.event,
 		withoutSourceFollowing: async <T>(operation: () => Promise<T>): Promise<T> => {
 			sourceFollowingSuspended++;
 			try { return await operation(); }
@@ -213,7 +191,25 @@ export function activate(context: vscode.ExtensionContext) {
 		assertImportAvailable: () => assertImportAvailable(),
 		claimBrowserImport: (requestId: string) => { try { return browserImports.claim(requestId); } catch (error) { throw importError(error); } }, acquireImportLease: async (folder: string) => {
 		if (!vscode.workspace.isTrusted || !vscode.workspace.workspaceFolders?.some(value => value.uri.scheme === 'file' && value.uri.fsPath === folder)) { throw new Error(vscode.l10n.t('The selected workspace changed.')); }
-		return acquireWorkspaceLease(fs.realpathSync(folder));
+		const checkRoot = captureBrowserRoot(folder), root = fs.realpathSync(folder);
+		const release = await acquireWorkspaceLease(root);
+		let released = false;
+		return { root, assertCurrent: () => {
+			checkRoot();
+			if (released || !vscode.workspace.isTrusted || !workspaceFolders().includes(folder)) { throw new Error(vscode.l10n.t('The selected workspace changed.')); }
+		}, release: async () => { if (!released) { released = true; await release(); } } } satisfies SourceImportLease;
+	}, readImportSource: async (root: string, target: SourceTarget, problem: CphSampleProblem) => {
+		const guards = [captureBrowserRoot(root)];
+		let directory = root;
+		if (target.directories.length > 2) { throw new Error(vscode.l10n.t('Invalid problem import request.')); }
+		for (const segment of target.directories) {
+			if (!segment || segment === '.' || segment === '..' || path.basename(segment) !== segment) { throw new Error(vscode.l10n.t('Invalid problem import request.')); }
+			directory = path.join(directory, segment);
+			if (!fs.existsSync(directory)) { return undefined; }
+			guards.push(captureBrowserRoot(directory));
+		}
+		const found = new ProblemStore(directory).readImportSource(sampleProblem(problem).problem);
+		return found && { sourceUri: found.sourceUri, assertCurrent: () => { for (const guard of guards) { guard(); } found.assertCurrent(); } };
 	}, readProblemAssociation: async (sourceUri: string) => {
 		if (!vscode.workspace.isTrusted) { return undefined; }
 		const uri = vscode.Uri.parse(sourceUri);

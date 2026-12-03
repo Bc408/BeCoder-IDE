@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { ProblemDocument } from './domain';
-export function cphSamples(document: ProblemDocument): unknown {
+function problemFields(document: ProblemDocument) {
 	const limit = (label: string, units: Readonly<Record<string, number>>) => {
 		const value = document.limits.find(item => item.label === label)?.value;
 		const match = value && /^([0-9]+(?:\.[0-9]+)?)\s*([A-Za-z]+)$/.exec(value);
@@ -16,3 +16,5 @@ export function cphSamples(document: ProblemDocument): unknown {
 		timeLimitMs: limit('Time Limit', { ms: 1, sec: 1000, s: 1000, min: 60000, h: 3600000, d: 86400000 }), memoryLimitMiB: limit('Memory Limit', { B: 1 / 1048576, KiB: 1 / 1024, MiB: 1, GiB: 1024 })
 	};
 }
+
+export function cphSamples(document: ProblemDocument) { return problemFields(document); }

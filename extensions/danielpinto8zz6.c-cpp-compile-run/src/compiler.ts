@@ -114,8 +114,8 @@ export function runnerSettings(): RunnerSettings {
 	return {
 		cStandard: setting('becoder.runner.cStandard', 'c17'),
 		cppStandard: setting('becoder.runner.cppStandard', 'c++20'),
-		cFlags: setting('becoder.runner.cFlags', []),
-		cppFlags: setting('becoder.runner.cppFlags', [])
+		cFlags: setting('becoder.runner.cFlags', ['-O2', '-Wall', '-DDEBUG']),
+		cppFlags: setting('becoder.runner.cppFlags', ['-O2', '-Wall', '-DDEBUG'])
 	};
 }
 
@@ -154,10 +154,8 @@ async function sourceFromPath(sourcePath: string): Promise<BeCoderSource> {
 
 function setting<T>(key: string, fallback: T): T {
 	const configuration = vscode.workspace.getConfiguration();
-	if (process.platform === 'win32') {
-		return configuration.inspect<T>(key)?.globalValue ?? fallback;
-	}
-	return configuration.get<T>(key) ?? fallback;
+	const inspected = configuration.inspect<T>(key);
+	return inspected?.globalValue ?? inspected?.defaultValue ?? fallback;
 }
 
 function samePath(first: string, second: string): boolean {

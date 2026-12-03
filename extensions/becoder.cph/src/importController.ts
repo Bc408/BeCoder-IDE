@@ -3,15 +3,17 @@
  *  Licensed under GPL-3.0-or-later. See LICENSE in the project root.
  *--------------------------------------------------------------------------------------------*/
 
-import { ImportedProblem, parseImportedProblem } from './problem';
-import { ImportResult, ProblemStore, ProblemStoreError, StoredProblem } from './problemStore';
-import { SourcePreferences } from './importPreferences';
-import * as path from 'path';
+import { ImportedProblem, parseImportedProblem, sourceProblemIdentity } from './problem';
+import { ImportResult, ProblemStore, ProblemStoreError, StoredProblem, safeSourceName } from './problemStore';
+import { problemDisplayName, problemFileStem } from './importPreferences';
+import type { SourcePreparationApi, SourceTarget, SourceImportLease } from 'becoder-source';
+import { fileURLToPath } from 'url';
+import * as fs from 'fs';
 import { acquireWorkspaceLease } from './workspaceLease';
 import type { BrowserImportLease } from 'becoder-oj-connect';
 import { captureBrowserRoot } from './browserImport';
 
-export interface ImportDestination { directory: string; fileName: string; subdirectory?: string; create?: false; settings?: { readonly byContest: boolean; readonly directories: Readonly<Record<string, string>> } }
+export interface ImportDestination { directory: string; fileName: string; subdirectory?: string; settings?: { readonly byContest: boolean; readonly directories: Readonly<Record<string, string>> } }
 export interface ImportPresentation { readonly readingGroupId: number; readonly statementOnLeft: boolean }
 
 function snapshotPresentation(value: ImportPresentation | undefined): ImportPresentation | undefined {
@@ -24,7 +26,7 @@ function snapshotPresentation(value: ImportPresentation | undefined): ImportPres
 
 function validateDestination(destination: ImportDestination): void {
 	const validDirectory = (value: unknown) => typeof value === 'string' && !!value && value !== '.' && value !== '..' && value.length <= 255 && value.trim() === value && !/[<>:"/\\|?*\x00-\x1f]/.test(value) && !/[. ]$/.test(value) && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value);
-	if (!validDirectory(destination.directory) || (destination.subdirectory !== undefined && !validDirectory(destination.subdirectory)) || typeof destination.fileName !== 'string' || !/^[A-Za-z0-9_@.-]+\.(?:c|cpp|cc|cxx)$/i.test(destination.fileName) || destination.fileName.length > 200 || destination.fileName.startsWith('.') || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(destination.fileName) || destination.create !== undefined && destination.create !== false || destination.create !== false && !/\.cpp$/i.test(destination.fileName)) { throw new ProblemStoreError('unsafe-path', 'Invalid import destination.'); }
+	if (!validDirectory(destination.directory) || (destination.subdirectory !== undefined && !validDirectory(destination.subdirectory)) || typeof destination.fileName !== 'string' || !/^[A-Za-z0-9_@.-]+\.(?:c|cpp|cc|cxx)$/i.test(destination.fileName) || destination.fileName.length > 200 || destination.fileName.startsWith('.') || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(destination.fileName) || !/\.cpp$/i.test(destination.fileName)) { throw new ProblemStoreError('unsafe-path', 'Invalid import destination.'); }
 }
 
 function snapshotDestination(destination: ImportDestination): ImportDestination {
@@ -43,8 +45,8 @@ export interface ImportHost {
 	claimBrowserImport?(requestId: string): BrowserImportLease;
 	confirmReplacement(existing: StoredProblem): Promise<boolean>;
 	showProblem(result: ImportResult, signal: AbortSignal, presentation?: ImportPresentation): Promise<void>;
-	sourcePreferences?(problem: ImportedProblem, folder: string, language?: 'cpp'): Promise<SourcePreferences | undefined>;
-	resolveDestination?(folder: string, problem: ImportedProblem, destination: ImportDestination, signal: AbortSignal, assertCurrent: () => void): Promise<ImportDestination>;
+	sources(): Promise<SourcePreparationApi>;
+	resolveDestination?(folder: string, problem: ImportedProblem, destination: ImportDestination, signal: AbortSignal, assertCurrent: () => void): Promise<SourceTarget>;
 }
 
 export class ImportController {
@@ -64,75 +66,82 @@ export class ImportController {
 		const controller = new AbortController();
 		this.active = controller;
 		this.requestId = requestId;
-		let release: (() => Promise<void>) | undefined;
-		let lease: BrowserImportLease | undefined;
+		let rootLease: SourceImportLease | undefined;
+		let browserLease: BrowserImportLease | undefined;
 		const abort = () => controller.abort();
 		try {
 			presentation = snapshotPresentation(presentation);
 			if (requestId) {
-				lease = this.host.claimBrowserImport?.(requestId);
-				if (!lease) { throw new ProblemStoreError('changed', 'The browser import is no longer available.'); }
-				lease.assertCurrent();
-				lease.signal.addEventListener('abort', abort, { once: true });
+				browserLease = this.host.claimBrowserImport?.(requestId);
+				if (!browserLease) { throw new ProblemStoreError('changed', 'The browser import is no longer available.'); }
+				rootLease = browserLease;
+				browserLease.assertCurrent();
+				browserLease.signal.addEventListener('abort', abort, { once: true });
 			}
-			const problem = parseImportedProblem(json, pageUrl);
+			const original = parseImportedProblem(json, pageUrl);
+			const problem = { ...original, name: problemDisplayName(original) };
 			if (destination) { destination = snapshotDestination(destination); }
 			const folders = [...this.host.workspaceFolders()];
-			if (!folders.length) {
-				await this.host.requestWorkspace();
-				return undefined;
+			if (!folders.length) { await this.host.requestWorkspace(); return undefined; }
+			const roots = new Map(folders.map(folder => { try { return [folder, captureBrowserRoot(folder)] as const; } catch { return [folder, undefined] as const; } }));
+			const folder = browserLease?.root ?? (folders.length === 1 ? folders[0] : await this.host.selectFolder(folders));
+			controller.signal.throwIfAborted();
+			if (!folder) { return undefined; }
+			const checkRoot = roots.get(folder);
+			if (!checkRoot || !folders.includes(folder)) { throw new ProblemStoreError('changed', 'The selected workspace changed.'); }
+			const assertCurrent = () => {
+				controller.signal.throwIfAborted(); checkRoot(); rootLease?.assertCurrent();
+				if (this.disposed || this.active !== controller || !this.host.workspaceFolders().includes(folder)) { throw new ProblemStoreError('changed', 'The selected workspace changed.'); }
+			};
+			assertCurrent();
+			if (browserLease) { rootLease = browserLease; }
+			else {
+				const release = await acquireWorkspaceLease(fs.realpathSync(folder));
+				rootLease = { root: folder, assertCurrent: checkRoot, release };
 			}
-			const rootStores = new Map(folders.map(folder => { try { const assertOriginal = destination ? captureBrowserRoot(folder) : undefined; return [folder, { store: new ProblemStore(folder), assertOriginal }] as const; } catch { return [folder, undefined] as const; } }));
-			const folder = lease?.root ?? (folders.length === 1 ? folders[0] : await this.host.selectFolder(folders));
-			controller.signal.throwIfAborted();
-			if (!folder) {
-				return undefined;
-			}
-			if (!folders.includes(folder) || !this.host.workspaceFolders().includes(folder)) {
-				throw new ProblemStoreError('changed', 'The selected workspace changed.');
-			}
-			const selected = rootStores.get(folder);
-			if (!selected) { throw new ProblemStoreError('changed', 'The selected workspace changed.'); }
-			const { store: rootStore } = selected;
-			const assertOriginal = () => { lease?.assertCurrent(); selected.assertOriginal?.(); };
-			assertOriginal?.();
-			rootStore.assertCurrent();
-			// Both OJ entry points share this root lease before choosing or publishing a destination.
-			// Ordinary CPH imports already hold the same lease in their root ProblemStore.
-			if (destination && !lease) { release = await acquireWorkspaceLease(rootStore.root); }
-			controller.signal.throwIfAborted();
-			assertOriginal?.();
-			const preferences = await this.host.sourcePreferences?.(problem, folder, destination ? 'cpp' : undefined);
-			if (this.host.sourcePreferences && !preferences) { return undefined; }
-			controller.signal.throwIfAborted();
-			assertOriginal?.();
-			if (!this.host.workspaceFolders().includes(folder)) { throw new ProblemStoreError('changed', 'The selected workspace changed.'); }
-			if (destination && this.host.resolveDestination) { destination = await this.host.resolveDestination(folder, problem, destination, controller.signal, () => { controller.signal.throwIfAborted(); assertOriginal?.(); rootStore.assertCurrent(); if (!this.host.workspaceFolders().includes(folder)) { throw new ProblemStoreError('changed', 'The selected workspace changed.'); } }); }
-			if (destination) { destination = snapshotDestination(destination); }
-			controller.signal.throwIfAborted();
-			assertOriginal?.();
-			if (!this.host.workspaceFolders().includes(folder)) { throw new ProblemStoreError('changed', 'The selected workspace changed.'); }
-			const siteStore = destination ? rootStore.child(destination.directory) : rootStore;
-			const store = destination?.subdirectory !== undefined ? siteStore.child(destination.subdirectory) : siteStore;
-			const result = await store.importProblem(problem, async existing => {
-				const accepted = await this.host.confirmReplacement(existing);
-				assertOriginal?.();
-				if (!this.host.workspaceFolders().includes(folder)) {
-					controller.abort();
+			assertCurrent();
+			const sources = await this.host.sources();
+			assertCurrent();
+			const target = destination ? await this.host.resolveDestination!(folder, original, destination, controller.signal, assertCurrent)
+				: { directories: [], stem: safeSourceName(problemFileStem(original)) };
+			assertCurrent();
+			const rootStore = new ProblemStore(folder);
+			const readStore = (): ProblemStore | undefined => {
+				let store: ProblemStore | undefined = rootStore;
+				for (const directory of target.directories) { store = store?.readChild(directory); }
+				return store;
+			};
+			const initialStore = readStore();
+			const association = initialStore?.readImportSource(problem);
+			const checkAssociation = () => {
+				assertCurrent(); initialStore?.assertCurrent(); association?.assertCurrent();
+				if (!association && readStore()?.readImportSource(problem)) { throw new ProblemStoreError('changed', 'The problem association changed.'); }
+			};
+			checkAssociation();
+			const source = await sources.prepareSource({ root: folder, target, signal: controller.signal,
+				associatedSourceUri: association?.sourceUri,
+				presentation: presentation ? { kind: 'problem', ...presentation } : { kind: 'beside' },
+				assertCurrent: checkAssociation,
+				assertAssociation: async uri => {
+					checkAssociation();
+					const current = readStore()?.load(fileURLToPath(uri));
+					if (current && !current.problem.local && sourceProblemIdentity(current.problem.url) !== sourceProblemIdentity(problem.url)) { throw new ProblemStoreError('invalid-data', 'The selected source is already associated with a different problem.'); }
 				}
-				return accepted;
-			}, controller.signal, destination && preferences ? { ...preferences, language: 'cpp' } : preferences,
-				destination ? { source: path.join(store.root, destination.fileName), create: destination.create !== false } : undefined, lease && !destination ? lease : undefined);
-			controller.signal.throwIfAborted();
-			assertOriginal?.();
+			});
+			checkAssociation();
+			const store = readStore();
+			if (!store) { throw new ProblemStoreError('changed', 'The source directory is unavailable.'); }
+			const result = await store.importProblem(problem, async existing => {
+				const accepted = await this.host.confirmReplacement(existing); checkAssociation(); return accepted;
+			}, controller.signal, { source: fileURLToPath(source.sourceUri) }, store === rootStore ? rootLease : undefined, checkAssociation);
+			assertCurrent(); store.assertCurrent();
 			await this.host.showProblem(result, controller.signal, presentation);
-			controller.signal.throwIfAborted();
-			assertOriginal?.();
+			assertCurrent();
 			return result;
 		} finally {
-			lease?.signal.removeEventListener('abort', abort);
-			try { try { await release?.(); } finally { await lease?.release(); } }
-			finally { this.active = undefined; this.requestId = undefined; }
+			browserLease?.signal.removeEventListener('abort', abort);
+			try { await rootLease?.release(); }
+			finally { if (this.active === controller) { this.active = undefined; this.requestId = undefined; } }
 		}
 	}
 

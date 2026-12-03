@@ -17,9 +17,9 @@ export interface ProblemActions {
 	preparePresentation?(sourceUri: string, presentation: ImportPresentation): Promise<SourceLayout>;
 	preferredLanguage(site: SiteId, family: 'c' | 'cpp'): string | undefined;
 	selectLanguage(site: SiteId, family: 'c' | 'cpp', languageId: string): void | Promise<void>;
-	resolveSource(document: ProblemDocument, create: boolean): Promise<vscode.TextDocument>;
+	resolveSource(document: ProblemDocument, assertCurrent: () => void): Promise<vscode.TextDocument>;
 	submit(source: vscode.TextDocument, document: ProblemDocument): Promise<void>;
-	importCph(sourceUri: string, document: ProblemDocument): Promise<SourceLayout | void>;
+	importCph(document: ProblemDocument, assertCurrent: () => void): Promise<SourceLayout | void>;
 	openLink(url: string): Promise<void>;
 	loadLanguages?(problem: ProblemRef, signal: AbortSignal): Promise<LanguageCatalogue>;
 	mergeStatement?(document: StatementContent): Promise<StatementContent>;
@@ -29,6 +29,7 @@ export interface ProblemActions {
 interface ProblemPanelEntry {
 	panel: Panel;
 	family: 'c' | 'cpp';
+	revision: object;
 	languageRead?: AbortController;
 	translation?: AbortController;
 	localeSelection?: object;
@@ -52,6 +53,8 @@ export class ProblemPanel implements vscode.Disposable {
 		const presentation = readPresentation(suppliedPresentation);
 		let document = validateProblem(input);
 		const panelCurrent = this.captureRequest(document.ref);
+		const previous = this.panels.get(document.ref.url);
+		if (previous) { previous.revision = {}; }
 		const current = () => isCurrent() && panelCurrent();
 		if (this.actions.mergeStatement) { try { document = validateProblem({ ...document, ...await this.actions.mergeStatement(document) }); } catch { /* Fresh official content remains usable after cache failure. */ } }
 		if (!current()) { return; }
@@ -65,6 +68,7 @@ export class ProblemPanel implements vscode.Disposable {
 		if (!current()) { return; }
 		const existing = this.panels.get(key);
 		if (existing) {
+			existing.revision = {};
 			existing.family = family;
 			const oldLocale = existing.panel.state.locale;
 			const invalidated = existing.panel.state.problem?.bodies.some(body => body.locale === oldLocale && body.origin === 'translation') && !document.bodies.some(body => body.locale === oldLocale);
@@ -79,6 +83,8 @@ export class ProblemPanel implements vscode.Disposable {
 		const locale = this.statementLocale(document);
 		const panel = new Panel(this.context, { kind: 'problem', labels: labels(), problem: document, languages, languageId, usingCompilerCatalogue, sourceName: path.basename(vscode.Uri.parse(sourceUri).fsPath), locale }, async value => {
 			const document = panel.state.problem!;
+			const entry = this.panels.get(key), revision = entry?.revision;
+			const isCurrent = () => !this.disposed && !!entry && this.panels.get(key) === entry && entry.panel === panel && entry.revision === revision;
 			switch (value.action) {
 				case 'selectLocale':
 				case 'retranslate': {
@@ -132,16 +138,15 @@ export class ProblemPanel implements vscode.Disposable {
 				case 'cancelTranslation': this.panels.get(key)?.translation?.abort(); panel.update({ translation: undefined }); break;
 				case 'selectLanguage': await this.updateLanguage(document.ref, panel.state.languages ?? [], value.languageId); break;
 				case 'submit': {
-					const currentSource = await this.actions.resolveSource(document, false);
+					const currentSource = await this.actions.resolveSource(document, () => { if (!isCurrent()) { throw new DOMException('Import cancelled.', 'AbortError'); } });
+					if (!isCurrent()) { break; }
 					this.setSource(key, currentSource);
 					await this.actions.submit(currentSource, document);
 					break;
 				}
 				case 'importCph': {
-					const currentSource = await this.actions.resolveSource(document, true);
-					this.setSource(key, currentSource);
-					const layout = await this.actions.importCph(currentSource.uri.toString(), document);
-					if (layout && this.panels.get(key)?.panel === panel) { panel.reveal(layout.readingColumn); }
+					const layout = await this.actions.importCph(document, () => { if (!isCurrent()) { throw new DOMException('Import cancelled.', 'AbortError'); } });
+					if (layout && isCurrent()) { panel.reveal(layout.readingColumn); }
 					break;
 				}
 				case 'openLink': await this.actions.openLink(value.url); break;
@@ -150,7 +155,7 @@ export class ProblemPanel implements vscode.Disposable {
 			const entry = this.panels.get(key);
 			if (entry?.panel === panel) { entry.translation?.abort(); this.cancelLanguageRead(entry); this.panels.delete(key); }
 		}, layout?.readingColumn);
-		const entry: ProblemPanelEntry = { panel, family };
+		const entry: ProblemPanelEntry = { panel, family, revision: {} };
 		this.panels.set(key, entry);
 		this.loadLanguages(key, entry);
 	}

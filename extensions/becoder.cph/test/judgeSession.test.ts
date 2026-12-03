@@ -24,10 +24,11 @@ async function setup(t: TestContext) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-cph-session-'));
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	const store = new ProblemStore(root);
+	const source = path.join(root, 'Test.cpp'); fs.writeFileSync(source, '');
 	const problem: ImportedProblem = { name: 'Test', group: 'test', url: 'https://example.com/a', timeLimit: 1000, memoryLimit: 256,
 		interactive: false, tests: [{ input: 'a', output: 'b' }, { input: 'c', output: 'd' }],
 		batch: { id: 'one', size: 1 }, input: { type: 'stdin' }, output: { type: 'stdout' }, testType: 'single' };
-	const imported = await store.importProblem(problem, async () => true);
+	const imported = await store.importProblem(problem, async () => true, undefined, { source });
 	let calls = 0;
 	let selected: ImportedProblem | undefined;
 	const engine: JudgeEngine = {

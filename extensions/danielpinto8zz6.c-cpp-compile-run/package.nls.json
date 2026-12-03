@@ -1,16 +1,10 @@
 {
-	"becoder.runner.cStandard.title": "C Standard",
-	"becoder.runner.cppStandard.title": "C++ Standard",
-	"becoder.runner.cppFlags.title": "Additional C++ Compiler Flags",
-	"becoder.runner.cFlags.title": "Additional C Compiler Flags",
 	"displayName": "BeCoder Runner",
 	"description": "Compile and run C/C++ files with BeCoder's integrated toolchain.",
 	"command.openPanel": "Open BC Panel",
 	"command.run": "Run",
 	"command.runWithInput": "Run With Input",
-	"configuration.title": "BeCoder Runner",
-	"configuration.cStandard": "C standard used by BeCoder Runner.",
-	"configuration.cppStandard": "C++ standard used by BeCoder Runner.",
-	"configuration.cppFlags": "Additional C++ compiler flags used by BeCoder Runner after its required -O2, -Wall, and -DDEBUG flags.",
-	"configuration.cFlags": "Additional C compiler flags used by BeCoder Runner after its required -O2, -Wall, and -DDEBUG flags."
+	"configuration.title": "Runner",
+	"becoder.runner.omitSuccessStatus.title": "Omit Success Status Messages",
+	"configuration.omitSuccessStatus": "Omit the green compilation success, run complete, and executable removed messages. Read at the start of each run; program output and errors remain visible."
 }

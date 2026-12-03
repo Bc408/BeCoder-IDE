@@ -10,6 +10,9 @@ import path from 'path';
 import { suite, test } from 'node:test';
 
 interface ISettingProperty {
+	type?: string;
+	default?: unknown;
+	scope?: string;
 	title?: string;
 	description?: string;
 	markdownDescription?: string;
@@ -17,6 +20,9 @@ interface ISettingProperty {
 	enumItemLabels?: string[];
 	enumDescriptions?: string[];
 	markdownEnumDescriptions?: string[];
+	properties?: Record<string, { type: string | string[]; items?: { type: string } }>;
+	required?: string[];
+	additionalProperties?: boolean;
 }
 
 interface IConfiguration {
@@ -85,15 +91,47 @@ function localized(folder: string, manifest: IManifest, locale: 'en' | 'zh-cn'):
 }
 
 suite('Bundled settings localization', () => {
+	test('shared preferences belong to IDE features and remain personal', () => {
+		const properties = (folder: string) => configurations(extensionConfigurations.find(extension => extension.folder === folder)!.manifest)[0].properties;
+		const setup = properties('becoder.setup');
+		const runner = properties('danielpinto8zz6.c-cpp-compile-run');
+		assert.deepStrictEqual(Object.keys(runner), ['becoder.runner.omitSuccessStatus']);
+		assert.strictEqual(runner['becoder.runner.omitSuccessStatus'].default, false);
+		assert.strictEqual(runner['becoder.runner.omitSuccessStatus'].type, 'boolean');
+		assert.strictEqual(runner['becoder.runner.omitSuccessStatus'].scope, 'application');
+		for (const key of ['becoder.runner.cStandard', 'becoder.runner.cppStandard', 'becoder.runner.cFlags', 'becoder.runner.cppFlags', 'becoder.templateEnabled', 'becoder.template']) {
+			assert.strictEqual(setup[key]?.scope, 'application', key);
+			assert.strictEqual(properties('becoder.cph')[key], undefined);
+		}
+		assert.strictEqual(properties('becoder.cph')['becoder.cph.general.timeOut'].scope, 'application');
+		assert.strictEqual(properties('becoder.oj-connect')['becoder.ojConnect.directories'].scope, 'application');
+		assert.strictEqual(setup['becoder.templateEnabled'].default, false);
+		assert.deepStrictEqual(setup['becoder.template'].required, ['body']);
+		assert.strictEqual(setup['becoder.template'].additionalProperties, false);
+		assert.deepStrictEqual(setup['becoder.template'].properties, { body: { type: ['string', 'array'], items: { type: 'string' } } });
+		assert.deepStrictEqual(setup['becoder.template'].default, { body: ['#include<bits/stdc++.h>', 'using namespace std;', 'using i64=int64_t;', 'int main() {', '\tcin.tie(0)->sync_with_stdio(0);', '\t$0', '\treturn 0;', '}'] });
+		for (const key of ['becoder.runner.cFlags', 'becoder.runner.cppFlags']) { assert.deepStrictEqual(setup[key].default, ['-O2', '-Wall', '-DDEBUG']); }
+		for (const key of ['defaultLanguage', 'defaultLanguageTemplateFileLocation', 'doTemplateFileVariableReplacement']) {
+			for (const extension of extensionConfigurations) {
+				for (const node of configurations(extension.manifest)) { assert.strictEqual(node.properties[`becoder.cph.general.${key}`], undefined); }
+			}
+		}
+		for (const key of ['useShortAtCoderName', 'useShortCodeForcesName', 'useShortLuoguName', 'wordRegex', 'includeProblemIndex']) {
+			assert.strictEqual(properties('becoder.cph')[`becoder.cph.general.${key}`], undefined);
+		}
+		const defaults = readJson<{ contributes: { configurationDefaults: Record<string, unknown> } }>(path.join(extensionsRoot, 'becoder.setup/package.json')).contributes.configurationDefaults;
+		assert.strictEqual(defaults['becoder.runner.cFlags'], undefined);
+		assert.strictEqual(defaults['becoder.runner.cppFlags'], undefined);
+	});
 	test('covers the actual Windows extension payload without restoring excluded features', () => {
 		assert.deepStrictEqual(extensionConfigurations.map(({ folder, manifest }) => [folder, configurations(manifest).reduce((count, configuration) => count + Object.keys(configuration.properties).length, 0)]), [
-			['aadityanarayan.code-snap', 11], ['becoder.beacon', 2], ['becoder.cph', 17], ['becoder.notebook', 1], ['becoder.oj-connect', 15], ['becoder.setup', 4], ['danielpinto8zz6.c-cpp-compile-run', 4], ['ipynb', 2], ['json-language-features', 9], ['markdown-language-features', 42], ['markdown-math', 2], ['mathematic.vscode-pdf', 2], ['mermaid-markdown-features', 8]
+			['aadityanarayan.code-snap', 11], ['becoder.beacon', 2], ['becoder.cph', 9], ['becoder.notebook', 1], ['becoder.oj-connect', 15], ['becoder.setup', 10], ['danielpinto8zz6.c-cpp-compile-run', 1], ['ipynb', 2], ['json-language-features', 9], ['markdown-language-features', 42], ['markdown-math', 2], ['mathematic.vscode-pdf', 2], ['mermaid-markdown-features', 8]
 		]);
-		assert.strictEqual(extensionConfigurations.flatMap(({ manifest }) => configurations(manifest).flatMap(configuration => Object.keys(configuration.properties))).length, 119);
+		assert.strictEqual(extensionConfigurations.flatMap(({ manifest }) => configurations(manifest).flatMap(configuration => Object.keys(configuration.properties))).length, 114);
 	});
 
 	for (const locale of ['en', 'zh-cn'] as const) {
-		test(`all 119 ${locale} settings have explicit resolved titles`, () => {
+		test(`all 114 ${locale} settings have explicit resolved titles`, () => {
 			const missing: string[] = [];
 			for (const { folder, manifest } of extensionConfigurations) {
 				for (const configuration of configurations(localized(folder, manifest, locale))) {

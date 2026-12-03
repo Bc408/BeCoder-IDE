@@ -253,7 +253,7 @@ suite('Runner process boundary', () => {
 		}
 	});
 
-	test('builds the fixed compiler command and rejects path or linker controls', () => {
+	test('compiler argv preserves editable flags and managed paths', () => {
 		const source = sourceAt('D:\\contest\\main.cpp');
 		assert.deepStrictEqual(buildCompilerArguments(source, settings, 'D:\\contest\\main.exe'), [
 			'-O2', '-Wall', '-DDEBUG', '-std=c++20',
@@ -261,26 +261,28 @@ suite('Runner process boundary', () => {
 			'-include', 'bits/stdc++.h', '-include', 'bits/debugger.h',
 			'D:\\contest\\main.cpp', '-o', 'D:\\contest\\main.exe'
 		]);
-		for (const flag of ['-Ioutside', '-Loutside', '-luser32', '-Wl,--subsystem,windows', '-fplugin=x.dll', '@options.txt']) {
+		for (const flag of ['-Ioutside', '-Loutside', '-luser32', '-Wl,--subsystem,windows', '-fplugin=x.dll', '@options.txt', '-o', '-std=c++11', '-include', '-O2;echo']) {
 			assert.throws(() => buildCompilerArguments(source, { ...settings, cppFlags: [flag] }, 'D:\\contest\\main.exe'));
 		}
-		assert.deepStrictEqual(buildCompilerArguments(source, { ...settings, cppFlags: [] }, 'D:\\contest\\main.exe').slice(0, 3), [
-			'-O2', '-Wall', '-DDEBUG'
-		]);
-		for (const flag of ['-O0', '-O3', '-Ofast', '-UDEBUG', '-DDEBUG=0', '-Wno-all']) {
-			assert.throws(() => buildCompilerArguments(source, { ...settings, cppFlags: [flag] }, 'D:\\contest\\main.exe'));
+		const editable = ['-O0', '-UDEBUG', '-DDEBUG=2', '-Wno-all', '-O3', '-O3'];
+		for (const language of ['c', 'cpp'] as const) {
+			const args = buildCompilerArguments({ ...source, language }, { ...settings, cFlags: editable, cppFlags: editable }, 'D:\\contest\\main.exe');
+			assert.deepStrictEqual(args.slice(0, editable.length), editable);
+			const empty = buildCompilerArguments({ ...source, language }, { ...settings, cFlags: [], cppFlags: [] }, 'D:\\contest\\main.exe');
+			assert.ok(empty[0].startsWith('-std='));
+			assert.ok(!empty.some(flag => /^-O|^-Wall$|^-DDEBUG/.test(flag)));
 		}
 	});
 
 	test('builds a universal-header cache with the exact effective C++ flags and debugger header', () => {
 		assert.deepStrictEqual(buildPrecompiledHeaderArguments('D:\\BeCoder\\bits\\stdc++.h', { ...settings, cppStandard: 'c++17', cppFlags: ['-DLOCAL=1', '-Wall'] }, 'D:\\BeCoder\\bits\\cache.tmp'), [
-			'-O2', '-Wall', '-DDEBUG', '-DLOCAL=1', '-std=c++17',
+			'-DLOCAL=1', '-Wall', '-std=c++17',
 			'-finput-charset=UTF-8', '-fexec-charset=UTF-8',
 			'-include', 'bits/debugger.h', '-x', 'c++-header', 'D:\\BeCoder\\bits\\stdc++.h', '-o', 'D:\\BeCoder\\bits\\cache.tmp'
 		]);
 		assert.throws(() => buildPrecompiledHeaderArguments('D:\\BeCoder\\bits\\stdc++.h', { ...settings, cppFlags: ['-fplugin=unsafe.dll'] }, 'D:\\BeCoder\\bits\\cache.tmp'));
 		assert.deepStrictEqual(buildPrecompiledHeaderProbeArguments('D:\\BeCoder\\probe.cpp', { ...settings, cppStandard: 'c++17', cppFlags: ['-DLOCAL=1'] }), [
-			'-O2', '-Wall', '-DDEBUG', '-DLOCAL=1', '-std=c++17', '-finput-charset=UTF-8', '-fexec-charset=UTF-8', '-fdiagnostics-color=never',
+			'-DLOCAL=1', '-std=c++17', '-finput-charset=UTF-8', '-fexec-charset=UTF-8', '-fdiagnostics-color=never',
 			'-include', 'bits/stdc++.h', '-include', 'bits/debugger.h', '-fsyntax-only', 'D:\\BeCoder\\probe.cpp', '-H', '-Winvalid-pch'
 		]);
 	});

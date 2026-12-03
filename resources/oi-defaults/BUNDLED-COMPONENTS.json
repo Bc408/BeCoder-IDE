@@ -105,11 +105,14 @@
 			"id": "becoder.becoder-setup",
 			"version": "0.1.0",
 			"source": "https://github.com/Bc408/BeCoder-IDE",
-			"modificationStatus": "BeCoder-authored bundled extension.",
-			"license": "MIT",
-			"spdxIdentifier": "MIT",
+			"modificationStatus": "BeCoder-authored bundled extension; shared source preparation derives from GPL OJ Connect and CPH source management, with original headers retained.",
+			"license": "MIT AND GPL-3.0-or-later",
+			"spdxIdentifier": "MIT AND GPL-3.0-or-later",
 			"copyrightNotice": "Copyright (c) 2026 BeCoder contributors",
-			"licensePath": "extensions/becoder.setup/LICENSE"
+			"licensePath": "extensions/becoder.setup/LICENSE",
+			"thirdPartyNoticesPath": "extensions/becoder.setup/NOTICE",
+			"correspondingSource": "https://github.com/Bc408/BeCoder-IDE",
+			"correspondingSourcePath": "extensions/becoder.setup"
 		},
 		{
 			"id": "becoder.gcc-diagnostics",

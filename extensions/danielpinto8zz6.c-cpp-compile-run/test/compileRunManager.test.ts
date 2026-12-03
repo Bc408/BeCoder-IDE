@@ -166,6 +166,64 @@ function assertClears(pseudoterminal: InstanceType<typeof BcTerminal>): void {
 }
 
 for (const withInput of [false, true]) {
+	for (const initial of [undefined, false, true]) {
+		test(`Runner ${withInput ? 'Run With Input' : 'Run'} snapshots omit=${initial} without filtering program output`, async () => {
+			let setting = initial, executed = 0, runtimeEnds = 0, finishes = 0;
+			let outcome = 'run-complete';
+			const successes: string[] = [], errors: string[] = [];
+			let output = '';
+			const source = { path: 'C:\\project\\main.cpp', executablePath: 'C:\\project\\main.exe', language: 'cpp' };
+			const entry = path.resolve(__dirname, '../src/compile-run-manager.js'), nativeRequire = createRequire(entry);
+			const compiled = { exports: {} as typeof import('../src/compile-run-manager') };
+			const api = {
+				workspace: { getConfiguration: () => ({ inspect: () => ({ globalValue: setting, defaultValue: false, workspaceValue: true, globalLanguageValue: true }), get: () => assert.fail('merged settings must not control Runner output') }) },
+				window: { activeTextEditor: { document: { fileName: source.path, uri: { fsPath: source.path } } }, showErrorMessage() { } },
+				commands: { executeCommand: async (_id: string, operation: string) => { if (operation === 'beginRuntimeActivity') { return 'runtime'; } if (operation === 'endRuntimeActivity') { runtimeEnds++; } return undefined; } },
+				l10n: { t: (text: string) => text }
+			};
+			runInNewContext(fs.readFileSync(entry, 'utf8'), { exports: compiled.exports, require: (name: string) => {
+				if (name === 'vscode') { return api; }
+				if (name === './compiler') { return { prepareActiveSource: async () => { setting = !initial; return { source, saveMs: 0 }; }, exactInputPath: async () => 'input', bundledCompiler: () => 'g++', runnerSettings: () => ({}) }; }
+				if (name === './runnerProcess') { return { finalizePublishedExecutable: (result: unknown) => result }; }
+				if (name === './runnerPresentation') { return { presentRunnerResult: () => ({ outcome, exitCode: outcome === 'runtime-error' ? 7 : 0, showExecutableRemoved: true, ...(outcome === 'runner-error' ? { flowFailure: { title: 'Cleanup failed', description: 'kept executable' } } : {}) }) }; }
+				return nativeRequire(name);
+			} });
+			const manager = Object.create(compiled.exports.CompileRunManager.prototype);
+			const terminal = {
+				cwd: 'C:\\project', waitForOpen: async () => 0, echoCommand() { }, setPhase() { }, setProgramInputEnabled() { }, setPtyInput() { },
+				finishCommand() { finishes++; }, performWhileOpen: (run: () => void) => { run(); return true; },
+				writeStatus: (text: string, tone: string) => (tone === 'success' ? successes : errors).push(text), writeError: (text: string) => errors.push(text),
+				writeFlowFailure: (title: string) => errors.push(title), writeProcessOutput: (text: string) => { output += text; }
+			};
+			Object.assign(manager, { context: { extensionPath: '' }, history: { record() { } }, lifecycle: new RunnerLifecycle(), terminals: new Map([[terminal, {}]]), trace: { warn() { } },
+				executor: { execute: async (_input: unknown, callbacks: any) => {
+					executed++; callbacks.beforeProgramStart(); callbacks.write('===== Run Complete =====\r\n');
+					if (outcome === 'cancelled') { manager.activeRequest.cancelled = true; }
+					if (outcome === 'compile-failed') { callbacks.write('compiler diagnostic\r\n'); }
+					return { status: outcome === 'cancelled' ? 'cancelled' : 'completed', message: 'execution failure' };
+				} }, ensureTerminal: () => ({ terminal: { show() { } }, pseudoterminal: terminal }), traceResult() { } });
+			await manager.run(withInput);
+			assert.deepStrictEqual(successes, initial ? [] : ['Compilation Successful, Running', 'Run Complete', 'Executable Program Removed']);
+			assert.strictEqual(output, '===== Run Complete =====\r\n');
+			successes.length = 0;
+			await manager.run(withInput);
+			assert.deepStrictEqual(successes, initial ? ['Compilation Successful, Running', 'Run Complete', 'Executable Program Removed'] : []);
+			setting = true;
+			for (outcome of ['compile-failed', 'runtime-error', 'runner-error', 'cancelled']) {
+				await manager.run(withInput);
+				assert.strictEqual(manager.lifecycle.busy, false);
+				setting = true; outcome = 'run-complete'; await manager.run(withInput); setting = true;
+			}
+			assert.ok(output.includes('compiler diagnostic'));
+			assert.ok(errors.includes('Runtime Error (exit code 7)'));
+			assert.ok(errors.includes('execution failure'));
+			assert.ok(errors.includes('Cleanup failed'));
+			assert.strictEqual(runtimeEnds, executed); assert.strictEqual(finishes, executed);
+		});
+	}
+}
+
+for (const withInput of [false, true]) {
 	test(`Runner ${withInput ? 'Run With Input' : 'Run'} rejects repeats through evidence retirement and unlocks with final output`, async () => {
 		let releaseEvidence!: () => void; let evidenceRetiring!: () => void;
 		const evidence = new Promise<void>(resolve => { releaseEvidence = resolve; });
@@ -175,7 +233,7 @@ for (const withInput of [false, true]) {
 		const modulePath = path.resolve(__dirname, '../src/compile-run-manager.js');
 		const originalRequire = createRequire(modulePath); const compiled = { exports: {} as typeof import('../src/compile-run-manager') };
 		const api = {
-			workspace: {}, window: { activeTextEditor: { document: { fileName: source.path, uri: { fsPath: source.path } } } }, commands: {
+			workspace: { getConfiguration: () => ({ inspect: (): undefined => undefined }) }, window: { activeTextEditor: { document: { fileName: source.path, uri: { fsPath: source.path } } } }, commands: {
 				executeCommand: async (_command: string, operation: string) => {
 					if (operation === 'beginRuntimeActivity') { return 'runtime'; }
 					if (operation === 'beginActivity') { return 'evidence'; }
@@ -240,7 +298,7 @@ function evidenceManager(execute: (observer: ReturnType<typeof safeExecutionObse
 	const compiled = { exports: {} as typeof import('../src/compile-run-manager') };
 	const translations = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../../l10n/bundle.l10n.zh-cn.json'), 'utf8')) as Record<string, string>;
 	const api = {
-		workspace: {}, window: {
+		workspace: { getConfiguration: () => ({ inspect: (): undefined => undefined }) }, window: {
 			activeTextEditor: { document: { fileName: source.path, uri: { fsPath: source.path } } },
 			showWarningMessage: async (message: string) => { warnings.push(message); },
 			showErrorMessage: async (message: string) => { errors.push(message); }
@@ -390,7 +448,7 @@ for (const barrier of ['beginRuntimeActivity', 'beginActivity']) {
 			const blocked = new Promise<void>(resolve => { entered = resolve; }), gate = new Promise<void>(resolve => { release = resolve; });
 			t.after(release);
 			const api = {
-				workspace: {}, window: {
+				workspace: { getConfiguration: () => ({ inspect: (): undefined => undefined }) }, window: {
 					activeTextEditor: { document: sourceA },
 					showWarningMessage: async (message: string) => { warnings.push(message); }, showErrorMessage: async (message: string) => { assert.fail(message); }
 				},

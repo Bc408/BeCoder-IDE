@@ -52,7 +52,7 @@ function removeEmptyCreatedGroup(groups: IEditorGroupsService, created: IEditorG
 	}
 }
 
-async function prepareLayout(services: ILayoutServices, request: IOjProblemLayoutRequest): Promise<IOjProblemLayout> {
+function layoutRequest(request: IOjProblemLayoutRequest): { resource: URI; checkGet(): void } {
 	if (!request || typeof request.sourceUri !== 'string' || !request.sourceUri ||
 		(request.statementOnLeft !== undefined && typeof request.statementOnLeft !== 'boolean') ||
 		(request.browserGetRequestId !== undefined && (typeof request.browserGetRequestId !== 'string' || !/^[a-zA-Z0-9-]{1,100}$/.test(request.browserGetRequestId))) ||
@@ -64,11 +64,16 @@ async function prepareLayout(services: ILayoutServices, request: IOjProblemLayou
 		if (request.browserGetRequestId !== undefined && (!getSignal || getSignal.aborted || browserGetLayouts.get(request.browserGetRequestId) !== getSignal)) { throw new CancellationError(); }
 	};
 	checkGet();
-	const { groups, editors, browsers } = services;
 	const resource = URI.parse(request.sourceUri, true);
 	if (resource.scheme !== Schemas.file || !resource.path || resource.path.endsWith('/') || resource.query || resource.fragment) {
 		throw new Error(localize('browser.problem.invalidSource', 'The problem source file URI is invalid.'));
 	}
+	return { resource, checkGet };
+}
+
+async function prepareLayout(services: ILayoutServices, request: IOjProblemLayoutRequest): Promise<IOjProblemLayout> {
+	const { resource, checkGet } = layoutRequest(request);
+	const { groups, editors, browsers } = services;
 	const anchor = request.readingGroupId === undefined ? undefined : groups.getGroup(request.readingGroupId);
 	if (request.readingGroupId !== undefined && !anchor) {
 		throw new Error(localize('browser.problem.groupClosed', 'The problem editor group was closed.'));
@@ -138,6 +143,28 @@ function columns(groups: IEditorGroupsService, layout: IOjProblemLayout): { sour
 	}
 	return { sourceColumn, readingColumn };
 }
+
+/** Query the exact prepared inputs without moving, opening, creating or focusing anything. */
+function readLayout(services: ILayoutServices, request: IOjProblemLayoutRequest): IOjProblemLayout {
+	const { resource, checkGet } = layoutRequest(request), { groups } = services;
+	const anchor = request.readingGroupId === undefined ? undefined : groups.getGroup(request.readingGroupId);
+	if (request.readingGroupId !== undefined && !anchor) { throw new Error(localize('browser.problem.groupClosed', 'The problem editor group was closed.')); }
+	const part = groups.getPart(anchor ?? groups.activeGroup);
+	const source = anchor ? part.findGroup({ direction: request.statementOnLeft === true ? GroupDirection.RIGHT : GroupDirection.LEFT }, anchor)
+		: part.groups.find(group => group === groups.activeGroup && group.findEditors(resource).length > 0) ?? part.groups.find(group => group.findEditors(resource).length > 0);
+	const reading = anchor ?? (source && part.findGroup({ direction: request.statementOnLeft === true ? GroupDirection.LEFT : GroupDirection.RIGHT }, source));
+	const sourceInput = source?.findEditors(resource)[0];
+	checkGet();
+	if (!source || !reading || source === reading || !sourceInput || sourceInput.isDisposed() || source.activeEditor !== sourceInput || groups.getGroup(source.id) !== source || groups.getGroup(reading.id) !== reading || groups.getPart(source) !== part || groups.getPart(reading) !== part) {
+		throw new Error(localize('browser.problem.layoutChanged', 'The problem editor layout changed while opening the source.'));
+	}
+	return { source, sourceInput, reading };
+}
+
+CommandsRegistry.registerCommand('_becoder.ojConnect.readLayout', (accessor, request: IOjProblemLayoutRequest) => {
+	const services = layoutServices(accessor);
+	return columns(services.groups, readLayout(services, request));
+});
 
 CommandsRegistry.registerCommand('_becoder.ojConnect.prepareLayout', async (accessor, request: IOjProblemLayoutRequest) => {
 	const services = layoutServices(accessor);

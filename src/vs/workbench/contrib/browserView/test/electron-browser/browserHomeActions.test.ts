@@ -6,25 +6,26 @@
 import assert from 'assert';
 import { DeferredPromise } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
-import { IEditorGroup, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
-import { IEditorResolverService } from '../../../../services/editor/common/editorResolverService.js';
+import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { IBrowserViewModel, IBrowserViewWorkbenchService } from '../../common/browserView.js';
-import { BrowserEditorInput } from '../../common/browserEditorInput.js';
+import { BrowserEditorInput, BrowserEditorSerializer } from '../../common/browserEditorInput.js';
 import { BrowserViewCommandId } from '../../../../../platform/browserView/common/browserView.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import '../../electron-browser/features/browserTabManagementFeatures.js';
-import { GettingStartedInputSerializer } from '../../../welcomeGettingStarted/browser/gettingStarted.js';
+import '../../../welcomeGettingStarted/browser/gettingStarted.contribution.js';
 import { BrowserEditor } from '../../electron-browser/browserEditor.js';
-import { StartupPageEditorResolverContribution } from '../../../welcomeGettingStarted/browser/startupPage.js';
-import { gettingStartedResource } from '../../../welcomeGettingStarted/browser/gettingStartedInput.js';
+import { StartupPageRunnerContribution } from '../../../welcomeGettingStarted/browser/startupPage.js';
 import { BrowserViewWorkbenchService } from '../../electron-browser/browserViewWorkbenchService.js';
+import { Registry } from '../../../../../platform/registry/common/platform.js';
+import { EditorExtensions, IEditorFactoryRegistry } from '../../../../common/editor.js';
+import { WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
+import { StartupKind } from '../../../../services/lifecycle/common/lifecycle.js';
 
 suite('Browser homepage actions', () => {
 
@@ -182,32 +183,35 @@ suite('Browser homepage actions', () => {
 		assert.strictEqual(f.opened[0].options, undefined);
 	});
 
-	test('legacy New Tab command creates a native browser in its originating group', async () => {
+	test('Help Welcome opens the native homepage', async () => {
 		const f = fixture();
-		await f.run('becoder.action.openNewTab', 2);
+		await f.run('workbench.action.openWelcomePage');
 		assert.strictEqual(f.opened.length, 1);
-		assert.strictEqual(f.opened[0].options, 2);
 	});
 
-	test('legacy welcome and new-tab serializers restore native homepages lazily', async () => {
-		// The production tab-management entry must register the legacy command;
-		// do not import its compatibility module before checking that dependency.
-		assert.ok(CommandsRegistry.getCommand('becoder.action.openNewTab'));
-		const { BeCoderNewTabInputSerializer } = await import('../../../becoder/browser/beCoderNewTab.contribution.js');
-		const f = fixture();
-		const restored: BrowserEditorInput[] = [];
-		const instantiationService = {
-			invokeFunction: (fn: (accessor: ServicesAccessor) => BrowserEditorInput) => fn({
-				get: () => ({ getOrCreateLazy: (id: string) => { const input = f.input(id, 'about:blank'); restored.push(input); return input; } })
-			} as unknown as ServicesAccessor)
-		} as IInstantiationService;
-		for (const serializer of [new GettingStartedInputSerializer(), new BeCoderNewTabInputSerializer()]) {
-			assert.strictEqual(serializer.canSerialize(), false);
-			assert.strictEqual(serializer.serialize(), undefined);
-			assert.ok(serializer.deserialize(instantiationService) instanceof BrowserEditorInput);
+	test('obsolete homepage commands and serializers are not registered', () => {
+		assert.strictEqual(CommandsRegistry.getCommand('becoder.action.openNewTab'), undefined);
+		const registry = Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory);
+		for (const typeId of ['workbench.editors.gettingStartedInput', 'workbench.editor.beCoderNewTab']) {
+			// Registration checks both pending constructors and instantiated serializers.
+			assert.doesNotThrow(() => registry.registerEditorSerializer(typeId, BrowserEditorSerializer).dispose());
 		}
-		assert.strictEqual(restored.length, 2);
-		assert.notStrictEqual(restored[0].id, restored[1].id);
+	});
+
+	test('native browser tabs round trip their identity and URL without resolving a model', () => {
+		const f = fixture();
+		const serializer = new BrowserEditorSerializer();
+		const instantiationService = {
+			invokeFunction: (fn: (accessor: ServicesAccessor) => BrowserEditorInput) => fn({ get: () => ({ getOrCreateLazy: (id: string, state: { url: string }) => f.input(id, state.url) }) } as unknown as ServicesAccessor)
+		} as IInstantiationService;
+		for (const url of ['about:blank', 'https://www.luogu.com.cn/']) {
+			const input = f.input(`restore-${url}`, url);
+			const restored = serializer.deserialize(instantiationService, serializer.serialize(input)!);
+			assert.ok(restored instanceof BrowserEditorInput);
+			assert.strictEqual(restored.id, input.id);
+			assert.strictEqual(restored.url, url);
+			assert.strictEqual(restored.model, undefined);
+		}
 	});
 
 	test('browser toolbar home navigates the current model without opening another editor', async () => {
@@ -220,19 +224,20 @@ suite('Browser homepage actions', () => {
 		assert.strictEqual(f.opened.length, 0);
 	});
 
-	test('legacy welcome resource resolves to a native home without claiming unrelated walkthroughs', async () => {
-		const f = fixture();
-		const registrations: Parameters<IEditorResolverService['registerEditor']>[] = [];
-		const browserService = { getOrCreateLazy: (id: string) => f.input(id, 'about:blank') } as IBrowserViewWorkbenchService;
-		const resolverService = {
-			registerEditor: (...args: Parameters<IEditorResolverService['registerEditor']>) => { registrations.push(args); return Disposable.None; }
-		} as IEditorResolverService;
-		disposables.add(new StartupPageEditorResolverContribution(browserService, resolverService));
-		const registration = registrations[0];
-		assert.ok(registration);
-		assert.strictEqual(registration[2].canSupportResource!(gettingStartedResource), true);
-		assert.strictEqual(registration[2].canSupportResource!(gettingStartedResource.with({ authority: 'other-walkthrough' })), false);
-		const resolved = await registration[3].createEditorInput!({ resource: gettingStartedResource }, {} as IEditorGroup);
-		assert.ok(resolved.editor instanceof BrowserEditorInput);
+	test('current startup setting controls the homepage even when an obsolete flag disables Welcome', async () => {
+		const opened: string[] = [];
+		const contribution = Object.assign(Object.create(StartupPageRunnerContribution.prototype) as { run(): Promise<void> }, {
+			configurationService: { inspect: (key: string) => ({ value: key === 'workbench.startupEditor' ? 'welcomePage' : false }) },
+			contextService: { getWorkbenchState: () => WorkbenchState.EMPTY },
+			environmentService: {},
+			lifecycleService: { when: async () => undefined, startupKind: StartupKind.NewWindow },
+			layoutService: { hasFocus: () => true },
+			productService: {},
+			editorService: {},
+			contextKeyService: { getContextKeyValue: () => false },
+			commandService: { executeCommand: async (id: string) => { opened.push(id); } }
+		});
+		await contribution.run();
+		assert.deepStrictEqual(opened, ['workbench.action.browser.home']);
 	});
 });

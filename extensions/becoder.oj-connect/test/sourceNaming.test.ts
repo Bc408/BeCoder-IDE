@@ -10,7 +10,7 @@ import * as path from 'path';
 import { test, type TestContext } from 'node:test';
 import type { ProblemRef } from '../src/domain';
 import { problemImportTarget } from '../src/importTarget';
-const { locateSourceFile } = require(path.resolve('extensions/becoder.setup/out-test/src/sourceLocator.js'));
+const { locateSourceFile } = require(path.resolve(__dirname, '../../../becoder.setup/out-test/src/sourceLocator.js'));
 function locateProblemSource(root: string, ref: ProblemRef, settings: ProblemImportSettings, fileName: string, contestTitle?: string) {
 	if (!/\.cpp$/i.test(fileName)) { throw new Error('Invalid source filename.'); }
 	const target = problemImportTarget(ref, settings.directories[ref.site], fileName, { root, byContest: settings.byContest, contestTitle, readOnly: true });

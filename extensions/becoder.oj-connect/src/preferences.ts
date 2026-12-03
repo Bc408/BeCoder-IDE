@@ -73,14 +73,4 @@ export class OjPreferences {
 		if (locale !== 'en' && locale !== 'zh-CN') { throw new Error('Invalid statement locale.'); }
 		await this.store.update('atcoder.statementLanguage', locale);
 	}
-	async migrate(legacy: PreferenceStore, configured: (key: string) => boolean): Promise<void> {
-		for (const [oldKey, key] of [['atcoder.language.c', 'atcoder.cCompiler'], ['atcoder.language.cpp', 'atcoder.cppCompiler'], ['atcoder.statementLocale', 'atcoder.statementLanguage']]) {
-			const value = legacy.get<unknown>(oldKey);
-			if (value === undefined) { continue; }
-			const valid = key === 'atcoder.statementLanguage' ? value === 'en' || value === 'zh-CN' : validLanguage('atcoder', key === 'atcoder.cCompiler' ? 'c' : 'cpp', value);
-			if (valid && !configured(key)) { await this.store.update(key, value); }
-			// Never erase an old choice until its settings write has succeeded.
-			await legacy.update(oldKey, undefined);
-		}
-	}
 }

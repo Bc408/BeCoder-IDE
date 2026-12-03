@@ -2,6 +2,7 @@
 	"extends": "./tsconfig.json",
 	"compilerOptions": {
 		"noEmit": true,
+		"resolveJsonModule": true,
 		"paths": {
 			"property-information": ["./node_modules/property-information"],
 			"hast": ["./node_modules/@types/hast"]

@@ -74,29 +74,10 @@ test('both sites use the same persistent settings authority without mixing C and
 	assert.strictEqual(next.statementLocale(['en', 'zh-CN']), 'zh-CN');
 	settings.values.set('luogu.cppCompiler', '27');
 	assert.strictEqual(first.language('luogu', 'cpp'), '27', 'settings changes apply without reconstructing the controller');
-});
-
-test('legacy AtCoder choices migrate once and never overwrite an explicit setting', async () => {
-	const settings = store(), legacy = store(), preferences = new OjPreferences(settings);
-	legacy.values.set('atcoder.language.cpp', '6017');
-	legacy.values.set('atcoder.language.c', '6016');
-	legacy.values.set('atcoder.statementLocale', 'zh-CN');
-	settings.values.set('atcoder.cppCompiler', '7017');
-	await preferences.migrate(legacy, (key: string) => settings.values.has(key));
-	assert.strictEqual(preferences.language('atcoder', 'cpp'), '7017');
-	assert.strictEqual(preferences.language('atcoder', 'c'), '6016');
-	assert.strictEqual(preferences.statementLocale(['zh-CN', 'en']), 'zh-CN');
-	assert.strictEqual(legacy.values.size, 0);
-	settings.values.set('atcoder.cCompiler', '');
-	await preferences.migrate(legacy, (key: string) => settings.values.has(key));
-	assert.strictEqual(preferences.language('atcoder', 'c'), undefined, 'clearing a setting cannot resurrect an old hidden choice');
-});
-
-test('failed migration keeps the original value for a later retry', async () => {
-	const legacy = store(); legacy.values.set('atcoder.language.cpp', '6017');
-	const preferences = new OjPreferences({ get: () => undefined, update: async () => { throw new Error('settings write failed'); } });
-	await assert.rejects(preferences.migrate(legacy, () => false), /settings write failed/);
-	assert.strictEqual(legacy.values.get('atcoder.language.cpp'), '6017');
+	settings.values.set('atcoder.cppCompiler', '');
+	assert.strictEqual(next.language('atcoder', 'cpp'), undefined);
+	assert.strictEqual(next.hasLanguagePreference('atcoder', 'cpp'), false);
+	assert.strictEqual(next.language('atcoder', 'c'), '6016', 'clearing C++ does not change C');
 });
 
 test('invalid personal settings are not silently turned into compiler choices', async () => {

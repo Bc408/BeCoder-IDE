@@ -64,12 +64,6 @@ export async function activate(context: vscode.ExtensionContext) {
 		get: <T>(key: string) => configuration().get<T>(key),
 		update: (key, value) => configuration().update(key, value, vscode.ConfigurationTarget.Global)
 	});
-	try {
-		await preferences.migrate(context.globalState, key => configuration().inspect(key)?.globalValue !== undefined);
-	} catch (error) {
-		console.warn('[OJ Connect] Preference migration failed', error);
-		void vscode.window.showWarningMessage(vscode.l10n.t('OJ Connect could not migrate saved preferences. Unmigrated choices are kept; check your user settings and reload to retry.'));
-	}
 	const execute = async (command: string, ...args: unknown[]) => vscode.commands.executeCommand(command, ...args);
 	const translationProgress = new Map<string, (completed: number, total: number, phase?: 'waiting' | 'receiving' | 'validating' | 'saving' | 'retry') => void>();
 	const translationRequests = new Map<AbortSignal, string>();

@@ -98,15 +98,53 @@ try {
 		{ site: 'lanqiao', nativeId: '254', url: 'https://www.lanqiao.cn/problems/254/' }
 	];
 	const updateAcmState = async () => { await page.evaluate(value => { window.__OJ_STATE__ = value; window.dispatchEvent(new MessageEvent('message', { data: { type: 'state', state: value } })); }, state); };
+	for (const hostLabels of [labels, englishLabels]) {
+		for (const problem of acmProblems) {
+			state = { kind: 'problem', labels: hostLabels, sourceName: 'solution.cpp', locale: 'en', languages: [], problem: { ref: problem, title: 'Language fixture', bodies: ['en', 'zh-CN'].map(locale => ({ locale, origin: locale === 'zh-CN' ? 'translation' : undefined, sections: [{ format: 'markdown', content: 'Statement code:\n\n```cpp\nint main() {}\n```' }] })), limits: [{ label: 'Time Limit', value: '1 s' }], samples: [{ input: ' 1 2\n', output: '3\n' }], interactive: false } };
+			await page.setViewportSize({ width: 900, height: 820 }); await page.goto(url);
+			await page.locator('.sample-grid pre button').first().waitFor();
+			await page.locator('article pre button').waitFor();
+			assert.equal(await page.locator('.problemContent h2').textContent(), 'Samples', 'English statement copy ignores the host locale');
+			assert.deepEqual(await page.locator('.statement-language option').allTextContents(), ['zh-CN(translated)', 'en'], 'language-option status follows the displayed statement');
+			assert.deepEqual(await page.locator('.sample-grid h3').allTextContents(), ['Input#1', 'Output#1']);
+			assert.equal(await page.locator('.problem-limit > div').first().textContent(), 'Time Limit');
+			assert.equal(await page.locator('.problem-action-cph').getAttribute('title'), 'Send to CPH');
+			await page.evaluate(() => { window.__samplePre = document.querySelector('.sample-grid pre'); });
+			for (const [locale, expected] of [['zh-CN', { samples: '输入输出样例', input: '输入#1', output: '输出#1', copy: '复制', failed: '复制失败，请选择文本后手动复制。', limit: '时间限制', importCph: '传送至 CPH', retry: '重试失败片段' }], ['en', { samples: 'Samples', input: 'Input#1', output: 'Output#1', copy: 'Copy', failed: 'Copy failed. Select the text and copy it manually.', limit: 'Time Limit', importCph: 'Send to CPH', retry: 'Retry failed parts' }]]) {
+				state.locale = locale; await updateAcmState();
+				await page.waitForFunction(text => document.querySelector('.problemContent h2')?.textContent === text, expected.samples);
+				assert.deepEqual(await page.locator('.sample-grid h3').allTextContents(), [expected.input, expected.output]);
+				assert.deepEqual(await page.locator('.statement-language option').allTextContents(), [locale === 'zh-CN' ? 'zh-CN(译文)' : 'zh-CN(translated)', 'en']);
+				assert.equal(await page.locator('.problem-limit > div').first().textContent(), expected.limit);
+				assert.equal(await page.locator('.problem-action-cph').getAttribute('title'), expected.importCph);
+				assert.ok(await page.evaluate(() => window.__samplePre === document.querySelector('.sample-grid pre')), 'language updates preserve mounted sample content');
+				assert.equal(await page.locator('.sample-grid pre button').first().getAttribute('title'), expected.copy, 'mounted copy controls update immediately');
+				await page.locator('article pre button').waitFor();
+				assert.equal(await page.locator('article pre button').getAttribute('title'), expected.copy, 'rendered statement copy controls use the displayed language');
+				await page.evaluate(() => { window.__failCopy = true; });
+				await page.locator('.sample-grid pre').first().hover(); await page.locator('.sample-grid pre button').first().click();
+				assert.equal(await page.getByRole('alert').textContent(), expected.failed);
+				await page.evaluate(() => { window.__failCopy = false; });
+				state.translation = { target: locale === 'en' ? 'zh-CN' : 'en', completed: 0, total: 1, phase: 'retry' }; await updateAcmState();
+				await page.getByRole('button', { name: expected.retry, exact: true }).waitFor();
+				assert.equal(await page.locator('.problemContent h2').textContent(), expected.samples, 'failed or pending translation retains the visible body language');
+				state.translation = undefined;
+			}
+			state.locale = 'zh-CN'; state.problem.bodies = state.problem.bodies.filter(body => body.locale === 'en'); await updateAcmState();
+			await page.waitForFunction(() => document.querySelector('.problemContent h2')?.textContent === 'Samples');
+			assert.equal(await page.locator('.sample-grid pre button').first().getAttribute('title'), 'Copy', 'missing selected body falls back to the actual displayed body');
+			assert.deepEqual(await page.locator('.statement-language option').allTextContents(), ['zh-CN(not translated yet)', 'en']);
+		}
+	}
 	for (const localLabels of [labels, englishLabels]) {
 		for (const sourceLocale of ['en', 'zh-CN']) {
-			const target = sourceLocale === 'en' ? 'zh-CN' : 'en';
+			const target = sourceLocale === 'en' ? 'zh-CN' : 'en', sourceLabels = sourceLocale === 'en' ? englishLabels : labels, targetLabels = target === 'en' ? englishLabels : labels;
 			state = { kind: 'problem', labels: localLabels, sourceName: 'P1001.cpp', locale: sourceLocale, languages: [{ id: '27', family: 'cpp', label: 'C++17' }], languageId: '27', problem: { ref: acmProblems[0], title: 'Original title', bodies: [{ locale: sourceLocale, sections: [{ format: 'markdown', content: 'Original statement $a+b$.' }] }], samples: [{ input: ' 1  2\r\n', output: '3\n' }], limits: [], interactive: false } };
 			await page.goto(url); await page.locator('.katex').waitFor();
 			await page.addStyleTag({ content: 'body { --vscode-button-background:#4b83ff;--vscode-button-hoverBackground:#3971eb;--vscode-button-foreground:#fff;--vscode-input-background:#1e2127;--vscode-input-foreground:#ddd;--vscode-focusBorder:#8db3ff; }' });
 			const picker = page.locator('.statement-language');
-			assert.equal(await page.getByRole('button', { name: localLabels.retranslate, exact: true }).count(), 0, 'official language has no retranslation button');
-			assert.deepStrictEqual(await picker.locator('option').allTextContents(), sourceLocale === 'en' ? ['zh-CN(未翻译)', 'en'] : ['zh-CN', 'en(not translated yet)']);
+			assert.equal(await page.getByRole('button', { name: sourceLabels.retranslate, exact: true }).count(), 0, 'official language has no retranslation button');
+			assert.deepStrictEqual(await picker.locator('option').allTextContents(), sourceLocale === 'en' ? ['zh-CN(not translated yet)', 'en'] : ['zh-CN', 'en(未翻译)']);
 			assert.equal(await page.locator('.statement-origin').count(), 0, 'translation status stays inside the language picker');
 			await page.evaluate(() => { window.__messages = []; });
 			await picker.focus(); await picker.press(sourceLocale === 'en' ? 'ArrowUp' : 'ArrowDown'); await picker.press('Enter');
@@ -116,13 +154,13 @@ try {
 			assert.equal(await page.locator('.statement-translation-progress .spinner').count(), 1, 'translation activity has a visible compact indicator');
 			for (const [phase, label] of [['waiting', 'translationWaiting'], ['receiving', 'translationReceiving'], ['validating', 'translationValidating'], ['saving', 'translationSaving']]) {
 				state.translation.phase = phase; await updateAcmState();
-				await page.getByRole('status').filter({ hasText: localLabels[label] }).waitFor();
+				await page.getByRole('status').filter({ hasText: sourceLabels[label] }).waitFor();
 			}
 			state.translation.phase = 'retry'; await updateAcmState();
-			await page.getByRole('button', { name: localLabels.retryTranslation, exact: true }).waitFor();
+			await page.getByRole('button', { name: sourceLabels.retryTranslation, exact: true }).waitFor();
 			assert.equal(await page.locator('.statement-translation-progress .spinner').count(), 0, 'waiting for a user decision is not generation activity');
 			assert.equal(state.locale, sourceLocale, 'failed partial output does not replace the original');
-			await page.getByRole('button', { name: localLabels.retryTranslation, exact: true }).click();
+			await page.getByRole('button', { name: sourceLabels.retryTranslation, exact: true }).click();
 			assert.deepEqual(await page.evaluate(() => window.__messages.at(-1).data), { action: 'retryTranslation' });
 			if (sourceLocale === 'en') {
 				for (const theme of ['light', 'dark']) {
@@ -134,9 +172,9 @@ try {
 					await page.screenshot({ path: path.join(output, `translation-retry-${localLabels === labels ? 'zh' : 'en'}-${theme}-360.png`), fullPage: true });
 				}
 			}
-			await page.getByRole('button', { name: localLabels.cancelTranslation, exact: true }).waitFor();
+			await page.getByRole('button', { name: sourceLabels.cancelTranslation, exact: true }).waitFor();
 			assert.ok((await page.locator('.luogu-markdown').first().textContent()).includes('Original statement'));
-			await page.getByRole('button', { name: localLabels.cancelTranslation, exact: true }).click();
+			await page.getByRole('button', { name: sourceLabels.cancelTranslation, exact: true }).click();
 			assert.deepStrictEqual(await page.evaluate(() => window.__messages.at(-1).data), { action: 'cancelTranslation' });
 			state.translation = undefined; state.locale = target;
 			state.problem.bodies.push({ locale: target, origin: 'translation', title: 'Translated title', sections: [{ format: 'markdown', content: 'Translated statement $a+b$.' }] });
@@ -144,7 +182,7 @@ try {
 			assert.deepStrictEqual(await picker.locator('option').allTextContents(), target === 'zh-CN' ? ['zh-CN(译文)', 'en'] : ['zh-CN', 'en(translated)']);
 			assert.equal(await picker.locator('option:checked').textContent(), target === 'zh-CN' ? 'zh-CN(译文)' : 'en(translated)', 'the selected language includes its translation status');
 			assert.equal(await page.locator('.statement-origin').count(), 0, 'no separate translation marker remains below the picker');
-			const retranslate = page.getByRole('button', { name: localLabels.retranslate, exact: true });
+			const retranslate = page.getByRole('button', { name: targetLabels.retranslate, exact: true });
 			await retranslate.waitFor(); await retranslate.click();
 			assert.deepStrictEqual(await page.evaluate(() => window.__messages.at(-1).data), { action: 'retranslate' });
 			const positions = await page.evaluate(() => {
@@ -174,7 +212,7 @@ try {
 			state = { kind: 'problem', labels: localLabels, sourceName: 'a.cpp', acmMode: true, problem: { ref: problem, title: 'ACM fixture', bodies: [{ locale: 'en', sections: [{ format: 'markdown', content: 'Preserved statement.' }] }], difficulty: { label: 'Hard', color: '#ff0000' }, tags: [{ label: 'Hidden algorithm' }], limits: [{ label: 'Time Limit', value: '2.00s' }], samples: [{ input: '1 2', output: '3' }], interactive: false } };
 			await page.goto(url); await page.locator('h1').waitFor();
 			assert.strictEqual(await page.locator('.statement-language').count(), 1, 'Two statement languages are always visible');
-			assert.deepStrictEqual(await page.locator('.statement-language option').allTextContents(), ['zh-CN(未翻译)', 'en'], 'a missing language shows its untranslated status');
+			assert.deepStrictEqual(await page.locator('.statement-language option').allTextContents(), ['zh-CN(not translated yet)', 'en'], 'a missing language shows its untranslated status');
 			assert.equal(await page.locator('.problem-difficulty, .problem-tags').count(), 0, 'ACM mode removes difficulty and tags for every site');
 			assert.equal(await page.locator('.problem-limit').count(), 1);
 			await page.getByText('Preserved statement.', { exact: true }).waitFor();
@@ -454,7 +492,7 @@ try {
 			for (const width of [420, 700]) {
 				await page.setViewportSize({ width, height: 500 }); await page.goto(url); await page.locator('article').waitFor();
 				await page.addStyleTag({ content: 'body { --vscode-font-size:16px;--vscode-font-family:Segoe UI,sans-serif;--vscode-editor-background:#252931;--vscode-editor-foreground:#bbb;--vscode-button-background:#4b83ff;--vscode-button-foreground:white; }' });
-				const compiler = page.getByRole('combobox', { name: labels.submissionLanguage, exact: true });
+				const compiler = page.getByRole('combobox', { name: englishLabels.submissionLanguage, exact: true });
 				assert.equal(await compiler.inputValue(), selected.id);
 				assert.equal(await compiler.locator('option:checked').textContent(), selected.label);
 				assert.equal(await compiler.getAttribute('title'), selected.label, 'the complete official label remains available in a narrow pane');
@@ -467,9 +505,9 @@ try {
 		state.problem.ref = site === 'codeforces' ? cfProblem : { site, nativeId: 'abc484/abc484_c', url: 'https://atcoder.jp/contests/abc484/tasks/abc484_c' };
 		state.languages = []; state.languageId = undefined; state.languagesLoading = true;
 		await page.goto(url); await page.locator('article').waitFor();
-		const compiler = page.getByRole('combobox', { name: labels.submissionLanguage, exact: true });
+		const compiler = page.getByRole('combobox', { name: englishLabels.submissionLanguage, exact: true });
 		assert.equal(await compiler.isDisabled(), true);
-		assert.equal(await compiler.locator('option:checked').textContent(), labels.languagesLoading);
+		assert.equal(await compiler.locator('option:checked').textContent(), englishLabels.languagesLoading);
 		await page.screenshot({ path: path.join(output, `${site}-compiler-loading.png`) });
 		state.languagesLoading = false;
 	}
@@ -481,10 +519,10 @@ try {
 			for (const loading of [true, false]) {
 				state.languagesLoading = loading; state.problem.languageError = loading ? undefined : 'login-required';
 				await page.goto(url); await page.locator('article').waitFor();
-				const compiler = page.getByRole('combobox', { name: labels.submissionLanguage, exact: true });
+				const compiler = page.getByRole('combobox', { name: englishLabels.submissionLanguage, exact: true });
 				assert.equal(await compiler.isDisabled(), false, 'captured compilers stay selectable while loading or signed out');
-				assert.ok((await compiler.getAttribute('title')).includes(labels.compilerCatalogue), 'the tooltip identifies captured options and the later validation');
-				assert.equal(await page.getByText(labels.compilerCatalogue, { exact: true }).count(), 0, 'catalogue provenance stays in the tooltip');
+				assert.ok((await compiler.getAttribute('title')).includes(englishLabels.compilerCatalogue), 'the tooltip identifies captured options and the later validation');
+				assert.equal(await page.getByText(englishLabels.compilerCatalogue, { exact: true }).count(), 0, 'catalogue provenance stays in the tooltip');
 				const selected = state.languages.at(-1);
 				await compiler.selectOption(selected.id);
 				await page.waitForFunction(id => window.__messages.some(message => message.data?.action === 'selectLanguage' && message.data.languageId === id), selected.id);
@@ -493,10 +531,10 @@ try {
 		}
 	}
 	state.usingCompilerCatalogue = false;
-	for (const [languageError, expected] of [['unavailable', labels.languagesUnavailable], ['login-required', labels.languagesLoginRequired]]) {
+	for (const [languageError, expected] of [['unavailable', englishLabels.languagesUnavailable], ['login-required', englishLabels.languagesLoginRequired]]) {
 		state.problem.languageError = languageError; state.languages = []; state.languageId = undefined;
 		await page.goto(url); await page.locator('article').waitFor();
-		const compiler = page.getByRole('combobox', { name: labels.submissionLanguage, exact: true });
+		const compiler = page.getByRole('combobox', { name: englishLabels.submissionLanguage, exact: true });
 		assert.equal(await compiler.isDisabled(), true); assert.equal(await compiler.locator('option:checked').textContent(), expected);
 	}
 	for (const site of ['luogu', 'atcoder', 'nowcoder', 'codeforces']) {
@@ -512,7 +550,7 @@ try {
 			if (site === 'atcoder') { assert.equal(await page.locator('h1').textContent(), 'abc484_c Move One Card'); }
 			if (site === 'codeforces') {
 				assert.equal(await page.locator('h1').textContent(), 'H Ice Baby');
-				assert.deepEqual(await page.locator('.problem-limit').allTextContents(), ['时间限制2.00s', '内存限制512.00MiB']);
+				assert.deepEqual(await page.locator('.problem-limit').allTextContents(), ['Time Limit2.00s', 'Memory Limit512.00MiB']);
 			}
 			await page.screenshot({ path: path.join(output, `${site}-compact-header-${width}.png`) });
 			const titleGap = await page.locator('header').evaluate(element => {
@@ -539,6 +577,7 @@ try {
 	for (const site of ['luogu', 'atcoder']) {
 		const ref = site === 'luogu' ? { site, nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' } : { site, nativeId: 'abc086/abc086_a', url: 'https://atcoder.jp/contests/abc086/tasks/abc086_a' };
 		state = { kind: 'problem', labels, sourceName: site === 'luogu' ? 'P1001.cpp' : 'abc086_a.cpp', languages: [{ id: 'one', label: 'C++20 with O2', family: 'cpp' }, { id: 'two', label: 'C++23 with O2', family: 'cpp' }], languageId: 'one', problem: { ref, title: site === 'luogu' ? 'P1001 A+B Problem · 中文题面' : 'Product · A long title that wraps in a narrow editor', limits: [], interactive: false, bodies: [{ locale: site === 'luogu' ? 'zh-CN' : 'en', sections: [{ heading: '题目描述', format: site === 'luogu' ? 'markdown' : 'html', content: site === 'luogu' ? '求 $a+b$。\n\n$$a^2+b^2=c^2$$\n\n![figure](https://example.org/figure.png)\n\n<script data-remote>alert(1)</script><img src="/image.png" onerror="window.pwned=1"><a href="command:evil">bad</a>' : '<p>Determine whether <var>a \\times b</var> is odd.</p><img src="https://example.org/figure.png"><script data-remote>window.pwned=1</script><a href="javascript:alert(1)">bad</a>' }] }, { locale: 'zh-CN', sections: [{ format: 'html', content: '<h2>問題文</h2><p><var>a+b</var> を求めよ。</p>' }] }], samples: [{ input: ' 1  2\n\n', output: '3\n' }, { input: '', output: '' }] } };
+		const pageLabels = site === 'luogu' ? labels : englishLabels;
 		const snippets = [
 			{ language: 'php', code: '<?php\n$input = trim(file_get_contents("php://stdin"));\necho $input;\n' },
 			{ language: 'rust', code: 'use std::io;\nfn main() { let mut input = String::new(); }\n' },
@@ -600,7 +639,7 @@ try {
 			}
 			await pre.hover();
 			assert.equal(await pre.locator('.copyButton').evaluate(element => getComputedStyle(element).position), 'absolute', 'copy control belongs at the code block corner');
-			const copy = pre.getByRole('button', { name: '复制', exact: true });
+			const copy = pre.getByRole('button', { name: pageLabels.copy, exact: true });
 			assert.equal(await copy.textContent(), '', 'copy controls show the icon without a text label');
 			assert.equal(await copy.locator('svg[aria-hidden="true"]').count(), 1);
 			const bounds = await copy.evaluate(button => {
@@ -613,21 +652,21 @@ try {
 		}
 		await page.locator('.sample-grid pre').first().hover();
 		const sampleCopy = page.locator('.sample-grid pre').first().locator('button');
-		assert.equal(await sampleCopy.getAttribute('aria-label'), labels.copy);
+		assert.equal(await sampleCopy.getAttribute('aria-label'), pageLabels.copy);
 		assert.equal(await sampleCopy.textContent(), '', 'samples use the same icon-only control');
 		assert.equal(await sampleCopy.locator('svg[aria-hidden="true"]').count(), 1);
 		assert.equal(await sampleCopy.evaluate(button => button.getBoundingClientRect().width), 28);
-		await page.locator('.sample-grid pre').first().getByRole('button', { name: '复制', exact: true }).click();
+		await page.locator('.sample-grid pre').first().getByRole('button', { name: pageLabels.copy, exact: true }).click();
 		assert.equal(await page.evaluate(() => window.__copied), ' 1  2\n\n');
 		await page.evaluate(() => { window.__failCopy = true; });
 		await sampleCopy.click();
 		await page.locator('.sample-grid pre').first().getByRole('alert').waitFor({ timeout: 1500 });
-		assert.equal(await page.locator('.sample-grid pre').first().getByRole('alert').textContent(), labels.copyFailed, 'sample clipboard failures are visible');
-		assert.equal(await sampleCopy.getAttribute('title'), labels.copy, 'failed copy clears a preceding success indication');
+		assert.equal(await page.locator('.sample-grid pre').first().getByRole('alert').textContent(), pageLabels.copyFailed, 'sample clipboard failures are visible');
+		assert.equal(await sampleCopy.getAttribute('title'), pageLabels.copy, 'failed copy clears a preceding success indication');
 		await page.evaluate(() => { window.__failCopy = false; });
 		await sampleCopy.click();
 		assert.equal(await page.locator('.sample-grid pre').first().getByRole('alert').count(), 0, 'successful retry clears the failure');
-		assert.equal(await sampleCopy.getAttribute('title'), labels.copied);
+		assert.equal(await sampleCopy.getAttribute('title'), pageLabels.copied);
 		const themeColors = [];
 		assert.equal(await page.locator('script[data-remote], [onerror], a[href^="command:"], a[href^="javascript:"]').count(), 0);
 		assert.equal(await page.evaluate(() => window.pwned), undefined);
@@ -636,11 +675,11 @@ try {
 		assert.equal(await page.locator('.sample-grid code').first().textContent(), ' 1  2\n\n');
 		assert.equal(await page.getByRole('button', { name: '查看结果', exact: true }).count(), 0);
 		assert.equal(await page.getByRole('button', { name: '打开原题', exact: true }).count(), 0);
-		assert.ok(await page.getByRole('button', { name: /提交.*\.cpp/ }).count() === 1);
-		assert.equal(await page.getByRole('button', { name: '传送至 CPH' }).locator('svg').count(), 1);
-		assert.equal(await page.getByRole('button', { name: /提交.*\.cpp/ }).locator('svg').count(), 1);
-		assert.equal(await page.getByRole('button', { name: '传送至 CPH' }).textContent(), '', 'CPH is an icon with an accessible name');
-		assert.equal(await page.getByRole('button', { name: /提交.*\.cpp/ }).textContent(), '', 'submission keeps the source name in its tooltip, not a text button');
+		assert.ok(await page.getByRole('button', { name: pageLabels.submit + ' ' + state.sourceName, exact: true }).count() === 1);
+		assert.equal(await page.getByRole('button', { name: pageLabels.importCph }).locator('svg').count(), 1);
+		assert.equal(await page.getByRole('button', { name: pageLabels.submit + ' ' + state.sourceName, exact: true }).locator('svg').count(), 1);
+		assert.equal(await page.getByRole('button', { name: pageLabels.importCph }).textContent(), '', 'CPH is an icon with an accessible name');
+		assert.equal(await page.getByRole('button', { name: pageLabels.submit + ' ' + state.sourceName, exact: true }).textContent(), '', 'submission keeps the source name in its tooltip, not a text button');
 		await page.addStyleTag({ content: 'body { --vscode-font-size:16px; }' });
 		assert.equal(await page.locator('header h1').evaluate(element => getComputedStyle(element).fontSize), '32px', 'upstream h1 tracks the configured body font');
 		for (const width of [260, 320, 420, 532]) {
@@ -670,12 +709,12 @@ try {
 		} else { assert.equal(await page.locator('.problem-difficulty, .problem-tags').count(), 0); }
 		if (site === 'atcoder') {
 			await page.evaluate(() => { const next = structuredClone(window.__OJ_STATE__); next.languageId = undefined; window.__OJ_STATE__ = next; window.dispatchEvent(new MessageEvent('message', { data: { type: 'state', state: next } })); });
-			await page.getByRole('combobox', { name: labels.submissionLanguage, exact: true }).locator('option[value=""]').waitFor({ state: 'attached' });
-			assert.equal(await page.getByRole('combobox', { name: labels.submissionLanguage, exact: true }).inputValue(), '', 'an unavailable explicit preference is represented by an empty selection');
+			await page.getByRole('combobox', { name: pageLabels.submissionLanguage, exact: true }).locator('option[value=""]').waitFor({ state: 'attached' });
+			assert.equal(await page.getByRole('combobox', { name: pageLabels.submissionLanguage, exact: true }).inputValue(), '', 'an unavailable explicit preference is represented by an empty selection');
 		}
-		await page.getByRole('combobox', { name: labels.submissionLanguage, exact: true }).selectOption('two');
+		await page.getByRole('combobox', { name: pageLabels.submissionLanguage, exact: true }).selectOption('two');
 		assert.deepEqual(await page.evaluate(() => window.__messages.at(-1).data), { action: 'selectLanguage', languageId: 'two' });
-		await page.getByRole('button', { name: /提交.*\.cpp/ }).click();
+		await page.getByRole('button', { name: pageLabels.submit + ' ' + state.sourceName, exact: true }).click();
 		assert.deepEqual(await page.evaluate(() => window.__messages.at(-1).data), { action: 'submit' });
 		for (const dark of [true, false]) {
 			await page.evaluate(dark => { document.body.dataset.vscodeThemeKind = dark ? 'vscode-dark' : 'vscode-light'; }, dark);
@@ -704,7 +743,7 @@ try {
 			}
 		}
 		assert.equal(themeColors[0], themeColors[1], 'syntax colors stay fixed when the editor theme changes');
-		await page.getByRole('combobox', { name: '题面语言', exact: true }).selectOption('zh-CN'); assert.deepEqual(await page.evaluate(() => window.__messages.at(-1).data), { action: 'selectLocale', locale: 'zh-CN' });
+		await page.getByRole('combobox', { name: pageLabels.statementLanguage, exact: true }).selectOption('zh-CN'); assert.deepEqual(await page.evaluate(() => window.__messages.at(-1).data), { action: 'selectLocale', locale: 'zh-CN' });
 		if (site === 'atcoder') {
 			// ABC467 E uses mathematical var nodes inside its input-format pre, not source code.
 			const format = '<section><h3>Input</h3><pre><var>N</var> <var>M</var>\n<var>A_1</var> <var>A_2</var> <var>\\ldots</var> <var>A_N</var>\n<var>B_1</var> <var>B_2</var> <var>\\ldots</var> <var>B_{N-1}</var>\n</pre></section>';
@@ -958,7 +997,7 @@ try {
 			state = { kind: 'problem', labels: localLabels, sourceName: '254.cpp', languageId: 'cpp', languages: [{ id: 'cpp', family: 'cpp', label: 'C++（g++17）' }], problem: { ref: lanqiaoProblem, title: 'A+B Problem', interactive: false, limits: [{ label: 'Time Limit', value: '1 s' }, { label: 'Memory Limit', value: '256 MB' }], difficulty: { label: '中 LV.8', color: '#faac2b' }, tags: [{ label: '基础' }, { label: 'C++' }], bodies: [{ locale: 'zh-CN', sections: [{ format: 'markdown', content: 'Compute the sum.' }] }], samples: [] } };
 			await page.setViewportSize({ width, height: 650 }); await page.goto(url); await page.locator('article').waitFor();
 			await page.addStyleTag({ content: 'body { --vscode-font-size:14px;--vscode-font-family:Segoe UI,sans-serif;--vscode-editor-background:#252931;--vscode-editor-foreground:#bbb;--vscode-button-background:#4b83ff;--vscode-button-foreground:white; }' });
-			assert.deepEqual(await page.locator('.problem-limit').allTextContents(), [localLabels['Time Limit'] + '1.00s', localLabels['Memory Limit'] + '256MB']);
+			assert.deepEqual(await page.locator('.problem-limit').allTextContents(), [labels['Time Limit'] + '1.00s', labels['Memory Limit'] + '256MB']);
 			assert.equal(await page.locator('.problem-difficulty .tag').textContent(), '中 LV.8');
 			assert.deepEqual(await page.locator('.problem-tag-list .tag').allTextContents(), ['基础', 'C++']);
 			assert.equal(await page.locator('.problem-limits').isVisible(), width > 480, 'Lanqiao follows the same metadata breakpoint as Luogu');

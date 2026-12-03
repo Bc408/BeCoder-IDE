@@ -23,13 +23,6 @@ export const beCoderHiddenFiles: Readonly<Record<string, true>> = {
 	'**/*.dSYM': true
 };
 
-const legacyBeCoderHiddenFiles = [
-	'**/*.exe',
-	'**/*.bin',
-	'**/*.bin.dSYM',
-	'**/*.dSYM'
-] as const;
-
 export function hideBeCoderFiles(excludes: FileExcludes, state: FileVisibilityState | undefined): { readonly excludes: FileExcludes; readonly state: FileVisibilityState } {
 	const updatedExcludes = { ...excludes };
 	const previous = state?.version === 1 ? { ...state.previous } : {};
@@ -73,17 +66,4 @@ export function isBeCoderHideActive(excludes: FileExcludes, effectiveExcludes: F
 
 export function isBeCoderHideActiveInAllScopes(excludes: FileExcludes, effectiveExcludes: readonly FileExcludes[]): boolean {
 	return effectiveExcludes.length > 0 && effectiveExcludes.every(effective => isBeCoderHideActive(excludes, effective));
-}
-
-export function migrateLegacyBeCoderExcludes(excludes: FileExcludes, legacyDefaultsWereApplied: boolean): FileExcludes {
-	const updatedExcludes = { ...excludes };
-	if (!legacyDefaultsWereApplied || !legacyBeCoderHiddenFiles.every(pattern => updatedExcludes[pattern] === true)) {
-		return updatedExcludes;
-	}
-	for (const pattern of legacyBeCoderHiddenFiles) {
-		if (updatedExcludes[pattern] === true) {
-			delete updatedExcludes[pattern];
-		}
-	}
-	return updatedExcludes;
 }

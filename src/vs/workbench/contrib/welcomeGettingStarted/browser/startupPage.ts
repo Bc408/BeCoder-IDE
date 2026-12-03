@@ -16,10 +16,7 @@ import { Disposable, } from '../../../../base/common/lifecycle.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { joinPath } from '../../../../base/common/resources.js';
 import { IWorkbenchLayoutService, Parts } from '../../../services/layout/browser/layoutService.js';
-import { gettingStartedInputTypeId, gettingStartedResource } from './gettingStartedInput.js';
 import { BrowserHomeCommandId } from '../../browserView/common/browserHome.js';
-import { IBrowserViewWorkbenchService } from '../../browserView/common/browserView.js';
-import { generateUuid } from '../../../../base/common/uuid.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { getTelemetryLevel } from '../../../../platform/telemetry/common/telemetryUtils.js';
@@ -27,7 +24,6 @@ import { TelemetryLevel } from '../../../../platform/telemetry/common/telemetry.
 import { IProductService } from '../../../../platform/product/common/productService.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { localize } from '../../../../nls.js';
-import { IEditorResolverService, RegisteredEditorPriority } from '../../../services/editor/common/editorResolverService.js';
 import { TerminalCommandId } from '../../terminal/common/terminal.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { AuxiliaryBarMaximizedContext } from '../../../common/contextkeys.js';
@@ -35,44 +31,7 @@ import { mainWindow } from '../../../../base/browser/window.js';
 import { getActiveElement } from '../../../../base/browser/dom.js';
 
 const configurationKey = 'workbench.startupEditor';
-const oldConfigurationKey = 'workbench.welcome.enabled';
 const telemetryOptOutStorageKey = 'workbench.telemetryOptOutShown';
-
-export class StartupPageEditorResolverContribution extends Disposable implements IWorkbenchContribution {
-
-	static readonly ID = 'workbench.contrib.startupPageEditorResolver';
-
-	constructor(
-		@IBrowserViewWorkbenchService browserViewService: IBrowserViewWorkbenchService,
-		@IEditorResolverService editorResolverService: IEditorResolverService
-	) {
-		super();
-
-		this._register(editorResolverService.registerEditor(
-			`${gettingStartedResource.scheme}:/**`,
-			{
-				id: gettingStartedInputTypeId,
-				label: localize('welcome.displayName', "Welcome Page"),
-				priority: RegisteredEditorPriority.builtin,
-			},
-			{
-				singlePerResource: true,
-				canSupportResource: uri => uri.scheme === gettingStartedResource.scheme && uri.authority === gettingStartedResource.authority,
-			},
-			{
-				createEditorInput: ({ options }) => {
-					return {
-						editor: browserViewService.getOrCreateLazy(generateUuid()),
-						options: {
-							...options,
-							pinned: false
-						}
-					};
-				}
-			}
-		));
-	}
-}
 
 export class StartupPageRunnerContribution extends Disposable implements IWorkbenchContribution {
 
@@ -184,13 +143,6 @@ function isStartupPageEnabled(configurationService: IConfigurationService, conte
 	}
 
 	const startupEditor = configurationService.inspect<string>(configurationKey);
-	if (!startupEditor.userValue && !startupEditor.workspaceValue) {
-		const welcomeEnabled = configurationService.inspect(oldConfigurationKey);
-		if (welcomeEnabled.value !== undefined && welcomeEnabled.value !== null) {
-			return welcomeEnabled.value;
-		}
-	}
-
 	return startupEditor.value === 'welcomePage'
 		|| startupEditor.value === 'readme'
 		|| (contextService.getWorkbenchState() === WorkbenchState.EMPTY && startupEditor.value === 'welcomePageInEmptyWorkbench')

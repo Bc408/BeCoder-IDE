@@ -166,24 +166,22 @@ suite('OI extension boundary', () => {
 		}
 	});
 
-	test('restores legacy Welcome tabs into the native homepage without walkthrough injection', () => {
+	test('uses the native homepage without obsolete Welcome restoration or walkthrough injection', () => {
 		const welcomeRoot = path.join(repositoryRoot, 'src', 'vs', 'workbench', 'contrib', 'welcomeGettingStarted', 'browser');
-		const page = fs.readFileSync(path.join(welcomeRoot, 'gettingStarted.ts'), 'utf8');
 		const contribution = fs.readFileSync(path.join(welcomeRoot, 'gettingStarted.contribution.ts'), 'utf8');
-		const input = fs.readFileSync(path.join(welcomeRoot, 'gettingStartedInput.ts'), 'utf8');
 		const startup = fs.readFileSync(path.join(welcomeRoot, 'startupPage.ts'), 'utf8');
 		const help = fs.readFileSync(path.join(repositoryRoot, 'src', 'vs', 'workbench', 'browser', 'actions', 'helpActions.ts'), 'utf8');
 		const notebookLayout = fs.readFileSync(path.join(repositoryRoot, 'src', 'vs', 'workbench', 'contrib', 'notebook', 'browser', 'controller', 'layoutActions.ts'), 'utf8');
 		const notebookStartup = fs.readFileSync(path.join(repositoryRoot, 'src', 'vs', 'workbench', 'contrib', 'notebook', 'browser', 'contrib', 'gettingStarted', 'notebookGettingStarted.ts'), 'utf8');
 
 		assert.match(contribution, /workbench\.action\.openWelcomePage/);
-		assert.doesNotMatch(`${page}\n${contribution}\n${input}\n${startup}`, /IWalkthroughsService|openWalkthrough|walkthroughsExtensionPoint|selectedCategory|selectedStep|restorableWalkthroughs|showAllWalkthroughs|walkthroughs\.openOnInstall|experimentalOnboarding/);
+		assert.doesNotMatch(`${contribution}\n${startup}`, /IWalkthroughsService|openWalkthrough|walkthroughsExtensionPoint|selectedCategory|selectedStep|restorableWalkthroughs|showAllWalkthroughs|walkthroughs\.openOnInstall|experimentalOnboarding|StartupPageEditorResolverContribution|workbench\.welcome\.enabled/);
 		assert.doesNotMatch(`${help}\n${notebookLayout}\n${notebookStartup}`, /IWalkthroughsService|workbench\.action\.openWalkthrough/);
 		assert.ok(!fs.existsSync(path.join(repositoryRoot, 'src', 'vs', 'workbench', 'contrib', 'remote')));
 		assert.ok(!fs.existsSync(path.join(welcomeRoot, 'gettingStartedAccessibleView.ts')));
-		assert.match(page, /class GettingStartedInputSerializer/);
-		assert.match(page, /getOrCreateLazy\(generateUuid\(\)\)/);
-		assert.match(input, /workbench\.editors\.gettingStartedInput/);
+		assert.ok(!fs.existsSync(path.join(welcomeRoot, 'gettingStarted.ts')));
+		assert.ok(!fs.existsSync(path.join(welcomeRoot, 'gettingStartedInput.ts')));
+		assert.ok(!fs.existsSync(path.join(repositoryRoot, 'src', 'vs', 'workbench', 'contrib', 'becoder', 'browser', 'beCoderNewTab.contribution.ts')));
 		assert.match(startup, /BrowserHomeCommandId/);
 		assert.ok(!fs.existsSync(path.join(welcomeRoot, 'gettingStartedList.ts')));
 		assert.ok(!fs.existsSync(path.join(welcomeRoot, 'media', 'gettingStarted.css')));
@@ -1605,7 +1603,7 @@ suite('OI extension boundary', () => {
 		const setupSource = fs.readFileSync(path.join(extensionsRoot, 'becoder.setup', 'src', 'extension.ts'), 'utf8');
 		assert.doesNotMatch(setupSource, /createDefaultClangdConfig|createDefaultClangFormatConfig|migrateWorkspaceClangdConfig/);
 		assert.doesNotMatch(setupSource, /function configureClangd/);
-		assert.match(setupSource, /removeLegacyClangdSettings/);
+		assert.doesNotMatch(setupSource, /removeLegacyClangdSettings|becoder\.clangdSettings\.v1/);
 		assert.doesNotMatch(setupSource, /editor\.unicodeHighlight/);
 		const setupManifest = readJson<{
 			contributes?: { configurationDefaults?: Record<string, unknown> };
@@ -1720,7 +1718,8 @@ suite('OI extension boundary', () => {
 		assert.match(processSource, /shell: false/);
 		const compilationSource = fs.readFileSync(path.join(extensionPath, 'src', 'compilation.ts'), 'utf8');
 		assert.match(processSource, /from '\.\/compilation'/);
-		for (const argument of ['-O2', '-Wall', '-DDEBUG', '-finput-charset=UTF-8', '-fexec-charset=UTF-8', '-fdiagnostics-color=always']) {
+		assert.match(compilationSource, /validatedCompilerFlags\(requestedFlags\)/);
+		for (const argument of ['-finput-charset=UTF-8', '-fexec-charset=UTF-8', '-fdiagnostics-color=always']) {
 			assert.ok(compilationSource.includes(argument), `Missing Runner compiler argument ${argument}`);
 		}
 		assert.doesNotMatch(processSource, /powershell(?:\.exe)?|cmd(?:\.exe)?/i);
@@ -1758,15 +1757,18 @@ suite('OI extension boundary', () => {
 		const setupManifest = readJson<{
 			contributes?: {
 				configurationDefaults?: Record<string, unknown>;
-				configuration?: { properties?: Record<string, unknown> };
+				configuration?: { properties?: Record<string, { default?: unknown; scope?: string }> };
 				commands?: readonly { command?: string }[];
 				menus?: Record<string, readonly { command?: string; when?: string }[]>;
 			};
 		}>(path.join(setupPath, 'package.json'));
 		const defaults = setupManifest.contributes?.configurationDefaults ?? {};
 		assert.ok(!Object.hasOwn(defaults, 'files.exclude'));
-		assert.deepStrictEqual(defaults['becoder.runner.cppFlags'], ['-O2', '-Wall', '-DDEBUG']);
-		assert.deepStrictEqual(defaults['becoder.runner.cFlags'], ['-O2', '-Wall', '-DDEBUG']);
+		for (const key of ['becoder.runner.cppFlags', 'becoder.runner.cFlags']) {
+			const setting = setupManifest.contributes?.configuration?.properties?.[key];
+			assert.deepStrictEqual(setting?.default, ['-O2', '-Wall', '-DDEBUG']);
+			assert.strictEqual(setting?.scope, 'application');
+		}
 		assert.ok(!Object.hasOwn(setupManifest.contributes?.configuration?.properties ?? {}, 'becoder.setup.completed'));
 		assert.ok(!Object.hasOwn(setupManifest.contributes?.configuration?.properties ?? {}, 'becoder.setup.pending'));
 		assert.ok(!setupManifest.contributes?.commands?.some(command => command.command === 'becoder.rerunFirstRunSetup'));

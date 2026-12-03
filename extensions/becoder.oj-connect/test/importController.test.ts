@@ -19,7 +19,7 @@ import type { SourceImportLease, SourcePreparationApi } from 'becoder-source';
 import type { OjAdapter } from '../src/adapters/adapter';
 import { cphSamples } from '../src/cphHost';
 
-const { createSourceServiceFixture } = require(path.resolve('extensions/becoder.setup/out-test/test/sourceServiceFixture.js')) as { createSourceServiceFixture(): SourcePreparationApi };
+const { createSourceServiceFixture } = require(path.resolve(__dirname, '../../../becoder.setup/out-test/test/sourceServiceFixture.js')) as { createSourceServiceFixture(): SourcePreparationApi };
 function testLease(root: string, release: () => Promise<void> = async () => { }): SourceImportLease { return { root, assertCurrent() { }, release }; }
 function testHost(value: Partial<ImportHost> & Pick<ImportHost, 'folders'>): ImportHost {
 	const sources = createSourceServiceFixture();

@@ -12,15 +12,12 @@ import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurati
 import { IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
-import { EditorExtensions, IEditorFactoryRegistry } from '../../../common/editor.js';
 import { workbenchConfigurationNodeBase } from '../../../common/configuration.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { BrowserHomeCommandId } from '../../browserView/common/browserHome.js';
 import { IExtensionManagementServerService } from '../../../services/extensionManagement/common/extensionManagement.js';
-import { GettingStartedInputSerializer } from './gettingStarted.js';
-import { gettingStartedInputTypeId } from './gettingStartedInput.js';
-import { StartupPageEditorResolverContribution, StartupPageRunnerContribution } from './startupPage.js';
+import { StartupPageRunnerContribution } from './startupPage.js';
 
 registerAction2(class extends Action2 {
 	constructor() {
@@ -47,8 +44,6 @@ registerAction2(class extends Action2 {
 		return accessor.get(ICommandService).executeCommand(BrowserHomeCommandId, { openToSide: toSide, preserveFocus: toSide ?? false, inactive });
 	}
 });
-
-Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).registerEditorSerializer(gettingStartedInputTypeId, GettingStartedInputSerializer);
 
 export const WorkspacePlatform = new RawContextKey<'mac' | 'linux' | 'windows' | 'webworker' | undefined>(
 	'workspacePlatform',
@@ -96,5 +91,4 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 });
 
 registerWorkbenchContribution2(WorkspacePlatformContribution.ID, WorkspacePlatformContribution, WorkbenchPhase.AfterRestored);
-registerWorkbenchContribution2(StartupPageEditorResolverContribution.ID, StartupPageEditorResolverContribution, WorkbenchPhase.BlockRestore);
 registerWorkbenchContribution2(StartupPageRunnerContribution.ID, StartupPageRunnerContribution, WorkbenchPhase.AfterRestored);

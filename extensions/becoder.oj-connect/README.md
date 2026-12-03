@@ -60,11 +60,11 @@ A recoverable first failure offers **Retry failed parts** once per task. Request
 
 Whole formulas/code may follow translated word order within their source container, retaining exact content and IDs. Paragraphs, list items, source line breaks and link/emphasis ownership remain protected. Content-validation failures retain other valid batch results before the explicit correction; cancellation and fatal connection errors still stop promptly. Validation cannot guarantee semantic accuracy.
 
-题面语言栏常驻 `zh-CN`／`en`。站点已有版本直接切换，仅显示语言名；缺失项显示 `zh-CN(未翻译)`／`en(not translated yet)`，用户选择后使用“Beacon 设置 → 题面翻译”独立配置的模型翻译，可取消。完整校验并写入应用缓存后显示 `zh-CN(译文)`／`en(translated)`，失败／取消保留原题面；公式、代码和样例保持原样。状态文案跟随题面语言，不随界面语言变化。缓存默认30题，同题双语合并，跨工作区及无Beacon根可用；Get仍重新读取站点，原文变化使旧译文失效。单纯fetchProblem读缓存或联网均不更新该缓存。
+题面语言栏常驻 `zh-CN`／`en`。站点已有版本直接切换，仅显示语言名；缺失项追加“未翻译”，译文追加“译文”，两种状态均跟随当前显示的正文语言。例如英文正文下显示 `zh-CN(not translated yet)`，中文正文下显示 `en(未翻译)`。用户选择缺失语种后使用“Beacon 设置 → 题面翻译”独立配置的模型翻译，可取消；完整校验并写入应用缓存后才切换，失败／取消保留原题面，公式、代码和样例保持原样。缓存默认30题，同题双语合并，跨工作区及无Beacon根可用；Get仍重新读取站点，原文变化使旧译文失效。单纯fetchProblem读缓存或联网均不更新该缓存。
 
 翻译状态直接显示在语言选项内，语种框下不再单独显示来源标记。进度分层显示目标语种、阶段和批次，窄屏取消按钮单独一行。AtCoder首次翻译成功会保存题面语种偏好；偏好保存失败单独提示，已完成译文保留，编译器设置刷新不会重置当前语种。
 
-Translation status appears inside the language picker: `zh-CN(译文)` / `en(translated)` for translations and `zh-CN(未翻译)` / `en(not translated yet)` for missing versions. Source-provided versions show only the language name; status wording follows the statement language regardless of the interface locale. Progress separates the target language, stage and batch count, with the cancel action on its own row in narrow views. A successful first AtCoder translation saves the preferred statement language. A preference-write failure is reported separately and retains the completed result; compiler-setting refreshes keep the current statement language.
+Translation status appears inside the language picker. Both `translated` and `not translated yet` follow the currently displayed body's language, regardless of the application locale: an English statement can show `zh-CN(translated)`, while a Chinese statement can show `en(译文)`. Source-provided versions show only the language name. Progress separates the target language, stage and batch count, with the cancel action on its own row in narrow views. A successful first AtCoder translation saves the preferred statement language. A preference-write failure is reported separately and retains the completed result; compiler-setting refreshes keep the current statement language.
 
 BeCoder 内置刷题扩展，接入洛谷、AtCoder、Codeforces、牛客 ACM 和蓝桥公开普通 C/C++ 练习。五站均已获得负责人核心闭环确认，2026-11-20 的 2.1.0 Setup 整体验收也已通过；具体站点范围、语言例外与验证边界见下文及[交付记录](../../docs/oj-connect/release-2.1.0-regression.md)。扩展依赖 BeCoder 的浏览器宿主；标准 VS Code 不提供这些私有业务接口。
 
@@ -84,7 +84,9 @@ CF 官网完整表单明确报告重复源码时，提示该题已提交过完�
 
 AtCoder 题面首次默认英文，主动选择的日／英偏好跨题、跨重启保留，缺失时仅对本题回退。五站分别按 C／C++ 保存本站编译器标识，互不覆盖；同一站点的题面和快捷键使用同一选择。无偏好时，洛谷、AtCoder、CF 和牛客统一从当前目录选择默认项：以 C++20／C17 为基准，优先 GNU/GCC、O2 和 msys2，组合偏好不能满足时向更高标准查找；同等条件选择较近的标准及较新的编译器版本。蓝桥保留本站 C++17／唯一 C 选项例外。除该例外外，明确低于基准的选项不自动选择；未标明标准的官网选项仅作最后候选，保持原名，不根据编译器版本猜测标准。已有有效偏好优先，失效或格式错误的偏好保持未选择，要求明确更换。看题时的默认选择不写入设置，用户选择或实际提交时才保存；实时目录不固定版本或语言 ID；内置采证目录用于未登录预选，不承诺当前仍可提交。输入格式保留数学排版；样例输入／输出采用双栏，对应说明置于该组下方。
 
-五站题面统一使用“时间限制”“内存限制”“题目难度”“题目标签”，限制值沿用洛谷的简洁单位格式（如 `2.00s`、`256.00MiB`），有语言区别时仅采用 C/C++；无法确认的值省略。难度和标签保留站点特色，缺失不显示。CPH 和提交按钮仅显示图标，悬停和无障碍名称保留动作说明。
+五站题面中的固定文案跟随当前实际显示的题面语言，包括样例、限制、复制、编译器提示和翻译操作；翻译未完成或失败时，继续跟随仍在显示的正文。评测详情、侧栏及软件通知继续跟随软件语言。题面统一使用“时间限制”“内存限制”“题目难度”“题目标签”及其对应英文，限制值沿用洛谷的简洁单位格式（如 `2.00s`、`256.00MiB`），有语言区别时仅采用 C/C++；无法确认的值省略。难度和标签保留站点特色，缺失不显示。CPH 和提交按钮仅显示图标，悬停和无障碍名称保留动作说明。
+
+Fixed copy inside all five sites' problem pages follows the displayed statement language, including samples, limits, copy controls, compiler hints and translation actions. Pending or failed translations keep the visible body's language. Submission details, the sidebar and application notifications continue to follow the application language.
 
 内置浏览器的 OJ Connect 分体按钮固定执行 **Get Problem**：按当前题页在工作区的站点子目录创建／打开 `.cpp`，同时打开共同题面，不自动初始化 CPH。右侧菜单保留 **Get Problem** 和 **Import to CPH** 两项；主按钮不支持当前页面时置灰，箭头仍可展开。Import to CPH 继续使用 Competitive Companion 解析页面；已接入站点支持题目采用相同站点目录和 adapter 文件名，其他题源保留 CPH 默认行为。
 
@@ -116,7 +118,7 @@ Account checks run independently per site. Automatic checks retain the last conf
 | `atcoder.statementLanguage` | 默认英文 `en`，可选中文 `zh-CN`；缺失时不自动翻译 |
 | `statementOnLeft` | 默认关闭，源码在左；开启后题面、浏览器与评测页在左，下次主动打开时按新方向排列，完成后聚焦源码 |
 
-AtCoder、CF 题面先显示，编译器目录后台只读各自官方提交页，不建立提交事务或读取本人提交列表；关闭或重开面板会取消旧目录请求。未登录或目录暂不可读时仍显示已采证选项，登录后自动读取当前目录。CF 的采证选项来自此前官方表单，AtCoder C++23 来自实交采证，C23 名称来自官方规则页；尚未核实的 C23 数字 ID 不猜测，预选在登录后按名称及语言族唯一匹配真实 ID，匹配失败必须明确重新选择，内部预选标识绝不发送。牛客看题只读题页引用的实际语言资源，目录失败仍保留题面。重新打开题面、准备提交取得新目录时也同步刷新同题面板，提交前仍重新校验。建议从实际目录选择版本；清空编译器设置后恢复当前默认选择。旧版 AtCoder 本机偏好首次激活时迁入设置，不覆盖已有显式值，迁移成功才删除旧键。迁移写入失败会提示并保留未迁移项，扩展仍可使用。
+AtCoder、CF 题面先显示，编译器目录后台只读各自官方提交页，不建立提交事务或读取本人提交列表；关闭或重开面板会取消旧目录请求。未登录或目录暂不可读时仍显示已采证选项，登录后自动读取当前目录。CF 的采证选项来自此前官方表单，AtCoder C++23 来自实交采证，C23 名称来自官方规则页；尚未核实的 C23 数字 ID 不猜测，预选在登录后按名称及语言族唯一匹配真实 ID，匹配失败必须明确重新选择，内部预选标识绝不发送。牛客看题只读题页引用的实际语言资源，目录失败仍保留题面。重新打开题面、准备提交取得新目录时也同步刷新同题面板，提交前仍重新校验。建议从实际目录选择版本；清空编译器设置后恢复当前默认选择。编译器与题面语言偏好只使用当前个人设置，不再读取或迁移早期版本的 AtCoder 本机偏好。
 
 独立 OJ Connect 活动栏入口提供五站登录摘要，与内置浏览器共用登录。CF 摘要读取当前持久 Session 的官方账号；蓝桥读取主站 basic，名称动作固定打开已采证 Passport 登录入口，不猜个人主页。暂时无法核对时保留上次确认结果并标示“暂未确认”，无旧结果时显示“暂时无法确认”；退出登录在官网页面完成。没有题库、比赛、社交或专栏入口。
 

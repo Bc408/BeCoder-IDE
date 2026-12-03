@@ -91,7 +91,7 @@ test('browser Get opens its editor URI, reuses the shortcut panel and retains CP
 		for (const [directory, byContest] of [['plain', false], ['practice % # 中文', true]] as const) {
 			const workspace = path.join(root, directory); fs.mkdirSync(workspace);
 			const layouts: string[] = [], imports: string[] = [];
-			const { createSourceServiceFixture } = require(path.resolve('extensions/becoder.setup/out-test/test/sourceServiceFixture.js'));
+			const { createSourceServiceFixture } = require(path.resolve(__dirname, '../../../becoder.setup/out-test/test/sourceServiceFixture.js'));
 			const shared = createSourceServiceFixture();
 			const panels = new ProblemPanel({}, { preferredLanguage: () => undefined,
 				preparePresentation: async (uri: string) => { layouts.push(uri); return { sourceColumn: 1, readingColumn: 2 }; },

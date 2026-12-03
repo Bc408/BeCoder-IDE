@@ -188,7 +188,8 @@ test('background compiler commands cancel promptly and ignore a late catalogue r
 test('shortcut sends with noncancelable status and preserves the manual verification fallback', async () => {
 	const Module = require('module'), original = Module._load;
 	const commands = new Map<string, (...args: unknown[]) => Promise<void>>(), locations: number[] = [];
-	let shown = false, disposed = false, migrationWrite = true;
+	let shown = false, disposed = false;
+	const configurationWrites: unknown[][] = [], legacyReads: string[] = [];
 	let entered!: () => void, finish!: (value: unknown) => void;
 	const sending = new Promise<void>(resolve => { entered = resolve; });
 	const cancelled: unknown[][] = [];
@@ -224,7 +225,7 @@ test('shortcut sends with noncancelable status and preserves the manual verifica
 				return undefined;
 			}
 		},
-		workspace: { isTrusted: true, getWorkspaceFolder: () => undefined, getConfiguration: () => ({ get: () => undefined, inspect: () => undefined, update: async () => { if (migrationWrite) { migrationWrite = false; throw new Error('settings write failed'); } } }), onDidChangeConfiguration: (listener: typeof configurationChanged) => { configurationChanged = listener; return disposable(); }, onDidGrantWorkspaceTrust: (listener: typeof trustGranted) => { trustGranted = listener; return disposable(); } },
+		workspace: { isTrusted: true, getWorkspaceFolder: () => undefined, getConfiguration: () => ({ get: () => undefined, inspect: () => undefined, update: async (...args: unknown[]) => { configurationWrites.push(args); } }), onDidChangeConfiguration: (listener: typeof configurationChanged) => { configurationChanged = listener; return disposable(); }, onDidGrantWorkspaceTrust: (listener: typeof trustGranted) => { trustGranted = listener; return disposable(); } },
 		window: {
 			createStatusBarItem: () => status,
 			showWarningMessage: async (message: string, ...actions: string[]) => { warnings.push(message); notices.push({ message, actions }); const choice = chooseAction; chooseAction = undefined; return choice; },
@@ -246,7 +247,11 @@ test('shortcut sends with noncancelable status and preserves the manual verifica
 	try {
 		const extension = require('../src/extension');
 		const legacy = new Map([['atcoder.language.cpp', '6017']]);
-		await extension.activate({ subscriptions: [], globalState: { get: (key: string) => legacy.get(key), update: async (key: string) => { legacy.delete(key); } } });
+		await extension.activate({ subscriptions: [], globalState: { get: (key: string) => { legacyReads.push(key); return legacy.get(key); }, update: async (key: string) => { legacy.delete(key); } } });
+		assert.deepStrictEqual(configurationWrites, [], 'activation must not migrate old choices into current settings');
+		assert.deepStrictEqual(legacyReads, [], 'activation must not read historical preferences');
+		assert.strictEqual(legacy.get('atcoder.language.cpp'), '6017');
+		assert.deepStrictEqual(warnings, []);
 		const refresh = login.refresh.bind(login), resets: unknown[] = [];
 		const captureRefresh = async (options: Parameters<typeof login.refresh>[0]) => { resets.push(options); };
 		login.refresh = captureRefresh;
@@ -264,9 +269,6 @@ test('shortcut sends with noncancelable status and preserves the manual verifica
 		await commands.get('becoder.ojConnect.refreshAccounts')!();
 		assert.deepStrictEqual(resets.at(-1), { manual: true }, 'the public refresh action provides view progress');
 		login.refresh = refresh;
-		assert.strictEqual(legacy.get('atcoder.language.cpp'), '6017', 'failed migration preserves the old preference');
-		assert.strictEqual(warnings.length, 1, 'migration failure warns once without disabling commands');
-		warnings.length = 0;
 		assert.ok(commands.has('_becoder.ojConnect.luogu.askCaptcha'), 'native verification must use the extension prompt');
 		const submitting = commands.get('becoder.ojConnect.submit')!();
 		await sending;

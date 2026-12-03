@@ -16,6 +16,8 @@ import React, { useEffect, useId, useRef } from 'react';
 import { VSCodeButton, VSCodeDropdown, VSCodeOption } from './uiToolkit';
 import SubmissionControls from './submissionControls';
 import type { PanelState } from '../../src/views/model';
+import { localizeLabels } from '../../src/views/labels';
+import chineseLabels from '../../l10n/bundle.l10n.zh-cn.json';
 import type { Section } from '../../src/domain';
 import { contentFragment, highlightCodeBlocks } from '../content';
 import { lanqiaoStatement } from '../lanqiaoStatement';
@@ -25,14 +27,16 @@ import CopyablePre from './copyablePre';
 import { installCodeCopyButtons } from './codeCopy';
 import { CphIcon, RetranslateIcon, Spinner, Tag, resourceText } from './presentation';
 
-// Keep each statement language's status in that language, independently of the UI locale.
+// Fixed picker statuses follow the displayed statement, independently of the UI locale.
 const statementStatus = {
 	// allow-any-unicode-next-line
 	'zh-CN': { missing: '未翻译', translated: '译文' },
 	en: { missing: 'not translated yet', translated: 'translated' }
 };
 
-function Content({ section, url, scope, lanqiao = false, problemTitle }: { section: Section; url: string; scope: string; lanqiao?: boolean; problemTitle?: string }) {
+const translations: Readonly<Record<string, string>> = chineseLabels;
+
+function Content({ section, url, scope, labels, lanqiao = false, problemTitle }: { section: Section; url: string; scope: string; labels: Record<string, string>; lanqiao?: boolean; problemTitle?: string }) {
 	const root = useRef<HTMLElement>(null);
 	useEffect(() => {
 		let disposed = false, cleanup: (() => void) | undefined, syntax: { dispose(): void } | undefined;
@@ -41,7 +45,7 @@ function Content({ section, url, scope, lanqiao = false, problemTitle }: { secti
 		article.setAttribute('aria-busy', 'true');
 		const pending = document.createElement('span');
 		pending.setAttribute('role', 'status');
-		pending.textContent = window.__OJ_STATE__.labels.rendering;
+		pending.textContent = labels.rendering;
 		article.append(pending);
 		const render = async () => {
 			const tree = await send<Root>({ action: 'renderContent', content: section.content, format: section.format });
@@ -49,34 +53,36 @@ function Content({ section, url, scope, lanqiao = false, problemTitle }: { secti
 			article.replaceChildren(contentFragment(lanqiao && section.format === 'markdown' ? lanqiaoStatement(tree, problemTitle) : tree, section.format === 'html' ? scope : undefined));
 			syntax = highlightCodeBlocks(article);
 			article.setAttribute('aria-busy', 'false');
-			cleanup = installCodeCopyButtons(article, window.__OJ_STATE__.labels);
+			cleanup = installCodeCopyButtons(article, labels);
 		};
 		void render().catch(() => {
 			if (!disposed) {
 				article.setAttribute('aria-busy', 'false');
 				const error = document.createElement('p');
 				error.setAttribute('role', 'alert');
-				error.textContent = window.__OJ_STATE__.labels.renderFailed;
+				error.textContent = labels.renderFailed;
 				article.replaceChildren(error);
 			}
 		});
 		return () => { disposed = true; syntax?.dispose(); cleanup?.(); };
-	}, [section.format, section.content, url, scope, lanqiao, problemTitle]);
+	}, [section.format, section.content, url, scope, lanqiao, problemTitle, labels.rendering, labels.renderFailed, labels.copy, labels.copied, labels.copyFailed]);
 	return <article className={'luogu-markdown'} ref={root} />;
 }
 
 // Cropped from viewProblem/app.tsx: the original header, controls and paired sample layout.
-export default function Problem({ state }: { state: PanelState }) {
-	const scope = useId() + (state.locale ?? '');
-	const data = state.problem!, problemId = data.ref.site === 'nowcoder' ? data.ref.nativeId.replace(/^problem\//, 'NC').replace(/^contest\//, '').replace('/', ' / ') : data.ref.nativeId.split('/').at(-1)!, languagesList = ['zh-CN', 'en'] as const;
-	const choosedLanguage = state.locale ?? data.bodies[0]?.locale;
+export default function Problem({ state: inputState }: { state: PanelState }) {
+	const data = inputState.problem!, problemId = data.ref.site === 'nowcoder' ? data.ref.nativeId.replace(/^problem\//, 'NC').replace(/^contest\//, '').replace('/', ' / ') : data.ref.nativeId.split('/').at(-1)!, languagesList = ['zh-CN', 'en'] as const;
+	const choosedLanguage = inputState.locale ?? data.bodies[0]?.locale;
 	const problemContent = data.bodies.find(body => body.locale === choosedLanguage) ?? data.bodies[0];
+	const statusLabels = statementStatus[problemContent?.locale === 'zh-CN' ? 'zh-CN' : 'en'];
+	const scope = useId() + (problemContent?.locale ?? '');
+	const state = { ...inputState, labels: localizeLabels(message => problemContent?.locale === 'zh-CN' ? translations[message] ?? message : message) };
 	const title = problemContent?.title ?? data.title;
 	const translation = state.translation;
 	const translationPhase = translation?.phase && state.labels[{ waiting: 'translationWaiting', receiving: 'translationReceiving', validating: 'translationValidating', saving: 'translationSaving', retry: 'translationRetry' }[translation.phase]];
 	const content = (notes: boolean) => problemContent?.sections.filter(section => section.kind !== 'sample-explanation' && (section.kind === 'notes') === notes).map((section, index) => <div key={index}>
 		{section.heading && <h2>{section.heading}</h2>}
-		<Content section={section} url={data.ref.url} scope={scope} lanqiao={data.ref.site === 'lanqiao'} problemTitle={!notes && index === 0 ? data.title : undefined} />
+		<Content section={section} url={data.ref.url} scope={scope} labels={state.labels} lanqiao={data.ref.site === 'lanqiao'} problemTitle={!notes && index === 0 ? data.title : undefined} />
 	</div>);
 	return <>
 		<header>
@@ -87,7 +93,7 @@ export default function Problem({ state }: { state: PanelState }) {
 						onChange={event => { void send({ action: 'selectLocale', locale: event.target.value as 'zh-CN' | 'en' }).catch(() => undefined); }}>
 						{languagesList.map(locale => {
 							const body = data.bodies.find(body => body.locale === locale);
-							const status = !body ? statementStatus[locale].missing : body.origin === 'translation' ? statementStatus[locale].translated : undefined;
+							const status = !body ? statusLabels.missing : body.origin === 'translation' ? statusLabels.translated : undefined;
 							return <VSCodeOption value={locale} key={locale}>{locale + (status ? '(' + status + ')' : '')}</VSCodeOption>;
 						})}
 					</VSCodeDropdown>
@@ -121,9 +127,9 @@ export default function Problem({ state }: { state: PanelState }) {
 				<h2>{state.labels.samples}</h2>
 				<div className={'problemSamples'}>
 					{data.samples.map(({ input, output }, id) => <div key={id} className={'sample-grid'}>
-						<div><h3>{state.labels.input}#{id + 1}</h3><CopyablePre><code>{input}</code></CopyablePre></div>
-						<div><h3>{state.labels.output}#{id + 1}</h3><CopyablePre><code>{output}</code></CopyablePre></div>
-						{problemContent?.sections.filter(section => section.kind === 'sample-explanation' && section.sampleIndex === id).map((section, index) => <div className={'sample-explanation'} key={index}><h3>{state.labels.sampleExplanation} #{id + 1}</h3><Content section={section} url={data.ref.url} scope={scope} /></div>)}
+						<div><h3>{state.labels.input}#{id + 1}</h3><CopyablePre labels={state.labels}><code>{input}</code></CopyablePre></div>
+						<div><h3>{state.labels.output}#{id + 1}</h3><CopyablePre labels={state.labels}><code>{output}</code></CopyablePre></div>
+						{problemContent?.sections.filter(section => section.kind === 'sample-explanation' && section.sampleIndex === id).map((section, index) => <div className={'sample-explanation'} key={index}><h3>{state.labels.sampleExplanation} #{id + 1}</h3><Content section={section} url={data.ref.url} scope={scope} labels={state.labels} /></div>)}
 					</div>)}
 				</div>
 			</div>}

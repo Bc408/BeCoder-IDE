@@ -201,7 +201,7 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 			showInformationMessage: async (message: string) => { information.push(message); return undefined; }
 		}
 	};
-	const { createSourceServiceFixture } = require(path.resolve('extensions/becoder.setup/out-test/test/sourceServiceFixture.js'));
+	const { createSourceServiceFixture } = require(path.resolve(__dirname, '../../../becoder.setup/out-test/test/sourceServiceFixture.js'));
 	const shared: SourcePreparationApi = createSourceServiceFixture({ api: vscode });
 	const extensionPath = require.resolve('../src/extension'), messagesPath = require.resolve('../src/messages'); delete require.cache[extensionPath]; delete require.cache[messagesPath];
 	Module._load = function (id: string, ...args: unknown[]) {

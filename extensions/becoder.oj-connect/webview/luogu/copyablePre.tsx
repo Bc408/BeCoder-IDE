@@ -16,8 +16,8 @@ import React, { useEffect, useRef } from 'react';
 import { installCodeCopyButtons } from './codeCopy';
 
 /** Samples and compiler output share the statement's native copy control. */
-export default function CopyablePre({ children }: { children: React.ReactNode }) {
+export default function CopyablePre({ children, labels = window.__OJ_STATE__.labels }: { children: React.ReactNode; labels?: Record<string, string> }) {
 	const pre = useRef<HTMLPreElement>(null);
-	useEffect(() => installCodeCopyButtons(pre.current!, window.__OJ_STATE__.labels), []);
+	useEffect(() => installCodeCopyButtons(pre.current!, labels), [labels.copy, labels.copied, labels.copyFailed]);
 	return <pre ref={pre}>{children}</pre>;
 }

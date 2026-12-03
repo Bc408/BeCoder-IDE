@@ -6,14 +6,9 @@
 import assert from 'assert';
 import { suite, test } from 'node:test';
 
-import { beCoderHiddenFiles, hideBeCoderFiles, isBeCoderHideActive, isBeCoderHideActiveInAllScopes, migrateLegacyBeCoderExcludes, showBeCoderFiles } from '../src/fileVisibility';
+import { beCoderHiddenFiles, hideBeCoderFiles, isBeCoderHideActive, isBeCoderHideActiveInAllScopes, showBeCoderFiles } from '../src/fileVisibility';
 
 suite('BeCoder file visibility', () => {
-	test('keeps a clean profile unchanged until hide is requested', () => {
-		assert.deepStrictEqual(migrateLegacyBeCoderExcludes({}, false), {});
-		assert.strictEqual(isBeCoderHideActive({}), false);
-	});
-
 	test('hides the complete managed set and restores only changed values', () => {
 		const initial = {
 			'**/*.exe': false,
@@ -77,29 +72,4 @@ suite('BeCoder file visibility', () => {
 		assert.deepStrictEqual(showBeCoderFiles(second.excludes, second.state), { '**/*.exe': false });
 	});
 
-	test('legacy migration removes only the complete v4 fingerprint', () => {
-		const legacy = {
-			'**/.*': true,
-			'**/*.exe': true,
-			'**/*.bin': true,
-			'**/*.bin.dSYM': true,
-			'**/*.dSYM': true,
-			'**/build': true
-		};
-		assert.deepStrictEqual(migrateLegacyBeCoderExcludes(legacy, true), {
-			'**/.*': true,
-			'**/build': true
-		});
-	});
-
-	test('legacy migration preserves a user-modified partial fingerprint', () => {
-		const legacy = {
-			'**/.*': true,
-			'**/*.exe': true,
-			'**/*.bin': false,
-			'**/*.bin.dSYM': true,
-			'**/*.dSYM': true
-		};
-		assert.deepStrictEqual(migrateLegacyBeCoderExcludes(legacy, true), legacy);
-	});
 });

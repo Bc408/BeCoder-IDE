@@ -542,12 +542,16 @@ export function createGenerator(readConnection: () => PromiseLike<Connection>, f
 				if (count <= already || count < 1) { throw new BeaconPreparationError(); }
 				const prefix = state.units.slice(0, count), tailUnits = state.units.slice(count), question = state.units.findLast(unit => unit.isUserQuestion);
 				const tail = [...(question && !tailUnits.includes(question) ? question.messages : []), ...tailUnits.flatMap(unit => [...unit.messages])];
-				requestPhase = 'compaction';
-				let summary: string;
-				try { summary = (await compactBeaconContext({ model, prepared: { ...input, phase: 'compaction' }, units: prefix.slice(already), old, tail, context: capabilities.tools ? context?.compactionView?.() : undefined, parameters: connection.parameters, providerOptions, prepareMessages, steps }, requestSignal)).summary; }
-				finally { requestPhase = 'answer'; }
 				const last = prefix.at(-1)!;
-				const candidate: BeaconCompaction = { schemaVersion: 1, coveredThrough: { messageId: last.messageId, unit: last.unitIndex }, prefixSha256: prefixFingerprint(prefix), summary, createdAt: Date.now(), ...(old ? { inputCompaction: { prefixSha256: old.prefixSha256, summarySha256: beaconFingerprint(old.summary) } } : {}) };
+				const candidate: BeaconCompaction = { schemaVersion: 1, coveredThrough: { messageId: last.messageId, unit: last.unitIndex }, prefixSha256: prefixFingerprint(prefix), summary: '', createdAt: 0, ...(old ? { inputCompaction: { prefixSha256: old.prefixSha256, summarySha256: beaconFingerprint(old.summary) } } : {}) };
+				// Reserve the unchanged answer contract and retained question/tool batch,
+				// including media, before assigning the summary's share of the 60% goal.
+				const retained = measureBeaconRequest(prepared(prompt.system, prepareMessages(projectCompaction(state.units, candidate)), declarations));
+				const summaryTargetTokens = Math.max(0, measured.target - retained.estimatedInput);
+				requestPhase = 'compaction';
+				try { candidate.summary = (await compactBeaconContext({ model, prepared: { ...input, phase: 'compaction' }, units: prefix.slice(already), old, tail, context: capabilities.tools ? context?.compactionView?.() : undefined, parameters: connection.parameters, providerOptions, prepareMessages, steps, summaryTargetTokens }, requestSignal)).summary; }
+				finally { requestPhase = 'answer'; }
+				candidate.createdAt = Date.now();
 				projection = prepareMessages(projectCompaction(state.units, candidate));
 				const after = measureBeaconRequest(prepared(prompt.system, projection, declarations));
 				if (after.estimatedInput >= measured.estimatedInput || after.estimatedInput >= measured.trigger || after.estimatedInput > after.budget) { throw new Error('beacon-compaction-no-gain'); }
@@ -557,15 +561,18 @@ export function createGenerator(readConnection: () => PromiseLike<Connection>, f
 			while (true) {
 				const checkpoint = () => ({ type: 'protocol' as const, sequence: protocol.consumedSequence, turn: { provider: connection.provider, baseURL: connection.baseURL, model: connection.model, messages: protocol.messages, stepEnds: protocol.stepEnds.slice(0, protocol.consumedSequence) } });
 				const attemptController = new AbortController();
+				let preparationFailed = false;
 				const result = streamText({
 					model,
 					system: prompt.system,
 					messages: requestMessages,
 					prepareStep: async ({ messages }) => {
-						if (observerError) { throw observerError; }
-						const current = newlyClosed ? [...messages.slice(0, -newlyClosed.count), ...normalizeNewToolFailures(messages.slice(-newlyClosed.count), newlyClosed.failures)] : messages;
-						newlyClosed = undefined;
-						return { messages: await prepareAnswer(prepareMessages(current)), maxOutputTokens };
+						try {
+							if (observerError) { throw observerError; }
+							const current = newlyClosed ? [...messages.slice(0, -newlyClosed.count), ...normalizeNewToolFailures(messages.slice(-newlyClosed.count), newlyClosed.failures)] : messages;
+							newlyClosed = undefined;
+							return { messages: await prepareAnswer(prepareMessages(current)), maxOutputTokens };
+						} catch (error) { preparationFailed = true; throw error; }
 					},
 					providerOptions,
 					// SDK's default logger includes request bodies. Report through the
@@ -661,9 +668,12 @@ export function createGenerator(readConnection: () => PromiseLike<Connection>, f
 					if (observerError) { throw observerError; }
 				} catch (error) {
 					attemptController.abort();
-					if (!requestSignal.aborted && !stepStarted && !repairUsed && (error instanceof BeaconPreparationError || error instanceof RequestRejectedError && error.code === 'CONTEXT_TOO_LARGE')) { requestMessages = await prepareAnswer(requestMessages, true); continue; }
-					if (await recovery.retryStream(error)) { continue; }
-					throw recovery.wrap(error);
+					// Preparing a request may already have read fixed records or attempted
+					// publication. Its failure must not replay the whole preparation.
+					if (!preparationFailed && await recovery.retryStream(error)) { continue; }
+					const failure = recovery.wrap(error);
+					if (!requestSignal.aborted && !stepStarted && !repairUsed && (failure instanceof BeaconPreparationError || failure instanceof RequestRejectedError && failure.code === 'CONTEXT_TOO_LARGE')) { requestMessages = await prepareAnswer(requestMessages, true); continue; }
+					throw failure;
 				} finally { attemptController.abort(); }
 				break;
 			}

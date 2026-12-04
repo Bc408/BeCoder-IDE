@@ -52,7 +52,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	let draftTail = Promise.resolve();
 	const pendingWork = new Set<Promise<void>>();
 	const track = (work: Promise<void>): Promise<void> => {
-		const tracked = work.finally(() => pendingWork.delete(tracked)); pendingWork.add(tracked); return tracked;
+		const tracked = work.catch(error => { if (alive) { attachmentNotice(error); } }).finally(() => pendingWork.delete(tracked)); pendingWork.add(tracked); return tracked;
 	};
 	const interruptedDrafts = new Map<string, { conversation: Conversation; revision?: number }>();
 	const homes = new Map<string, { id?: string; hasDraft: boolean }>();
@@ -421,7 +421,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 					await native.refresh(); permission = native.permission;
 					if ((!modeDraft || !native.state.usable) && !temporary && !native.consumingWorkspace && !busy()) { await returnHome(); }
 					else if (!modeDraft && temporary && native.consumingWorkspace && !busy()) { await replaceHistory(await native.bindHistory()); await restoreWorkspace(false); }
-					if (!modeDraft && !busy() && !history.snapshot.persisting && !history.snapshot.saveFailed && !historyUnreadable && native.consumingWorkspace && binding.root === native.state.root) { history.refresh(await native.metadata(history.currentConversation)); }
+					if (!modeDraft && !busy() && !history.snapshot.persisting && !history.snapshot.saveFailed && !historyUnreadable && native.consumingWorkspace && binding.root === native.state.root) {
+						const owner = history, scope = native.captureScope();
+						const metadata = await native.metadata();
+						if (alive && history === owner && !modeDraft && !busy() && native.consumingWorkspace
+							&& (['slot', 'root', 'usable', 'mode', 'epoch', 'activeId'] as const).every(key => scope[key] === native.state[key])) { owner.refresh(metadata); }
+					}
 				} while (refreshPending && alive);
 			} catch (error) { attachmentNotice(error); }
 			finally { refreshing = undefined; publish(); }
@@ -623,11 +628,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			}
 			await draftTail;
 			const previousDraftText = draft().text;
+			const previousInputRevision = inputRevision;
 			const remainingText = previousDraftText === text && inputRevision === sentInputRevision ? '' : previousDraftText;
 			const sentAttachments = new Set(captured.map(item => item.id));
 			const remainingAttachments = attachments().filter(item => !sentAttachments.has(item.id));
-			await setDraft(remainingText, remainingAttachments);
 			try {
+				await setDraft(remainingText, remainingAttachments);
 				// Draft persistence can yield after the first admission check.
 				await native.refreshForRequest();
 				controller.signal.throwIfAborted();
@@ -635,7 +641,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 				{
 					const restored = draftTail.then(async () => {
 						const current = draft(); const currentIds = new Set(current.attachments.map(item => item.id));
-						await setDraft(current.text === remainingText ? previousDraftText : current.text, [...captured.filter(item => !currentIds.has(item.id)), ...current.attachments]);
+						await setDraft(inputRevision === previousInputRevision && current.text === remainingText ? previousDraftText : current.text, [...captured.filter(item => !currentIds.has(item.id)), ...current.attachments]);
 					});
 					draftTail = restored.catch(attachmentNotice); await restored;
 				}
@@ -646,6 +652,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			completion = session.send(text, next.generate, next.source, next.files, captured, transition);
 
 			rollback = undefined;
+			void view?.webview.postMessage({ type: 'sendAccepted', text, editRevision, activeId, conversationId: history.snapshot.activeId, viewKey: sentViewKey, conversationViewKey: viewKey() });
 			if (home()?.id === activeId || consumedSource?.id === home()?.id) { homes.delete(native.state.root!); }
 			if (consumeTemporary) { temporaryDrafts.delete(native.state.root ?? ''); }
 			if (consumedSource) {
@@ -653,7 +660,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 				catch { requestNotice = { id: Date.now(), text: vscode.l10n.t('The new conversation accepted your question, but the original draft could not be cleared. It is still saved in the original conversation.') }; }
 			}
 			await recordView();
-			void view?.webview.postMessage({ type: 'sendAccepted', text, editRevision, activeId, conversationId: history.snapshot.activeId, viewKey: sentViewKey, conversationViewKey: viewKey() });
 		} catch (error) {
 			if (rollback) { try { await rollback(); } catch (restoreError) { attachmentNotice(restoreError); } }
 			if (!controller.signal.aborted) { attachmentNotice(error); }

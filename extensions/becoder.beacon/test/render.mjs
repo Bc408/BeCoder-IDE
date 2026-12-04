@@ -432,16 +432,17 @@ async function renderExistingUI(context) {
 	const errors = [];
 	page.on('pageerror', error => errors.push(error.message));
 	await page.addInitScript(() => {
-		let state = { type: 'snapshot', screen: 'home', activeId: '', canSend: true, temporary: true, viewKey: 'test::', attachments: [], messages: [], history: [], busy: false, responseBusy: false, saveFailed: false, historyUnreadable: false, error: '', permission: 'none', webEnabled: true, context: { slot: 'test', usable: false, workspaceState: 'none', mode: 'blackout', epoch: 0, busy: false, runtimeBusy: false, collectionPending: false, recent: [] } };
+		let state = { type: 'snapshot', screen: 'home', activeId: '', generation: 0, canSend: true, temporary: true, viewKey: 'test::home:0', attachments: [], messages: [], history: [], busy: false, responseBusy: false, saveFailed: false, historyUnreadable: false, error: '', permission: 'none', webEnabled: true, context: { slot: 'test', usable: false, workspaceState: 'none', mode: 'blackout', epoch: 0, busy: false, runtimeBusy: false, collectionPending: false, recent: [] } };
 		// Produce complete current host snapshots. Individual cases patch fixture state.
 		window.fixtureSnapshot = (patch, origin) => {
 			if (patch.type !== 'snapshot') { window.postMessage(patch, origin); return; }
-			const previousView = state.viewKey;
+			const previousView = state.viewKey, previousId = state.activeId, previousScreen = state.screen;
 			state = { ...state, ...patch };
 			if (patch.busy !== undefined && patch.responseBusy === undefined) { state.responseBusy = patch.busy; }
 			if (patch.context !== undefined) { state.context = { runtimeBusy: false, collectionPending: false, ...patch.context }; }
 			if (patch.screen === undefined && patch.messages !== undefined) { state.screen = patch.messages.length ? 'conversation' : 'home'; }
-			state.viewKey = `${state.context.slot}:${state.context.root ?? ''}:${state.activeId}`;
+			if (patch.generation === undefined && (state.activeId !== previousId || state.screen !== previousScreen)) { state.generation++; }
+			state.viewKey = patch.viewKey ?? `${state.context.slot}:${state.context.root ?? ''}:${state.screen}:${state.generation}`;
 			if (state.viewKey !== previousView && patch.draftText === undefined) { state.draftText = ''; }
 			state.temporary = !state.context.usable || state.context.mode === 'blackout';
 			window.postMessage(state, origin);
@@ -541,13 +542,34 @@ async function renderExistingUI(context) {
 	await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 	assert.equal(await sameTextInput.inputValue(), '同样的问题', 'A late send acknowledgement preserves a new draft even when its text matches the sent question');
 	await page.evaluate(send => {
-		const previous = window.fixtureState(); const current = `${previous.context.slot}:${previous.context.root ?? ''}:accepted-destination`;
+		const previous = window.fixtureState(); const current = `${previous.context.slot}:${previous.context.root ?? ''}:${previous.screen}:${previous.generation + 1}`;
 		window.fixtureSnapshot({ type: 'snapshot', activeId: 'accepted-destination', draftText: '', acceptedInputView: { previous: previous.viewKey, current, editRevision: send.editRevision } }, '*');
 	}, originalSend);
 	await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 	assert.equal(await sameTextInput.inputValue(), '同样的问题', 'An accepted destination snapshot cannot erase newer local input still in flight');
 	await sameTextInput.press('End'); await sameTextInput.pressSequentially('继续');
 	assert.equal(await sameTextInput.inputValue(), '同样的问题继续');
+	// A follow-up changes the host view generation without changing the conversation.
+	await page.evaluate(() => window.fixtureSnapshot({ type: 'snapshot', activeId: 'same-conversation', screen: 'conversation', busy: false, draftText: '', messages: [{ id: 1, role: 'user', text: 'existing question', status: 'complete', activities: [] }, { id: 2, role: 'assistant', text: 'existing answer', status: 'complete', activities: [] }] }, '*'));
+	await page.getByText('existing answer', { exact: true }).waitFor();
+	const conversationScroll = await page.locator('.conversation-scroll').elementHandle();
+	await openEdit(); await editDraft.fill('unfinished message edit');
+	await sameTextInput.fill('follow-up question'); await page.locator('button.send').click();
+	const followup = await page.evaluate(() => window.messages.findLast(message => message.type === 'send'));
+	await sameTextInput.fill('next draft');
+	await page.evaluate(send => {
+		const previous = window.fixtureState(), generation = previous.generation + 1;
+		const current = `${previous.context.slot}:${previous.context.root ?? ''}:${previous.screen}:${generation}`;
+		window.fixtureSnapshot({ type: 'snapshot', generation, draftText: '', busy: true, acceptedInputView: { previous: send.viewKey, current, editRevision: send.editRevision } }, '*');
+	}, followup);
+	await editFrame();
+	assert.equal(await sameTextInput.inputValue(), 'next draft', 'A follow-up snapshot preserves edits made after submission in the same conversation');
+	assert.equal(await editDraft.count(), 0, 'The accepted view clears the previous message editor');
+	assert.deepStrictEqual(await page.evaluate(() => window.messages.findLast(message => message.type === 'draft')), { type: 'draft', text: 'next draft', viewKey: await page.evaluate(() => window.fixtureState().viewKey) });
+	assert.ok(await conversationScroll.evaluate(element => element === document.querySelector('.conversation-scroll')), 'The same conversation keeps its scroll container mounted across sends');
+	await page.evaluate(send => window.postMessage({ type: 'sendAccepted', text: send.text, viewKey: send.viewKey, editRevision: send.editRevision }, '*'), followup);
+	await editFrame(); assert.equal(await sameTextInput.inputValue(), 'next draft', 'The old-view acknowledgement cannot clear the transferred draft');
+	await page.evaluate(() => window.fixtureSnapshot({ type: 'snapshot', busy: false, draftText: 'next draft' }, '*'));
 	await page.evaluate(() => { window.acceptSends = true; });
 	// Navigation keeps interaction locked without dimming otherwise available controls.
 	await page.evaluate(() => window.fixtureSnapshot({ type: 'snapshot', screen: 'home', activeId: '', messages: [], busy: false, responseBusy: false, navigationBusy: false, configured: true, canSend: true, permission: 'workspace', draftText: 'next question', context: { slot: 'test', root: 'C:/example', usable: true, workspaceState: 'ready', mode: 'spot', busy: false, runtimeBusy: false, collectionPending: false, recent: [] }, history: [{ id: 'visual-chat', title: 'Visual chat', updatedAt: Date.now() }] }, '*'));

@@ -56,11 +56,9 @@ export class CommandLuoguHost implements LuoguHost {
 		return { handle: value.handle, languages, hasDraft: value.hasDraft };
 	}
 	async send(handle: string, payload: ILuoguSourcePayload): Promise<SubmissionOutcome> { return validateOutcome(await this.call('send', handle, payload)); }
-	async readProblem(problem: ProblemRef): Promise<ProblemDocument> {
+	async readProblem(problem: ProblemRef, signal?: AbortSignal): Promise<ProblemDocument> {
 		if (problem.site !== 'luogu') { invalid(); }
-		const value = validateProblem(await this.call('readProblem', problem));
-		if (value.ref.url !== problem.url) { invalid(); }
-		return value;
+		return readStatement(this.execute, problem, signal);
 	}
 	async readRecord(input: RecordRef): Promise<RecordSnapshot> {
 		const record = validateRecordRef(input);
@@ -93,11 +91,9 @@ export class CommandNowcoderHost implements NowcoderHost {
 		return { handle: value.handle, languages, hasDraft: value.hasDraft };
 	}
 	async send(handle: string, payload: INowcoderSourcePayload): Promise<SubmissionOutcome> { return validateOutcome(await this.call('send', handle, payload)); }
-	async readProblem(problem: ProblemRef): Promise<ProblemDocument> {
+	async readProblem(problem: ProblemRef, signal?: AbortSignal): Promise<ProblemDocument> {
 		if (problem.site !== 'nowcoder') { invalid(); }
-		const value = validateProblem(await this.call('readProblem', problem));
-		if (value.ref.url !== problem.url) { invalid(); }
-		return value;
+		return readStatement(this.execute, problem, signal);
 	}
 	async readRecord(input: RecordRef): Promise<RecordSnapshot> {
 		const record = validateRecordRef(input);

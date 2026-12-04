@@ -17,6 +17,7 @@ import type { Connection } from '../src/connection';
 import { BeaconContextClient } from '../src/context';
 import { ContextTools, type ContextAccess } from '../src/contextTools';
 import { responsesStream } from './responsesFixture';
+import { RequestRejectedError, RequestRecoveryError } from '../src/requestRecovery';
 
 const response = (text: string) => new Response('data: ' + JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta: { content: text }, finish_reason: null }] }) + '\n\ndata: ' + JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
 
@@ -50,7 +51,7 @@ test('summary_declarations_use_kind_specific_fixed_ids', async () => {
 		}
 		return response('{"summary":"The fixed historical records were preserved."}');
 	} })('one');
-	await compactBeaconContext({ model, units: effectiveUnits(messages()), tail: [], context: view, steps: { remaining: 20 }, prepared: { source, phase: 'compaction', limits: { contextWindow: 65536, maxInputTokens: 49152, maxOutputTokens: 4096 }, instructions: '', activeTools: [], messages: [], media: [], projectionFingerprint: '', contractFingerprint: '', unitFingerprints: [] } }, signal);
+	await compactBeaconContext({ model, summaryTargetTokens: 1000, units: effectiveUnits(messages()), tail: [], context: view, steps: { remaining: 20 }, prepared: { source, phase: 'compaction', limits: { contextWindow: 65536, maxInputTokens: 49152, maxOutputTokens: 4096 }, instructions: '', activeTools: [], messages: [], media: [], projectionFingerprint: '', contractFingerprint: '', unitFingerprints: [] } }, signal);
 	assert.equal(calls, 1);
 	assert.ok((await view.execute('readRunRecord', { id: 'verdict:b' }, signal)).error);
 	assert.ok((await view.execute('readRunRecord', { latest: true }, signal)).error);
@@ -65,7 +66,7 @@ test('summary_without_fixed_records_has_no_tools', async () => {
 		assert.equal(JSON.parse(String(init?.body)).tools, undefined);
 		return response('{"summary":"History only."}');
 	} })('one');
-	await compactBeaconContext({ model, units: effectiveUnits(messages()), tail: [], context: noHook, steps: { remaining: 20 }, prepared: { source, phase: 'compaction', limits: { contextWindow: 65536, maxInputTokens: 49152, maxOutputTokens: 4096 }, instructions: '', activeTools: [], messages: [], media: [], projectionFingerprint: '', contractFingerprint: '', unitFingerprints: [] } }, signal);
+	await compactBeaconContext({ model, summaryTargetTokens: 1000, units: effectiveUnits(messages()), tail: [], context: noHook, steps: { remaining: 20 }, prepared: { source, phase: 'compaction', limits: { contextWindow: 65536, maxInputTokens: 49152, maxOutputTokens: 4096 }, instructions: '', activeTools: [], messages: [], media: [], projectionFingerprint: '', contractFingerprint: '', unitFingerprints: [] } }, signal);
 });
 
 test('summary_rejects_cross_kind_ids_before_execution_and_projects_success_notes', async () => {
@@ -81,7 +82,7 @@ test('summary_rejects_cross_kind_ids_before_execution_and_projects_success_notes
 		if (requests === 3) { return response('{"summary":"A retained run was read, without an answer verdict."}'); }
 		return new Response('data: ' + JSON.stringify({ id: 'fixed-sdk', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'fixed-' + requests, type: 'function', function: { name: 'readRunRecord', arguments: JSON.stringify({ id: requests === 1 ? 'verdict:b' : 'run:a' }) } }] }, finish_reason: null }] }) + '\n\ndata: ' + JSON.stringify({ id: 'fixed-sdk', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
 	} })('one');
-	await compactBeaconContext({ model, units: effectiveUnits(messages()), tail: [], context, steps: { remaining: 20 }, prepared: { source, phase: 'compaction', limits: { contextWindow: 65536, maxInputTokens: 49152, maxOutputTokens: 4096 }, instructions: '', activeTools: [], messages: [], media: [], projectionFingerprint: '', contractFingerprint: '', unitFingerprints: [] } }, new AbortController().signal);
+	await compactBeaconContext({ model, summaryTargetTokens: 1000, units: effectiveUnits(messages()), tail: [], context, steps: { remaining: 20 }, prepared: { source, phase: 'compaction', limits: { contextWindow: 65536, maxInputTokens: 49152, maxOutputTokens: 4096 }, instructions: '', activeTools: [], messages: [], media: [], projectionFingerprint: '', contractFingerprint: '', unitFingerprints: [] } }, new AbortController().signal);
 	assert.equal(reads, 1); assert.equal(requests, 3);
 });
 test('compaction supplies the retained current question once when it also belongs to the covered prefix', async () => {
@@ -93,7 +94,7 @@ test('compaction supplies the retained current question once when it also belong
 		assert.equal(JSON.stringify(body.messages).split('CURRENT_QUESTION:').length - 1, 1);
 		return response('{"summary":"The original current question remains in the retained tail."}');
 	} })('one');
-	const result = await compactBeaconContext({ model, units, tail: [question, { role: 'tool', content: [] }], steps: { remaining: 20 }, prepared: { source, phase: 'compaction', limits: { contextWindow: 65536, maxInputTokens: 49152, maxOutputTokens: 4096 }, instructions: 'test', activeTools: [], messages: [], media: [], projectionFingerprint: 'p', contractFingerprint: 'c', unitFingerprints: [] } }, new AbortController().signal);
+	const result = await compactBeaconContext({ model, summaryTargetTokens: 1000, units, tail: [question, { role: 'tool', content: [] }], steps: { remaining: 20 }, prepared: { source, phase: 'compaction', limits: { contextWindow: 65536, maxInputTokens: 49152, maxOutputTokens: 4096 }, instructions: 'test', activeTools: [], messages: [], media: [], projectionFingerprint: 'p', contractFingerprint: 'c', unitFingerprints: [] } }, new AbortController().signal);
 	assert.ok(result.summary); assert.equal(calls, 1);
 });
 test('summary is valid across tail edits and append, but invalid inside covered prefix', () => {
@@ -178,7 +179,7 @@ for (const provider of ['deepseek', 'bailian', 'custom'] as const) {
 		const image = 'data:image/png;base64,' + 'A'.repeat(50000);
 		const model = createOpenAICompatible({ name: 'fixture', baseURL: 'https://fixture.example', apiKey: 'synthetic', fetch: async (_url, init) => { calls++; const body = JSON.parse(String(init?.body)); hasImage = body.messages.some((message: { content: unknown }) => Array.isArray(message.content) && message.content.some((part: { type: string }) => part.type === 'image_url')); return response('{"summary":"earlier discussion"}'); } })('one');
 		const units = effectiveUnits(messages().slice(0, 2), source);
-		const result = await compactBeaconContext({ model, units, tail: [{ role: 'user', content: [{ type: 'text', text: 'current question with image' }, { type: 'image', image, mediaType: 'image/png' }] }], steps: { remaining: 20 }, prepared: { source, phase: 'compaction', limits: { contextWindow: 32768, maxInputTokens: 24576, maxOutputTokens: 8192 }, instructions: 'test', activeTools: [], messages: [], media: [], projectionFingerprint: 'p', contractFingerprint: 'c', unitFingerprints: [] } }, new AbortController().signal);
+		const result = await compactBeaconContext({ model, summaryTargetTokens: 1000, units, tail: [{ role: 'user', content: [{ type: 'text', text: 'current question with image' }, { type: 'image', image, mediaType: 'image/png' }] }], steps: { remaining: 20 }, prepared: { source, phase: 'compaction', limits: { contextWindow: 32768, maxInputTokens: 24576, maxOutputTokens: 8192 }, instructions: 'test', activeTools: [], messages: [], media: [], projectionFingerprint: 'p', contractFingerprint: 'c', unitFingerprints: [] } }, new AbortController().signal);
 		assert.equal(result.summary, 'earlier discussion'); assert.equal(calls, 1); assert.equal(hasImage, true);
 	});
 
@@ -235,7 +236,7 @@ interface PreparationBody {
 	max_tokens?: number;
 }
 
-function preparationHistory(connection: Connection, image?: string): ChatHistory {
+function preparationHistory(connection: Connection, image?: string, save: (data: HistoryData) => Promise<HistoryData | void> = async data => data): ChatHistory {
 	const raw: Message[] = [];
 	for (let index = 0; index < 4; index++) {
 		raw.push({ id: index * 2 + 1, role: 'user', text: `Question ${index}:` + 'x'.repeat(2500), activities: [], status: 'complete' }, { id: index * 2 + 2, role: 'assistant', text: `Answer ${index}:` + 'y'.repeat(2500), activities: [], status: 'complete' });
@@ -247,7 +248,7 @@ function preparationHistory(connection: Connection, image?: string): ChatHistory
 			{ role: 'assistant', content: [{ type: 'text', text: raw[7].text }] }
 		] }];
 	}
-	return new ChatHistory({ version: 1, activeId: 'preparation', conversations: [{ id: 'preparation', title: 'Earlier conversation', updatedAt: 1, error: '', workspace: [], messages: raw }] }, async data => data, () => { }, String);
+	return new ChatHistory({ version: 1, activeId: 'preparation', conversations: [{ id: 'preparation', title: 'Earlier conversation', updatedAt: 1, error: '', workspace: [], messages: raw }] }, save, () => { }, String);
 }
 
 for (const provider of ['bailian', 'moonshot', 'ollama'] as const) {
@@ -308,3 +309,218 @@ test('request preparation: compaction retains captured DeepSeek reasoning effort
 		for (const body of requests) { assert.deepEqual(body.thinking, { type: 'enabled' }); assert.equal(body.reasoning_effort, 'max'); }
 	} finally { await history.dispose(); }
 });
+
+const streamFailure = (code: string) => new Response('data: ' + JSON.stringify({ error: { message: 'Fixture service refusal', type: 'invalid_request_error', code } }) + '\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+const responsesFailure = (code: string) => new Response('data: ' + JSON.stringify({ type: 'response.failed', sequence_number: 1, response: { error: { code, message: 'Fixture service refusal' } } }) + '\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+const toolResponse = (name: string, id: string, input: Record<string, unknown>) => new Response('data: ' + JSON.stringify({ id: 'fixture-tool', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id, type: 'function', function: { name, arguments: JSON.stringify(input) } }] }, finish_reason: null }] }) + '\n\ndata: ' + JSON.stringify({ id: 'fixture-tool', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+const recoveryConnection: Connection = { provider: 'deepseek', baseURL: 'https://fixture.example', model: 'one', apiKey: 'synthetic', parameters: {}, capabilities: { ...defaultCapabilities, tools: false } };
+const compactionMessages = (): ModelMessage[] => [...Array.from({ length: 8 }, (_, index): ModelMessage => ({ role: index % 2 ? 'assistant' : 'user', content: String(index) + 'x'.repeat(2500) })), { role: 'user', content: 'current question' }];
+async function collectGeneration(generate: ReturnType<typeof createGenerator>, input: ModelMessage[], signal = new AbortController().signal) {
+	const deltas = [];
+	for await (const delta of generate(input, signal, async () => { assert.fail('No file access expected'); })) { deltas.push(delta); }
+	return deltas;
+}
+
+test('structured SSE context refusal compacts once and resumes the unanswered step', async () => {
+	const phases: string[] = [];
+	const generate = createGenerator(async () => recoveryConnection, async (_url, init) => {
+		const body = JSON.parse(String(init?.body)), summary = body.messages[0].content.startsWith('Summarize');
+		phases.push(summary ? 'summary' : 'answer');
+		return summary ? response('{"summary":"The earlier question concerned a loop."}') : phases.length === 1 ? streamFailure('context_length_exceeded') : response('continued answer');
+	}, 'none', [], false);
+	const deltas = await collectGeneration(generate, [{ role: 'user', content: 'earlier question' + 'x'.repeat(1500) }, { role: 'assistant', content: 'earlier answer' + 'y'.repeat(1500) }, { role: 'user', content: 'continue' }]);
+	assert.deepEqual(phases, ['answer', 'summary', 'answer']);
+	assert.equal(deltas.filter(delta => delta.type === 'text').map(delta => delta.text).join(''), 'continued answer');
+});
+
+test('Responses context refusal compacts once and resumes the unanswered step', async () => {
+	const phases: string[] = [];
+	const generate = createGenerator(async () => ({ ...recoveryConnection, provider: 'custom' }), async (_url, init) => {
+		const summary = JSON.stringify(JSON.parse(String(init?.body)).input[0].content).includes('Summarize the earlier Beacon conversation');
+		phases.push(summary ? 'summary' : 'answer');
+		return summary ? responsesStream('{"summary":"The earlier question concerned a loop."}') : phases.length === 1 ? responsesFailure('context_length_exceeded') : responsesStream('continued answer');
+	}, 'none', [], false, undefined, { wait: async () => { assert.fail('A context refusal must not enter transport retry'); } });
+	const deltas = await collectGeneration(generate, [{ role: 'user', content: 'earlier question' + 'x'.repeat(1500) }, { role: 'assistant', content: 'earlier answer' + 'y'.repeat(1500) }, { role: 'user', content: 'continue' }]);
+	assert.deepEqual(phases, ['answer', 'summary', 'answer']);
+	assert.equal(deltas.filter(delta => delta.type === 'text').map(delta => delta.text).join(''), 'continued answer');
+});
+
+test('Responses quota refusal is classified without transport retry or compaction', async () => {
+	let calls = 0;
+	const generate = createGenerator(async () => ({ ...recoveryConnection, provider: 'custom' }), async () => {
+		calls++; return responsesFailure('insufficient_quota');
+	}, 'none', [], false, undefined, { wait: async () => { assert.fail('A permanent quota refusal must not retry'); } });
+	await assert.rejects(collectGeneration(generate, [{ role: 'user', content: 'question' }]), error => error instanceof RequestRejectedError && error.code === 'QUOTA_EXHAUSTED');
+	assert.equal(calls, 1);
+});
+
+test('Responses summary quota refusal after a fixed record read preserves its classification without replay', async () => {
+	let calls = 0, reads = 0;
+	const context: ContextAccess = { names: ['readRunRecord'], fixedRecordIds: () => ({ readRunRecord: ['run:fixed'] }), describe: async () => '', execute: async () => { reads++; return { record: { id: 'run:fixed' } }; } };
+	const generate = createGenerator(async () => ({ ...recoveryConnection, provider: 'custom', capabilities: { ...defaultCapabilities, tools: true } }), async (_url, init) => {
+		calls++; assert.ok(JSON.stringify(JSON.parse(String(init?.body)).input[0].content).includes('Summarize the earlier Beacon conversation'));
+		return calls === 1 ? responsesStream('', { id: 'summary-read', name: 'readRunRecord', input: '{"id":"run:fixed"}' }) : responsesFailure('insufficient_quota');
+	}, 'none', [], false, undefined, { wait: async () => { assert.fail('A permanent summary refusal must not retry'); } }, { ...context, compactionView: () => context });
+	await assert.rejects(collectGeneration(generate, compactionMessages()), error => error instanceof RequestRejectedError && error.code === 'QUOTA_EXHAUSTED');
+	assert.equal(calls, 2); assert.equal(reads, 1);
+});
+
+for (const [code, expected] of [['insufficient_quota', 'QUOTA_EXHAUSTED'], ['invalid_api_key', 'AUTHENTICATION'], ['context_length_exceeded', 'CONTEXT_TOO_LARGE']]) {
+	for (const toolRound of [false, true]) {
+		test(`summary preserves ${code} (${toolRound ? 'after a fixed record read' : 'first step'})`, async () => {
+			let calls = 0, reads = 0;
+			const context: ContextAccess = { names: ['readRunRecord'], fixedRecordIds: () => ({ readRunRecord: ['run:fixed'] }), describe: async () => '', execute: async () => { reads++; return { record: { id: 'run:fixed' } }; } };
+			const generate = createGenerator(async () => ({ ...recoveryConnection, capabilities: { ...defaultCapabilities, tools: true } }), async (_url, init) => {
+				calls++; assert.ok(JSON.parse(String(init?.body)).messages[0].content.startsWith('Summarize'));
+				return toolRound && calls === 1 ? toolResponse('readRunRecord', 'summary-read', { id: 'run:fixed' }) : streamFailure(code);
+			}, 'none', [], false, undefined, { wait: async () => { assert.fail('A permanent summary rejection must not retry'); } }, { ...context, compactionView: () => context });
+			await assert.rejects(collectGeneration(generate, compactionMessages()), error => error instanceof RequestRejectedError && error.code === expected);
+			assert.equal(calls, toolRound ? 2 : 1); assert.equal(reads, toolRound ? 1 : 0);
+		});
+	}
+}
+
+test('summary preserves a stream disconnection after a fixed record read without replaying it', async () => {
+	let calls = 0, reads = 0;
+	const context: ContextAccess = { names: ['readRunRecord'], fixedRecordIds: () => ({ readRunRecord: ['run:fixed'] }), describe: async () => '', execute: async () => { reads++; return { record: { id: 'run:fixed' } }; } };
+	const generate = createGenerator(async () => ({ ...recoveryConnection, capabilities: { ...defaultCapabilities, tools: true } }), async () => {
+		calls++;
+		if (calls === 1) { return toolResponse('readRunRecord', 'summary-read', { id: 'run:fixed' }); }
+		if (calls === 2) { return new Response(new ReadableStream({ start(controller) { controller.error(Object.assign(new Error('Fixture stream failure'), { code: 'ECONNRESET' })); } }), { headers: { 'Content-Type': 'text/event-stream' } }); }
+		assert.fail('A failed summary must not reexecute itself');
+	}, 'none', [], false, undefined, {}, { ...context, compactionView: () => context });
+	await assert.rejects(collectGeneration(generate, compactionMessages()), error => error instanceof RequestRecoveryError && error.code === 'ECONNRESET');
+	assert.equal(calls, 2); assert.equal(reads, 1);
+});
+
+test('summary target reserves fixed input and retained question space without lowering output tokens', async () => {
+	const targets: number[] = [];
+	for (const extra of ['', 'q'.repeat(512)]) {
+		let calls = 0;
+		const generate = createGenerator(async () => ({ ...recoveryConnection, parameters: { maxOutputTokens: 8192 }, capabilities: { ...defaultCapabilities, tools: false, contextWindow: 65536, maxInputTokens: 49152, maxOutputTokens: 8192 } }), async (_url, init) => {
+			calls++; const body = JSON.parse(String(init?.body));
+			assert.equal(body.max_tokens, 8192, 'The configured model output reservation remains unchanged');
+			if (body.messages[0].content.startsWith('Summarize')) {
+				const target = /Summary size target: (\d+)/.exec(body.messages[0].content);
+				assert.ok(target, 'The actual summary request must receive a numeric size target');
+				targets.push(Number(target[1]));
+				return response('{"summary":"The earlier questions concerned a loop."}');
+			}
+			return calls === 1 ? streamFailure('context_length_exceeded') : response('answer');
+		}, 'none', [], false);
+		await collectGeneration(generate, [...compactionMessages().slice(0, -1), { role: 'user', content: 'current question' + extra }]);
+	}
+	assert.ok(targets[0] > 0 && targets[0] < 29491, 'The summary receives less than the 60% full-request target after fixed input is reserved');
+	assert.equal(targets[1], targets[0] - 512, 'The retained question consumes summary space once');
+});
+
+test('the 60 percent summary target is guidance while a useful result below the trigger can publish', async () => {
+	let summaries = 0, answers = 0;
+	const generate = createGenerator(async () => recoveryConnection, async (_url, init) => {
+		const body = JSON.parse(String(init?.body));
+		if (body.messages[0].content.startsWith('Summarize')) { summaries++; return response(JSON.stringify({ summary: 'S'.repeat(16000) })); }
+		answers++; return response('answer');
+	}, 'none', [], false);
+	const deltas = await collectGeneration(generate, compactionMessages());
+	assert.equal(summaries, 1); assert.equal(answers, 1);
+	assert.equal(deltas.filter(delta => delta.type === 'text').map(delta => delta.text).join(''), 'answer');
+});
+
+test('a fixed-record summary tool round does not renew the pending ordinary step compaction allowance', async () => {
+	const phases: string[] = []; let reads = 0;
+	const context: ContextAccess = { names: ['readRunRecord'], fixedRecordIds: () => ({ readRunRecord: ['run:fixed'] }), describe: async () => '', execute: async () => { reads++; return { record: { id: 'run:fixed' } }; } };
+	const generate = createGenerator(async () => ({ ...recoveryConnection, capabilities: { ...defaultCapabilities, tools: true } }), async (_url, init) => {
+		const summary = JSON.parse(String(init?.body)).messages[0].content.startsWith('Summarize'); phases.push(summary ? 'summary' : 'answer');
+		if (phases.length === 1) { return toolResponse('readRunRecord', 'summary-read', { id: 'run:fixed' }); }
+		return summary ? response('{"summary":"Earlier questions were explained."}') : streamFailure('context_length_exceeded');
+	}, 'none', [], false, undefined, {}, { ...context, compactionView: () => context });
+	await assert.rejects(collectGeneration(generate, compactionMessages()), error => error instanceof RequestRejectedError && error.code === 'CONTEXT_TOO_LARGE');
+	assert.deepEqual(phases, ['summary', 'summary', 'answer']); assert.equal(reads, 1);
+});
+
+test('a completed ordinary tool batch renews the next step allowance without repeating the tool', async () => {
+	let summaries = 0, answers = 0, reads = 0;
+	const connection: Connection = { ...recoveryConnection, capabilities: { ...defaultCapabilities, tools: true } };
+	const history = preparationHistory(connection);
+	try {
+		await history.session.send('Explain the code', createGenerator(async () => connection, async (_url, init) => {
+			if (JSON.parse(String(init?.body)).messages[0].content.startsWith('Summarize')) {
+				summaries++; return response(JSON.stringify({ summary: summaries === 1 ? 'Earlier questions ' + 'S'.repeat(1000) : 'Earlier questions were explained.' }));
+			}
+			answers++;
+			return answers === 1 ? toolResponse('readCurrentCode', 'ordinary-read', {}) : answers === 2 ? streamFailure('context_length_exceeded') : response('continued answer');
+		}, 'none', [], false, undefined, {}, { names: ['readCurrentCode'], describe: async () => '', execute: async () => { reads++; return { code: 'int main() {}' }; } }), connection);
+		assert.equal(history.snapshot.error, ''); assert.equal(summaries, 2); assert.equal(answers, 3); assert.equal(reads, 1);
+		assert.equal(history.snapshot.messages.at(-1)?.text, 'continued answer');
+	} finally { await history.dispose(); }
+});
+
+test('a context refusal after ordinary output preserves that output without compaction or replay', async () => {
+	let calls = 0, output = '';
+	const generate = createGenerator(async () => recoveryConnection, async () => {
+		calls++;
+		return new Response('data: ' + JSON.stringify({ id: 'partial', choices: [{ index: 0, delta: { content: 'partial answer' }, finish_reason: null }] }) + '\n\n' + await streamFailure('context_length_exceeded').text(), { headers: { 'Content-Type': 'text/event-stream' } });
+	}, 'none', [], false);
+	await assert.rejects(async () => {
+		for await (const delta of generate([{ role: 'user', content: 'question' }], new AbortController().signal, async () => { assert.fail('No file access'); })) { if (delta.type === 'text') { output += delta.text; } }
+	}, error => error instanceof RequestRejectedError && error.code === 'CONTEXT_TOO_LARGE');
+	assert.equal(calls, 1); assert.equal(output, 'partial answer');
+});
+
+for (const cancelDuringSave of [false, true]) {
+	test(`stopping during summary ${cancelDuringSave ? 'publication keeps the confirmed summary' : 'generation discards the late result'}`, async () => {
+		const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+		let stored: HistoryData | undefined, answers = 0;
+		const history = preparationHistory(recoveryConnection, undefined, async data => {
+			if (cancelDuringSave && data.conversations[0]?.compaction) { entered.resolve(); await release.promise; }
+			stored = structuredClone(data); return data;
+		});
+		try {
+			const pending = history.session.send('current question', createGenerator(async () => recoveryConnection, async (_url, init) => {
+				if (!JSON.parse(String(init?.body)).messages[0].content.startsWith('Summarize')) { answers++; return response('answer'); }
+				if (!cancelDuringSave) { entered.resolve(); await release.promise; }
+				return response('{"summary":"Earlier questions were explained."}');
+			}, 'none', [], false), recoveryConnection);
+			await entered.promise; history.session.stop(); release.resolve(); await pending; await history.flush();
+			assert.equal(history.snapshot.busy, false); assert.equal(history.snapshot.error, ''); assert.equal(answers, 0);
+			assert.equal(history.snapshot.messages.at(-1)?.status, 'stopped');
+			assert.equal(!!history.currentConversation?.compaction, cancelDuringSave);
+			const restored = new ChatHistory(stored, async data => data, () => {}, String);
+			assert.equal(!!restored.currentConversation?.compaction, cancelDuringSave); await restored.dispose();
+		} finally { release.resolve(); await history.dispose(); }
+	});
+}
+
+for (const outcome of ['saved', 'failed', 'cancelled'] as const) {
+	test(`summary ${outcome} remains correct across an in-flight and overlapping ordinary checkpoint`, async () => {
+		const summaryEntered = Promise.withResolvers<void>(), summaryRelease = Promise.withResolvers<void>();
+		const writerEntered = Promise.withResolvers<void>(), writerRelease = Promise.withResolvers<void>(), commitEntered = Promise.withResolvers<void>();
+		let stored: HistoryData | undefined, blockWriter = true, answers = 0, summarySaves = 0;
+		const history = preparationHistory(recoveryConnection, undefined, async data => {
+			if (data.conversations[0]?.compaction) { summarySaves++; if (outcome === 'failed') { throw new Error('disk-full'); } }
+			else if (blockWriter) { blockWriter = false; writerEntered.resolve(); await writerRelease.promise; }
+			stored = structuredClone(data); return data;
+		});
+		const commit = history.commitCompaction.bind(history);
+		history.commitCompaction = async (...args) => { const pending = commit(...args); commitEntered.resolve(); return pending; };
+		try {
+			const pending = history.session.send('current question', createGenerator(async () => recoveryConnection, async (_url, init) => {
+				if (!JSON.parse(String(init?.body)).messages[0].content.startsWith('Summarize')) { answers++; return response('answer'); }
+				summaryEntered.resolve(); await summaryRelease.promise; return response('{"summary":"Earlier questions were explained."}');
+			}, 'none', [], false), recoveryConnection);
+			await summaryEntered.promise;
+			const firstFlush = history.flush(); await writerEntered.promise;
+			summaryRelease.resolve(); await commitEntered.promise;
+			const overlappingFlush = history.flush();
+			if (outcome === 'cancelled') { history.session.stop(); }
+			writerRelease.resolve(); await Promise.all([pending, firstFlush, overlappingFlush]); await history.flush();
+			assert.equal(answers, outcome === 'saved' ? 1 : 0);
+			assert.equal(summarySaves > 0, outcome !== 'cancelled');
+			assert.equal(!!history.currentConversation?.compaction, outcome === 'saved');
+			assert.equal(!!history.snapshot.error, outcome === 'failed');
+			assert.ok(stored?.conversations[0].messages[0].text.includes('x'.repeat(2500)), 'Raw history survives all publication outcomes');
+			const restored = new ChatHistory(stored, async data => data, () => {}, String);
+			assert.equal(!!restored.currentConversation?.compaction, outcome === 'saved'); await restored.dispose();
+		} finally { summaryRelease.resolve(); writerRelease.resolve(); await history.dispose(); }
+	});
+}

@@ -198,7 +198,12 @@ export class ChatHistory {
 	refresh(value: HistoryData): boolean {
 		if (this.session.snapshot.busy || this.timer || this.pending || this.writing || this.saveFailed || this.disposed) { return false; }
 		const activeId = this.data.activeId;
-		this.data = readHistory({ ...value, activeId: value.conversations.some(item => item.id === activeId) ? activeId : '' });
+		const current = this.currentConversation;
+		const next = readHistory(value);
+		// Metadata may have been read before a completed response or draft save.
+		// The locally owned conversation remains authoritative across list refreshes.
+		if (current) { next.conversations = [...next.conversations.filter(item => item.id !== activeId), current]; }
+		this.data = { ...next, activeId: current ? activeId : '' };
 		this.restoring = true;
 		const active = this.data.conversations.find(item => item.id === this.data.activeId);
 		if (active) { this.session.restore(active); } else { this.session.clear(); }

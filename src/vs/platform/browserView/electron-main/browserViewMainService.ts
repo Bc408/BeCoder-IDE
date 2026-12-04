@@ -386,10 +386,22 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		for (const request of this.ojReads.values()) { if (request.windowId === windowId && (request.operation === 'prepareLuogu' || request.operation === 'prepareAtCoder' || request.operation === 'prepareNowcoder' || request.operation === 'prepareCodeforces' || request.operation === 'prepareLanqiao')) { request.cancel(); } }
 	}
 
-	async readOjProblem(id: string, windowId: number, problem: ProblemRef): Promise<ProblemDocument> {
-		if (problem.site === 'nowcoder') { return this.nowcoderClient(id, windowId).readProblem(problem, new AbortController().signal); }
-		if (problem.site === 'luogu') { assertLuoguProblem(problem); return this.luoguClient(id, windowId).readProblem(problem, new AbortController().signal); }
-		throw new Error('oj-connect-problem-route');
+	async readOjProblem(id: string, windowId: number, problem: ProblemRef, requestId: string): Promise<ProblemDocument> {
+		if (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{1,100}$/.test(requestId)) { throw new Error('oj-statement-request-id'); }
+		if (problem.site === 'nowcoder') { assertNowcoderProblem(problem); }
+		else if (problem.site === 'luogu') { assertLuoguProblem(problem); }
+		else { throw new Error('oj-connect-problem-route'); }
+		const key = 'statement:' + windowId + ':' + requestId;
+		if (this.cancelledOjStatementReads.delete(key)) { throw new Error('oj-statement-cancelled'); }
+		if (this.ojReads.has(key)) { throw new Error('oj-statement-request-busy'); }
+		const controller = new AbortController(), entry = { windowId, operation: 'readStatement', cancel: () => controller.abort(new Error('oj-statement-cancelled')) };
+		this.ojReads.set(key, entry);
+		try {
+			const client = problem.site === 'nowcoder' ? this.nowcoderClient(id, windowId) : this.luoguClient(id, windowId);
+			const result = await client.readProblem(problem, controller.signal);
+			controller.signal.throwIfAborted();
+			return result;
+		} finally { if (this.ojReads.get(key) === entry) { this.ojReads.delete(key); } }
 	}
 
 	async readBrowserOjProblem(id: string, windowId: number, problem: ProblemRef, requestId: string, options?: ProblemReadOptions): Promise<ProblemDocument> {

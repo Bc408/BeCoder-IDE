@@ -36,8 +36,10 @@ function providerFailure(status: number | undefined, ...values: unknown[]): Tran
 	// A structured code may refine a temporary HTTP failure, never turn an
 	// authentication, address or parameter rejection into a retryable request.
 	const codes = values.flatMap(value => {
-		const root = value && typeof value === 'object' ? value as { error?: unknown; code?: unknown; type?: unknown } : undefined;
-		const detail = root?.error && typeof root.error === 'object' ? root.error as { code?: unknown; type?: unknown } : undefined;
+		const root = value && typeof value === 'object' ? value as { error?: unknown; code?: unknown; type?: unknown; response?: unknown } : undefined;
+		const response = root?.type === 'response.failed' && root.response && typeof root.response === 'object' ? root.response as { error?: unknown } : undefined;
+		const error = response?.error ?? root?.error;
+		const detail = error && typeof error === 'object' ? error as { code?: unknown; type?: unknown } : undefined;
 		return [detail?.code, detail?.type, root?.code, root?.type];
 	}).filter((code): code is string => typeof code === 'string' && code.length <= 128).map(code => code.toLowerCase());
 	for (const code of codes) {

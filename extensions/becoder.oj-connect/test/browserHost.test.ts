@@ -6,6 +6,47 @@ import assert from 'assert';
 import { test } from 'node:test';
 import { CommandBrowserHost, CommandLuoguHost, CommandNowcoderHost, CommandLanqiaoHost } from '../src/browserHost';
 import { openAccount } from '../src/views/loginModel';
+import { LuoguAdapter } from '../src/adapters/luogu/adapter';
+import { NowcoderAdapter } from '../src/adapters/nowcoder/adapter';
+import type { ProblemRef } from '../src/domain';
+
+for (const site of ['luogu', 'nowcoder'] as const) {
+	const problem: ProblemRef = site === 'luogu' ? { site, nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' } : { site, nativeId: 'problem/18204', url: 'https://ac.nowcoder.com/acm/problem/18204' };
+	const document = { ref: problem, title: 'A+B', bodies: [], samples: [], limits: [], interactive: false };
+	test(`${site} pending statement cancellation reaches only its native request and rejects late data`, async () => {
+		const calls: { command: string; args: unknown[] }[] = [];
+		const replies = [Promise.withResolvers<unknown>(), Promise.withResolvers<unknown>()];
+		let reads = 0;
+		const execute = async (command: string, ...args: unknown[]) => { calls.push({ command, args }); return command.endsWith('.readProblem') ? replies[reads++].promise : undefined; };
+		const adapter = site === 'luogu' ? new LuoguAdapter(new CommandLuoguHost(execute)) : new NowcoderAdapter(new CommandNowcoderHost(execute));
+		const first = new AbortController(), second = new AbortController();
+		const pending = adapter.readProblem(problem, first.signal), other = adapter.readProblem(problem, second.signal);
+		const rejected = assert.rejects(pending, /cancelled/);
+		first.abort();
+		try {
+			assert.deepStrictEqual(calls.map(call => call.command), [`_becoder.ojConnect.${site}.readProblem`, `_becoder.ojConnect.${site}.readProblem`, `_becoder.ojConnect.${site}.cancelStatementRead`]);
+			assert.match(String(calls[0].args[1]), /^[a-f0-9-]{36}$/i);
+			assert.notStrictEqual(calls[0].args[1], calls[1].args[1]);
+			assert.deepStrictEqual(calls[2].args, [calls[0].args[1]]);
+			await rejected;
+			replies[1].resolve(document);
+			assert.deepStrictEqual(await other, document);
+			second.abort();
+			assert.strictEqual(calls.length, 3, 'completed reads remove their abort listener');
+		} finally {
+			for (const reply of replies) { reply.resolve(document); }
+			await Promise.allSettled([rejected, other]);
+		}
+	});
+	test(`${site} already cancelled statement reads never dispatch a command`, async () => {
+		let calls = 0;
+		const execute = async () => { calls++; return document; };
+		const adapter = site === 'luogu' ? new LuoguAdapter(new CommandLuoguHost(execute)) : new NowcoderAdapter(new CommandNowcoderHost(execute));
+		const controller = new AbortController(); controller.abort();
+		await assert.rejects(adapter.readProblem(problem, controller.signal), error => error === controller.signal.reason);
+		assert.strictEqual(calls, 0);
+	});
+}
 
 test('Lanqiao login cancellation reaches the fixed command and ignores its late response', async () => {
 	const controller = new AbortController(), calls: { command: string; args: unknown[] }[] = [];

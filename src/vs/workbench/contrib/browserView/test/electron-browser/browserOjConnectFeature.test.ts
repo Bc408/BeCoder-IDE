@@ -460,7 +460,7 @@ suite('OJ Connect source shortcut', () => {
 		const contribution = new BrowserOjConnectContribution(editors as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[0], browsers as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[1], commands as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[2], main as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[3], extensions as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[4]);
 		try {
 			const execute = (suffix: string, ...args: unknown[]): unknown => CommandsRegistry.getCommand('_becoder.ojConnect.luogu.' + suffix)!.handler(undefined!, ...args);
-			await execute('readProblem', problem);
+			await execute('readProblem', problem, 'statement');
 			const prepared = await execute('prepare', problem, 'file:///C:/P1001.cpp') as { handle: string };
 			await execute('send', prepared.handle, { source: 'int main() {}', fileName: 'P1001.cpp', languageId: '27' });
 			await execute('release', prepared.handle);
@@ -473,10 +473,40 @@ suite('OJ Connect source shortcut', () => {
 			await execute('readRecord', record);
 			assert.strictEqual(recordReads, 2, 'closing a result releases its source snapshot; reopening reads the confirmed record again');
 			assert.strictEqual(visible, 0);
-			assert.deepStrictEqual(calls.find(([name]) => name === 'readOjProblem')?.[1], ['global', mainWindow.vscodeWindowId, problem]);
+			assert.deepStrictEqual(calls.find(([name]) => name === 'readOjProblem')?.[1], ['global', mainWindow.vscodeWindowId, problem, 'statement']);
 			assert.deepStrictEqual(calls.find(([name]) => name === 'openLuoguSession')?.[1], [mainWindow.vscodeWindowId, BrowserViewStorageScope.Global]);
 		} finally { contribution.dispose(); }
 	});
+	for (const site of ['luogu', 'nowcoder'] as const) {
+		test(`${site} statement cancellation retains its request and window while session acquisition is pending`, async () => {
+			const problem = site === 'luogu' ? { site, nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' } : { site, nativeId: 'problem/18204', url: 'https://ac.nowcoder.com/acm/problem/18204' };
+			const scope = new DeferredPromise<BrowserViewStorageScope>();
+			const calls: [string, unknown[]][] = [];
+			const browsers = { getKnownBrowserViews: () => new Map(), resolveStorageScope: () => scope.p };
+			const main = {
+				getChannel: () => ({
+					listen: () => Event.None, call: async (name: string, args: unknown[]) => {
+						calls.push([name, args]);
+						if (name === 'openLuoguSession' || name === 'openNowcoderSession') { return 'global'; }
+						if (name === 'readOjProblem') { return { ref: args[2], title: 'A+B', bodies: [], samples: [], limits: [], interactive: false }; }
+						return undefined;
+					}
+				})
+			};
+			const extensions = { getExtensionsStatus: () => ({ 'becoder.oj-connect': { activationStarted: true } }), onWillStop: Event.None, onDidChangeExtensions: Event.None, onDidChangeExtensionsStatus: Event.None };
+			const contribution = new BrowserOjConnectContribution({ editors: [] } as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[0], browsers as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[1], {} as ConstructorParameters<typeof BrowserOjConnectContribution>[2], main as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[3], extensions as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[4]);
+			const read = CommandsRegistry.getCommand(`_becoder.ojConnect.${site}.readProblem`)!.handler(undefined!, problem, 'pending-statement');
+			try {
+				const cancel = CommandsRegistry.getCommand(`_becoder.ojConnect.${site}.cancelStatementRead`);
+				assert.ok(cancel, 'the statement cancellation command must be registered');
+				await cancel.handler(undefined!, 'pending-statement');
+				assert.deepStrictEqual(calls, [['cancelOjStatementRead', [mainWindow.vscodeWindowId, 'pending-statement']]]);
+				await scope.complete(BrowserViewStorageScope.Global);
+				await read;
+				assert.deepStrictEqual(calls.find(([name]) => name === 'readOjProblem')?.[1], ['global', mainWindow.vscodeWindowId, problem, 'pending-statement']);
+			} finally { await scope.complete(BrowserViewStorageScope.Global); await read; contribution.dispose(); }
+		});
+	}
 	test('Luogu releases the original subscription after its browser storage scope changes', async () => {
 		const problem = { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' };
 		const record = { problem, id: '56', url: 'https://www.luogu.com.cn/record/56' };
@@ -545,7 +575,7 @@ suite('OJ Connect source shortcut', () => {
 		const contribution = new BrowserOjConnectContribution(editors as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[0], browsers as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[1], commands as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[2], main as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[3], extensions as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[4]);
 		try {
 			const execute = (suffix: string, ...args: unknown[]): unknown => CommandsRegistry.getCommand('_becoder.ojConnect.nowcoder.' + suffix)!.handler(undefined!, ...args);
-			await execute('readProblem', problem);
+			await execute('readProblem', problem, 'statement');
 			const prepared = await execute('prepare', problem, 'file:///C:/18204.cpp') as { handle: string };
 			await execute('send', prepared.handle, { source: 'int main() {}', fileName: '18204.cpp', languageId: '2' });
 			await execute('release', prepared.handle);
@@ -558,7 +588,7 @@ suite('OJ Connect source shortcut', () => {
 			await execute('readRecord', record);
 			assert.strictEqual(recordReads, 2, 'closing a result releases its source snapshot; reopening reads the confirmed record again');
 			assert.strictEqual(visible, 0);
-			assert.deepStrictEqual(calls.find(([name]) => name === 'readOjProblem')?.[1], ['global', mainWindow.vscodeWindowId, problem]);
+			assert.deepStrictEqual(calls.find(([name]) => name === 'readOjProblem')?.[1], ['global', mainWindow.vscodeWindowId, problem, 'statement']);
 			assert.deepStrictEqual(calls.find(([name]) => name === 'openNowcoderSession')?.[1], [mainWindow.vscodeWindowId, BrowserViewStorageScope.Global]);
 		} finally { contribution.dispose(); }
 	});

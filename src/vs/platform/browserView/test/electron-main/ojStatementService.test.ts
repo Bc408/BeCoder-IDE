@@ -40,6 +40,69 @@ function releaseBrowserProblem(service: BrowserViewMainService, windowId: number
 
 // eslint-disable-next-line local/code-ensure-no-disposables-leak-in-test -- Inert service boundary fixtures.
 suite('OJ statement ownership and cancellation', () => {
+	for (const site of ['luogu', 'nowcoder'] as const) {
+		const problem = site === 'luogu' ? { site, nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' } : { site, nativeId: 'problem/18204', url: 'https://ac.nowcoder.com/acm/problem/18204' };
+		test(`${site} tool statement cancellation is isolated by window and request and retires late results`, async function () {
+			if (process.type !== 'browser') { this.skip(); }
+			const { BrowserViewMainService } = await import('../../electron-main/browserViewMainService.js');
+			const reads: { signal: AbortSignal; reply: ReturnType<typeof Promise.withResolvers<{ ref: typeof problem }>> }[] = [];
+			const client = { readProblem: (_problem: unknown, signal: AbortSignal) => { const reply = Promise.withResolvers<{ ref: typeof problem }>(); reads.push({ signal, reply }); return reply.promise; } };
+			const service = mainService(BrowserViewMainService.prototype, { [site === 'luogu' ? 'luoguClient' : 'nowcoderClient']: () => client });
+			const first = service.readOjProblem('session', 1, problem, 'read');
+			const second = service.readOjProblem('session', 1, problem, 'other');
+			const otherWindow = service.readOjProblem('session', 2, problem, 'read');
+			const rejected = assert.rejects(first, /cancel/);
+			try {
+				await assert.rejects(service.readOjProblem('session', 1, problem, 'read'), /oj-statement-request-busy/);
+				assert.strictEqual(reads.length, 3, 'a duplicate request must not reach the client or replace the original cancellation owner');
+				await service.cancelOjStatementRead(1, 'read');
+				assert.strictEqual(reads[0].signal.aborted, true, 'the native client must receive the owned cancellation signal');
+				assert.strictEqual(reads[1].signal.aborted, false);
+				assert.strictEqual(reads[2].signal.aborted, false);
+				for (const read of reads) { read.reply.resolve({ ref: problem }); }
+				await rejected;
+				assert.deepStrictEqual(await second, { ref: problem });
+				assert.deepStrictEqual(await otherWindow, { ref: problem });
+				assert.strictEqual(Reflect.get(service, 'ojReads').size, 0);
+			} finally {
+				for (const read of reads) { read.reply.resolve({ ref: problem }); }
+				await Promise.allSettled([rejected, second, otherWindow]);
+			}
+		});
+		test(`${site} tool statement cancelled before registration never reaches the client`, async function () {
+			if (process.type !== 'browser') { this.skip(); }
+			const { BrowserViewMainService } = await import('../../electron-main/browserViewMainService.js');
+			let reads = 0;
+			const service = mainService(BrowserViewMainService.prototype, { [site === 'luogu' ? 'luoguClient' : 'nowcoderClient']: () => ({ readProblem: async () => { reads++; return { ref: problem }; } }) });
+			await service.cancelOjStatementRead(1, 'before');
+			await assert.rejects(service.readOjProblem('session', 1, problem, 'before'), /oj-statement-cancelled/);
+			assert.strictEqual(reads, 0);
+			assert.strictEqual(Reflect.get(service, 'ojReads').size, 0);
+		});
+		for (const ending of ['window', 'dispose'] as const) {
+			test(`${site} pending tool statement is cancelled on ${ending}`, async function () {
+				if (process.type !== 'browser') { this.skip(); }
+				const { BrowserViewMainService } = await import('../../electron-main/browserViewMainService.js');
+				const service = new BrowserViewMainService({} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never);
+				let aborted = false;
+				Object.assign(service, {
+					[site === 'luogu' ? 'luoguClient' : 'nowcoderClient']: () => ({
+						readProblem: (_problem: unknown, signal: AbortSignal) => new Promise((_resolve, reject) => {
+							signal.addEventListener('abort', () => { aborted = true; reject(signal.reason); }, { once: true });
+						})
+					})
+				});
+				try {
+					const rejected = assert.rejects(service.readOjProblem('session', 1, problem, 'closing'), /oj-statement-cancelled/);
+					if (ending === 'window') { await service.cancelOjOperations(1); }
+					else { service.dispose(); }
+					await rejected;
+					assert.strictEqual(aborted, true);
+					assert.strictEqual(Reflect.get(service, 'ojReads').size, 0);
+				} finally { service.dispose(); }
+			});
+		}
+	}
 	for (const ending of ['cancel', 'window', 'dispose'] as const) {
 		test(`a completed browser Get retires its native guards on ${ending} without a renderer release`, async function () {
 			if (process.type !== 'browser') { this.skip(); }

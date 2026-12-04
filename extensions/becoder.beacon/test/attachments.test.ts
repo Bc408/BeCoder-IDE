@@ -590,6 +590,106 @@ suite('Beacon attachments', () => {
 			} finally { finish?.(); globalThis.fetch = originalFetch; await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
 		}
 	}));
+	for (const newerText of ['unsent question', 'edited while preparing', '']) {
+		test('failed draft view persistence retains attachments and ' + newerText + ' for explicit resend', async () => fixture(async directory => {
+			const context = mock.reset(directory); const view = mock.makeView(); const originalFetch = globalThis.fetch;
+			let requests = 0; globalThis.fetch = async () => { requests++; return response(); };
+			const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { configured: boolean; viewKey: string; draftText: string; attachments: Attachment[] };
+			try {
+				await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+				view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
+				view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy);
+				const file = path.join(directory, 'main.cpp'); await fs.writeFile(file, 'int main() {}');
+				view.drop({ uris: [mock.Uri.file(file)], source: 'external' }); await until(() => snapshot().attachments.length === 1 && !snapshot().busy);
+				const attachment = structuredClone(snapshot().attachments[0]);
+				view.receive({ type: 'draft', text: 'unsent question', viewKey: snapshot().viewKey }); await until(() => snapshot().draftText === 'unsent question');
+				const native = mock.commandHandlers.get('_becoder.beacon.context')!;
+				let failed = false;
+				mock.commandHandlers.set('_becoder.beacon.context', async (...args: unknown[]) => {
+					if (args[0] === 'view' && !failed) {
+						failed = true;
+						if (newerText !== 'unsent question') { view.receive({ type: 'draft', text: newerText, viewKey: snapshot().viewKey }); }
+						throw new Error('view persistence failed');
+					}
+					return native(...args);
+				});
+				view.receive({ type: 'send', text: 'unsent question', editRevision: 1, viewKey: snapshot().viewKey });
+				await until(() => failed && !snapshot().busy);
+				assert.equal(requests, 0);
+				assert.equal(snapshot().messages.length, 0);
+				assert.equal(snapshot().draftText, newerText);
+				assert.deepStrictEqual(snapshot().attachments, [attachment]);
+				assert.equal(view.messages.some(message => message.type === 'sendAccepted'), false);
+				await mock.commands.executeCommand('_becoder.beacon.flush');
+				assert.deepStrictEqual([...mock.beaconConversations.values()][0].data.draft, { text: newerText, attachments: [{ ...attachment, contents: 'int main() {}' }] });
+				assert.equal(requests, 0, 'Recovering persistence never replays the rejected question');
+				view.receive({ type: 'send', text: newerText, viewKey: snapshot().viewKey });
+				await until(() => snapshot().messages.at(-1)?.status === 'complete' && !snapshot().busy);
+				assert.equal(requests, 1); assert.equal(snapshot().messages[0].text, newerText);
+				assert.deepStrictEqual(snapshot().messages[0].attachments, [attachment]);
+			} finally { globalThis.fetch = originalFetch; await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
+		}));
+	}
+	test('accepted question is acknowledged before slow or failed conversation view persistence', async () => fixture(async directory => {
+		const context = mock.reset(directory); const view = mock.makeView(); const originalFetch = globalThis.fetch;
+		let requests = 0; globalThis.fetch = async () => { requests++; return response(); };
+		const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { configured: boolean; viewKey: string; draftText: string };
+		let release!: () => void;
+		const barrier = new Promise<void>(resolve => { release = resolve; });
+		try {
+			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
+			view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy);
+			view.receive({ type: 'draft', text: 'accepted question', viewKey: snapshot().viewKey }); await until(() => snapshot().draftText === 'accepted question');
+			const sentViewKey = snapshot().viewKey;
+			const native = mock.commandHandlers.get('_becoder.beacon.context')!;
+			let entered = false;
+			mock.commandHandlers.set('_becoder.beacon.context', async (operation, input) => {
+				if (operation === 'view' && (input as { view?: { screen: string } }).view?.screen === 'conversation' && !entered) {
+					entered = true; await barrier; throw new Error('view persistence failed');
+				}
+				return native(operation, input);
+			});
+			view.receive({ type: 'send', text: 'accepted question', editRevision: 7, viewKey: sentViewKey });
+			await until(() => entered);
+			const acknowledgments = () => view.messages.filter(message => message.type === 'sendAccepted');
+			assert.equal(acknowledgments().length, 1, 'Admission acknowledgment must not wait for view persistence');
+			assert.equal(acknowledgments()[0].viewKey, sentViewKey); assert.equal(acknowledgments()[0].editRevision, 7);
+			view.receive({ type: 'draft', text: 'next question', viewKey: sentViewKey });
+			release(); await until(() => snapshot().messages.at(-1)?.status === 'complete' && !snapshot().busy && snapshot().draftText === 'next question');
+			assert.equal(requests, 1); assert.equal(snapshot().messages.length, 2);
+			assert.equal(acknowledgments().length, 1, 'Persistence failure cannot retract or duplicate admission');
+			view.receive({ type: 'send', text: 'next question', viewKey: snapshot().viewKey });
+			await until(() => snapshot().messages.length === 4 && snapshot().messages.at(-1)?.status === 'complete' && !snapshot().busy);
+			assert.equal(requests, 2);
+		} finally { release(); globalThis.fetch = originalFetch; await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
+	}));
+	test('post-admission release failure is reported without losing the accepted fork or blocking the next send', async () => fixture(async directory => {
+		const context = mock.reset(directory); const view = mock.makeView(); const originalFetch = globalThis.fetch;
+		let requests = 0; globalThis.fetch = async () => { requests++; return response(); };
+		const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { configured: boolean; viewKey: string; requestNotice?: { text: string } };
+		const native = mock.commandHandlers.get('_becoder.beacon.context')!;
+		try {
+			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
+			view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy);
+			view.receive({ type: 'send', text: 'source question' }); await until(() => snapshot().messages.at(-1)?.status === 'complete' && !snapshot().busy);
+			view.receive({ type: 'setPermission', permission: 'none' }); await until(() => snapshot().busy); await until(() => !snapshot().busy);
+			let failed = false;
+			mock.commandHandlers.set('_becoder.beacon.context', (...args: unknown[]) => {
+				if (args[0] === 'release' && requests === 2 && !failed) { failed = true; throw new Error('beacon-workspace-unavailable'); }
+				return native(...args);
+			});
+			view.receive({ type: 'send', text: 'accepted fork', viewKey: snapshot().viewKey });
+			await until(() => failed && !snapshot().busy && !!snapshot().requestNotice);
+			assert.ok(snapshot().requestNotice!.text.includes('workspace is unavailable'));
+			assert.equal(snapshot().messages.length, 4); assert.equal(snapshot().messages[2].text, 'accepted fork');
+			assert.equal(snapshot().messages[3].status, 'complete');
+			view.receive({ type: 'send', text: 'explicit followup', viewKey: snapshot().viewKey });
+			await until(() => snapshot().messages.length === 6 && snapshot().messages.at(-1)?.status === 'complete' && !snapshot().busy);
+			assert.equal(requests, 3);
+		} finally { mock.commandHandlers.set('_becoder.beacon.context', native); globalThis.fetch = originalFetch; await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
+	}));
 	for (const blocker of ['runtimeBusy', 'collectionPending'] as const) {
 	for (const newerText of ['unsent question', 'edited while preparing']) {
 	test(blocker + ' starting during final draft persistence preserves ' + newerText, async () => fixture(async directory => {
@@ -852,6 +952,56 @@ suite('Beacon attachments', () => {
 				assert.deepStrictEqual(mock.textPreviews[0], { content: 'dirty selected code', language: 'plaintext' });
 				assert.equal(mock.commandCalls.some(call => call.id === 'vscode.open'), false, 'Selection preview must not open its backing file');
 			} finally { await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
+		}));
+	}
+	for (const change of ['follow-up', 'draft', 'empty draft', 'workspace'] as const) {
+		test(`background history refresh preserves a newer ${change}`, async t => fixture(async directory => {
+			const context = mock.reset(directory); const view = mock.makeView();
+			const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { configured: boolean; activeId: string; draftText: string; viewKey: string; screen: string; context: { root: string } };
+			t.mock.method(globalThis, 'fetch', async () => response());
+			let release: () => void = () => { }, entered: () => void = () => { };
+			const held = new Promise<void>(resolve => { release = resolve; }), started = new Promise<void>(resolve => { entered = resolve; });
+			try {
+				await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+				view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
+				view.receive({ type: 'selectWorkspace', root: directory }); await until(() => snapshot().context.root === directory && !snapshot().busy);
+				view.receive({ type: 'send', text: 'first question' }); await until(() => snapshot().messages.length === 2 && !snapshot().busy);
+				const conversationId = snapshot().activeId;
+				view.receive({ type: 'draft', text: 'old draft', viewKey: snapshot().viewKey }); await until(() => snapshot().draftText === 'old draft');
+				await mock.commands.executeCommand('_becoder.beacon.flush');
+				const native = mock.commandHandlers.get('_becoder.beacon.context')!;
+				let hold = true;
+				mock.commandHandlers.set('_becoder.beacon.context', async (operation, input) => {
+					const result = await native(operation, input);
+					if (operation === 'history' && hold) { hold = false; entered(); await held; }
+					return result;
+				});
+				const refreshing = mock.commands.executeCommand('_becoder.beacon.contextChanged'); await started;
+				if (change === 'follow-up') {
+					view.receive({ type: 'send', text: 'new question' }); await until(() => snapshot().messages.length === 4 && !snapshot().busy);
+				} else if (change === 'workspace') {
+					view.receive({ type: 'back' }); await until(() => snapshot().screen === 'home' && !snapshot().busy);
+					view.receive({ type: 'selectWorkspace', root: path.join(directory, 'other') }); await until(() => snapshot().context.root === path.join(directory, 'other') && !snapshot().busy);
+				} else {
+					const text = change === 'draft' ? 'new draft' : '';
+					view.receive({ type: 'draft', text, viewKey: snapshot().viewKey }); await until(() => snapshot().draftText === text);
+				}
+				await mock.commands.executeCommand('_becoder.beacon.flush');
+				release(); await refreshing;
+				view.receive({ type: 'ready' });
+				if (change === 'workspace') {
+					assert.equal(snapshot().context.root, path.join(directory, 'other'));
+					assert.equal(snapshot().activeId, ''); assert.deepStrictEqual(snapshot().messages, []);
+				} else {
+					assert.equal(snapshot().activeId, conversationId);
+					assert.deepStrictEqual(snapshot().messages.map(message => message.text), change === 'follow-up' ? ['first question', 'answer', 'new question', 'answer'] : ['first question', 'answer']);
+					assert.equal(snapshot().draftText, change === 'draft' ? 'new draft' : change === 'empty draft' ? '' : 'old draft');
+					await mock.commands.executeCommand('_becoder.beacon.flush');
+					const saved = readHistory({ version: 1, activeId: conversationId, conversations: [mock.beaconConversations.get(`${directory}:${conversationId}`)!.data] }).conversations[0];
+					assert.deepStrictEqual(saved.messages.map(message => message.text), change === 'follow-up' ? ['first question', 'answer', 'new question', 'answer'] : ['first question', 'answer']);
+					assert.equal(saved.draft?.text, change === 'draft' ? 'new draft' : change === 'empty draft' ? '' : 'old draft');
+				}
+			} finally { release(); await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
 		}));
 	}
 	test('a context change during an in-flight refresh is observed before the refresh retires', async () => fixture(async directory => {

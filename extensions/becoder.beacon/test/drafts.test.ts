@@ -100,6 +100,34 @@ suite('Beacon conversation drafts', () => {
 		assert.deepEqual(restored.draft, { text: 'Explain this', attachments: [attachment] });
 		await restored.dispose();
 	});
+	test('history refresh adopts other conversation changes while preserving the locally owned conversation', async () => {
+		let saved: HistoryData | undefined;
+		const current: Conversation = {
+			...conversation(), title: 'Current question', updatedAt: 4, draftOnly: false,
+			messages: [
+				{ id: 1, role: 'user', text: 'Current question', status: 'complete', activities: [] },
+				{ id: 2, role: 'assistant', text: 'Current answer', status: 'complete', activities: [] }
+			],
+			draft: { text: 'Next question', attachments: [attachment] },
+			compaction: { schemaVersion: 1, summary: 'Earlier discussion', createdAt: 1, coveredThrough: { messageId: 2, unit: 0 }, prefixSha256: 'a'.repeat(64) }
+		};
+		const renamed = { ...conversation(), id: 'renamed', title: 'Old title', draftOnly: false };
+		const removed = { ...conversation(), id: 'removed', title: 'Removed conversation', draftOnly: false };
+		const added = { ...conversation(), id: 'added', title: 'Added conversation', draftOnly: false };
+		const other = [{ ...renamed, title: 'New title', updatedAt: 5 }, added];
+		const expected: HistoryData = { version: 1, activeId: current.id, conversations: [...other, current] };
+		const history = new ChatHistory({ version: 1, activeId: current.id, conversations: [current, renamed, removed] }, async data => { saved = structuredClone(data); }, () => {}, String);
+		try {
+			for (const staleCurrent of [[conversation()], []]) {
+				assert.equal(history.refresh({ version: 1, activeId: added.id, conversations: [...staleCurrent, ...other] }), true);
+				assert.deepEqual(history.checkpoint, expected);
+				assert.deepEqual(history.snapshot.messages, current.messages);
+				assert.deepEqual(history.draft, current.draft);
+			}
+			await history.flush();
+			assert.deepEqual(saved, expected);
+		} finally { await history.dispose(); }
+	});
 	test('first message promotes the existing draft instead of creating a second conversation', async () => {
 		let saved: HistoryData | undefined;
 		const history = new ChatHistory({ version: 1, activeId: 'draft-one', conversations: [conversation()] }, async data => { saved = data; }, () => {}, () => 'error');

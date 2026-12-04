@@ -8,7 +8,7 @@ Run With Input (Shift+F5) captures the bytes of a file named input, without an e
 
 Runner executes without automatic answer checking. Normal completion describes the process, not answer correctness. Inputs left unstarted after compilation failure or cancellation have not executed.
 
-Local compilation uses the selected language standard and O2, defines DEBUG and enables Wall diagnostics. C++ additionally includes bits/stdc++.h and BeCoder's bits/debugger.h. The debugger header supplies debug(x) and dout helpers that write to stderr. These local additions are not automatically included in source submitted to an OJ. The owner-provided submission snippet is:
+BeCoder IDE Features manages the user-level C/C++ language standards and compiler arguments shared by Runner, CPH and Notebook. Both C and C++ default to -O2, -Wall and -DDEBUG; users can edit, remove or clear these arguments. -DDEBUG defines the DEBUG preprocessor macro. C++ additionally includes bits/stdc++.h and BeCoder's bits/debugger.h, which supplies debug(x) and dout helpers that write to stderr. These local additions are not automatically included in source submitted to an OJ. The owner-provided submission snippet is:
 
 ```cpp
 #ifndef DEBUG
@@ -21,3 +21,5 @@ The lower-left gear menu's Generate gch Cache action (生成 gch 缓存) creates
 Runner and Notebook merge program stdout/stderr; CPH keeps them separate. Compile diagnostics are separate from program output. A merged record does not separate program streams. Run durations are executor-specific elapsed measurements, not pure CPU time, a timing breakdown or an OJ measurement. Runner/CPH include execution and teardown; normal Notebook runs use the helper's student-process elapsed time. The native UI displays compilation time separately.
 
 Ctrl+C cancels Runner. Busy requests are rejected, not queued. BC run <source> and run <source> -WithInput use this same Runner; general shell commands belong to the separate native terminal.
+
+Runner's own settings contain only Omit success status, disabled by default. Enabling it hides successful compilation, program completion and executable-removal banners; it does not hide program output or errors.

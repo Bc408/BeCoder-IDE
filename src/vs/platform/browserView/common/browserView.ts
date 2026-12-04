@@ -535,7 +535,7 @@ export interface IBrowserViewService {
 	readCurrentPage(id: string, windowId: number, expectedURL: string): Promise<string>;
 
 	/** Luogu and Nowcoder shortcut reads use their previously acquired persistent Session ID. */
-	readOjProblem(id: string, windowId: number, problem: ProblemRef): Promise<ProblemDocument>;
+	readOjProblem(id: string, windowId: number, problem: ProblemRef, requestId: string): Promise<ProblemDocument>;
 	/** Get Problem reads with the owning webpage's exact Session, including temporary sessions. */
 	readBrowserOjProblem(id: string, windowId: number, problem: ProblemRef, requestId: string, options?: ProblemReadOptions): Promise<ProblemDocument>;
 	/** Retire a browser Get's original Session/page guards after extension publication ends. */

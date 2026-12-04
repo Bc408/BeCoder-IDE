@@ -267,15 +267,15 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 		this._register(CommandsRegistry.registerCommand('_becoder.ojConnect.luogu.getCaptcha', (_accessor, requestId: string) => service.getLuoguCaptcha(owner, requestId)));
 		const readProblem = async (problem: ProblemRef, site: 'luogu' | 'atcoder' | 'nowcoder' | 'codeforces' | 'lanqiao', rawRequestId?: string, options?: ProblemReadOptions) => {
 			if (problem?.site !== site) { throw new Error('oj-connect-problem-route'); }
-			if (site === 'nowcoder') { assertNowcoderProblem(problem); return service.readOjProblem(await nowcoderSessionId(), owner, problem); }
+			const requestId = rawRequestId ?? generateUuid();
+			if (site === 'nowcoder') { assertNowcoderProblem(problem); return service.readOjProblem(await nowcoderSessionId(), owner, problem, requestId); }
 			if (site === 'lanqiao') { assertLanqiaoProblem(problem); if (!options || !['c', 'cpp'].includes(options.family)) { throw new Error('lanqiao-source-family'); } }
 			else if (site === 'codeforces') { assertCodeforcesProblem(problem); }
 			else if (site === 'luogu') { assertLuoguProblem(problem); }
 			else { const task = atCoderTask(problem.url); if (!task || problem.nativeId !== task.contestId + '/' + task.taskId) { throw new Error('oj-connect-problem-route'); } }
-			if (site === 'luogu') { return service.readOjProblem(await luoguSessionId(), owner, problem); }
+			if (site === 'luogu') { return service.readOjProblem(await luoguSessionId(), owner, problem, requestId); }
 			const epoch = lifecycleEpoch, scope = await browsers.resolveStorageScope(); assertLifecycle(epoch);
 			if (!active()) { throw new Error('oj-connect-extension-unavailable'); }
-			const requestId = rawRequestId ?? generateUuid();
 			const document = await service.readOjStatement(owner, scope, problem, requestId, options);
 			const currentScope = await browsers.resolveStorageScope(); assertLifecycle(epoch); if (!active() || currentScope !== scope) { throw new Error('oj-connect-session-scope-changed'); }
 			return document;
@@ -634,7 +634,8 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 		this._register(CommandsRegistry.registerCommand(luoguPrefix + 'release', (_accessor, handle: string) => this.luoguBridge.release(handle)));
 		this._register(CommandsRegistry.registerCommand(luoguPrefix + 'readRecord', (_accessor, record: RecordRef) => this.luoguBridge.readRecord(record)));
 		this._register(CommandsRegistry.registerCommand(luoguPrefix + 'reconcile', (_accessor, attemptId: string) => this.luoguBridge.reconcile(attemptId)));
-		this._register(CommandsRegistry.registerCommand(luoguPrefix + 'readProblem', (_accessor, problem: ProblemRef) => readProblem(problem, 'luogu')));
+		this._register(CommandsRegistry.registerCommand(luoguPrefix + 'readProblem', (_accessor, problem: ProblemRef, requestId?: string) => readProblem(problem, 'luogu', requestId)));
+		this._register(CommandsRegistry.registerCommand(luoguPrefix + 'cancelStatementRead', (_accessor, requestId: string) => service.cancelOjStatementRead(owner, requestId)));
 		this._register(CommandsRegistry.registerCommand(luoguPrefix + 'loginSummary', () => loginSummary('luogu')));
 		this._register(CommandsRegistry.registerCommand(nowcoderPrefix + 'cancelPreparation', cancelPreparation));
 		this._register(CommandsRegistry.registerCommand(nowcoderPrefix + 'prepare', (_accessor, problem: ProblemRef, sourceUri: string) => this.nowcoderBridge.prepare(problem, sourceUri)));
@@ -643,7 +644,8 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 		this._register(CommandsRegistry.registerCommand(nowcoderPrefix + 'release', (_accessor, handle: string) => this.nowcoderBridge.release(handle)));
 		this._register(CommandsRegistry.registerCommand(nowcoderPrefix + 'readRecord', (_accessor, record: RecordRef) => this.nowcoderBridge.readRecord(record)));
 		this._register(CommandsRegistry.registerCommand(nowcoderPrefix + 'reconcile', (_accessor, attemptId: string) => this.nowcoderBridge.reconcile(attemptId)));
-		this._register(CommandsRegistry.registerCommand(nowcoderPrefix + 'readProblem', (_accessor, problem: ProblemRef) => readProblem(problem, 'nowcoder')));
+		this._register(CommandsRegistry.registerCommand(nowcoderPrefix + 'readProblem', (_accessor, problem: ProblemRef, requestId?: string) => readProblem(problem, 'nowcoder', requestId)));
+		this._register(CommandsRegistry.registerCommand(nowcoderPrefix + 'cancelStatementRead', (_accessor, requestId: string) => service.cancelOjStatementRead(owner, requestId)));
 		this._register(CommandsRegistry.registerCommand(nowcoderPrefix + 'loginSummary', () => loginSummary('nowcoder')));
 		this._register(CommandsRegistry.registerCommand(codeforcesPrefix + 'cancelPreparation', cancelPreparation));
 		this._register(CommandsRegistry.registerCommand(codeforcesPrefix + 'prepare', (_accessor, problem: ProblemRef, sourceUri: string) => this.codeforcesBridge.prepare(problem, sourceUri)));

@@ -53,7 +53,7 @@ Reinstallation deletes and replaces the entire existing installation directory, 
 
 - [User guide (Chinese)](docs/getting-started.md): installation, importing problems, running code, layout and data management.
 - [Development guide (Chinese)](docs/development.md): dependencies, source checks, builds and contributions.
-- [2.2.0 release preparation (Chinese)](docs/release-2.2.0-readiness-2026-11-30.md): changes, license checks and current delivery boundaries.
+- [Distribution and installation (Chinese)](docs/distribution.md): installation, data and release rules; past deliveries are indexed in [maintenance history (Chinese)](docs/maintenance-history.md).
 - [Beacon requirements and architecture (Chinese)](docs/beacon/README.md): capability requirements, current tool contracts, foundation architecture and implementation/validation status; future requirements are not delivered features.
 - [Product direction (Chinese)](VISION.md): experience goals, module responsibilities and long-term boundaries.
 - [Documentation index (Chinese)](docs/README.md): feature references, confirmed requirements and implementation status.

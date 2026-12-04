@@ -33,14 +33,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $base = '8fe95e80823636474bd8a1f73a8adfcdacc53be6'
-          git merge-base --is-ancestor $base HEAD
-          if ($LASTEXITCODE -ne 0) { throw 'Unexpected test baseline.' }
-          $changed = @(git diff --name-only $base HEAD)
-          $allowed = @('.github/workflows/build-windows.yml', 'build/azure-pipelines/win32/verify-becoder-package.ps1', 'build/azure-pipelines/win32/verify-becoder-setup.ps1', 'build/lib/test/becoderRunnerPackage.test.ts', 'build/lib/test/becoderSetupSnapshots.test.ts', 'resources/oi-defaults/BUNDLED-COMPONENTS.json')
-          if (@($changed | Where-Object { $_ -notin $allowed }).Count -ne 0) { throw 'Test branch changed files outside build validation.' }
-          Write-Host "Product baseline: $base"
-          Write-Host "Test workflow commit: $(git rev-parse HEAD)"
+          $sourceCommit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $sourceCommit -ne $env:GITHUB_SHA) { throw 'Checkout does not match the dispatched commit.' }
+          Write-Host "Tested source commit: $sourceCommit"
           Write-Host "Image: $env:ImageOS / $env:ImageVersion"
           node --version
           npm --version
@@ -120,7 +115,7 @@ jobs:
         run: |
           @"
           ## Independent Windows build feasibility
-          - Product baseline: 8fe95e80823636474bd8a1f73a8adfcdacc53be6
+          - Tested source commit: $env:GITHUB_SHA
           - Result: $env:TEST_JOB_STATUS
           - Dependency cache: disabled
           - Artifact uploads: disabled

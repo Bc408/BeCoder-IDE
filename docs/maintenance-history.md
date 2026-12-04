@@ -1,0 +1,33 @@
+# 维护与历史记录
+
+[文档目录](README.md) · [当前发行与安装规则](distribution.md)
+
+本文只索引专项、版本和采证记录。历史文档中的“当前”“待验收”和授权仅对应各自时点，不覆盖当前使用说明，也不授权新一轮构建、提交或发行。
+
+## 2.3.0 基线后的维护
+
+| 专项 | 记录与边界 |
+| --- | --- |
+| A：设置与源码准备 | [设置与共享模板设计](superpowers/specs/2026-12-03-settings-semantics-and-shared-source-template-design.md)、[计划](superpowers/plans/2026-12-03-settings-semantics-and-shared-source-template.md)，以及[自定义编译参数与原生模板设计](superpowers/specs/2026-12-03-user-compiler-flags-and-native-source-template-design.md)、[计划](superpowers/plans/2026-12-03-user-compiler-flags-and-native-source-template.md)；当前操作见使用指南 |
+| B：旧兼容与 OJ 文案 | 正式提交 `caab5c5e`、`2131d963`：启动清理、题面语言、固定语言栏标签及牛客用户名；负责人已验收，当前五站行为见 OJ Connect 使用说明 |
+| C：Beacon 稳定性 | [结项记录](beacon/evaluation/2026-12-04-beacon-stability-closeout.md)：C1–C4 已逐项验收，离线、模型观察和使用验收各自留证 |
+| D：编辑体验 | [结项记录](special-d-closeout-2026-12-04.md)、[设计](superpowers/specs/2026-12-04-c-cpp-editing-navigation-design.md)、[计划](superpowers/plans/2026-12-04-c-cpp-editing-navigation.md)：当前程序语义、Notebook 行号与着色、CodeSnap 默认值及代码审查；已验收并提交至 `70c0459d` |
+
+## 安装与版本交付
+
+| 时点 | 原始记录 |
+| --- | --- |
+| 2026-12-03，2.3.0 安装体验基线 | [专项 7＋6 结项](special-76-installation-payload-2026-12-02.md)，[设计](superpowers/specs/2026-12-02-installation-experience-release-payload-design.md)、[计划](superpowers/plans/2026-12-02-installation-experience-release-payload.md)；负责人验收与分支同步不等于创建 Release |
+| 2026-12-02，共同操作与文案 | [专项 1＋3 设计](superpowers/specs/2026-12-02-common-operations-copy-consistency-design.md)、[结项与计划](superpowers/plans/2026-12-02-common-operations-copy-consistency.md)；[专项 2](special-2-closeout-2026-12-02.md)及[专项 5](special-5-closeout-2026-12-02.md)记录此前执行、协议和 OJ 收敛 |
+| 2026-12-01，2.2.1 Get Problem 修正 | [设计](superpowers/specs/2026-12-01-oj-connect-workflow-correction-design.md)、[审查](oj-connect/review-2026-12-01-workflow-correction.md)；版本发行以对应 Release 和工作流实际结果为准 |
+| 2026-11-30，2.2.0 准备 | [准备快照](release-2.2.0-readiness-2026-11-30.md)、[首轮审查](release-2.2.0-review-2026-11-30.md)、[第二轮审查](release-2.2.0-review-round2-2026-11-30.md)；固定提交的云构建不证明后续代码 |
+| 2026-11-20，2.1.0 | [交付与验收](oj-connect/release-2.1.0-regression.md)、[执行审查](oj-connect/release-2.1.0-review.md)、[性能复核](oj-connect/release-2.1.0-performance.md) |
+
+更早的版本范围与发行过程可按 Git 历史追溯。旧包、旧 Setup 和历史模型访谈不作为新源码的检查或验收结果。
+
+## 模块调查与评估
+
+- [OJ Connect 历史与证据](oj-connect/history.md)、[历史架构快照](oj-connect/architecture-history.md)：接入过程、站点协议、性能、真实记录与各轮限制。
+- [Beacon 实现与历史验证](beacon/implementation-status.md)、[来源索引](beacon/sources.md)：当前缺口与历史观察分别保留，完整问答和失败不改写。
+- [设置本地化审查](settings-localization-review-2026-11-27.md)、[工具栏与 Notebook 调整](toolbar-notebook-ui-review-2026-11-27.md)。
+- [内置浏览器导航白闪](browser-navigation-flash-withdrawn-2026-11-28.md)：需求已撤回，问题未修复，不列为当前待办。

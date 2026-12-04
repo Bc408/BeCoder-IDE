@@ -53,7 +53,7 @@ Beacon 需要自行配置模型服务；模型与网络能力取决于服务商�
 
 - [使用指南](docs/getting-started.md)：安装、题目导入、运行、布局和数据管理。
 - [开发指南](docs/development.md)：依赖、源码检查、构建与贡献。
-- [2.2.0 发布准备](docs/release-2.2.0-readiness-2026-11-30.md)：版本变化、许可检查与当前交付边界。
+- [发行与安装维护](docs/distribution.md)：安装、数据与发行规则；历次交付见[维护记录](docs/maintenance-history.md)。
 - [Beacon 需求与架构](docs/beacon/README.md)：完整能力需求、现行工具合同、底层架构与实现／验证状态；后续目标不等于已交付。
 - [产品方向](VISION.md)：体验目标、模块职责与长期边界。
 - [文档目录](docs/README.md)：功能说明、正式需求与当前实现状态。

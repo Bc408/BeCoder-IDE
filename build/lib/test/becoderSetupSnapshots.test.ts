@@ -75,12 +75,18 @@ $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.L
 . ([scriptblock]::Create($definition.Extent.Text))
 function Set-Content { param([Parameter(ValueFromPipeline = $true)]$Value, $LiteralPath, $Encoding) }
 function Write-Host { }
-$row = 'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\App Paths\helper.exe||String|' + (ConvertTo-Json (Join-Path $env:BC_STAGE_PARENT 'stage\bin\helper.exe') -Compress)
+$row = 'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\App Paths\helper.exe||String|' + (ConvertTo-Json (Join-Path $env:BC_CANONICAL_STAGE 'bin\helper.exe') -Compress)
 $changes = @(Get-RegistryIntegrationChanges -Before @() -After @($row) -DiagnosticPath 'unused')
 if ($changes.Count -ne 1) { throw 'Canonical stage path was misclassified as unrelated host data.' }
 `;
 		const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
-			env: { ...process.env, BC_SETUP_VERIFIER: path.resolve(import.meta.dirname, '../../azure-pipelines/win32/verify-becoder-setup.ps1'), BC_STAGE_PARENT: root }, encoding: 'utf8', timeout: 30_000, windowsHide: true
+			env: {
+				...process.env,
+				BC_SETUP_VERIFIER: path.resolve(import.meta.dirname, '../../azure-pipelines/win32/verify-becoder-setup.ps1'),
+				BC_STAGE_PARENT: root,
+				// Resolve independently: Windows temporary directories can use 8.3 aliases.
+				BC_CANONICAL_STAGE: fs.realpathSync.native(path.join(root, 'stage'))
+			}, encoding: 'utf8', timeout: 30_000, windowsHide: true
 		});
 		assert.ifError(result.error);
 		assert.strictEqual(result.status, 0, result.stdout + result.stderr);

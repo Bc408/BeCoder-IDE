@@ -293,11 +293,20 @@ if ("$($gccDiagnosticsManifest.publisher).$($gccDiagnosticsManifest.name)" -ne '
 if (-not (@($gccDiagnosticsManifest.extensionDependencies) -contains 'becoder.becoder-setup')) {
 	throw 'The packaged GCC diagnostics extension does not depend on BeCoder Setup toolchain readiness.'
 }
-$gccDiagnosticsBundle = Get-Content -LiteralPath (Join-Path $gccDiagnosticsPath 'out\compilerRunner.js') -Raw
-foreach ($requiredBoundary in @('-fsyntax-only', '-O2', '-x', '-std=c17', '-std=c++20', '-fdiagnostics-format=sarif-stderr', '-fdiagnostics-color=never', '-iquote')) {
+$gccDiagnosticsBundle = Get-Content -LiteralPath (Join-Path $gccDiagnosticsPath 'out\extension.js') -Raw
+foreach ($requiredBoundary in @('-fsyntax-only', '-x', '-std=', 'becoder.runner.cStandard', 'becoder.runner.cppStandard', 'becoder.runner.cFlags', 'becoder.runner.cppFlags', '-fdiagnostics-format=sarif-stderr', '-fdiagnostics-color=never', '-iquote')) {
 	if (-not $gccDiagnosticsBundle.Contains($requiredBoundary)) {
 		throw "The packaged GCC diagnostics extension is missing boundary argument: $requiredBoundary"
 	}
+}
+foreach ($requiredDiagnosticBoundary in @('-DDEBUGER_H', 'diagnostic-include')) {
+	if (-not $gccDiagnosticsBundle.Contains($requiredDiagnosticBoundary)) {
+		throw "The packaged GCC diagnostics extension is missing namespace-isolation content: $requiredDiagnosticBoundary"
+	}
+}
+$diagnosticDebuggerHeader = Join-Path $gccDiagnosticsPath 'resources\diagnostic-include\bits\debugger.h'
+if (-not (Test-Path -LiteralPath $diagnosticDebuggerHeader -PathType Leaf)) {
+	throw 'The packaged GCC diagnostics extension is missing its debugger isolation header.'
 }
 
 $runnerPath = Join-Path $appPath 'extensions\danielpinto8zz6.c-cpp-compile-run'
@@ -356,23 +365,9 @@ $runnerProperties = $runnerManifest.contributes.configuration.properties.PSObjec
 if ($runnerProperties -contains 'becoder.runner.cleanupExecutable') {
 	throw 'The packaged Runner still exposes the obsolete executable cleanup setting.'
 }
-foreach ($requiredDiagnosticBoundary in @('-DDEBUGER_H', 'diagnostic-include')) {
-	if (-not $gccDiagnosticsBundle.Contains($requiredDiagnosticBoundary)) {
-		throw "The packaged GCC diagnostics extension is missing namespace-isolation content: $requiredDiagnosticBoundary"
-	}
-}
-$diagnosticDebuggerHeader = Join-Path $gccDiagnosticsPath 'resources\diagnostic-include\bits\debugger.h'
-if (-not (Test-Path -LiteralPath $diagnosticDebuggerHeader -PathType Leaf)) {
-	throw 'The packaged GCC diagnostics extension is missing its debugger isolation header.'
-}
 foreach ($obsoleteRunnerFile in @('becoder-runner.ps1', 'runner-init.ps1', 'run.cmd')) {
 	if (Get-ChildItem -LiteralPath $runnerPath -Filter $obsoleteRunnerFile -File -Recurse | Select-Object -First 1) {
 		throw "The packaged Runner still contains obsolete shell infrastructure: $obsoleteRunnerFile"
-	}
-}
-foreach ($forbiddenBoundary in @('-Wall', '-Werror', '-pedantic')) {
-	if ($gccDiagnosticsBundle.Contains($forbiddenBoundary)) {
-		throw "The packaged GCC diagnostics extension contains forbidden warning argument: $forbiddenBoundary"
 	}
 }
 $themeExtensionPath = Join-Path $appPath 'extensions\becoder.one-monokai'
@@ -414,9 +409,21 @@ if ($setupDefaults.'editor.unicodeHighlight.nonBasicASCII' -ne $false -or
 if ($setupDefaults.PSObject.Properties.Name -contains 'files.exclude') {
 	throw 'The packaged BeCoder defaults must not hide Explorer files before an explicit user command.'
 }
-if ((@($setupDefaults.'becoder.runner.cppFlags') -join ',') -ne '-O2,-Wall,-DDEBUG' -or
-	(@($setupDefaults.'becoder.runner.cFlags') -join ',') -ne '-O2,-Wall,-DDEBUG') {
-	throw 'The packaged BeCoder Runner defaults do not match the accepted contest profile.'
+$compilerProperties = $setupManifest.contributes.configuration.properties
+foreach ($key in @('becoder.runner.cStandard', 'becoder.runner.cppStandard', 'becoder.runner.cFlags', 'becoder.runner.cppFlags')) {
+	if ($compilerProperties.$key.scope -ne 'application' -or $setupDefaults.PSObject.Properties.Name -contains $key) {
+		throw "The packaged BeCoder IDE personal compiler setting has an invalid scope or duplicate default: $key"
+	}
+}
+if ($compilerProperties.'becoder.runner.cStandard'.default -ne 'c17' -or
+	$compilerProperties.'becoder.runner.cppStandard'.default -ne 'c++20') {
+	throw 'The packaged BeCoder IDE language defaults do not match the accepted contest profile.'
+}
+foreach ($key in @('becoder.runner.cFlags', 'becoder.runner.cppFlags')) {
+	if ($compilerProperties.$key.type -ne 'array' -or $compilerProperties.$key.items.type -ne 'string' -or
+		(@($compilerProperties.$key.default) -join ',') -ne '-O2,-Wall,-DDEBUG') {
+		throw 'The packaged BeCoder IDE compiler flag defaults do not match the accepted contest profile.'
+	}
 }
 if ($setupDefaults.PSObject.Properties.Name -contains 'becoder.runner.cleanupExecutable') {
 	throw 'The packaged BeCoder defaults still expose executable cleanup as an optional setting.'
@@ -644,18 +651,26 @@ foreach ($argument in @(
 	'--enable-config=false',
 	'--fallback-style=Google',
 	'--header-insertion=never',
-	'--clang-tidy=false'
+	'--clang-tidy=false',
+	'--background-index=false',
+	'--all-scopes-completion=false'
 )) {
 	if (-not $clangdBundle.Contains($argument)) {
 		throw "The packaged clangd bundle is missing managed argument: $argument"
 	}
 }
-foreach ($compileBoundary in @('compilationDatabaseChanges', '-std=c17', '-std=c++20')) {
+foreach ($compileBoundary in @('compilationDatabaseChanges', '-std=', 'becoder.runner.cStandard', 'becoder.runner.cppStandard', 'becoder.runner.cFlags', 'becoder.runner.cppFlags')) {
 	if (-not $clangdBundle.Contains($compileBoundary)) {
 		throw "The packaged clangd bundle is missing its LSP compile-command boundary: $compileBoundary"
 	}
 }
-foreach ($argument in @('--background-index', '--enable-config=true', '--query-driver', '--compile-commands-dir')) {
+foreach ($argument in @('--background-index', '--all-scopes-completion')) {
+	$unmanagedArguments = $clangdBundle -replace ([regex]::Escape("$argument=false") + '(?=[''"\s,\]])'), ''
+	if ($unmanagedArguments.Contains($argument)) {
+		throw "The packaged clangd bundle contains a forbidden argument: $argument"
+	}
+}
+foreach ($argument in @('--enable-config=true', '--query-driver', '--compile-commands-dir')) {
 	if ($clangdBundle.Contains($argument)) {
 		throw "The packaged clangd bundle contains a forbidden argument: $argument"
 	}

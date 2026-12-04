@@ -81,10 +81,10 @@ jobs:
         shell: pwsh
         run: |
           . build/azure-pipelines/win32/exec.ps1
-          exec { node --test build/lib/test/becoderRunnerPackage.test.ts build/lib/test/becoderSetupSnapshots.test.ts }
-          exec { node --test --test-name-pattern='pins bundled component licenses and toolchain provenance|the package verifier follows the approved inventory and OJ runtime assets' build/lib/test/oiExtensionBoundary.test.ts }
           exec { npm run typecheck-client }
           exec { npm run compile-oi-extensions }
+          exec { node --test build/lib/test/becoderCompilerPackage.test.ts build/lib/test/becoderRunnerPackage.test.ts build/lib/test/becoderSetupSnapshots.test.ts }
+          exec { node --test --test-name-pattern='pins bundled component licenses and toolchain provenance|the package verifier follows the approved inventory and OJ runtime assets' build/lib/test/oiExtensionBoundary.test.ts }
           exec { npm run valid-layers-check }
       - name: Build staged BeCoder application
         shell: pwsh

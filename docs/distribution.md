@@ -12,7 +12,11 @@
 
 ## 维护分支与历史交付
 
-当前源码仍使用 `2.3.0` 版本号。在上述安装体验基线后，`BeCoder_Perf` 已完成 A–D 维护，专项 D 于 2026-12-04 经负责人验收并正式提交、推送至 `70c0459d`。这不表示已创建新的 Setup、标签或 Release；后续 staged 构建也不自动取得这些发行结论。
+当前源码使用 `2.3.0` 版本号。在上述安装体验基线后，`BeCoder_Perf` 已完成 A–D 维护，专项 D 于 2026-12-04 经负责人验收并正式提交、推送至 `70c0459d`；专项 E 随后完成文档整理、双语 README 和十张真实应用截图。
+
+2026-12-04，提交 `e092dcebf2d8e063d75c54189939b35a270c538d` 的[独立 Windows 全套构建测试](https://github.com/Bc408/BeCoder-IDE/actions/runs/47350637724)通过，包含源码检查、OI 扩展编译、OJ 与构建回归、staged 应用、包校验及 Setup 构建和隔离安装验证。此前失败及短路径测试夹具的修正分别保留，不用旧产物代替新检查。
+
+负责人随后授权将收尾提交同步到 `BeCoder_Perf` 与 `main`，手动运行 `Release BeCoder Setup`，重新构建并验证最终提交，并将新云端 Setup 发布为稳定版 `v2.3.0` 的唯一安装资产。正式发行内容见[发布说明](../.github/releases/2.3.0.md)；发布是否完成以对应[工作流](https://github.com/Bc408/BeCoder-IDE/actions/workflows/release.yml)和[Release](https://github.com/Bc408/BeCoder-IDE/releases/tag/v2.3.0)的实际结果为准。构建与安装验证不替代目标机器上的界面和运行验收。
 
 各版本准备快照、云构建、专项结项与原始审查统一从[维护与历史记录](maintenance-history.md)追溯。当前安装和载荷规则以下文为准，历史中的失败、待验收或授权只对应原记录时点。
 

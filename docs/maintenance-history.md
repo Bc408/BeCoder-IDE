@@ -12,6 +12,7 @@
 | B：旧兼容与 OJ 文案 | 正式提交 `caab5c5e`、`2131d963`：启动清理、题面语言、固定语言栏标签及牛客用户名；负责人已验收，当前五站行为见 OJ Connect 使用说明 |
 | C：Beacon 稳定性 | [结项记录](beacon/evaluation/2026-12-04-beacon-stability-closeout.md)：C1–C4 已逐项验收，离线、模型观察和使用验收各自留证 |
 | D：编辑体验 | [结项记录](special-d-closeout-2026-12-04.md)、[设计](superpowers/specs/2026-12-04-c-cpp-editing-navigation-design.md)、[计划](superpowers/plans/2026-12-04-c-cpp-editing-navigation.md)：当前程序语义、Notebook 行号与着色、CodeSnap 默认值及代码审查；已验收并提交至 `70c0459d` |
+| E：使用引导与发行准备 | 双语 README 与十张真实截图、文档整理及干净构建修正；提交 `e092dceb` 的[独立全套测试](https://github.com/Bc408/BeCoder-IDE/actions/runs/47350637724)通过，正式发行授权与结果边界见[发行维护](distribution.md)及[2.3.0 发布说明](../.github/releases/2.3.0.md) |
 
 ## 安装与版本交付
 

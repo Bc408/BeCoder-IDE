@@ -64,3 +64,5 @@
 发布工作流 [release.yml](../.github/workflows/release.yml)仅手动触发；构建工作流 [build-windows.yml](../.github/workflows/build-windows.yml)也是手动入口。发布条件、负责人授权及稳定版本标签规则统一由 [develop-becoder](../.agents/skills/develop-becoder/SKILL.md)维护，更新 main 或创建标签不会自动授权云端重建。
 
 两个云工作流的原生绑定补建命令从 [.npmrc](../.npmrc) 读取 Electron 目标版本，并通过 `exec.ps1` 传播各验证与原生命令的失败；当前版本为 `43.7.3`。云端构建只证明其实际检出的精确提交，不证明后续分支修改，也不替代运行验收。
+
+Setup 验证保留完整、脱敏的系统集成差异。受监测系统集成注册表根的前后快照本身不能确定写入进程；验证器结合这些快照中的产品名称、值名与安装路径判断关联，阻断产品相关键和环境变量变化，仅在原生安装阶段允许准确的机器级卸载键。Portable 安装日志与安装脚本的注册表／外部执行限制另行检查。未关联到产品的宿主变化保留为诊断，不作为 Setup 写入证据；这不等于证明整个 Windows 注册表未发生变化。

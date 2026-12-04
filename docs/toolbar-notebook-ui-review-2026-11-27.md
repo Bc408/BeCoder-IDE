@@ -2,6 +2,8 @@
 
 日期：2026-11-27（Asia/Shanghai）。基线 `Beacon_Persona@61b4b5fc`，接续已完成的[设置本地化修复](settings-localization-review-2026-11-27.md)。本批源码均未提交，旧 stage／Setup 不包含这些修改。
 
+原实施计划已合并到本记录。负责人授权收敛 Runner 分体入口、OJ 纸飞机图标和 BeCoder Notebook Markdown 执行入口，并补查账户默认隐藏。该轮不增加执行权限、自动提交、运行队列或新命令语义，保护五站会话、提交、C/C++ 与 input 执行及其他 Notebook；下文 F6／Shift+F6 与验证状态均为当日历史，当前快捷键见使用指南。
+
 ## 入口与边界
 
 - Runner 扩展将两个编辑器标题动作合为一个 submenu，桌面贡献通过 `IActionViewItemService` 接入原生 `DropdownWithDefaultActionViewItem`，无自绘控件 CSS。下拉顺序为 Run、Run With Input，主动作始终为 Run；英中文标签和 F6／Shift+F6 沿用原命令。编译、进程、输入输出及忙时拒绝合同未改。

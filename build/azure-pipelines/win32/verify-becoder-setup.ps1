@@ -20,6 +20,7 @@ if (-not (Test-Path -LiteralPath $StagedPackagePath -PathType Container)) {
 	throw "Staged BeCoder package was not found: $StagedPackagePath"
 }
 $SetupPath = (Resolve-Path -LiteralPath $SetupPath).Path
+$StagedPackagePath = (Resolve-Path -LiteralPath $StagedPackagePath).Path
 $packageVersion = (Get-Content -LiteralPath (Join-Path $repositoryRoot 'package.json') -Raw | ConvertFrom-Json).version
 $setupVersionInfo = (Get-Item -LiteralPath $SetupPath).VersionInfo
 $expectedSetupDescription = 'A lightweight C++ competitive programming editor.'
@@ -71,11 +72,11 @@ foreach ($previousSetting in @('AppDir', 'Group', 'Language', 'Privileges', 'Set
 
 function Get-InnoSection {
 	param([string]$Name)
-	$section = [regex]::Match($setupScript, "(?ims)^\s*\[$Name\]\s*$\r?\n(?<body>.*?)(?=^\s*\[[^\]]+\]\s*$|\z)")
-	if (-not $section.Success) {
-		throw "BeCoder Setup is missing the required [$Name] section."
+	$sections = [regex]::Matches($setupScript, "(?ims)^\s*\[$Name\]\s*$\r?\n(?<body>.*?)(?=^\s*\[[^\]]+\]\s*$|\z)")
+	if ($sections.Count -ne 1) {
+		throw "BeCoder Setup must contain exactly one [$Name] section."
 	}
-	return $section.Groups['body'].Value
+	return $sections[0].Groups['body'].Value
 }
 
 $tasksSection = Get-InnoSection -Name 'Tasks'
@@ -113,11 +114,18 @@ foreach ($forbiddenPattern in @(
 	'(?im)^\s*DefaultGroupName=',
 	'(?im)^\s*\[(Registry|UninstallRun)\]\s*$',
 	'(?i)\{(?:auto|common)desktop\}|\{group\}|\{userstartmenu\}|\{commonstartmenu\}',
-	'(?i)\bReg(?:Write|Delete)\w*\s*\('
+	'(?i)\bReg(?:Write|Delete)\w*\s*\(',
+	'(?i)\b(?:Exec\w*|ShellExec\w*)\s*\('
 )) {
 	if ($setupScript -match $forbiddenPattern) {
 		throw "BeCoder Setup contains forbidden system integration: $forbiddenPattern"
 	}
+}
+
+$runEntries = @((Get-InnoSection -Name 'Run') -split '\r?\n' | Where-Object { $_.Trim() -and $_ -notmatch '^\s*;' })
+if ($runEntries.Count -ne 1 -or
+	$runEntries[0].Trim() -cne 'Filename: "{app}\{#ExeBasename}.exe"; Description: "{cm:LaunchProgram,{#NameLong}}"; Flags: nowait postinstall skipifsilent') {
+	throw 'Setup may only offer the application launch after interactive installation; silent verification must not launch a process.'
 }
 
 if (Test-Path -LiteralPath $verificationBaseRoot) {
@@ -258,22 +266,59 @@ function Get-RegistryIntegrationSnapshot {
 	} | Sort-Object -Unique)
 }
 
-function Assert-RegistryIntegrationUnchanged {
-	param([string[]]$Before, [string[]]$After, [string]$DiagnosticPath)
+function Get-RegistryIntegrationChanges {
+	param([string[]]$Before, [string[]]$After, [string]$DiagnosticPath, [string]$AllowedRegistryKey = '')
 	$changes = @(Compare-Object $Before $After)
 	if ($changes.Count -eq 0) { return }
-	$diagnostics = @($changes | ForEach-Object {
+	# A machine-wide snapshot has no writer attribution. Associate keys using both
+	# snapshots, including unchanged values, so removal cannot erase product ownership.
+	$relatedKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+	$markers = @('BeCoder', 'Bc408', $verificationRoot, $StagedPackagePath, $SetupPath) | Where-Object { $_ }
+	foreach ($row in @($Before) + @($After)) {
+		foreach ($marker in $markers) {
+			if ($row.IndexOf($marker, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+				$row.IndexOf($marker.Replace('\', '\\'), [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+				$relatedKeys.Add(($row -split '\|', 2)[0]) | Out-Null
+				break
+			}
+		}
+	}
+	$unexpected = @()
+	$diagnostics = @(foreach ($change in $changes) {
+		$fields = $change.InputObject -split '\|', 4
+		$key = $fields[0]
+		$related = $key -ieq 'HKEY_CURRENT_USER\Environment' -or
+			$key -ieq 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+		foreach ($ownedKey in $relatedKeys) {
+			if ($key -ieq $ownedKey -or $key.StartsWith($ownedKey + '\', [StringComparison]::OrdinalIgnoreCase)) {
+				$related = $true
+				break
+			}
+		}
+		$allowed = $AllowedRegistryKey -and $key -ieq $AllowedRegistryKey
+		if ($related -and -not $allowed) { $unexpected += $change }
 		# Preserve identities and types only; registry values can contain credentials.
-		$fields = $_.InputObject -split '\|'
 		[PSCustomObject]@{
-			Side = $_.SideIndicator
+			Side = $change.SideIndicator
 			Identity = ($fields | Select-Object -First 3) -join '|'
+			Classification = if ($allowed) { 'NativeUninstall' } elseif ($related) { 'Product' } else { 'Host' }
 			ObservedAtUtc = [DateTime]::UtcNow.ToString('o')
 		}
 	})
 	$diagnostics | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $DiagnosticPath -Encoding utf8
 	Write-Host ($diagnostics | ConvertTo-Json -Depth 4 -Compress)
-	throw "BeCoder Setup changed a monitored Windows integration registry key. See $DiagnosticPath"
+	if (@($diagnostics | Where-Object { $_.Classification -eq 'Host' }).Count -gt 0) {
+		Write-Warning 'Unrelated host registry differences were observed; the snapshot does not attribute them to Setup.'
+	}
+	return $unexpected
+}
+
+function Assert-RegistryIntegrationUnchanged {
+	param([string[]]$Before, [string[]]$After, [string]$DiagnosticPath, [string]$AllowedRegistryKey = '')
+	$changes = @(Get-RegistryIntegrationChanges -Before $Before -After $After -DiagnosticPath $DiagnosticPath -AllowedRegistryKey $AllowedRegistryKey)
+	if ($changes.Count -gt 0) {
+		throw "BeCoder Setup changed a monitored Windows integration registry key. See $DiagnosticPath"
+	}
 }
 
 function Get-BeCoderNamedRegistrySnapshot {
@@ -499,11 +544,7 @@ try {
 		throw 'BeCoder Setup still installs the obsolete shortcut helper.'
 	}
 	$nativeRegistryAfterInstall = @(Get-RegistryIntegrationSnapshot)
-	$nativeRegistryChanges = @(Compare-Object $nativeRegistryDuringTest $nativeRegistryAfterInstall)
-	$unexpectedNativeRegistryChanges = @($nativeRegistryChanges | Where-Object { $_.InputObject -notlike '*\Software\Microsoft\Windows\CurrentVersion\Uninstall\BeCoder_is1|*' })
-	if ($unexpectedNativeRegistryChanges.Count -gt 0) {
-		throw 'BeCoder Native application mode changed registry state outside its uninstall entry.'
-	}
+	Assert-RegistryIntegrationUnchanged -Before $nativeRegistryDuringTest -After $nativeRegistryAfterInstall -DiagnosticPath (Join-Path $verificationRoot 'native-install-integration-diff.json') -AllowedRegistryKey 'HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Uninstall\BeCoder_is1'
 	$duplicateNativeRoot = Join-Path $verificationRoot 'SecondNative'
 	if ((Invoke-Setup -Target $duplicateNativeRoot -LogName 'duplicate-native.log') -eq 0 -or (Test-Path -LiteralPath $duplicateNativeRoot)) {
 		throw 'Setup accepted a second native installation directory.'
@@ -535,7 +576,7 @@ try {
 	}
 }
 $nativeShortcutChanges = @(Compare-Object $nativeShortcutsBefore @(Get-ShortcutSnapshot))
-$nativeRegistryChangesAfterUninstall = @(Compare-Object $nativeRegistryBefore @(Get-RegistryIntegrationSnapshot))
+$nativeRegistryChangesAfterUninstall = @(Get-RegistryIntegrationChanges -Before $nativeRegistryBefore -After @(Get-RegistryIntegrationSnapshot) -DiagnosticPath (Join-Path $verificationRoot 'native-registry-after-uninstall-diff.json'))
 $nativeNamedRegistryChangesAfterUninstall = @(Compare-Object $nativeNamedRegistryBefore @(Get-BeCoderNamedRegistrySnapshot))
 if ($nativeShortcutChanges.Count -gt 0 -or $nativeRegistryChangesAfterUninstall.Count -gt 0 -or $nativeNamedRegistryChangesAfterUninstall.Count -gt 0) {
 	$diagnostics = foreach ($category in @(

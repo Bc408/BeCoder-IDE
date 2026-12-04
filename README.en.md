@@ -31,23 +31,108 @@ BeCoder brings problem reading, coding, local sample testing, submission and jud
 
 Beacon requires your own model configuration. Model and network features depend on the provider; editing, compilation and ordinary sample testing do not require AI. See [Beacon usage](extensions/becoder.beacon/README.md) for current capabilities and the [user guide (Chinese)](docs/getting-started.md) for installation and core programming workflows.
 
-## Download and get started
+## Installation and first run
 
-Supports **64-bit Windows 10 and later**. Download Setup from [GitHub Releases](https://github.com/Bc408/BeCoder-IDE/releases) and choose the application or Portable edition. Both include the toolchain and request administrator authorization during installation.
+BeCoder supports **64-bit Windows 10 and later**. Download Setup from [GitHub Releases](https://github.com/Bc408/BeCoder-IDE/releases) and choose the application or Portable mode. Both include the compiler and language service, and both request administrator privileges during installation.
 
-1. Choose a dedicated installation folder containing ASCII characters only, no longer than 70 characters, and not a drive root.
-2. The first launch opens the bundled `coding/helloCoder.cpp`.
-3. Open and trust your practice workspace. Open an OJ from Home and click **Get Problem** on a supported problem page to open its source and a dedicated problem panel. Contest subfolders are enabled by default; source opens on the left, the statement on the right, and focus returns to the source. OJ Connect settings control the folder rule and reading side. For an existing source, press **Ctrl+Alt+P** to read its problem.
-4. Write your solution and use the editor's upper-right run actions. After importing samples with the problem panel's CPH icon, press **Ctrl+Alt+B** to run local samples.
-5. Sign in through the integrated browser. Focus the source and press **Ctrl+Alt+S**, or click the problem panel's submit icon, to submit the current draft and view its judge result. See the [OJ Connect reference (Chinese)](extensions/becoder.oj-connect/README.md) for supported scopes and verification that requires manual action.
+1. Choose a dedicated installation folder. Its path must use ASCII characters, be no longer than 70 characters and must not be a drive root.
+2. On first launch, open the bundled `coding/helloCoder.cpp`, click the Run button at the top right of the editor and read the program output.
+3. Open a separate folder for your own source files, and trust that workspace once you have checked it. Keep your code, problems and notes outside the installation folder so that they are easier to retain and back up.
 
-Local sample results and official judge results are shown separately. Submission is initiated by you and includes unsaved source edits. The browser's **Import to CPH** action supports additional problem sources; that coverage is maintained separately from OJ Connect's five-site submission support.
+Application mode provides a Start menu entry and a Windows uninstaller. Portable mode is useful for keeping separate environments or carrying the whole installation between computers. See the [user guide](docs/getting-started.md) for the full installation procedure.
 
-Manage shared C/C++ compiler settings for Runner, CPH, Notebook, GCC checks and clangd under **Settings → Extensions → BeCoder IDE Features**. Both default to `-O2`, `-Wall`, `-DDEBUG`; you can edit or clear the flags. Get Problem and Import to CPH share a personal source template, disabled by default. Enable it and edit the native snippet in `becoder.template.body` through settings JSON. Both actions create `.cpp` files and preserve code and unsaved drafts when reusing existing `.c`, `.cpp`, `.cc` or `.cxx` files. See the [user guide (Chinese)](docs/getting-started.md).
+## Basic workflows
 
-Language features serve the current independent source or current Notebook program cell. References and automatic edits stay within that real document; navigation into included headers remains available. Notebook line numbers are on by default while explicit user and cell settings take precedence. See the [C/C++ service guide (Chinese)](extensions/llvm-vs-code-extensions.vscode-clangd/README.md) for scope and differences from Microsoft's C/C++ extension.
+### Run: compile and run a program
 
-Reinstallation deletes and replaces the entire existing installation directory, including `data` and any files you put there. Back up everything you need first. Only workspaces, `.beaconWork` and `.notebook` outside that directory are unaffected. See [installation, data and removal (Chinese)](docs/getting-started.md).
+Open a C/C++ source file and click the Run button at the top right, or press **F5**. BeCoder saves the source, compiles it with the bundled GCC and runs it in the **BC** panel below. Type into that panel when the program requests input.
+
+To reuse a fixed input, create a regular file named exactly `input`, without an extension, beside the source file and put your test data in it. Open the arrow menu beside Run and choose **Run With Input**, or press **Shift+F5**. The file contents are supplied to the program as standard input.
+
+![BeCoder in English: a completed BC panel run with input 20 30 and output 50](resources/readme/en/run.png)
+
+*Write code in the editor, then enter data and read compiler messages and program output in the BC panel.*
+
+BC is a dedicated run panel. Open a separate native terminal for system commands. Compiler errors and program output help you investigate a problem; use test cases to check your implementation step by step.
+
+### Get Problem: open the statement beside your source
+
+1. Open and trust your contest folder. Visit a supported OJ through Home or the OJ Connect sidebar and open a problem page.
+2. Click **Get Problem** in the built-in browser toolbar. BeCoder creates a `.cpp` using the site/contest naming rules, or reuses the matching source in the target folder, and opens a separate statement view.
+3. Read the statement beside your code. The default layout places source on the left and the statement on the right. For an existing source, **Ctrl+Alt+P** opens its statement.
+
+![BeCoder in English: Luogu P1001 statement beside its C++ source](resources/readme/en/get-problem.png)
+
+*After Get Problem, source and statement appear side by side in the same window.*
+
+Get Problem does not automatically import CPH samples. Use the statement's language selector to choose the original or a translation. New configurations use keyless Microsoft Translator by default; a configured model can be selected separately in Beacon Settings. See [OJ Connect](extensions/becoder.oj-connect/README.md) for site, sign-in and submission coverage.
+
+### CPH: import samples, test and compare output
+
+1. Click the **CPH icon** in the statement to associate its samples with this source. Alternatively, choose **Import to CPH** from the arrow menu beside the browser's Get Problem button.
+2. Press **Ctrl+Alt+B** to run samples, or **Ctrl+Alt+D** to focus the judge.
+3. Inspect each result and expand its input, expected output and actual output. Edit samples or add your own cases, then run them again to check boundaries.
+
+![BeCoder in English: all CPH samples passed, with input, expected output and actual output expanded](resources/readme/en/cph.png)
+
+*Run samples in CPH and compare input, expected output and actual output.*
+
+Passing local samples does not establish that a solution will pass the OJ. When ready, sign in through the built-in browser, focus your source and press **Ctrl+Alt+S**, or click the statement's submit icon, to submit and follow that attempt's result. Browser CPH imports cover more problem sources; their coverage is maintained separately from OJ Connect's five-site submission support.
+
+### Notebook: keep explanations, code and experiments together
+
+Create a **BeCoder Notebook** from Home, or use the linked-notebook button at the top right of a C/C++ editor to create notes for that source.
+
+1. Use Markdown cells for your interpretation of the problem, derivations and review notes.
+2. Add a C/C++ code cell, then an **input cell** below it containing test data.
+3. Click the input cell's Run button. It runs the nearest C/C++ code cell above it and displays the output in the notebook. Save your notes as a `.bcnb` file.
+
+![BeCoder in English: explanations, an independent code cell with line numbers, input and execution output](resources/readme/en/notebook.png)
+
+*One notebook contains explanations, code with line numbers, test input and real program output.*
+
+Each code cell is an independent program; variables and declarations are not shared with adjacent cells. Notebook works independently. A linked notebook and its original source are edited separately after creation. See the [Notebook guide](extensions/becoder.notebook/README.md) for details.
+
+### Beacon: discuss your own attempts
+
+Click **Beacon** at the top right of the editor, configure a model service in its separate settings page and choose a chat model. Beacon requires an available model connection of your own. Local programming, sample testing and Notebook do not depend on an AI service.
+
+Ask about your current problem, visible source or notes. You can also add a selection to the draft, inspect it and then send. For example:
+
+> I have implemented this approach, but one test case gives an unexpected result. Please help me check the boundary conditions first. Give me hints rather than the complete code for now.
+
+![BeCoder in English: Beacon reads the current A+B source and explains input, output and boundary cases](resources/readme/en/beacon.png)
+
+*Discuss boundary conditions, output and possible changes alongside your own source.*
+
+Describe the problem, your reasoning and what you have already tried so that the discussion can address a specific difficulty. Check model answers, then run your changes, compare the output and make sure you understand the result. See the [Beacon guide](extensions/becoder.beacon/README.md) for current capabilities, workspaces and modes.
+
+## Common settings
+
+Open **Settings → Extensions → BeCoder IDE Features** to manage personal compiler settings shared by Runner, CPH, Notebook, GCC checks and clangd. The defaults are C17/C++20, with `-O2`, `-Wall` and `-DDEBUG` for both C and C++. You can change or clear the flags.
+
+Get Problem and Import to CPH share one personal source template, disabled by default. Enable it and edit the native snippet in `becoder.template.body` through settings JSON. Templates apply only to files created by the current request; reused sources retain their code and unsaved edits. See the [user guide](docs/getting-started.md) for directory, reading-side and template settings.
+
+Editing and navigation serve the current independent source or current Notebook code cell. References and automatic edits stay within the current real document; included headers remain available for navigation. See [C/C++ language services](extensions/llvm-vs-code-extensions.vscode-clangd/README.md) for the full scope.
+
+## Data, updates and removal
+
+Settings, extensions, caches and toolchains live in `data` inside the installation folder, independently of system Visual Studio Code. Back up your workspaces, `.beaconWork` conversations and `.notebook` linked notes as well.
+
+Reinstalling completely deletes and replaces the existing installation folder, including `data` and any code or notes you put there. Back it up before proceeding. Workspaces outside the installation folder are not replaced. Obtain new versions from GitHub Releases and run Setup explicitly.
+
+- **Application mode:** use the Windows app uninstall entry. Removal deletes managed program files and the entire `data` folder, and removes the installation registration and associated shortcuts. Files you added outside `data` may remain.
+- **Portable mode:** close BeCoder and delete the entire installation folder. Manually remove any desktop shortcut created during installation.
+
+Source files, `.beaconWork` and `.notebook` outside the installation folder are retained by these removal procedures. See [installation, data and removal](docs/getting-started.md) for the complete boundaries.
+
+## Why I built BeCoder
+
+I started BeCoder to reduce the preparation needed to begin competitive programming and make solving problems and studying more comfortable.
+
+Downloading a compiler, configuring a runtime and installing VS Code and browser extensions can take considerable time away from learning. BeCoder tries to take care of that preparation, helping beginners get started and providing convenient tools for people who continue to study programming, algorithms and data structures or take part in contests.
+
+BeCoder is built on Code - OSS. All BeCoder-specific development and modifications have been carried out by Codex; I have not personally read or written that code. I hope to use AI to build tools, then put those tools to work for students. I also hope students can retain their enthusiasm for computer science fundamentals and find their direction as AI changes what is possible. Even as AI takes on more work, learning to program, understanding algorithms and data structures, and developing independent analysis and debugging skills remain worth taking seriously.
 
 ## Documentation and development
 

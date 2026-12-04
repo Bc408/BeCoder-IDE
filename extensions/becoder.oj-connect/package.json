@@ -254,6 +254,7 @@
 	"scripts": {
 		"typecheck": "node ../../node_modules/typescript/bin/tsc6 -p tsconfig.json --noEmit && node ../../node_modules/typescript/bin/tsc6 -p tsconfig.site-scripts.json && node ../../node_modules/typescript/bin/tsc6 -p tsconfig.webview.json && node ../../node_modules/typescript/bin/tsc6 -p tsconfig.content.json",
 		"build": "node ../../node_modules/typescript/bin/tsc6 -p tsconfig.json && npm run compile-site-scripts && npm run compile-webview",
+		"pretest": "node ../../node_modules/typescript/bin/tsc6 -p ../becoder.setup/tsconfig.test.json",
 		"test": "npm run compile-site-scripts && node ../../node_modules/typescript/bin/tsc6 -p tsconfig.test.json && node --test out-test/test/*.test.js && node test/content-parser.mts",
 		"vscode:prepublish": "npm run build",
 		"compile-site-scripts": "node build-site-scripts.mts",

@@ -60,6 +60,7 @@ jobs:
           fi
           test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
           test "$(node -p "require('./package.json').version")" = "$RELEASE_VERSION"
+          test -s ".github/releases/$RELEASE_VERSION.md"
           main_sha="$(git ls-remote origin refs/heads/main | awk '{print $1}')"
           test "$main_sha" = "$RELEASE_COMMIT"
           if git ls-remote --exit-code --tags origin "refs/tags/$RELEASE_TAG" >/dev/null 2>&1; then
@@ -113,7 +114,7 @@ jobs:
           exec { npm run typecheck-client }
           exec { npm run compile-oi-extensions }
           exec { npm --prefix extensions/becoder.oj-connect test }
-          exec { node --test build/lib/test/codeSnapClipboard.test.ts build/lib/test/hygieneJavascript.test.ts build/lib/test/oiExtensionBoundary.test.ts build/lib/test/becoderPackage.test.ts build/lib/test/becoderRunnerPackage.test.ts build/lib/test/becoderSetupSnapshots.test.ts }
+          exec { node --test build/lib/test/codeSnapClipboard.test.ts build/lib/test/hygieneJavascript.test.ts build/lib/test/oiExtensionBoundary.test.ts build/lib/test/becoderCompilerPackage.test.ts build/lib/test/becoderPackage.test.ts build/lib/test/becoderRunnerPackage.test.ts build/lib/test/becoderSetupSnapshots.test.ts }
           exec { npm run valid-layers-check }
           exec { npm run gulp vscode-win32-x64-min }
         env:
@@ -180,4 +181,19 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --target "$RELEASE_COMMIT" \
             --title "$RELEASE_TAG" \
-            --generate-notes
+            --notes-file ".github/releases/$RELEASE_VERSION.md"
+      - name: Verify published Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          git fetch --no-tags origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+          test "$(git rev-parse "$RELEASE_TAG^{commit}")" = "$RELEASE_COMMIT"
+          asset="BeCoderSetup-x64-$RELEASE_VERSION.exe"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > release-metadata.json
+          jq -e --arg tag "$RELEASE_TAG" --arg asset "$asset" \
+            '.tag_name == $tag and .draft == false and .prerelease == false and (.assets | length == 1) and (.assets[0].name == $asset and .assets[0].size > 0 and .assets[0].state == "uploaded")' release-metadata.json
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir verified-release
+          expected="$(sha256sum "release/$asset" | cut -d ' ' -f 1)"
+          observed="$(sha256sum "verified-release/$asset" | cut -d ' ' -f 1)"
+          test "$observed" = "$expected"

@@ -2100,8 +2100,11 @@ suite('OI extension boundary', () => {
 
 	test('rejects changed Setup registry snapshots without exposing registry values', { skip: process.platform !== 'win32' }, t => {
 		const source = fs.readFileSync(path.join(repositoryRoot, 'build/azure-pipelines/win32/verify-becoder-setup.ps1'), 'utf8');
-		const assertion = source.match(/^function Assert-RegistryIntegrationUnchanged \{[\s\S]*?^\}/m)?.[0];
-		assert.ok(assertion, 'Setup registry assertion with safe diagnostics is missing');
+		const classifier = source.match(/^function Get-RegistryIntegrationChanges \{[\s\S]*?^\}/m)?.[0];
+		assert.ok(classifier, 'Setup registry ownership classification is missing');
+		const assertionFunction = source.match(/^function Assert-RegistryIntegrationUnchanged \{[\s\S]*?^\}/m)?.[0];
+		assert.ok(assertionFunction, 'Setup registry assertion with safe diagnostics is missing');
+		const assertion = classifier + '\n' + assertionFunction;
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-registry-diff-'));
 		t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 		const diagnosticPath = path.join(root, 'portable-integration-diff.json');
@@ -2150,6 +2153,11 @@ suite('OI extension boundary', () => {
 		assert.match(releaseWorkflow, /main_sha=.*git ls-remote origin refs\/heads\/main/);
 		assert.match(releaseWorkflow, /gh release create "\$RELEASE_TAG" "\$setup"[\s\S]*--target "\$RELEASE_COMMIT"/);
 		assert.match(releaseWorkflow, /--title "\$RELEASE_TAG"/);
+		assert.match(releaseWorkflow, /--notes-file "\.github\/releases\/\$RELEASE_VERSION\.md"/);
+		assert.doesNotMatch(releaseWorkflow, /--generate-notes/);
+		assert.ok(releaseWorkflow.indexOf('name: Verify published Release') > releaseWorkflow.indexOf('gh release create'));
+		assert.match(releaseWorkflow, /gh release download/);
+		assert.match(releaseWorkflow, /sha256sum/);
 		assert.doesNotMatch(releaseWorkflow, /--title "BeCoder \$RELEASE_TAG"/);
 		assert.ok(releaseWorkflow.indexOf('needs: build') < releaseWorkflow.indexOf('gh release create'));
 		assert.match(releaseWorkflow, /^permissions:\s*\n\s{2}contents: read\s*$/m);

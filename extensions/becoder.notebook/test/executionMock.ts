@@ -4,16 +4,26 @@
  *--------------------------------------------------------------------------------------------*/
 
 const disposable = () => ({ dispose() { } });
+export class EventEmitter<T> {
+	private readonly listeners = new Set<(value: T) => void>();
+	readonly event = (listener: (value: T) => void) => { this.listeners.add(listener); return { dispose: () => this.listeners.delete(listener) }; };
+	fire(value: T): void { this.listeners.forEach(listener => listener(value)); }
+	dispose(): void { this.listeners.clear(); }
+}
 export const state: { controller?: any; changed?: (event: any) => void; closed?: (document: any) => void; runner?: any; collect?: boolean; executions: { cell: any; starts: (number | undefined)[]; ends: [boolean | undefined, number | undefined][] }[]; cancellations: Map<string, () => void>; commands: Map<string, (...args: any[]) => unknown> } = { commands: new Map(), cancellations: new Map(), executions: [] };
 export const notices: string[] = [];
+const notebookChanges = new EventEmitter<any>();
+const notebookCloses = new EventEmitter<any>();
+state.changed = event => notebookChanges.fire(event);
+state.closed = document => notebookCloses.fire(document);
 export const NotebookCellKind = { Markup: 1, Code: 2 };
 export const NotebookControllerAffinity = { Preferred: 2 };
 export const workspace = {
 	isTrusted: true, notebookDocuments: [] as any[],
 	textDocuments: [] as any[],
 	registerNotebookSerializer: disposable, onDidOpenNotebookDocument: disposable,
-	onDidCloseNotebookDocument: (callback: (document: any) => void) => { state.closed = callback; return disposable(); },
-	onDidChangeNotebookDocument: (callback: (event: any) => void) => { state.changed = callback; return disposable(); },
+	onDidCloseNotebookDocument: notebookCloses.event,
+	onDidChangeNotebookDocument: notebookChanges.event,
 	getWorkspaceFolder: () => undefined,
 	createFileSystemWatcher: () => ({ ...disposable(), onDidCreate: disposable, onDidDelete: disposable })
 };

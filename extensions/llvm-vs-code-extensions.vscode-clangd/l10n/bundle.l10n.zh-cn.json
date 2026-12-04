@@ -1,0 +1,5 @@
+{
+	"This operation cannot be applied safely to the current document. Changes to other documents are not allowed.": "此操作无法安全地应用于当前文档。不允许同时修改其他文档。",
+	"The current document language service is not ready.": "当前文档的语言服务尚未就绪。",
+	"The language service stopped repeatedly. Select the document again to retry.": "语言服务连续停止。请重新选择当前文档以重试。"
+}

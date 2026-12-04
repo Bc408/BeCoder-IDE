@@ -7,18 +7,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as path from 'path';
+import { compilerArguments } from '../../becoder.shared/node/compilerConfiguration';
 import type { BeCoderSource, RunnerSettings } from './compiler';
 
 export function buildCompilerArguments(source: Pick<BeCoderSource, 'path' | 'language'> & { readonly originalPath?: string }, settings: RunnerSettings, outputPath: string): readonly string[] {
-	const standard = source.language === 'c' ? settings.cStandard : settings.cppStandard;
-	const allowedStandards = source.language === 'c' ? ['c11', 'c17', 'c23'] : ['c++11', 'c++14', 'c++17', 'c++20', 'c++23'];
-	if (!allowedStandards.includes(standard)) {
-		throw new Error(`Unsupported BeCoder ${source.language === 'c' ? 'C' : 'C++'} standard: ${standard}`);
-	}
-	const requestedFlags = source.language === 'c' ? settings.cFlags : settings.cppFlags;
 	return [
-		...validatedCompilerFlags(requestedFlags),
-		`-std=${standard}`,
+		...compilerArguments(settings, source.language, 'compile'),
 		'-finput-charset=UTF-8',
 		'-fexec-charset=UTF-8',
 		'-fdiagnostics-color=always',
@@ -57,19 +51,11 @@ export function buildPrecompiledHeaderProbeArguments(sourcePath: string, setting
 }
 
 function cppCompilationOptions(settings: RunnerSettings): readonly string[] {
-	if (!['c++11', 'c++14', 'c++17', 'c++20', 'c++23'].includes(settings.cppStandard)) {
-		throw new Error(`Unsupported BeCoder C++ standard: ${settings.cppStandard}`);
-	}
 	return [
-		...validatedCompilerFlags(settings.cppFlags),
-		`-std=${settings.cppStandard}`,
+		...compilerArguments(settings, 'cpp', 'compile'),
 		'-finput-charset=UTF-8',
 		'-fexec-charset=UTF-8'
 	];
-}
-
-function validatedCompilerFlags(requestedFlags: readonly string[]): readonly string[] {
-	return requestedFlags.map(validateCompilerFlag);
 }
 
 export function privateRunnerEnvironment(sessionRoot: string, compilerPath: string): Record<string, string> {
@@ -101,18 +87,4 @@ export function privateRunnerEnvironment(sessionRoot: string, compilerPath: stri
 	environment['LC_ALL'] = 'C';
 	environment['PATH'] = [path.dirname(compilerPath), path.join(systemRoot, 'System32')].join(path.delimiter);
 	return environment;
-}
-
-function validateCompilerFlag(candidate: string): string {
-	const warning = /^-W(?:no-)?[A-Za-z0-9][A-Za-z0-9+_.=-]*$/.test(candidate) && !/^-W[alp](?:,|=|$)/.test(candidate);
-	const allowed = /^-O(?:0|1|2|3|g|s|fast)$/.test(candidate)
-		|| warning
-		|| /^-D[A-Za-z_][A-Za-z0-9_]*(?:=[A-Za-z0-9_+.-]+)?$/.test(candidate)
-		|| /^-U[A-Za-z_][A-Za-z0-9_]*$/.test(candidate)
-		|| /^-g(?:0|1|2|3)?$/.test(candidate)
-		|| ['-pipe', '-pedantic', '-pedantic-errors', '-pthread'].includes(candidate);
-	if (!allowed) {
-		throw new Error(`Unsupported compiler flag in BeCoder Runner: ${candidate}`);
-	}
-	return candidate;
 }

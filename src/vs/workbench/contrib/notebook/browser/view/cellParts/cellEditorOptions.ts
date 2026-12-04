@@ -8,20 +8,23 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { IEditorOptions } from '../../../../../../editor/common/config/editorOptions.js';
 import { localize, localize2 } from '../../../../../../nls.js';
 import { Action2, MenuId, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
-import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../../platform/configuration/common/configurationRegistry.js';
 import { ContextKeyExpr } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { ServicesAccessor } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { Registry } from '../../../../../../platform/registry/common/platform.js';
 import { ActiveEditorContext } from '../../../../../common/contextkeys.js';
 import { INotebookCellToolbarActionContext, INotebookCommandContext, NotebookMultiCellAction, NOTEBOOK_ACTIONS_CATEGORY } from '../../controller/coreActions.js';
-import { IBaseCellEditorOptions, ICellViewModel } from '../../notebookBrowser.js';
-import { NOTEBOOK_CELL_LINE_NUMBERS, NOTEBOOK_EDITOR_FOCUSED } from '../../../common/notebookContextKeys.js';
+import { getNotebookEditorFromEditorPane, IBaseCellEditorOptions, ICellViewModel } from '../../notebookBrowser.js';
+import { NOTEBOOK_CELL_LINE_NUMBERS, NOTEBOOK_EDITOR_FOCUSED, NOTEBOOK_EFFECTIVE_LINE_NUMBERS } from '../../../common/notebookContextKeys.js';
 import { CellContentPart } from '../cellPart.js';
 import { NotebookCellInternalMetadata, NOTEBOOK_EDITOR_ID } from '../../../common/notebookCommon.js';
 import { NotebookOptions } from '../../notebookOptions.js';
 import { CellViewModelStateChangeEvent } from '../../notebookViewEvents.js';
 import { ITextModelUpdateOptions } from '../../../../../../editor/common/model.js';
+import { resolveNotebookLineNumbers } from '../../notebookLineNumbers.js';
+import { IEditorService } from '../../../../../services/editor/common/editorService.js';
+import { IWorkspaceContextService, WorkbenchState } from '../../../../../../platform/workspace/common/workspace.js';
 
 //todo@Yoyokrazy implenets is needed or not?
 export class CellEditorOptions extends CellContentPart implements ITextModelUpdateOptions {
@@ -70,11 +73,15 @@ export class CellEditorOptions extends CellContentPart implements ITextModelUpda
 	constructor(
 		private readonly base: IBaseCellEditorOptions,
 		readonly notebookOptions: NotebookOptions,
-		readonly configurationService: IConfigurationService) {
+		readonly configurationService: IConfigurationService,
+		private readonly notebookContext: () => { readonly uri: URI; readonly viewType: string } | undefined) {
 		super();
 
 		this._register(base.onDidChange(() => {
 			this._recomputeOptions();
+		}));
+		this._register(configurationService.onDidChangeConfiguration(event => {
+			if (event.affectsConfiguration('notebook.lineNumbers')) { this._recomputeOptions(); }
 		}));
 
 		this._value = this._computeEditorOptions();
@@ -114,7 +121,7 @@ export class CellEditorOptions extends CellContentPart implements ITextModelUpda
 		switch (this._lineNumbers) {
 			case 'inherit':
 				// inherit from the notebook setting
-				if (this.configurationService.getValue<'on' | 'off'>('notebook.lineNumbers') === 'on') {
+				if (resolveNotebookLineNumbers(this.configurationService, this.notebookContext()?.uri, this.notebookContext()?.viewType) === 'on') {
 					if (value.lineNumbers === 'off') {
 						cellRenderLineNumber = 'on';
 					} // otherwise just use the editor setting
@@ -210,7 +217,7 @@ registerAction2(class ToggleLineNumberAction extends Action2 {
 			category: NOTEBOOK_ACTIONS_CATEGORY,
 			f1: true,
 			toggled: {
-				condition: ContextKeyExpr.notEquals('config.notebook.lineNumbers', 'off'),
+				condition: NOTEBOOK_EFFECTIVE_LINE_NUMBERS.isEqualTo('on'),
 				title: localize('notebook.showLineNumbers', "Line Numbers"),
 			}
 		});
@@ -218,13 +225,15 @@ registerAction2(class ToggleLineNumberAction extends Action2 {
 
 	async run(accessor: ServicesAccessor): Promise<void> {
 		const configurationService = accessor.get(IConfigurationService);
-		const renderLiNumbers = configurationService.getValue<'on' | 'off'>('notebook.lineNumbers') === 'on';
+		const notebook = getNotebookEditorFromEditorPane(accessor.get(IEditorService).activeEditorPane)?.textModel;
+		const renderLiNumbers = resolveNotebookLineNumbers(configurationService, notebook?.uri, notebook?.viewType) === 'on';
 
-		if (renderLiNumbers) {
-			configurationService.updateValue('notebook.lineNumbers', 'off');
-		} else {
-			configurationService.updateValue('notebook.lineNumbers', 'on');
-		}
+		const overrides = { resource: notebook?.uri };
+		const configured = configurationService.inspect('notebook.lineNumbers', overrides);
+		const target = configured.workspaceFolderValue !== undefined && accessor.get(IWorkspaceContextService).getWorkbenchState() === WorkbenchState.WORKSPACE ? ConfigurationTarget.WORKSPACE_FOLDER
+			: configured.workspaceValue !== undefined ? ConfigurationTarget.WORKSPACE : ConfigurationTarget.USER;
+		// Persist even the registered default: BeCoder's type default is on.
+		await configurationService.updateValue('notebook.lineNumbers', renderLiNumbers ? 'off' : 'on', overrides, target);
 	}
 });
 
@@ -241,24 +250,24 @@ registerAction2(class ToggleActiveLineNumberAction extends NotebookMultiCellActi
 			}],
 			toggled: ContextKeyExpr.or(
 				NOTEBOOK_CELL_LINE_NUMBERS.isEqualTo('on'),
-				ContextKeyExpr.and(NOTEBOOK_CELL_LINE_NUMBERS.isEqualTo('inherit'), ContextKeyExpr.equals('config.notebook.lineNumbers', 'on'))
+				ContextKeyExpr.and(NOTEBOOK_CELL_LINE_NUMBERS.isEqualTo('inherit'), NOTEBOOK_EFFECTIVE_LINE_NUMBERS.isEqualTo('on'))
 			)
 		});
 	}
 
 	async runWithContext(accessor: ServicesAccessor, context: INotebookCommandContext | INotebookCellToolbarActionContext): Promise<void> {
 		if (context.ui) {
-			this.updateCell(accessor.get(IConfigurationService), context.cell);
+			this.updateCell(accessor.get(IConfigurationService), context.cell, context.notebookEditor.textModel);
 		} else {
 			const configurationService = accessor.get(IConfigurationService);
 			context.selectedCells.forEach(cell => {
-				this.updateCell(configurationService, cell);
+				this.updateCell(configurationService, cell, context.notebookEditor.textModel);
 			});
 		}
 	}
 
-	private updateCell(configurationService: IConfigurationService, cell: ICellViewModel) {
-		const renderLineNumbers = configurationService.getValue<'on' | 'off'>('notebook.lineNumbers') === 'on';
+	private updateCell(configurationService: IConfigurationService, cell: ICellViewModel, notebook: { readonly uri: URI; readonly viewType: string }) {
+		const renderLineNumbers = resolveNotebookLineNumbers(configurationService, notebook.uri, notebook.viewType) === 'on';
 		const cellLineNumbers = cell.lineNumbers;
 		// 'on', 'inherit' 	-> 'on'
 		// 'on', 'off'		-> 'off'

@@ -7,16 +7,21 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 
+import { compilerSettings } from './compilerConfiguration';
+
 import { CompilerRun, CompilerRunner, DiagnosticTarget } from './compilerRunner';
 import { ParsedGccError, byteRangeToUtf16 } from './diagnosticModel';
 import { DiagnosticStore } from './diagnosticStore';
 import { LatestRequestCoordinator } from './latestCoordinator';
 import { bundledCompiler } from './toolchain';
+import { notebookDiagnosticTarget, notebookTargetIsCurrent } from './notebookTargets';
+import type { NotebookLanguageDocumentApi } from '../../becoder.notebook/src/languageDocuments';
 
 const openDelayMs = 1000;
 const editDelayMs = 800;
 const diagnosticSource = 'BeCoder GCC';
 const maximumToolchainRetryAttempts = 300;
+let configurationGeneration = 0;
 
 function eligibleTarget(document: vscode.TextDocument): DiagnosticTarget | undefined {
 	if (document.uri.scheme !== 'file' || document.isUntitled || !fs.existsSync(document.fileName)
@@ -31,7 +36,7 @@ function eligibleTarget(document: vscode.TextDocument): DiagnosticTarget | undef
 		uri: document.uri.toString(),
 		version: document.version,
 		filePath: document.fileName,
-		language: extension === '.c' ? 'c' : 'cpp',
+		language: document.languageId as 'c' | 'cpp',
 		text: document.getText()
 	};
 }
@@ -85,7 +90,7 @@ function toDiagnostic(error: ParsedGccError, target: DiagnosticTarget): { uri: v
 		const relatedRange = vscodeRange(information.range.start.filePath, information.range, target);
 		if (relatedRange) {
 			related.push(new vscode.DiagnosticRelatedInformation(
-				new vscode.Location(vscode.Uri.file(information.range.start.filePath), relatedRange),
+				new vscode.Location(samePath(information.range.start.filePath, target.filePath) ? vscode.Uri.parse(target.uri) : vscode.Uri.file(information.range.start.filePath), relatedRange),
 				information.message
 			));
 		}
@@ -93,7 +98,7 @@ function toDiagnostic(error: ParsedGccError, target: DiagnosticTarget): { uri: v
 	if (related.length > 0) {
 		diagnostic.relatedInformation = related;
 	}
-	return { uri: vscode.Uri.file(error.range.start.filePath), diagnostic };
+	return { uri: samePath(error.range.start.filePath, target.filePath) ? vscode.Uri.parse(target.uri) : vscode.Uri.file(error.range.start.filePath), diagnostic };
 }
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -101,10 +106,25 @@ export function activate(context: vscode.ExtensionContext): void {
 	const collection = vscode.languages.createDiagnosticCollection(diagnosticSource);
 	const store = new DiagnosticStore<vscode.Diagnostic>();
 	const runner = new CompilerRunner(context);
+	let notebookApi: NotebookLanguageDocumentApi | undefined;
+	let disposed = false;
 	let lastFailure = '';
 	let lastEligibleDocumentUri: string | undefined;
 	let toolchainRetryHandle: NodeJS.Timeout | undefined;
 	let toolchainRetryAttempts = 0;
+	const notebookTargets = new Map<string, DiagnosticTarget>();
+	const targetFor = (document: vscode.TextDocument): DiagnosticTarget | undefined => {
+		try {
+			const source = notebookApi?.describe(document);
+			if (source) { return notebookDiagnosticTarget(source, compilerSettings(document.languageId as 'c' | 'cpp'), configurationGeneration, runner.fallbackDirectory); }
+			const target = eligibleTarget(document);
+			return target ? { ...target, configuration: compilerSettings(target.language), configurationGeneration } : undefined;
+		} catch (error) {
+			const reason = String(error);
+			if (reason !== lastFailure) { lastFailure = reason; output.warn(reason); }
+			return undefined;
+		}
+	};
 
 	const stopToolchainRetry = (): void => {
 		if (toolchainRetryHandle) {
@@ -139,7 +159,8 @@ export function activate(context: vscode.ExtensionContext): void {
 		(target, signal, waitMs) => runner.run(target, signal, waitMs),
 		(target, result) => {
 			const current = vscode.workspace.textDocuments.find(document => document.uri.toString() === target.uri);
-			if (!current || current.version !== target.version || !eligibleTarget(current)) {
+			if (!current || current.version !== target.version || current.languageId !== target.language || target.configurationGeneration !== configurationGeneration
+				|| (target.notebookInstance ? !notebookTargetIsCurrent(target, notebookApi?.describe(current)) : !eligibleTarget(current))) {
 				return;
 			}
 			const publishStarted = Date.now();
@@ -181,6 +202,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
 	const removeOwner = (uri: vscode.Uri): void => {
 		const key = uri.toString();
+		notebookTargets.delete(key);
 		coordinator.cancelUri(key);
 		refreshUris(store.remove(key));
 	};
@@ -188,9 +210,10 @@ export function activate(context: vscode.ExtensionContext): void {
 		refreshUris(store.removeUri(uri.toString()));
 	};
 	const schedule = (document: vscode.TextDocument, delayMs: number, force = false): void => {
-		const target = eligibleTarget(document);
+		const target = targetFor(document);
 		if (target) {
 			lastEligibleDocumentUri = target.uri;
+			if (target.notebookInstance) { notebookTargets.set(target.uri, target); }
 			coordinator.schedule(target, delayMs, force);
 		} else {
 			removeOwner(document.uri);
@@ -198,14 +221,17 @@ export function activate(context: vscode.ExtensionContext): void {
 		}
 	};
 	const recentEligibleDocument = (excludedUris: ReadonlySet<string> = new Set()): vscode.TextDocument | undefined => {
-		const activeDocument = vscode.window.activeTextEditor?.document;
-		if (activeDocument && !excludedUris.has(activeDocument.uri.toString()) && eligibleTarget(activeDocument)) {
+		const notebookEditor = vscode.window.activeNotebookEditor;
+		const activeDocument = notebookEditor
+			? notebookEditor.selection.start < notebookEditor.notebook.cellCount ? notebookEditor.notebook.cellAt(notebookEditor.selection.start).document : undefined
+			: vscode.window.activeTextEditor?.document;
+		if (activeDocument && !excludedUris.has(activeDocument.uri.toString()) && targetFor(activeDocument)) {
 			return activeDocument;
 		}
 		return vscode.workspace.textDocuments.find(document =>
 			document.uri.toString() === lastEligibleDocumentUri
 			&& !excludedUris.has(document.uri.toString())
-			&& Boolean(eligibleTarget(document)));
+			&& Boolean(targetFor(document)));
 	};
 	const scheduleRecentEligible = (excludedUris: ReadonlySet<string> = new Set()): void => {
 		const document = recentEligibleDocument(excludedUris);
@@ -225,7 +251,7 @@ export function activate(context: vscode.ExtensionContext): void {
 				stopToolchainRetry();
 				return;
 			}
-			const target = eligibleTarget(document);
+			const target = targetFor(document);
 			if (!target) {
 				stopToolchainRetry();
 				return;
@@ -242,10 +268,16 @@ export function activate(context: vscode.ExtensionContext): void {
 	context.subscriptions.push(
 		output,
 		collection,
+		vscode.workspace.onDidChangeConfiguration(event => {
+			if (!event.affectsConfiguration('becoder.runner')) { return; }
+			configurationGeneration++;
+			for (const document of vscode.workspace.textDocuments) { removeOwner(document.uri); }
+			scheduleRecentEligible();
+		}),
 		vscode.workspace.onDidOpenTextDocument(document => schedule(document, openDelayMs)),
 		vscode.workspace.onDidChangeTextDocument(event => schedule(event.document, editDelayMs)),
 		vscode.workspace.onDidSaveTextDocument(document => {
-			if (eligibleTarget(document)) {
+			if (targetFor(document)) {
 				schedule(document, 0);
 			} else {
 				removeDiagnosticUri(document.uri);
@@ -269,13 +301,12 @@ export function activate(context: vscode.ExtensionContext): void {
 			});
 			scheduleRecentEligible(oldUris);
 		}),
-		vscode.window.onDidChangeActiveTextEditor(editor => {
-			if (editor) {
-				schedule(editor.document, openDelayMs);
-			}
-		}),
+		vscode.window.onDidChangeActiveTextEditor(() => scheduleRecentEligible()),
+		vscode.window.onDidChangeActiveNotebookEditor(() => scheduleRecentEligible()),
+		vscode.window.onDidChangeNotebookEditorSelection(() => scheduleRecentEligible()),
 		{
 			dispose: () => {
+				disposed = true;
 				stopToolchainRetry();
 				coordinator.dispose();
 				runner.dispose();
@@ -284,7 +315,21 @@ export function activate(context: vscode.ExtensionContext): void {
 		}
 	);
 
-	if (vscode.window.activeTextEditor) {
-		schedule(vscode.window.activeTextEditor.document, openDelayMs);
+	scheduleRecentEligible();
+	const notebookExtension = vscode.extensions.getExtension<{ languageDocuments?: NotebookLanguageDocumentApi }>('becoder.notebook');
+	if (notebookExtension) {
+		void notebookExtension.activate().then(api => {
+			if (disposed) { return; }
+			notebookApi = api.languageDocuments;
+			if (!notebookApi) { return; }
+			context.subscriptions.push(notebookApi.onDidChange(() => {
+				for (const [uri, target] of notebookTargets) {
+					const document = vscode.workspace.textDocuments.find(document => document.uri.toString() === uri);
+					if (!notebookTargetIsCurrent(target, document && notebookApi?.describe(document))) { removeOwner(vscode.Uri.parse(uri)); }
+				}
+				scheduleRecentEligible();
+			}));
+			scheduleRecentEligible();
+		}, error => { if (!disposed) { output.warn(String(error)); } });
 	}
 }

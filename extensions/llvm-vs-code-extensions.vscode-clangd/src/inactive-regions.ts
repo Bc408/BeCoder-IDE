@@ -20,7 +20,7 @@ export function activate(context: ClangdContext): void {
 }
 
 export class InactiveRegionsFeature implements vscodelc.StaticFeature {
-  private readonly files = new Map<string, vscode.Range[]>();
+  private readonly files = new Map<string, {version: number; ranges: vscode.Range[]}>();
   private readonly listeners: vscode.Disposable[] = [];
   private decorationType: vscode.TextEditorDecorationType|undefined;
 
@@ -51,26 +51,38 @@ export class InactiveRegionsFeature implements vscodelc.StaticFeature {
     });
     this.listeners.push(vscode.window.onDidChangeVisibleTextEditors(
         editors => editors.forEach(
-            editor => this.applyHighlights(editor.document.fileName))));
+					editor => this.applyHighlights(editor.document.uri.toString()))));
+    this.listeners.push(vscode.workspace.onDidChangeTextDocument(event => {
+      if (event.document === this.context.program.document) {
+        this.files.delete(event.document.uri.toString());
+        this.applyHighlights(event.document.uri.toString());
+      }
+    }));
   }
 
   handleNotification(params: InactiveRegionsParams): void {
-    const filePath = vscode.Uri.parse(params.textDocument.uri, true).fsPath;
+    const document = this.context.program.document;
+    const registry = this.context.program.registry;
+    if (!registry.capture(document, this.context.program.serverGeneration) || params.textDocument.version !== document.version ||
+        registry.toSourceUri(params.textDocument.uri) !== document.uri.toString()) { return; }
+    const filePath = document.uri.toString();
     this.files.set(
         filePath,
-        params.regions.map(
+        {version: document.version, ranges: params.regions.map(
             region => this.context.client.protocol2CodeConverter.asRange(
-                region)));
+                region))});
     this.applyHighlights(filePath);
   }
 
   private applyHighlights(filePath: string): void {
-    const ranges = this.files.get(filePath);
-    if (!ranges || !this.decorationType) {
+    const entry = this.files.get(filePath);
+    if (!this.decorationType) {
       return;
     }
+    const program = this.context.program;
+    const ranges = entry?.version === program.document.version && program.registry.capture(program.document, program.serverGeneration) ? entry.ranges : [];
     for (const editor of vscode.window.visibleTextEditors) {
-      if (editor.document.fileName === filePath) {
+      if (editor.document.uri.toString() === filePath) {
         editor.setDecorations(this.decorationType, ranges);
       }
     }

@@ -226,6 +226,7 @@ export default defineConfig(
 	{
 		files: [
 			'src/vs/workbench/contrib/becoder/**/beCoderNewTabInput*.ts',
+			'extensions/becoder.shared/node/compilerConfiguration.ts',
 		],
 		rules: {
 			'header/header': [

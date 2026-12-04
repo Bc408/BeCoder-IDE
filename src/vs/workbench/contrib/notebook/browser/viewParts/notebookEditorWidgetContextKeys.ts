@@ -7,10 +7,12 @@ import * as DOM from '../../../../../base/browser/dom.js';
 import { DisposableStore, dispose, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ICellViewModel, INotebookEditorDelegate, KERNEL_EXTENSIONS } from '../notebookBrowser.js';
-import { KERNEL_HAS_VARIABLE_PROVIDER, NOTEBOOK_CELL_TOOLBAR_LOCATION, NOTEBOOK_HAS_OUTPUTS, NOTEBOOK_HAS_RUNNING_CELL, NOTEBOOK_HAS_SOMETHING_RUNNING, NOTEBOOK_INTERRUPTIBLE_KERNEL, NOTEBOOK_KERNEL, NOTEBOOK_KERNEL_COUNT, NOTEBOOK_KERNEL_SELECTED, NOTEBOOK_KERNEL_SOURCE_COUNT, NOTEBOOK_LAST_CELL_FAILED, NOTEBOOK_MISSING_KERNEL_EXTENSION, NOTEBOOK_USE_CONSOLIDATED_OUTPUT_BUTTON, NOTEBOOK_VIEW_TYPE } from '../../common/notebookContextKeys.js';
+import { KERNEL_HAS_VARIABLE_PROVIDER, NOTEBOOK_EFFECTIVE_LINE_NUMBERS, NOTEBOOK_CELL_TOOLBAR_LOCATION, NOTEBOOK_HAS_OUTPUTS, NOTEBOOK_HAS_RUNNING_CELL, NOTEBOOK_HAS_SOMETHING_RUNNING, NOTEBOOK_INTERRUPTIBLE_KERNEL, NOTEBOOK_KERNEL, NOTEBOOK_KERNEL_COUNT, NOTEBOOK_KERNEL_SELECTED, NOTEBOOK_KERNEL_SOURCE_COUNT, NOTEBOOK_LAST_CELL_FAILED, NOTEBOOK_MISSING_KERNEL_EXTENSION, NOTEBOOK_USE_CONSOLIDATED_OUTPUT_BUTTON, NOTEBOOK_VIEW_TYPE } from '../../common/notebookContextKeys.js';
 import { ICellExecutionStateChangedEvent, IExecutionStateChangedEvent, INotebookExecutionStateService, INotebookFailStateChangedEvent, NotebookExecutionType } from '../../common/notebookExecutionStateService.js';
 import { INotebookKernelService } from '../../common/notebookKernelService.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { resolveNotebookLineNumbers } from '../notebookLineNumbers.js';
 
 export class NotebookEditorContextKeys {
 
@@ -28,6 +30,7 @@ export class NotebookEditorContextKeys {
 	private readonly _missingKernelExtension: IContextKey<boolean>;
 	private readonly _cellToolbarLocation: IContextKey<'left' | 'right' | 'hidden'>;
 	private readonly _lastCellFailed: IContextKey<boolean>;
+	private readonly _lineNumbers: IContextKey<'on' | 'off'>;
 
 	private readonly _disposables = new DisposableStore();
 	private readonly _viewModelDisposables = new DisposableStore();
@@ -39,7 +42,8 @@ export class NotebookEditorContextKeys {
 		@INotebookKernelService private readonly _notebookKernelService: INotebookKernelService,
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IExtensionService private readonly _extensionService: IExtensionService,
-		@INotebookExecutionStateService private readonly _notebookExecutionStateService: INotebookExecutionStateService
+		@INotebookExecutionStateService private readonly _notebookExecutionStateService: INotebookExecutionStateService,
+		@IConfigurationService private readonly _configurationService: IConfigurationService
 	) {
 		this._notebookKernel = NOTEBOOK_KERNEL.bindTo(contextKeyService);
 		this._notebookKernelCount = NOTEBOOK_KERNEL_COUNT.bindTo(contextKeyService);
@@ -55,6 +59,7 @@ export class NotebookEditorContextKeys {
 		this._notebookKernelSourceCount = NOTEBOOK_KERNEL_SOURCE_COUNT.bindTo(contextKeyService);
 		this._cellToolbarLocation = NOTEBOOK_CELL_TOOLBAR_LOCATION.bindTo(contextKeyService);
 		this._lastCellFailed = NOTEBOOK_LAST_CELL_FAILED.bindTo(contextKeyService);
+		this._lineNumbers = NOTEBOOK_EFFECTIVE_LINE_NUMBERS.bindTo(contextKeyService);
 
 		this._handleDidChangeModel();
 		this._updateForNotebookOptions();
@@ -67,6 +72,9 @@ export class NotebookEditorContextKeys {
 		this._disposables.add(_extensionService.onDidChangeExtensions(this._updateForInstalledExtension, this));
 		this._disposables.add(_notebookExecutionStateService.onDidChangeExecution(this._updateForExecution, this));
 		this._disposables.add(_notebookExecutionStateService.onDidChangeLastRunFailState(this._updateForLastRunFailState, this));
+		this._disposables.add(_configurationService.onDidChangeConfiguration(event => {
+			if (event.affectsConfiguration('notebook.lineNumbers')) { this._updateLineNumbers(); }
+		}));
 	}
 
 	dispose(): void {
@@ -80,11 +88,13 @@ export class NotebookEditorContextKeys {
 		this._someCellRunning.reset();
 		this._kernelRunning.reset();
 		this._viewType.reset();
+		this._lineNumbers.reset();
 		dispose(this._cellOutputsListeners);
 		this._cellOutputsListeners.length = 0;
 	}
 
 	private _handleDidChangeModel(): void {
+		this._updateLineNumbers();
 
 		this._updateKernelContext();
 		this._updateForNotebookOptions();
@@ -139,6 +149,9 @@ export class NotebookEditorContextKeys {
 			});
 		}));
 		this._viewType.set(this._editor.textModel.viewType);
+	}
+	private _updateLineNumbers(): void {
+		this._lineNumbers.set(resolveNotebookLineNumbers(this._configurationService, this._editor.textModel?.uri, this._editor.textModel?.viewType));
 	}
 	private _updateForExecution(e: ICellExecutionStateChangedEvent | IExecutionStateChangedEvent): void {
 		if (this._editor.textModel) {

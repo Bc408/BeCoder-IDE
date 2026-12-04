@@ -7,6 +7,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 
+import { readCompilerSettings } from '../../becoder.shared/node/compilerConfiguration';
+
 import { inspectExactInput } from './inputFile';
 
 export type BeCoderSource = {
@@ -111,12 +113,7 @@ export function toolchainRoot(context: vscode.ExtensionContext): string {
 }
 
 export function runnerSettings(): RunnerSettings {
-	return {
-		cStandard: setting('becoder.runner.cStandard', 'c17'),
-		cppStandard: setting('becoder.runner.cppStandard', 'c++20'),
-		cFlags: setting('becoder.runner.cFlags', ['-O2', '-Wall', '-DDEBUG']),
-		cppFlags: setting('becoder.runner.cppFlags', ['-O2', '-Wall', '-DDEBUG'])
-	};
+	return readCompilerSettings(key => vscode.workspace.getConfiguration().inspect(key));
 }
 
 async function sourceFromPath(sourcePath: string): Promise<BeCoderSource> {
@@ -150,12 +147,6 @@ async function sourceFromPath(sourcePath: string): Promise<BeCoderSource> {
 		executablePath: path.join(path.dirname(sourcePath), `${baseName}.exe`),
 		language: extension === '.c' ? 'c' : 'cpp'
 	};
-}
-
-function setting<T>(key: string, fallback: T): T {
-	const configuration = vscode.workspace.getConfiguration();
-	const inspected = configuration.inspect<T>(key);
-	return inspected?.globalValue ?? inspected?.defaultValue ?? fallback;
 }
 
 function samePath(first: string, second: string): boolean {

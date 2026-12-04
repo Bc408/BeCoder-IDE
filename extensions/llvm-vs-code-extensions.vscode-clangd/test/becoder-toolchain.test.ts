@@ -17,7 +17,9 @@ suite('BeCoder toolchain isolation', () => {
       '--enable-config=false',
       '--fallback-style=Google',
       '--header-insertion=never',
-      '--clang-tidy=false'
+      '--clang-tidy=false',
+      '--background-index=false',
+      '--all-scopes-completion=false'
     ]);
   });
 
@@ -65,7 +67,7 @@ suite('BeCoder toolchain isolation', () => {
     assert.strictEqual(posixCommand.compilationCommand[0],
                        '/opt/homebrew/bin/gcc-16');
     assert.deepStrictEqual(posixCommand.compilationCommand.slice(1), [
-      '-Wall', '-xc', '-std=c17', '/tmp/main.c'
+      '-Wall', '-O2', '-Wall', '-DDEBUG', '-std=c17', '-iquote/tmp', '-xc', '/tmp/main.c'
     ]);
   });
 

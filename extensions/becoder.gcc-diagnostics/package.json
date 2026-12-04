@@ -28,8 +28,8 @@
 	"main": "./out/extension.js",
 	"scripts": {
 		"clean": "node -e \"require('fs').rmSync('out', { recursive: true, force: true }); require('fs').rmSync('out-test', { recursive: true, force: true })\"",
-		"compile": "npm run clean && node ../../node_modules/typescript/bin/tsc6 -p ./",
-		"test": "npm run clean && node ../../node_modules/typescript/bin/tsc6 -p ./tsconfig.test.json && node --test out-test/test/*.test.js",
+		"compile": "node ../../node_modules/typescript/bin/tsc6 --noEmit -p ./ && node build.mts",
+		"test": "node ../../node_modules/typescript/bin/tsc6 --noEmit -p ./tsconfig.test.json && node build.mts test && node --test out-test/test/*.test.js",
 		"vscode:prepublish": "npm run compile"
 	},
 	"repository": {

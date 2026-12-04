@@ -838,7 +838,7 @@ export class NotebookMultiCursorController extends Disposable implements INotebo
 	}
 
 	private constructCellEditorOptions(cell: ICellViewModel): EditorConfiguration {
-		const cellEditorOptions = new CellEditorOptions(this.notebookEditor.getBaseCellEditorOptions(cell.language), this.notebookEditor.notebookOptions, this.configurationService);
+		const cellEditorOptions = new CellEditorOptions(this.notebookEditor.getBaseCellEditorOptions(cell.language), this.notebookEditor.notebookOptions, this.configurationService, () => this.notebookEditor.textModel);
 		const options = cellEditorOptions.getUpdatedValue(cell.internalMetadata, cell.uri);
 		cellEditorOptions.dispose();
 		return new EditorConfiguration(false, MenuId.EditorContent, options, null, this.accessibilityService);

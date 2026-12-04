@@ -17,6 +17,91 @@ import { FileTools } from '../../becoder.beacon/src/fileTools';
 import { runNotebookProgramGroup, type NotebookRunResult } from '../../danielpinto8zz6.c-cpp-compile-run/src/notebookProcess';
 import { BeaconEvidence } from '../../danielpinto8zz6.c-cpp-compile-run/src/beaconEvidence';
 import { beCoderNotebookStatusMime, beCoderNotebookStreamMime } from '../../../src/vs/workbench/contrib/becoder/common/beCoderNotebook';
+import { NotebookLanguageDocuments } from '../src/languageDocuments';
+
+test('Notebook mock broadcasts changes and close to all subscribers until disposed', () => {
+	const received: string[] = [];
+	const first = workspace.onDidChangeNotebookDocument(() => received.push('one'));
+	const second = workspace.onDidChangeNotebookDocument(() => received.push('two'));
+	const closeOne = workspace.onDidCloseNotebookDocument(() => received.push('close-one'));
+	const closeTwo = workspace.onDidCloseNotebookDocument(() => received.push('close-two'));
+	try {
+		state.changed?.({}); state.closed?.({});
+		assert.deepStrictEqual(received, ['one', 'two', 'close-one', 'close-two']);
+		first.dispose(); closeOne.dispose(); received.length = 0;
+		state.changed?.({}); state.closed?.({});
+		assert.deepStrictEqual(received, ['two', 'close-two']);
+	} finally { first.dispose(); second.dispose(); closeOne.dispose(); closeTwo.dispose(); }
+});
+
+test('language documents retain moved cells, distinguish copies and never guess unsaved directories', () => {
+	const cells: any[] = [];
+	const notebook: any = { uri: { scheme: 'untitled', toString: () => 'untitled:one.bcnb' }, notebookType: 'becoder-notebook', isClosed: false, getCells: () => cells };
+	const make = (id: string): any => ({ kind: 2, notebook, metadata: { becoder: { id } }, document: { languageId: 'cpp', isClosed: false } });
+	const first = make('first'), second = make('second'); cells.push(first, second);
+	const selectedRoot: { value?: string } = {};
+	let changes = 0;
+	const api = new NotebookLanguageDocuments(() => [notebook], () => selectedRoot.value, () => changes++);
+	const original = api.describe(first.document)!;
+	assert.ok(original); assert.strictEqual(original.baseDirectory, undefined);
+	cells.reverse(); api.changed(notebook);
+	assert.strictEqual(api.describe(first.document)!.cellId, original.cellId);
+	const copy = make('first'); cells.push(copy); api.changed(notebook);
+	assert.strictEqual(api.describe(copy.document), undefined, 'pending duplicate identity must not acquire a language context');
+	copy.metadata.becoder.id = 'copy'; api.changed(notebook);
+	assert.notStrictEqual(api.describe(copy.document)!.cellId, original.cellId);
+	selectedRoot.value = 'C:/selected'; api.changed(notebook);
+	assert.strictEqual(api.describe(first.document)!.baseDirectory, selectedRoot.value);
+	assert.notStrictEqual(api.describe(first.document)!.contextGeneration, original.contextGeneration);
+	api.closed(notebook); notebook.isClosed = true;
+	assert.strictEqual(api.describe(first.document), undefined);
+	notebook.isClosed = false;
+	assert.notStrictEqual(api.describe(first.document)!.notebookInstance, original.notebookInstance);
+	assert.ok(changes > 0);
+});
+
+test('language and Save As changes invalidate context without depending on content or outputs', () => {
+	let file = 'C:/one/programs.bcnb', languageId = 'cpp';
+	const document: any = { uri: { scheme: 'file', get fsPath() { return file; }, toString: () => file }, notebookType: 'becoder-notebook', isClosed: false, getCells: () => [cell] };
+	const source: any = { get languageId() { return languageId; }, isClosed: false, uri: { toString: () => 'cell:one' } };
+	const cell: any = { kind: 2, metadata: { becoder: { id: 'one' } }, document: source };
+	const api = new NotebookLanguageDocuments(() => [document], () => { throw Error('Saved notebooks must not ask for a root'); }, () => {});
+	const first = api.describe(source)!;
+	api.changed(document);
+	assert.deepStrictEqual(api.describe(source), first);
+	languageId = 'c'; api.changed(document);
+	assert.notStrictEqual(api.describe(source)!.contextGeneration, first.contextGeneration);
+	file = 'C:/two/new.bcnb'; api.changed(document);
+	assert.strictEqual(api.describe(source)!.baseDirectory, path.dirname(file));
+	languageId = 'becoder-input'; api.changed(document);
+	assert.strictEqual(api.describe(source), undefined);
+});
+
+test('reading a changed cell before its Notebook event does not consume the invalidation', () => {
+	const source: any = { languageId: 'c', isClosed: false, uri: { toString: () => 'cell:one' } };
+	const cells: any[] = [{ kind: 2, metadata: { becoder: { id: 'one' } }, document: source }];
+	const notebook: any = { uri: { scheme: 'untitled', toString: () => 'untitled:one.bcnb' }, notebookType: 'becoder-notebook', isClosed: false, getCells: () => cells };
+	let root: string | undefined;
+	let changes = 0;
+	const api = new NotebookLanguageDocuments(() => [notebook], () => root, () => changes++);
+	let previous = api.describe(source)!;
+	for (const change of [
+		() => { source.languageId = 'cpp'; },
+		() => { cells.unshift({ kind: 1, metadata: {}, document: { languageId: 'markdown' } }); },
+		() => { root = 'C:/selected'; }
+	]) {
+		change();
+		// TextDocument open listeners can query the context before Notebook change.
+		const current = api.describe(source)!;
+		assert.ok(current.contextGeneration > previous.contextGeneration);
+		const before = changes;
+		api.changed(notebook);
+		assert.strictEqual(changes, before + 1);
+		api.changed(notebook);
+		assert.strictEqual(changes, before + 1, 'Each observed context change is notified once');
+		previous = current;
+	}
+});
 
 const contentUri = (file: string) => ({ scheme: 'file', fsPath: file, toString: () => pathToFileURL(file).toString() });
 

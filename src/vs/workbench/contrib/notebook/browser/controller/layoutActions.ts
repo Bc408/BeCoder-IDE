@@ -17,7 +17,7 @@ import { IQuickInputService, IQuickPickItem } from '../../../../../platform/quic
 import { NOTEBOOK_ACTIONS_CATEGORY } from './coreActions.js';
 import { getNotebookEditorFromEditorPane } from '../notebookBrowser.js';
 import { INotebookEditorService } from '../services/notebookEditorService.js';
-import { NOTEBOOK_EDITOR_FOCUSED, NOTEBOOK_IS_ACTIVE_EDITOR } from '../../common/notebookContextKeys.js';
+import { NOTEBOOK_EDITOR_FOCUSED, NOTEBOOK_IS_ACTIVE_EDITOR, NOTEBOOK_EFFECTIVE_LINE_NUMBERS } from '../../common/notebookContextKeys.js';
 import { INotebookService } from '../../common/notebookService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IPreferencesService } from '../../../../services/preferences/common/preferences.js';
@@ -92,7 +92,7 @@ registerAction2(class ToggleLineNumberFromEditorTitle extends Action2 {
 			category: NOTEBOOK_ACTIONS_CATEGORY,
 			f1: true,
 			toggled: {
-				condition: ContextKeyExpr.notEquals('config.notebook.lineNumbers', 'off'),
+				condition: NOTEBOOK_EFFECTIVE_LINE_NUMBERS.isEqualTo('on'),
 				title: localize('notebook.showLineNumbers', "Line Numbers"),
 			}
 		});

@@ -45,6 +45,11 @@ import { UserDataProfileService } from '../../../userDataProfile/common/userData
 import { IUserDataProfileService } from '../../../userDataProfile/common/userDataProfile.js';
 import { TasksSchemaProperties } from '../../../../contrib/tasks/common/tasks.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
+import { IEditorService } from '../../../editor/common/editorService.js';
+import { NOTEBOOK_EDITOR_ID } from '../../../../contrib/notebook/common/notebookCommon.js';
+import { resolveNotebookLineNumbers } from '../../../../contrib/notebook/browser/notebookLineNumbers.js';
+import '../../../../contrib/notebook/browser/view/cellParts/cellEditorOptions.js';
 import { PolicyCategory } from '../../../../../base/common/policy.js';
 
 function convertToWorkspacePayload(folder: URI): ISingleFolderWorkspaceIdentifier {
@@ -835,6 +840,21 @@ suite('WorkspaceConfigurationService - Folder', () => {
 					'policyObjectSetting': {}
 				}
 			});
+	});
+
+	test('Notebook line-number toggle writes an explicit default off through the real configuration service', async () => {
+		const resource = joinPath(workspaceService.getWorkspace().folders[0].uri, 'programs.bcnb');
+		instantiationService.stub(IEditorService, { activeEditorPane: { getId: () => NOTEBOOK_EDITOR_ID, getControl: () => ({ textModel: { uri: resource, viewType: 'becoder-notebook' } }) } } as unknown as IEditorService);
+		const command = CommandsRegistry.getCommand('notebook.toggleLineNumbers')!;
+		for (const expected of ['off', 'on', 'off'] as const) {
+			await instantiationService.invokeFunction(accessor => command.handler(accessor));
+			assert.strictEqual(resolveNotebookLineNumbers(testObject, resource, 'becoder-notebook'), expected);
+			assert.strictEqual(testObject.inspect('notebook.lineNumbers', { resource }).userValue, expected);
+		}
+		await testObject.updateValue('notebook.lineNumbers', 'on', { resource }, ConfigurationTarget.WORKSPACE);
+		await instantiationService.invokeFunction(accessor => command.handler(accessor));
+		assert.strictEqual(testObject.inspect('notebook.lineNumbers', { resource }).workspaceValue, 'off');
+		assert.strictEqual(resolveNotebookLineNumbers(testObject, resource, 'becoder-notebook'), 'off');
 	});
 
 	test('globals override defaults', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
@@ -2666,9 +2686,14 @@ suite('WorkspaceConfigurationService-Multiroot', () => {
 	}));
 
 	test('update launch configuration in a workspace', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
-		const workspace = workspaceContextService.getWorkspace();
-		await testObject.updateValue('launch', { 'version': '1.0.0', configurations: [{ 'name': 'myLaunch' }] }, { resource: workspace.folders[0].uri }, ConfigurationTarget.WORKSPACE, { donotNotifyError: true });
-		assert.deepStrictEqual(testObject.getValue('launch'), { 'version': '1.0.0', configurations: [{ 'name': 'myLaunch' }] });
+		// BeCoder excludes the debug contribution that normally registers this key.
+		const configuration = { id: '_testLaunch', properties: { launch: { type: 'object' as const, default: {} } } };
+		configurationRegistry.registerConfiguration(configuration);
+		try {
+			const workspace = workspaceContextService.getWorkspace();
+			await testObject.updateValue('launch', { 'version': '1.0.0', configurations: [{ 'name': 'myLaunch' }] }, { resource: workspace.folders[0].uri }, ConfigurationTarget.WORKSPACE, { donotNotifyError: true });
+			assert.deepStrictEqual(testObject.getValue('launch'), { 'version': '1.0.0', configurations: [{ 'name': 'myLaunch' }] });
+		} finally { configurationRegistry.deregisterConfigurations([configuration]); }
 	}));
 
 	test('update tasks configuration in a workspace', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {

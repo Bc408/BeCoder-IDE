@@ -9,6 +9,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type * as vscode from 'vscode';
 
+import { compilerArguments, readCompilerSettings, type CompilerSettings } from '../../becoder.shared/node/compilerConfiguration';
+
 import { ParsedGccError, parseGccDiagnostics } from './diagnosticModel';
 import { RequestResult } from './latestCoordinator';
 import { GccLanguage, bundledCompiler, privateCompilerEnvironment } from './toolchain';
@@ -22,6 +24,12 @@ export interface DiagnosticTarget {
 	readonly filePath: string;
 	readonly language: GccLanguage;
 	readonly text: string;
+	readonly configuration?: CompilerSettings;
+	readonly configurationGeneration?: number;
+	readonly baseDirectory?: string;
+	readonly notebookInstance?: string;
+	readonly cellId?: string;
+	readonly contextGeneration?: number;
 }
 
 export interface CompilerMetrics {
@@ -42,17 +50,15 @@ export function diagnosticArguments(
 	requestDirectory: string,
 	debuggerIncludeRoot: string = path.join(requestDirectory, 'diagnostic-include')
 ): string[] {
-	const sourceDirectory = path.dirname(target.filePath);
+	const sourceDirectory = target.baseDirectory ?? path.dirname(target.filePath);
 	const debuggerIsolation = target.language === 'cpp'
 		? ['-DDEBUGER_H', '-I', debuggerIncludeRoot, '-include', path.join(debuggerIncludeRoot, 'bits', 'debugger.h')]
 		: [];
 	return [
 		'-fsyntax-only',
-		'-O2',
+		...compilerArguments(target.configuration ?? readCompilerSettings(() => undefined), target.language, 'diagnostics'),
 		'-x',
 		target.language === 'c' ? 'c' : 'c++',
-		target.language === 'c' ? '-std=c17' : '-std=c++20',
-		'-DDEBUG',
 		...debuggerIsolation,
 		'-finput-charset=UTF-8',
 		'-fexec-charset=UTF-8',
@@ -86,6 +92,8 @@ export class CompilerRunner implements vscode.Disposable {
 		this.sessionRoot = path.join(context.globalStorageUri.fsPath, 'sessions', crypto.randomUUID());
 	}
 
+	get fallbackDirectory(): string { return this.sessionRoot; }
+
 	async run(target: DiagnosticTarget, signal: AbortSignal, debounceWaitMs: number): Promise<RequestResult<CompilerRun>> {
 		if (this.disposed || signal.aborted) {
 			return { kind: 'failure', reason: 'Request was canceled before compilation.' };
@@ -115,7 +123,7 @@ export class CompilerRunner implements vscode.Disposable {
 					requestDirectory,
 					path.join(this.context.extensionPath, 'resources', 'diagnostic-include')
 				),
-				path.dirname(target.filePath),
+				target.baseDirectory ?? path.dirname(target.filePath),
 				environment,
 				signal
 			);

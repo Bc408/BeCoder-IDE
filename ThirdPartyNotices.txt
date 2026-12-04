@@ -3763,3 +3763,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ---------------------------------------------------------
+
+BeCoder shared compiler configuration
+Sources: extensions/becoder.shared/node/compilerConfiguration.ts; extracted from Runner compilation.ts.
+Original Microsoft MIT notices retained; BeCoder modifications GPL-3.0-or-later.
+Consumers: Runner, GCC diagnostics, vscode-clangd. See extensions/becoder.shared/node/NOTICE and LICENSE.

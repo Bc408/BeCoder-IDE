@@ -1,5 +1,5 @@
 {
-  "becoder.001": "C/C++ 补全、导航与代码洞察",
+  "becoder.001": "C/C++ 编辑与当前程序导航；引用和自动编辑仅作用于当前文档",
   "becoder.002": "clangd 可执行文件路径。Windows 版 BeCoder 始终使用内置 clangd。",
   "becoder.003": "允许该路径指向脚本。Windows 版 BeCoder 会忽略此项。",
   "becoder.004": "clangd 语言服务器参数。Windows 版 BeCoder 使用托管参数。",

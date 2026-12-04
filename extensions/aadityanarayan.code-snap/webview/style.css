@@ -4,7 +4,7 @@ html {
   --tab-size: 4;
   --container-background-color: #abb8c3;
   --box-shadow: rgba(0, 0, 0, 0.55) 0px 20px 68px;
-  --container-padding: 3em;
+  --container-padding: 2em;
   --window-border-radius: 4px;
   box-sizing: border-box;
 }

@@ -1,0 +1,4 @@
+Compiler flag validation extracted from extensions/danielpinto8zz6.c-cpp-compile-run/src/compilation.ts.
+Original Microsoft MIT notice and BeCoder GPL-3.0-or-later modifications are preserved.
+The node/compilerConfiguration.ts component is MIT AND GPL-3.0-or-later; the existing shared browser/content assets retain their own licenses.
+See ../../../LICENSE; original MIT license is retained in the source header and Runner component notice.

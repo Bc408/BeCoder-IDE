@@ -18,7 +18,7 @@ BeCoder 将看题、写代码、本地样例测试、交题和查看评测结果
 
 | 能力 | 说明 |
 | --- | --- |
-| 开箱即用 | 内置 GCC 16.2.0 与 clangd，本地默认 C17 / C++20，提供补全、跳转、格式化与编译诊断 |
+| 开箱即用 | 内置 GCC 16.2.0 与 clangd，本地默认 C17 / C++20，提供当前程序的补全、签名、符号导航、格式化与 GCC 错误诊断 |
 | 编译与运行 | Run / Run With Input、独立 BC 面板与原生终端；同目录 `input` 文件可作为程序输入 |
 | OJ Connect | 接入洛谷、AtCoder、Codeforces、牛客 ACM 和蓝桥公开练习；围绕当前源码看题、选择本站编译器、主动提交并跟踪本次评测 |
 | 题面翻译 | 新配置默认使用免密钥的微软翻译，也可选择已配置的大模型；保留原文、公式和代码，支持取消与重新翻译 |
@@ -43,7 +43,9 @@ Beacon 需要自行配置模型服务；模型与网络能力取决于服务商�
 
 本地样例通过与官网评测结果分别显示；提交由你主动发起，包含源码的未保存修改。浏览器的 **导入 CPH（Import to CPH）** 可导入更多站点的样例，其覆盖范围与 OJ Connect 的五站交题能力分别维护。
 
-在 **设置 → 扩展 → BeCoder IDE 功能** 统一管理 Runner／CPH／Notebook 的 C、C++ 编译设置，默认参数为 `-O2`、`-Wall`、`-DDEBUG`，可修改或清空。“获取题目”和“导入 CPH”共用个人源码模板，默认关闭；开启后在设置 JSON 的 `becoder.template.body` 中编辑原生 snippet。两入口新建 `.cpp`，复用已有 `.c`／`.cpp`／`.cc`／`.cxx` 时保留代码和未保存稿。详见[使用指南](docs/getting-started.md)。
+在 **设置 → 扩展 → BeCoder IDE 功能** 统一管理 Runner／CPH／Notebook／GCC 检查／clangd 的 C、C++ 编译设置，默认参数为 `-O2`、`-Wall`、`-DDEBUG`，可修改或清空。“获取题目”和“导入 CPH”共用个人源码模板，默认关闭；开启后在设置 JSON 的 `becoder.template.body` 中编辑原生 snippet。两入口新建 `.cpp`，复用已有 `.c`／`.cpp`／`.cc`／`.cxx` 时保留代码和未保存稿。详见[使用指南](docs/getting-started.md)。
+
+语言服务围绕当前独立源码／Notebook 当前程序块工作，引用与自动编辑仅限当前真实文档；实际包含的头文件仍可导航查看。Notebook 默认显示原生行号，保留明确的用户与单元设置。能力范围及与微软 C/C++ 扩展的差异见 [C/C++ 智能服务](extensions/llvm-vs-code-extensions.vscode-clangd/README.md)。
 
 重新安装会完整删除并替换已有安装目录，包括其中的 `data` 和自行存放的文件，请先备份。只有安装目录外的工作区、`.beaconWork` 与 `.notebook` 不在替换范围内。详见[安装、数据与卸载](docs/getting-started.md)。
 

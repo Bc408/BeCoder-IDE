@@ -13,9 +13,10 @@ import { type NotebookData, encodeNotebook, decodeNotebook, beaconNotebookConten
 import { type ContentCell } from './edits';
 import { NotebookEditOwner, createNotebook } from './editOwner';
 import { writeNotebookBackup } from './backup';
+import type { NotebookLanguageDocumentApi } from './languageDocuments';
 
 export interface NotebookEditInput { operation: 'create' | 'begin' | 'read' | 'apply' | 'finish' | 'cancel'; path?: string; sourcePath?: string; handle?: string; revision?: number; cells?: ContentCell[]; cellId?: string; part?: 'content' | 'outputs' | 'attempt' }
-export interface NotebookEditApi { edit(input: NotebookEditInput, scope: IBeaconContext, signal?: AbortSignal): Promise<Record<string, unknown>>; readBeaconContent?(sourceUri: string, signal: AbortSignal): Promise<{ contents: string; version?: string; representation: 'notebook-content'; verify?(): void }> }
+export interface NotebookEditApi { readonly languageDocuments?: NotebookLanguageDocumentApi; edit(input: NotebookEditInput, scope: IBeaconContext, signal?: AbortSignal): Promise<Record<string, unknown>>; readBeaconContent?(sourceUri: string, signal: AbortSignal): Promise<{ contents: string; version?: string; representation: 'notebook-content'; verify?(): void }> }
 const nativeCells = (data: NotebookData) => data.cells.map(cell => {
 	const value = new vscode.NotebookCellData(cell.kind, cell.value, cell.languageId); value.metadata = cell.metadata;
 	value.outputs = cell.outputs?.map(output => new vscode.NotebookCellOutput(output.items.map(item => new vscode.NotebookCellOutputItem(item.data, item.mime)), output.metadata)); value.executionSummary = cell.executionSummary; return value;
@@ -27,7 +28,7 @@ export class NotebookEdits implements NotebookEditApi {
 	private readonly creations = new Map<string, string>();
 	private readonly pendingCreations = new Set<Promise<Record<string, unknown>>>();
 	private disposed = false;
-	constructor(private readonly ensureIds: (document: vscode.NotebookDocument) => Promise<void>, private readonly editing: Set<vscode.NotebookDocument>) { }
+	constructor(private readonly ensureIds: (document: vscode.NotebookDocument) => Promise<void>, private readonly editing: Set<vscode.NotebookDocument>, readonly languageDocuments?: NotebookLanguageDocumentApi) { }
 	async readBeaconContent(sourceUri: string, signal: AbortSignal): Promise<{ contents: string; version?: string; representation: 'notebook-content'; verify?(): void }> {
 		signal.throwIfAborted(); const uri = vscode.Uri.parse(sourceUri);
 		if (uri.scheme !== 'file' || !/\.bcnb(?:-backup)?$/i.test(uri.fsPath)) { throw new Error('notebook-invalid-type'); }

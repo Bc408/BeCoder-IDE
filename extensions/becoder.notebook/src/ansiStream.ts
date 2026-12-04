@@ -11,7 +11,8 @@ export class AnsiStream {
 		const source = this.pending + text;
 		const unfinished = /\u001b(?:\[[0-?]*[ -/]*)?$/.exec(source);
 		this.pending = unfinished?.[0] ?? '';
-		const complete = unfinished ? source.slice(0, unfinished.index) : source;
+		// GCC emits empty SGR resets; the shared renderer requires an explicit zero.
+		const complete = (unfinished ? source.slice(0, unfinished.index) : source).replace(/\u001b\[m/g, '\u001b[0m');
 		if (!complete) { return ''; }
 		const prefix = [...this.styles.values()].join('');
 		for (const match of complete.matchAll(/\u001b\[([0-9;]*)m/g)) { this.update(match[1].split(';').map(value => Number(value || 0))); }

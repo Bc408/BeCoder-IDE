@@ -5,15 +5,100 @@
 
 import * as assert from 'assert';
 import * as vscodelc from 'vscode-languageclient/node';
+import * as vscode from 'vscode';
+import * as sinon from 'sinon';
+import { EventEmitter } from 'events';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { ManagedDocumentRegistry } from '../src/managedDocuments';
+import { InactiveRegionsFeature } from '../src/inactive-regions';
 
 import {reclassifyCallableVariables} from '../src/callable-semantic-tokens';
 import {
   approvedStaticFeatureNames,
+  ClangdContext,
   ClangdLanguageClient,
   configureManagedDocumentBeforeOpen
 } from '../src/clangd-context';
 
 suite('BeCoder clangd capability boundary', () => {
+  for (const killFails of [false, true]) {
+    test(killFails ? 'a real process kill error blocks retirement' :
+                    'a false kill result still waits for actual process closure', async () => {
+      const sandbox = sinon.createSandbox();
+      const owned = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-retire-'));
+      const privateDirectory = fs.mkdtempSync(path.join(owned, 'program-'));
+      const output = {appendLine: sandbox.stub()} as unknown as vscode.OutputChannel;
+      const controller = new AbortController();
+      let killed!: () => void;
+      const killRequested = new Promise<void>(resolve => { killed = resolve; });
+      const child = Object.assign(new EventEmitter(), {
+        exitCode: null, signalCode: null,
+        kill: sandbox.stub().callsFake(() => {
+          killed();
+          if (killFails) { child.emit('error', new Error('EPERM')); }
+          return false;
+        })
+      });
+      sandbox.stub(require('child_process'), 'spawn').returns(child);
+      try {
+        const program = { document: { languageId: 'cpp' }, registry: new ManagedDocumentRegistry() };
+        const client = (ClangdContext as any).createClient(
+            process.execPath, undefined, output, owned, program,
+            vscode.Uri.file(path.join(privateDirectory, 'program.cpp')), controller.signal) as ClangdLanguageClient;
+        const spawning = (client as any)._serverOptions();
+        child.emit('spawn');
+        await spawning;
+        sandbox.stub(client, 'stop').resolves();
+        const context = Reflect.construct(ClangdContext, [client, program, privateDirectory, output]) as ClangdContext;
+        if (killFails) {
+          await assert.rejects(context.stop(), /EPERM/);
+          assert.ok(fs.existsSync(privateDirectory));
+        } else {
+          let settled = false;
+          const stopping = context.stop().then(() => { settled = true; });
+          const result = assert.doesNotReject(stopping);
+          await killRequested;
+          await Promise.resolve();
+          assert.strictEqual(settled, false);
+          assert.ok(fs.existsSync(privateDirectory));
+          child.emit('close', 0);
+          await result;
+          assert.strictEqual(fs.existsSync(privateDirectory), false);
+        }
+        assert.strictEqual(child.kill.callCount, 1);
+        assert.strictEqual(child.listenerCount('error'), killFails ? 0 : 1);
+      } finally {
+        child.emit('close', 0);
+        controller.abort();
+        sandbox.restore();
+        fs.rmSync(owned, {recursive: true, force: true});
+      }
+    });
+  }
+  test('inactive regions clear on content changes and reject a retired server generation', () => {
+    const sandbox = sinon.createSandbox();
+    const changes = new vscode.EventEmitter<vscode.TextDocumentChangeEvent>();
+    const registry = new ManagedDocumentRegistry();
+    const document = { uri: vscode.Uri.file(__filename), version: 1, languageId: 'cpp', isClosed: false, getText: () => '#if 0\nint a;\n#endif' } as vscode.TextDocument;
+    registry.select(document);
+    const decorations = sandbox.spy();
+    sandbox.stub(vscode.window, 'visibleTextEditors').value([{ document, setDecorations: decorations }]);
+    sandbox.stub(vscode.workspace, 'onDidChangeTextDocument').value(changes.event);
+    const feature = new InactiveRegionsFeature({ program: { document, registry, serverGeneration: 0 }, client: { protocol2CodeConverter: { asRange: (range: vscodelc.Range) => new vscode.Range(range.start.line, range.start.character, range.end.line, range.end.character) } } } as ClangdContext);
+    try {
+      feature.initialize({ inactiveRegionsProvider: true } as vscodelc.ServerCapabilities);
+      const params = { textDocument: { uri: document.uri.toString(), version: 1 }, regions: [vscodelc.Range.create(1, 0, 1, 6)] };
+      feature.handleNotification(params);
+      assert.strictEqual(decorations.lastCall.args[1].length, 1);
+      changes.fire({ document } as vscode.TextDocumentChangeEvent);
+      assert.deepStrictEqual(decorations.lastCall.args[1], []);
+      const calls = decorations.callCount;
+      registry.serverChanged(); feature.handleNotification(params);
+      assert.strictEqual(decorations.callCount, calls);
+    } finally { feature.clear(); changes.dispose(); sandbox.restore(); }
+  });
   test('classifies callable variables as functions without changing values', () => {
     const source = [
       'int n = 0;',
@@ -133,6 +218,14 @@ suite('BeCoder clangd capability boundary', () => {
       vscodelc.SignatureHelpRequest.method,
       vscodelc.HoverRequest.method,
       vscodelc.DefinitionRequest.method,
+      vscodelc.DocumentHighlightRequest.method,
+      vscodelc.DocumentSymbolRequest.method,
+      vscodelc.CodeActionRequest.method,
+      vscodelc.DocumentOnTypeFormattingRequest.method,
+      vscodelc.TypeDefinitionRequest.method,
+      vscodelc.DeclarationRequest.method,
+      vscodelc.FoldingRangeRequest.method,
+      vscodelc.SelectionRangeRequest.method,
       vscodelc.ReferencesRequest.method,
       vscodelc.RenameRequest.method,
       vscodelc.InlayHintRequest.method,
@@ -144,18 +237,10 @@ suite('BeCoder clangd capability boundary', () => {
     }
 
     for (const method of [
-      vscodelc.DocumentHighlightRequest.method,
-      vscodelc.DocumentSymbolRequest.method,
       vscodelc.WorkspaceSymbolRequest.method,
-      vscodelc.CodeActionRequest.method,
       vscodelc.CodeLensRequest.method,
-      vscodelc.DocumentOnTypeFormattingRequest.method,
       vscodelc.DocumentLinkRequest.method,
-      vscodelc.TypeDefinitionRequest.method,
       vscodelc.ImplementationRequest.method,
-      vscodelc.DeclarationRequest.method,
-      vscodelc.FoldingRangeRequest.method,
-      vscodelc.SelectionRangeRequest.method,
       vscodelc.CallHierarchyPrepareRequest.method,
       vscodelc.LinkedEditingRangeRequest.method,
       vscodelc.TypeHierarchyPrepareRequest.method,
@@ -203,9 +288,9 @@ suite('BeCoder clangd capability boundary', () => {
          }
 
          assert.deepStrictEqual(events, [
-           'configure:C:\\BeCoder\\toolchains\\bin\\g++.exe -Wall -include bits/debugger.h -xc++ -std=c++20 C:\\workspace\\main.cpp',
+           'configure:C:\\BeCoder\\toolchains\\bin\\g++.exe -Wall -O2 -Wall -DDEBUG -std=c++20 -include bits/debugger.h -iquoteC:\\workspace -xc++ C:\\workspace\\main.cpp',
            'open:cpp',
-           'configure:C:\\BeCoder\\toolchains\\bin\\gcc.exe -Wall -xc -std=c17 C:\\workspace\\main.c',
+           'configure:C:\\BeCoder\\toolchains\\bin\\gcc.exe -Wall -O2 -Wall -DDEBUG -std=c17 -iquoteC:\\workspace -xc C:\\workspace\\main.c',
            'open:c'
          ]);
        });

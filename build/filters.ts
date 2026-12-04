@@ -139,6 +139,7 @@ export const indentationFilter = Object.freeze<string[]>([
 
 	// These bundled upstream extensions have their own code style
 	'!extensions/aadityanarayan.code-snap/{src,webview/src}/**/*.js',
+	'!extensions/aadityanarayan.code-snap/webview/style.css',
 	// CPH has dedicated type, parser, UI and executor checks; preserve GPL/MIT sources.
 	'!extensions/becoder.cph/**',
 	// Beacon validates its isolated React/Webview sources with its own lint and build.
@@ -230,6 +231,10 @@ export const copyrightFilter = Object.freeze<string[]>([
 	// These bundled upstream extensions have their own code style
 	// Preserve CodeSnap's MIT attribution instead of requiring a Microsoft header.
 	'!extensions/aadityanarayan.code-snap/{src,webview/src}/**/*.js',
+	'!extensions/aadityanarayan.code-snap/webview/style.css',
+	// Component notices retain their provenance text, not a source-code header.
+	'!extensions/becoder.gcc-diagnostics/NOTICE',
+	'!extensions/becoder.shared/node/NOTICE',
 	'!extensions/llvm-vs-code-extensions.vscode-clangd/**',
 ]);
 

@@ -47,7 +47,7 @@ export class NotebookCellEditorPool extends Disposable {
 		const editorContainer = DOM.prepend(this._focusedEditorDOM, DOM.$('.cell-editor-container'));
 		const editorInstaService = this._register(this._instantiationService.createChild(new ServiceCollection([IContextKeyService, this._editorContextKeyService])));
 		EditorContextKeys.inCompositeEditor.bindTo(this._editorContextKeyService).set(true);
-		const editorOptions = new CellEditorOptions(this.notebookEditor.getBaseCellEditorOptions(cell.language), this.notebookEditor.notebookOptions, this._configurationService);
+		const editorOptions = new CellEditorOptions(this.notebookEditor.getBaseCellEditorOptions(cell.language), this.notebookEditor.notebookOptions, this._configurationService, () => this.notebookEditor.textModel);
 
 		this._editor = this._register(editorInstaService.createInstance(CodeEditorWidget, editorContainer, {
 			...editorOptions.getDefaultValue(),

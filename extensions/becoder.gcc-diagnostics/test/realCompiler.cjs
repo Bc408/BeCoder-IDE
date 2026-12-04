@@ -36,8 +36,8 @@ const { DiagnosticStore } = require('../out-test/src/diagnosticStore.js');
 		}
 		return result;
 	};
-	async function run(text) {
-		const target = { uri: pathToFileURL(filePath).toString(), version: ++version, filePath, language: 'cpp', text };
+	async function run(text, configuration, language = 'cpp') {
+		const target = { uri: pathToFileURL(filePath).toString(), version: ++version, filePath, language, text, configuration };
 		const result = await runner.run(target, new AbortController().signal, 0);
 		assert.strictEqual(result.kind, 'success', JSON.stringify(result));
 		return result.value.errors;
@@ -69,6 +69,16 @@ const { DiagnosticStore } = require('../out-test/src/diagnosticStore.js');
 		assert.ok(undeclaredDebug.some(error => error.message.includes('x')));
 		const mismatch = await run('int main() { int x="text"; return x; }\n');
 		assert.ok(mismatch.some(error => error.message.includes('invalid conversion')));
+		for (const language of ['c', 'cpp']) {
+			for (const enabled of [false, true]) {
+				const flags = enabled ? ['-UDEBUG', '-DDEBUG', '-O0', '-O2'] : ['-DDEBUG', '-UDEBUG', '-O2', '-O0'];
+				const configuration = { cStandard: enabled ? 'c17' : 'c11', cppStandard: enabled ? 'c++20' : 'c++17', cFlags: flags, cppFlags: flags };
+				const text = `#if defined(DEBUG) != ${Number(enabled)} || defined(__OPTIMIZE__) != ${Number(enabled)}\n#error incorrect ordered flags\n#endif\n#if ${language === 'c' ? '__STDC_VERSION__' : '__cplusplus'} != ${language === 'c' ? (enabled ? '201710L' : '201112L') : (enabled ? '202002L' : '201703L')}\n#error incorrect standard\n#endif\nint main() { return 0; }\n`;
+				assert.deepStrictEqual(await run(text, configuration, language), [], `${language}: ordered flags and standard`);
+			}
+			assert.deepStrictEqual(await run('#if defined(DEBUG) || defined(__OPTIMIZE__)\n#error flags were restored unexpectedly\n#endif\nint main() { return 0; }\n', { cStandard: 'c17', cppStandard: 'c++20', cFlags: [], cppFlags: [] }, language), []);
+		}
+		console.log('Passed real C/C++ shared settings: ordered macros/optimization, standards and empty flags.');
 		console.log('Passed real CompilerRunner: unsaved text, Chinese path, UTF16 x range, clean replacement, debug and type errors.');
 	} finally {
 		runner.dispose();

@@ -18,7 +18,7 @@ BeCoder brings problem reading, coding, local sample testing, submission and jud
 
 | Capability | What it provides |
 | --- | --- |
-| Ready to use | Bundled GCC 16.2.0 and clangd, local C17 / C++20 defaults, completion, navigation, formatting and compiler diagnostics |
+| Ready to use | Bundled GCC 16.2.0 and clangd, local C17 / C++20 defaults, current-program completion, signatures, symbol navigation, formatting and GCC error diagnostics |
 | Compile and run | Run / Run With Input, a dedicated BC panel and the native terminal; a same-directory `input` file can supply stdin |
 | OJ Connect | Luogu, AtCoder, Codeforces, Nowcoder ACM and public Lanqiao practice; read problems, select a site compiler, submit on your command and follow the resulting judge record from the current source |
 | Problem translation | New configurations use keyless Microsoft Translator by default, with configured models also available; retain the original, formulas and code, cancel requests or retranslate |
@@ -43,7 +43,9 @@ Supports **64-bit Windows 10 and later**. Download Setup from [GitHub Releases](
 
 Local sample results and official judge results are shown separately. Submission is initiated by you and includes unsaved source edits. The browser's **Import to CPH** action supports additional problem sources; that coverage is maintained separately from OJ Connect's five-site submission support.
 
-Manage shared C/C++ compiler settings for Runner, CPH and Notebook under **Settings → Extensions → BeCoder IDE Features**. Both default to `-O2`, `-Wall`, `-DDEBUG`; you can edit or clear the flags. Get Problem and Import to CPH share a personal source template, disabled by default. Enable it and edit the native snippet in `becoder.template.body` through settings JSON. Both actions create `.cpp` files and preserve code and unsaved drafts when reusing existing `.c`, `.cpp`, `.cc` or `.cxx` files. See the [user guide (Chinese)](docs/getting-started.md).
+Manage shared C/C++ compiler settings for Runner, CPH, Notebook, GCC checks and clangd under **Settings → Extensions → BeCoder IDE Features**. Both default to `-O2`, `-Wall`, `-DDEBUG`; you can edit or clear the flags. Get Problem and Import to CPH share a personal source template, disabled by default. Enable it and edit the native snippet in `becoder.template.body` through settings JSON. Both actions create `.cpp` files and preserve code and unsaved drafts when reusing existing `.c`, `.cpp`, `.cc` or `.cxx` files. See the [user guide (Chinese)](docs/getting-started.md).
+
+Language features serve the current independent source or current Notebook program cell. References and automatic edits stay within that real document; navigation into included headers remains available. Notebook line numbers are on by default while explicit user and cell settings take precedence. See the [C/C++ service guide (Chinese)](extensions/llvm-vs-code-extensions.vscode-clangd/README.md) for scope and differences from Microsoft's C/C++ extension.
 
 Reinstallation deletes and replaces the entire existing installation directory, including `data` and any files you put there. Back up everything you need first. Only workspaces, `.beaconWork` and `.notebook` outside that directory are unaffected. See [installation, data and removal (Chinese)](docs/getting-started.md).
 

@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { compilerArguments, readCompilerSettings, type CompilerSettings } from '../../becoder.shared/node/compilerConfiguration';
 
 export function bundledToolchainRoot(
     globalStoragePath?: string): string|undefined {
@@ -40,7 +41,9 @@ export function managedClangdArguments(): string[] {
     '--enable-config=false',
     '--fallback-style=Google',
     '--header-insertion=never',
-    '--clang-tidy=false'
+    '--clang-tidy=false',
+    '--background-index=false',
+    '--all-scopes-completion=false'
   ];
 }
 
@@ -69,10 +72,6 @@ export function managedClangdFallbackFlags(compilerPath: string): string[] {
        .map(includePath => `-isystem${includePath}`);
   return [
     '--target=x86_64-w64-windows-gnu',
-    '-DDEBUG',
-    '-Wall',
-    '-Wextra',
-    '-Wno-deprecated-declarations',
     '-Drsize_t=size_t',
     '-D__STDC_WANT_LIB_EXT1__=1',
     '-D__float128=long double',
@@ -89,7 +88,9 @@ export interface ManagedClangdCompileCommand {
 export function managedClangdCompileCommand(
     filePath: string, languageId: string,
     compilerPath: string,
-    baseFlags: readonly string[] = managedClangdFallbackFlags(compilerPath)):
+    baseFlags: readonly string[] = managedClangdFallbackFlags(compilerPath),
+    settings: CompilerSettings = readCompilerSettings(() => undefined),
+    baseDirectory = path.dirname(filePath)):
     ManagedClangdCompileCommand {
   const isC = languageId === 'c' || languageId === 'objective-c';
   const compiler = isC
@@ -102,13 +103,14 @@ export function managedClangdCompileCommand(
       : languageId === 'objective-cpp' ? 'objective-c++' : isC ? 'c' : 'c++';
   const debuggerFlags = isC ? [] : ['-include', 'bits/debugger.h'];
   return {
-    workingDirectory: path.dirname(filePath),
+    workingDirectory: baseDirectory,
     compilationCommand: [
       compiler,
       ...baseFlags,
+      ...compilerArguments(settings, isC ? 'c' : 'cpp', 'clangd'),
       ...debuggerFlags,
+      `-iquote${baseDirectory}`,
       `-x${language}`,
-      isC ? '-std=c17' : '-std=c++20',
       filePath
     ]
   };

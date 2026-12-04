@@ -9,9 +9,17 @@ import { suite, test } from 'node:test';
 
 import { DiagnosticTarget, diagnosticArguments } from '../src/compilerRunner';
 import { privateCompilerEnvironment, resolveToolchainRoot } from '../src/toolchain';
+import { readCompilerSettings } from '../../becoder.shared/node/compilerConfiguration';
+
+test('diagnostics consume captured personal flags and standards in exact order', () => {
+	const configuration = { ...readCompilerSettings(() => undefined), cppStandard: 'c++23', cppFlags: ['-DDEBUG', '-UDEBUG', '-O0', '-O2'] };
+	const target: DiagnosticTarget = { uri: 'file:///a.cpp', filePath: 'C:\\a.cpp', version: 1, language: 'cpp', text: '', configuration };
+	const args = diagnosticArguments(target, 'C:\\private\\a.cpp', 'C:\\private');
+	assert.deepStrictEqual(args.slice(1, 6), ['-DDEBUG', '-UDEBUG', '-O0', '-O2', '-std=c++23']);
+});
 
 suite('bundled GCC boundary', () => {
-	test('uses fixed Stage 4.2 C++ arguments without warning flags', () => {
+	test('uses shared C++ arguments and the diagnostic-only debugger isolation', () => {
 		const target: DiagnosticTarget = {
 			uri: 'file:///D:/contest/main.cpp',
 			version: 1,
@@ -37,7 +45,8 @@ suite('bundled GCC boundary', () => {
 		assert.ok(arguments_.includes('-iquote'));
 		assert.ok(arguments_.includes('D:\\contest'));
 		assert.ok(arguments_.includes('-fmacro-prefix-map=C:\\private=D:\\contest'));
-		assert.ok(!arguments_.some(argument => argument === '-Wall' || argument === '-Werror' || argument === '-pedantic'));
+		assert.ok(arguments_.includes('-Wall'));
+		assert.ok(!arguments_.includes('-Werror'));
 		assert.strictEqual(arguments_.at(-1), 'C:\\private\\main.cpp');
 	});
 

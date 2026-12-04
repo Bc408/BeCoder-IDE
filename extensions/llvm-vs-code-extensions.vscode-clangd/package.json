@@ -4,7 +4,7 @@
   "description": "%becoder.001%",
   "version": "0.6.0",
   "publisher": "llvm-vs-code-extensions",
-  "license": "MIT",
+  "license": "(MIT AND GPL-3.0-or-later)",
   "homepage": "https://clangd.llvm.org/",
   "icon": "icon.png",
   "engines": {
@@ -32,20 +32,24 @@
     "becoder.becoder-setup"
   ],
   "main": "./out/bundle",
+  "l10n": "./l10n",
   "scripts": {
     "esbuild": "esbuild ./src/extension.ts --bundle --outfile=out/bundle.js --external:vscode --format=cjs --platform=node",
     "vscode:prepublish": "npm run check-ts && npm run esbuild -- --minify --keep-names",
     "compile": "npm run esbuild -- --sourcemap",
     "check-ts": "tsc -noEmit -p ./",
     "test-clean": "node -e \"require('fs').rmSync('out', { recursive: true, force: true })\"",
-    "test-compile": "npm run test-clean && tsc -p ./ && npm run compile",
+    "test-compile": "npm run check-ts && node test/build.mts editor && npm run compile",
     "test": "npm run test-compile && node ./out/test/index.js",
+    "test:protocol": "node test/protocol/run.cts",
+    "test:current-document": "node test/protocol/currentDocument.cts",
     "package": "vsce package --baseImagesUrl https://raw.githubusercontent.com/clangd/vscode-clangd/master/",
     "publish": "vsce publish --baseImagesUrl https://raw.githubusercontent.com/clangd/vscode-clangd/master/",
     "publish-openvsx": "ovsx publish --baseImagesUrl https://raw.githubusercontent.com/clangd/vscode-clangd/master/",
     "package-pre-release": "vsce package --pre-release --baseImagesUrl https://raw.githubusercontent.com/clangd/vscode-clangd/master/",
     "publish-pre-release": "vsce publish --pre-release --baseImagesUrl https://raw.githubusercontent.com/clangd/vscode-clangd/master/",
-    "publish-openvsx-pre-release": "ovsx publish --pre-release --baseImagesUrl https://raw.githubusercontent.com/clangd/vscode-clangd/master/"
+    "publish-openvsx-pre-release": "ovsx publish --pre-release --baseImagesUrl https://raw.githubusercontent.com/clangd/vscode-clangd/master/",
+    "test:node": "npm run check-ts && node test/build.mts node && node --test out-test/node/*.test.cjs"
   },
   "dependencies": {
     "vscode-languageclient": "^9.0.1"

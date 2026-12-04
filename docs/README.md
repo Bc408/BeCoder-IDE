@@ -17,6 +17,7 @@
 ## 开发与维护
 
 - [开发指南](development.md)：工程入口、检查和构建。
+- [专项 D 结项记录](special-d-closeout-2026-12-04.md)：当前程序 C/C++ 编辑导航、Notebook 行号与着色、CodeSnap 默认值及追加代码审查；负责人已验收，源码、构建和使用验收分别记录。
 - [专项 5 结项记录](special-5-closeout-2026-12-02.md)：代码逻辑与冗余能力收敛的三批成果、OJ Connect 最终验收、验证与历史采证边界，以及专项 2 的衔接范围。
 - [专项 2 结项记录](special-2-closeout-2026-12-02.md)：Notebook 已验收结果、CPH 稳定基线和 Runner 核查边界；后续按专项 1＋3、专项 7＋6 两组合并推进，本轮不处理专项 4。
 - [专项 1＋3 文案一致性设计](superpowers/specs/2026-12-02-common-operations-copy-consistency-design.md)与[实施计划](superpowers/plans/2026-12-02-common-operations-copy-consistency.md)：通知、本地化和当前说明已按 Native 完成，相关检查、独立审阅及 Windows stage 通过，2026-12-02 负责人验收通过；后续准备专项 7＋6。

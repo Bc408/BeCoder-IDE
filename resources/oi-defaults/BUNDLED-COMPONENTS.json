@@ -128,9 +128,9 @@
 			"id": "llvm-vs-code-extensions.vscode-clangd",
 			"version": "0.6.0",
 			"source": "https://github.com/clangd/vscode-clangd",
-			"modificationStatus": "Modified to expose only the BeCoder-approved clangd feature set and bundled binary path.",
-			"license": "MIT",
-			"spdxIdentifier": "MIT",
+			"modificationStatus": "Modified for current-program language service and shared GPL compiler flag validation; see extensions/llvm-vs-code-extensions.vscode-clangd/NOTICE.",
+			"license": "MIT AND GPL-3.0-or-later",
+			"spdxIdentifier": "MIT AND GPL-3.0-or-later",
 			"copyrightNotice": "Copyright (c) 2019 The LLVM Developers; BeCoder modifications copyright their contributors.",
 			"licensePath": "extensions/llvm-vs-code-extensions.vscode-clangd/LICENSE"
 		},

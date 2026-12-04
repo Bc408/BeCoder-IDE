@@ -1519,7 +1519,7 @@ suite('OI extension boundary', () => {
 			theme.id === 'becoder-one-monokai' && theme.themeId === 'BeCoder One Monokai'));
 	});
 
-	test('keeps clangd inside the approved Stage 4.1 capability boundary', () => {
+	test('keeps clangd inside the current-program capability boundary', () => {
 		const extensionPath = path.join(extensionsRoot, 'llvm-vs-code-extensions.vscode-clangd');
 		const manifest = readJson<IExtensionManifest>(path.join(extensionPath, 'package.json'));
 		const properties = manifest.contributes?.configuration?.properties ?? {};
@@ -1575,11 +1575,27 @@ suite('OI extension boundary', () => {
 		assert.match(inactiveRegionsSource, /'textDocument\/inactiveRegions'/);
 		assert.match(inactiveRegionsSource, /opacity: '0\.55'/);
 		const formattingSource = fs.readFileSync(path.join(extensionPath, 'src', 'formatting.ts'), 'utf8');
-		assert.match(formattingSource, /return `0:\$\{path\.sep\}`/);
+		assert.match(formattingSource, /managedFormattingConfiguration/);
+		assert.match(formattingSource, /BasedOnStyle: Google/);
+		assert.match(contextSource, /mkdtempSync/);
+		assert.match(contextSource, /bindProtocolUri/);
+		assert.match(contextSource, /program\.serverGeneration/);
+		const providerSection = contextSource.match(/approvedTextDocumentFeatureMethods = new Set\(\[([\s\S]*?)\]\)/)![1];
+		assert.deepStrictEqual([...providerSection.matchAll(/'([^']+)'/g)].map(match => match[1]).sort(), [
+			'didOpen', 'didChange', 'didClose', 'didSave', 'completion', 'signatureHelp', 'hover', 'definition',
+			'declaration', 'typeDefinition', 'documentSymbol', 'documentHighlight', 'foldingRange', 'selectionRange',
+			'codeAction', 'references', 'rename', 'inlayHint', 'semanticTokens', 'formatting', 'rangeFormatting', 'onTypeFormatting'
+		].map(method => `textDocument/${method}`).sort());
+		assert.doesNotMatch(providerSection, /workspace|implementation|callHierarchy|typeHierarchy|codeLens|linkedEditing/);
 		assert.doesNotMatch(formattingSource, /writeFile|mkdir/);
 		const toolchainSource = fs.readFileSync(path.join(extensionPath, 'src', 'becoder-toolchain.ts'), 'utf8');
-		assert.match(toolchainSource, /'-std=c17'/);
-		assert.match(toolchainSource, /'-std=c\+\+20'/);
+		assert.match(toolchainSource, /compilerArguments\(settings/);
+		assert.match(toolchainSource, /--header-insertion=never/);
+		assert.match(toolchainSource, /--background-index=false/);
+		assert.match(toolchainSource, /--all-scopes-completion=false/);
+		const compilerConfiguration = fs.readFileSync(path.join(extensionsRoot, 'becoder.shared/node/compilerConfiguration.ts'), 'utf8');
+		assert.match(compilerConfiguration, /'c17'/);
+		assert.match(compilerConfiguration, /'c\+\+20'/);
 		for (const apiFile of [
 			path.join(extensionPath, 'src', 'api.ts'),
 			path.join(extensionPath, 'api', 'vscode-clangd.d.ts'),
@@ -1589,6 +1605,10 @@ suite('OI extension boundary', () => {
 		}
 		const readme = fs.readFileSync(path.join(extensionPath, 'README.md'), 'utf8');
 		assert.match(readme, /可见 C\/C\+\+ 诊断由独立的 GCC 诊断扩展负责/);
+		const bundled = readJson<{ components: { id: string; license: string; spdxIdentifier: string }[] }>(path.join(repositoryRoot, 'resources/oi-defaults/BUNDLED-COMPONENTS.json'));
+		const clangdComponent = bundled.components.find(component => component.id === 'llvm-vs-code-extensions.vscode-clangd')!;
+		assert.strictEqual(clangdComponent.spdxIdentifier, clangdComponent.license);
+		assert.match(fs.readFileSync(path.join(extensionsRoot, 'becoder.gcc-diagnostics/NOTICE'), 'utf8'), /becoder.shared\/node\/compilerConfiguration/);
 		assert.doesNotMatch(readme, /download it|compile_commands\.json file|Format on Type/);
 		const lockfile = readJson<{ packages?: Record<string, unknown> }>(
 			path.join(extensionPath, 'package-lock.json'));
@@ -1641,10 +1661,7 @@ suite('OI extension boundary', () => {
 		const runnerSource = fs.readFileSync(path.join(extensionPath, 'src', 'compilerRunner.ts'), 'utf8');
 		for (const argument of [
 			'\'-fsyntax-only\'',
-			'\'-O2\'',
 			'\'-x\'',
-			'\'-std=c17\'',
-			'\'-std=c++20\'',
 			'\'-DDEBUGER_H\'',
 			'\'-I\'',
 			'\'-fdiagnostics-format=sarif-stderr\'',
@@ -1654,6 +1671,7 @@ suite('OI extension boundary', () => {
 			assert.ok(runnerSource.includes(argument), `Missing GCC diagnostics argument ${argument}`);
 		}
 		assert.doesNotMatch(runnerSource, /['"]-(?:Wall|Werror|pedantic)['"]/);
+		assert.match(runnerSource, /compilerArguments\(target\.configuration/);
 		assert.ok(fs.existsSync(path.join(extensionPath, 'resources', 'diagnostic-include', 'bits', 'debugger.h')));
 		assert.match(runnerSource, /spawn\(compilerPath/);
 		assert.match(runnerSource, /shell: false/);
@@ -1718,7 +1736,9 @@ suite('OI extension boundary', () => {
 		assert.match(processSource, /shell: false/);
 		const compilationSource = fs.readFileSync(path.join(extensionPath, 'src', 'compilation.ts'), 'utf8');
 		assert.match(processSource, /from '\.\/compilation'/);
-		assert.match(compilationSource, /validatedCompilerFlags\(requestedFlags\)/);
+		assert.match(compilationSource, /compilerArguments\(settings, source\.language, 'compile'\)/);
+		const sharedCompilerSource = fs.readFileSync(path.join(extensionsRoot, 'becoder.shared/node/compilerConfiguration.ts'), 'utf8');
+		assert.match(sharedCompilerSource, /validateCompilerFlag\(flag, key\)/);
 		for (const argument of ['-finput-charset=UTF-8', '-fexec-charset=UTF-8', '-fdiagnostics-color=always']) {
 			assert.ok(compilationSource.includes(argument), `Missing Runner compiler argument ${argument}`);
 		}

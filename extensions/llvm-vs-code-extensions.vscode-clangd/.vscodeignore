@@ -4,3 +4,6 @@
 !LICENSE
 !out/bundle.js
 !package.json
+!package.nls*.json
+!NOTICE
+!l10n/**

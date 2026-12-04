@@ -102,7 +102,7 @@ abstract class AbstractCellRenderer extends Disposable {
 		protected dndController: CellDragAndDropController | undefined
 	) {
 		super();
-		this.editorOptions = this._register(new CellEditorOptions(this.notebookEditor.getBaseCellEditorOptions(language), this.notebookEditor.notebookOptions, configurationService));
+		this.editorOptions = this._register(new CellEditorOptions(this.notebookEditor.getBaseCellEditorOptions(language), this.notebookEditor.notebookOptions, configurationService, () => this.notebookEditor.textModel));
 	}
 
 	override dispose() {

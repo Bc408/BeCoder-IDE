@@ -66,7 +66,7 @@
           "title": "%codesnap.containerPadding.title%",
           "scope": "resource",
           "type": "string",
-          "default": "3em",
+          "default": "2em",
           "description": "%becoder.004%"
         },
         "codesnap.roundedCorners": {

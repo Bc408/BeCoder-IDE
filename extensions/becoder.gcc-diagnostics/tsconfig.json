@@ -3,11 +3,21 @@
 	"compilerOptions": {
 		"outDir": "out",
 		"sourceMap": true,
-		"rootDir": "src",
-		"typeRoots": ["../../node_modules/@types"],
-		"types": ["node"],
+		"rootDir": "..",
+		"typeRoots": [
+			"../../node_modules/@types"
+		],
+		"types": [
+			"node"
+		],
 		"skipLibCheck": true
 	},
-	"include": ["src/**/*", "../../src/vscode-dts/vscode.d.ts"],
-	"exclude": ["out", "out-test"]
+	"include": [
+		"src/**/*",
+		"../../src/vscode-dts/vscode.d.ts"
+	],
+	"exclude": [
+		"out",
+		"out-test"
+	]
 }

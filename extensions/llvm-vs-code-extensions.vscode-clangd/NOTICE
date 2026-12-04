@@ -1,0 +1,3 @@
+vscode-clangd retains its MIT license in LICENSE.
+BeCoder compiler flag validation is derived from Runner compilation.ts and distributed under GPL-3.0-or-later; see ../becoder.shared/node/NOTICE and ../../LICENSE.
+Corresponding sources: ../becoder.shared/node/compilerConfiguration.ts and ../danielpinto8zz6.c-cpp-compile-run/src/compilation.ts.

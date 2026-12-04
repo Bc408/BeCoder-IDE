@@ -11,6 +11,7 @@ import { encodeNotebook, decodeNotebook, associatedNotebook, prepareAssociationL
 import { imageAttachment, imageMimeTypes } from './images';
 import { CellOutputQueue } from './outputQueue';
 import { NotebookEdits, type NotebookEditApi } from './editApi';
+import { NotebookLanguageDocuments } from './languageDocuments';
 import { beCoderNotebookType, beCoderNotebookStreamMime, beCoderNotebookStatusMime, isBeCoderInputCell, readBeCoderCellMetadata } from '../../../src/vs/workbench/contrib/becoder/common/beCoderNotebook';
 import type { RunnerCompilerApi } from '../../danielpinto8zz6.c-cpp-compile-run/src/extension';
 import type { NotebookRunResult } from '../../danielpinto8zz6.c-cpp-compile-run/src/notebookProcess';
@@ -33,6 +34,11 @@ export function activate(context: vscode.ExtensionContext): NotebookEditApi {
 	const documents = new WeakMap<vscode.NotebookDocument, Map<string, string>>();
 	const editing = new Set<vscode.NotebookDocument>();
 	const creationRoots = new WeakMap<vscode.NotebookDocument, string>();
+	const languageChanges = new vscode.EventEmitter<void>();
+	context.subscriptions.push(languageChanges);
+	const languageDocuments = new NotebookLanguageDocuments(() => vscode.workspace.notebookDocuments, document => creationRoots.get(document), () => languageChanges.fire());
+	context.subscriptions.push(vscode.workspace.onDidChangeNotebookDocument(event => languageDocuments.changed(event.notebook)),
+		vscode.workspace.onDidCloseNotebookDocument(document => languageDocuments.closed(document)));
 	const ensureIds = async (document: vscode.NotebookDocument) => {
 		let knownIds = documents.get(document); if (!knownIds) { knownIds = new Map(); documents.set(document, knownIds); }
 		const present = new Set(document.getCells().map(cell => cell.document.uri.toString())); for (const uri of knownIds.keys()) { if (!present.has(uri)) { knownIds.delete(uri); } }
@@ -113,7 +119,7 @@ export function activate(context: vscode.ExtensionContext): NotebookEditApi {
 			try { runtimeActivity = await vscode.commands.executeCommand<string>('_becoder.beacon.context', 'beginRuntimeActivity'); } catch { /* Independent execution. */ }
 			if (abort.signal.aborted || document.isClosed || retired) { return; }
 			let cwd = notebookPath ? path.dirname(notebookPath) : creationRoots.get(document);
-			if (!cwd) { cwd = await chooseCreationRoot(); if (cwd) { creationRoots.set(document, cwd); } }
+			if (!cwd) { cwd = await chooseCreationRoot(); if (cwd) { creationRoots.set(document, cwd); languageDocuments.changed(document); } }
 			if (abort.signal.aborted || document.isClosed || retired) { return; }
 			if (!cwd) { throw new Error(vscode.l10n.t('Open a folder to choose the execution base for this unsaved notebook.')); }
 			const runner = await vscode.extensions.getExtension<RunnerCompilerApi>('becoder.runner')?.activate();
@@ -272,7 +278,7 @@ export function activate(context: vscode.ExtensionContext): NotebookEditApi {
 	}, { pasteMimeTypes: imageMimeTypes, providedPasteEditKinds: [vscode.DocumentDropOrPasteEditKind.Empty.append('image')] }));
 	context.subscriptions.push(vscode.commands.registerCommand('becoder.notebook.settings', () => vscode.commands.executeCommand('workbench.action.openSettings', '@ext:becoder.notebook')));
 
-	return notebookEdits = new NotebookEdits(ensureIds, editing);
+	return notebookEdits = new NotebookEdits(ensureIds, editing, { describe: document => languageDocuments.describe(document), onDidChange: languageChanges.event });
 }
 
 function hasFolder(): boolean {

@@ -38,7 +38,7 @@ test('personal compiler defaults preserve explicit empty arrays', () => {
 	let globalValue: string[] | undefined;
 	new vm.Script(`(function(require,exports){${fs.readFileSync(entry, 'utf8')}\n})`).runInThisContext()((id: string) => {
 		if (id === 'vscode') {
-			return { workspace: { getConfiguration: () => ({ inspect: () => ({ globalValue, workspaceValue: ['-O3'], workspaceFolderValue: ['-O0'], globalLanguageValue: ['-UDEBUG'] }) }) } };
+			return { workspace: { getConfiguration: () => ({ inspect: (key: string) => ({ globalValue: key.endsWith('Flags') ? globalValue : undefined, workspaceValue: ['-O3'], workspaceFolderValue: ['-O0'], globalLanguageValue: ['-UDEBUG'] }) }) } };
 		}
 		return nativeRequire(id);
 	}, exports);

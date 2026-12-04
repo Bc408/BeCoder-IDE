@@ -4,3 +4,9 @@ Generated upstream using contrib/unicode/gen_wcwidth.py and glibc utf8_gen.py.
 This component is distributed under GPL-3.0-or-later, not this directory's MIT
 license. BeCoder ships the GPL license in the application root LICENSE and
 records the source above and in ThirdPartyNotices.txt.
+
+The bundled becoder.shared/node/compilerConfiguration.ts flag validation is
+extracted from extensions/danielpinto8zz6.c-cpp-compile-run/src/compilation.ts.
+The original Microsoft MIT notice and BeCoder GPL-3.0-or-later modifications
+are preserved. Corresponding source ships at extensions/becoder.shared/node/;
+see that directory's NOTICE, the source header and application root LICENSE.

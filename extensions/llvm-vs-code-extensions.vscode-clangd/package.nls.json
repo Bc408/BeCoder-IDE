@@ -1,5 +1,5 @@
 {
-  "becoder.001": "C/C++ completion, navigation, and insights",
+  "becoder.001": "C/C++ editing and current-program navigation; references and automatic edits are limited to the current document",
   "becoder.002": "The path to clangd executable. BeCoder for Windows always uses its bundled clangd.",
   "becoder.003": "Allows the path to be a script. Ignored by BeCoder for Windows.",
   "becoder.004": "Arguments for clangd server. BeCoder for Windows uses managed arguments.",

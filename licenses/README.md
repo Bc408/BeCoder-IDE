@@ -27,7 +27,7 @@ BeCoder 主产品的公开许可标识是 **GPL-3.0-or-later**，完整条款见
 | GCC Diagnostics | 自有代码为 MIT；GCC Unicode 显示宽度数据为 GPL-3.0-or-later | [MIT LICENSE](../extensions/becoder.gcc-diagnostics/LICENSE)、[数据 NOTICE](../extensions/becoder.gcc-diagnostics/NOTICE)、[GPL 全文](../LICENSE) |
 | Webview 共享内容渲染与 hover helper | 自有共享代码及移植的 Markdown 渲染器为 MIT；Lucide 标题锚点为 ISC；它是共享源码，不是独立安装的扩展 | [共享 MIT](../extensions/becoder.shared/LICENSE)、[渲染器 MIT](../extensions/becoder.shared/content/LICENSE.luogu-markdown.txt)、[Lucide ISC](../extensions/becoder.shared/content/LICENSE.lucide.txt) |
 | One Monokai | MIT，保留 Joshua Azemoh 版权 | [LICENSE](../extensions/becoder.one-monokai/LICENSE) |
-| vscode-clangd | MIT；扩展和 clangd 二进制是两个许可入口 | [扩展 LICENSE](../extensions/llvm-vs-code-extensions.vscode-clangd/LICENSE)；二进制见下表 |
+| vscode-clangd | MIT；共同编译参数校验为 GPL-3.0-or-later，见 [NOTICE](../extensions/llvm-vs-code-extensions.vscode-clangd/NOTICE) 和 [共享源码](../extensions/becoder.shared/node/compilerConfiguration.ts)；扩展和 clangd 二进制是两个许可入口 | [扩展 LICENSE](../extensions/llvm-vs-code-extensions.vscode-clangd/LICENSE)；二进制见下表 |
 | CodeSnap | MIT，保留 Adrien Pyke 版权；BeCoder 修改默认复制及结果通知，保存模式继续可用 | [LICENSE](../extensions/aadityanarayan.code-snap/LICENSE)、[修改说明](../extensions/aadityanarayan.code-snap/CHANGELOG.md)、[本仓库源码](../extensions/aadityanarayan.code-snap) |
 | PDF Viewer / PDF.js | Apache-2.0；CMaps、ICC、字体和 WASM 组件保留各自附加许可 | [LICENSE](../extensions/mathematic.vscode-pdf/LICENSE)、[第三方声明与资源许可清单](../extensions/mathematic.vscode-pdf/ThirdPartyNotices.txt) |
 | Better C++ Syntax | MIT，保留 Jeff Hykin 版权 | [语法许可](../extensions/cpp/better-cpp-syntax-license.txt) |

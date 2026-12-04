@@ -10,6 +10,7 @@ import * as path from 'path';
 import { tmpdir } from 'os';
 import { encodeNotebook, decodeNotebook, beaconNotebookContent, associatedNotebook, prepareAssociationLocation, inputCommandTarget, notebookCreationTarget, type NotebookData } from '../src/model';
 import { CellOutputQueue } from '../src/outputQueue';
+import { AnsiStream } from '../src/ansiStream';
 import { formatBeCoderRunHeading } from '../../../src/vs/workbench/contrib/becoder/common/beCoderNotebook';
 
 test('Beacon content projection retains student content while excluding actual execution fields', () => {
@@ -243,6 +244,22 @@ test('ANSI stream retains purple across batches and holds incomplete escape sequ
 	assert.equal(stream.append(' continues\u001b[0'), '\u001b[35m continues');
 	assert.equal(stream.append('mnormal'), '\u001b[35m\u001b[0mnormal');
 	assert.equal(stream.append(' default cerr'), ' default cerr');
+});
+
+test('ANSI stream gives the renderer an explicit reset after GCC diagnostic segments', () => {
+	const stream = new AnsiStream();
+	assert.equal(stream.append('\u001b[01;35mwarning:\u001b[m ordinary text\n\u001b[01;36mnote:\u001b[m program output\n'), '\u001b[01;35mwarning:\u001b[0m ordinary text\n\u001b[01;36mnote:\u001b[0m program output\n');
+	assert.equal(stream.append('next output'), 'next output');
+});
+
+test('ANSI stream resets a diagnostic style when an empty SGR arrives across batches', () => {
+	for (const prefix of ['\u001b', '\u001b[']) {
+		const stream = new AnsiStream();
+		assert.equal(stream.append('\u001b[36mnote:' + prefix), '\u001b[36mnote:');
+		assert.equal(stream.append(prefix === '\u001b' ? '[m ordinary text' : 'm ordinary text'), '\u001b[36m\u001b[0m ordinary text');
+		assert.equal(stream.append('\u001b[35muser color\u001b[0m plain'), '\u001b[35muser color\u001b[0m plain');
+		assert.equal(stream.append('next output'), 'next output');
+	}
 });
 
 test('Notebook page metadata describes image attachments without dumping their base64 into model context', () => {

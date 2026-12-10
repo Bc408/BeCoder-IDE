@@ -524,11 +524,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			const suppliedFiles = uris.map(uri => uri.fsPath);
 			const captured = await readAttachments(suppliedFiles.map(path => ({ path, source })), permission, createFileTools('computer', [], { suppliedFiles }).execute, controller.signal);
 			controller.signal.throwIfAborted();
-			const merged = new Map(attachments().map(item => [item.path, item]));
-			for (const item of captured) { merged.set(item.path, item); }
-			const next = [...merged.values()];
-			if (next.length > 64 || next.reduce((size, item) => size + Buffer.byteLength(item.contents, 'utf8'), 0) > attachmentBudget) { throw new AttachmentError('budget'); }
-			await draftTail; await setDraft(draft().text, next);
+			// Merge at the draft commit boundary so earlier additions/removals and
+			// edits made during capture cannot be overwritten by a stale snapshot.
+			const committed = draftTail.then(async () => {
+				controller.signal.throwIfAborted();
+				const merged = new Map(attachments().map(item => [item.path, item]));
+				for (const item of captured) { merged.set(item.path, item); }
+				const next = [...merged.values()];
+				if (next.length > 64 || next.reduce((size, item) => size + Buffer.byteLength(item.contents, 'utf8'), 0) > attachmentBudget) { throw new AttachmentError('budget'); }
+				await setDraft(draft().text, next);
+			});
+			draftTail = committed.catch(() => {});
+			await committed;
 		} catch (error) { if (!controller.signal.aborted) { attachmentNotice(error); } }
 		finally { attachmentJob = undefined; publish(); }
 	}

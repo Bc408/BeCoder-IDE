@@ -111,11 +111,14 @@ export function safeFileError(error: unknown): string {
 export class FileTools {
 	private used = 0;
 	private readonly roots: Promise<FileRoot[]>;
-	private readonly protectedRoots: Promise<string[]>;
+	private readonly protectedRoots: () => Promise<string[]>;
 	private readonly suppliedFiles: Promise<string[]> | undefined;
 	constructor(readonly permission: FilePermission, roots: FileRoot[], private readonly openText: (file: string) => string | FileText | undefined | Promise<string | FileText | undefined> = () => undefined, private readonly options: FileAccessOptions = {}) {
 		const canonical = async (files: string[]) => Promise.all(files.map(async file => { try { return await fs.realpath(file); } catch { return path.resolve(file); } }));
-		this.protectedRoots = canonical(options.protectedRoots ?? []);
+		const initialProtectedRoots = canonical(options.protectedRoots ?? []);
+		// Private locations can be created or redirected while the response is active.
+		// Keep the original exclusions and resolve their current targets at every authorization.
+		this.protectedRoots = async () => [...await initialProtectedRoots, ...await canonical(options.protectedRoots ?? [])];
 		this.suppliedFiles = options.suppliedFiles ? canonical(options.suppliedFiles) : undefined;
 		this.roots = permission === 'none' ? Promise.resolve([]) : Promise.all(roots.map(async root => {
 			try { return { ...root, path: await fs.realpath(root.path) }; } catch { return undefined; }
@@ -147,7 +150,7 @@ export class FileTools {
 		checkPath(real);
 		if (this.suppliedFiles) {
 			if (!(await this.suppliedFiles).includes(real)) { throw new Error('not-supplied-file'); }
-		} else if (real.split(/[\\/]/).some(part => part.toLowerCase() === '.beaconwork') || (await this.protectedRoots).some(root => within(real, root))) { throw new Error('beacon-assets'); }
+		} else if (real.split(/[\\/]/).some(part => part.toLowerCase() === '.beaconwork') || (await this.protectedRoots()).some(root => within(real, root))) { throw new Error('beacon-assets'); }
 		if (this.permission === 'workspace' && !roots.some(root => within(real, root.path))) { throw new Error('outside-workspace'); }
 		signal.throwIfAborted();
 		return real;

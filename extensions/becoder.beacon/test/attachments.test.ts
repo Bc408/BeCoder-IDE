@@ -1153,6 +1153,56 @@ suite('Beacon attachments', () => {
 			} finally { release(); await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
 		}));
 	}
+	for (const action of ['paste', 'remove', 'budget', 'cancel'] as const) {
+		test(`file capture preserves earlier queued drafts across ${action} at commit`, async () => fixture(async directory => {
+			const context = mock.reset(directory), view = mock.makeView();
+			const file = path.join(directory, 'drop.cpp'); await fs.writeFile(file, 'int main() {}');
+			const native = mock.commandHandlers.get('_becoder.beacon.context')!;
+			let release!: () => void, entered!: () => void, hold = false, captured = false;
+			const held = new Promise<void>(resolve => { release = resolve; });
+			const started = new Promise<void>(resolve => { entered = resolve; });
+			mock.commandHandlers.set('_becoder.beacon.context', async (operation, input) => {
+				const value = await native(operation, input);
+				if (operation === 'view' && hold) { entered(); await held; }
+				return value;
+			});
+			const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { viewKey: string; activeId: string; draftText: string; attachments: Attachment[]; context: { mode: string }; requestNotice?: { text: string } };
+			try {
+				await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+				view.receive({ type: 'selectWorkspace', root: directory }); await until(() => snapshot()?.context.mode === 'spot' && !snapshot().busy);
+				view.receive({ type: 'draft', text: 'original draft', viewKey: snapshot().viewKey }); await until(() => !!snapshot().activeId && snapshot().draftText === 'original draft');
+				if (action === 'remove') {
+					view.receive({ type: 'pasteImages', activeId: snapshot().activeId, images: [{ name: 'removed.png', mediaType: 'image/png', contents: png }] });
+					await until(() => snapshot().attachments.length === 1);
+				}
+				hold = true;
+				view.receive({ type: 'draft', text: 'pending draft', viewKey: snapshot().viewKey }); await started;
+				const contents = action === 'budget' ? Buffer.concat([Buffer.from(png, 'base64'), Buffer.alloc(3 * 1024 * 1024 - Buffer.from(png, 'base64').length)]).toString('base64') : png;
+				const images = (action === 'budget' ? ['first.png', 'second.png'] : ['pasted.png']).map(name => ({ name, mediaType: 'image/png', contents }));
+				view.receive(action === 'remove' ? { type: 'removeAttachment', id: snapshot().attachments[0].id } : { type: 'pasteImages', activeId: snapshot().activeId, images });
+				view.receive({ type: 'draft', text: 'newer draft', viewKey: snapshot().viewKey });
+				const document = {
+					uri: mock.Uri.file(file), isClosed: false,
+					// Final owner verification runs after the file handle closes. Its next
+					// turn lets capture reach the blocked draft tail before earlier edits finish.
+					get version() { if (captured) { setImmediate(() => { if (action === 'cancel') { view.receive({ type: 'stop' }); } hold = false; release(); }); } return 1; },
+					getText() { captured = true; return 'int main() {}'; }
+				};
+				mock.workspace.textDocuments = [document];
+				view.drop({ uris: [mock.Uri.file(file)], source: 'internal' });
+				await until(() => !snapshot().busy);
+				await mock.commands.executeCommand('_becoder.beacon.flush'); view.receive({ type: 'ready' });
+				const names = action === 'paste' ? ['pasted.png', 'drop.cpp'] : action === 'remove' ? ['drop.cpp'] : action === 'budget' ? ['first.png', 'second.png'] : ['pasted.png'];
+				assert.equal(snapshot().draftText, 'newer draft');
+				assert.deepStrictEqual(snapshot().attachments.map(item => item.name), names);
+				const saved = mock.beaconConversations.get(`${directory}:${snapshot().activeId}`)!;
+				const stored = readHistory({ version: 1, activeId: snapshot().activeId, conversations: [saved.data] }).conversations[0];
+				assert.equal(stored.draft?.text, 'newer draft');
+				assert.deepStrictEqual(stored.draft?.attachments.map(item => item.name), names);
+				if (action === 'budget') { assert.match(snapshot().requestNotice?.text ?? '', /8 MiB/); }
+			} finally { release(); await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
+		}));
+	}
 	test('home owns workspace history and Blackout retains the displayed context until send', async () => fixture(async directory => {
 		const context = mock.reset(directory); const view = mock.makeView();
 		const originalFetch = globalThis.fetch;

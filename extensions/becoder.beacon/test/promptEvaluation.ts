@@ -13,6 +13,7 @@ import type { RequestDiagnostic } from '../src/requestRecovery';
 import { serviceCapabilities } from '../src/models';
 import { lstat, mkdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const evaluationBaseURL = 'http://127.0.0.1:11434/v1';
 export const evaluationModel = 'qwen3.5:4b';
@@ -196,6 +197,11 @@ async function fixtureContext(turn: PromptEvaluationTurn) {
 	const client = new BeaconContextClient(async (operation, input) => {
 		if (operation === 'context') { return { slot: 'synthetic', usable: false, workspaceState: 'none', mode: 'blackout', epoch: 0, busy: false, runtimeBusy: false, collectionPending: false, recent: [] }; }
 		if (operation === 'pages') { return overview.pages; }
+		if (operation === 'checkPageAccess') {
+			const source = (input as { source: string }).source;
+			if (!Array.isArray(overview.pages) || !overview.pages.some(page => record(page) && typeof page.uri === 'string' && page.uri.startsWith('file:') && path.normalize(fileURLToPath(page.uri)) === path.normalize(source))) { throw new Error('beacon-page-closed'); }
+			return;
+		}
 		if (operation === 'page') {
 			const request = input as { id: string; version: string };
 			const page = pages.find(page => page.id === request.id && page.version === request.version);

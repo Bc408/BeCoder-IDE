@@ -22,7 +22,8 @@ test('host_scope_distinguishes_collection_from_read_access', async () => {
 		const metadata = JSON.parse(await tools.describe(new AbortController().signal));
 		assert.equal(metadata.beaconMode, state.mode);
 		assert.deepEqual(metadata.beaconWorkspace, 'root' in state ? { path: state.root, activityCollectionEligible: state.usable } : null);
-		assert.deepEqual(calls, ['context', 'context', 'pages', 'context']);
+		assert.equal(calls.filter(operation => operation === 'pages').length, 1);
+		assert.ok(calls.every(operation => operation === 'context' || operation === 'pages'), 'Host scope must not acquire persistent activity or page contents');
 		assert.doesNotMatch(JSON.stringify(metadata), /busy|recent|activeId|epoch/);
 		assert.equal(tools.names.includes('readRunRecord'), state.mode !== 'blackout');
 	}

@@ -23,6 +23,31 @@ const verdict = (id: string, code?: string): IBeaconVerdictRecord => ({ id, prob
 
 suite('Beacon semantic records', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
+	for (const filePath of ['C:\\practice\\A.cpp', '\\\\server\\share\\practice\\A.cpp', '//server/share/practice/A.cpp']) {
+		test(`problem accepts an absolute recorded path: ${filePath}`, () => {
+			assert.doesNotThrow(() => validateBeaconRecord('problem', problem('one', filePath)));
+		});
+		test(`verdict accepts an absolute recorded path: ${filePath}`, () => {
+			assert.doesNotThrow(() => validateBeaconRecord('verdict', { ...verdict('one'), filePath }));
+		});
+		test(`run accepts an absolute program path: ${filePath}`, () => {
+			const record = run('one'); record.program.filePath = filePath;
+			assert.doesNotThrow(() => validateBeaconRecord('run', record));
+		});
+		test(`run accepts an absolute input path: ${filePath}`, () => {
+			const record = run('one');
+			record.runs[0].input = { mode: 'file', text: '1', filePath };
+			assert.doesNotThrow(() => validateBeaconRecord('run', record));
+		});
+	}
+	for (const filePath of ['A.cpp', '..\\A.cpp', 'C:A.cpp', '\\practice\\A.cpp', '\\\\server', '\\\\server\\']) {
+		test(`records reject a path without an absolute root: ${filePath}`, () => {
+			assert.throws(() => validateBeaconRecord('problem', problem('one', filePath)), /beacon-invalid-record/);
+			assert.throws(() => validateBeaconRecord('verdict', { ...verdict('one'), filePath }), /beacon-invalid-record/);
+			assert.throws(() => validateBeaconRecord('run', { ...run('one'), program: { ...run('one').program, filePath } }), /beacon-invalid-record/);
+			assert.throws(() => validateBeaconRecord('run', { ...run('one'), runs: [{ ...run('one').runs[0], input: { mode: 'file', text: '1', filePath } }] }), /beacon-invalid-record/);
+		});
+	}
 	test('full-code hashes and whole-notebook coordinates coexist with readable legacy records', () => {
 		const next = run('next'); next.source = 'notebook'; next.operation = 'run-inputs';
 		next.program.codeHash = 'a'.repeat(64); next.program.codeCellNumber = 5;

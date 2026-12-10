@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { createHash } from 'crypto';
+import * as fs from 'fs/promises';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import type { IBeaconContext, IBeaconPageRead } from '../../../src/vs/platform/beacon/common/beaconContextTypes';
@@ -88,13 +89,17 @@ export class ContextTools implements ContextAccess {
 	private readonly fixed = new Map<string, IBeaconRecordByKind[BeaconRecordKind]>();
 	private readonly pending = new Map<string, Promise<IBeaconRecordByKind[BeaconRecordKind]>>();
 	private compacting = false;
-	constructor(private readonly client: BeaconContextClient, private readonly scope: IBeaconContext, private readonly protectedRoots: string[] = [], private readonly options: ContextToolOptions = {}) { }
+	private initialProtectedRoots: Promise<string[] | undefined>;
+	constructor(private readonly client: BeaconContextClient, private readonly scope: IBeaconContext, private readonly protectedRoots: string[] = [], private readonly options: ContextToolOptions = {}) {
+		this.initialProtectedRoots = Promise.all(protectedRoots.map(root => this.metadataPath(root))).catch(() => undefined);
+	}
 	get names(): readonly BeaconContextToolName[] {
 		if (this.compacting) { return contextToolNames.filter(name => Object.hasOwn(this.fixedRecordIds(), name)); }
 		return contextToolNames.filter(name => name === 'readBeCoderInfo' ? !!this.options.readBeCoderInfo : !recordKinds[name] || this.scope.usable && this.scope.mode !== 'blackout');
 	}
 	compactionView(): ContextAccess {
 		const view = new ContextTools(this.client, this.scope, this.protectedRoots, this.options); view.compacting = true;
+		view.initialProtectedRoots = this.initialProtectedRoots;
 		for (const [key, value] of this.fixed) { view.fixed.set(key, structuredClone(value)); }
 		return view;
 	}
@@ -106,18 +111,49 @@ export class ContextTools implements ContextAccess {
 		}));
 	}
 	private call<T>(operation: string, input: object, signal: AbortSignal): Promise<T> { return this.client.scopedCall(this.scope, operation, input, signal); }
-	private allowedMetadata(page: BeaconPage): boolean {
+	/** Resolve metadata identity without opening a file or requiring its dirty leaf to exist. */
+	private async metadataPath(file: string): Promise<string> {
+		let ancestor = file; const suffix: string[] = [];
+		while (true) {
+			try { await fs.lstat(ancestor); }
+			catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || path.dirname(ancestor) === ancestor) { throw error; }
+				suffix.unshift(path.basename(ancestor)); ancestor = path.dirname(ancestor); continue;
+			}
+			const canonical = await fs.realpath(ancestor);
+			if (suffix.length && !(await fs.stat(canonical)).isDirectory()) { throw new Error('beacon-protected-page'); }
+			return path.join(canonical, ...suffix);
+		}
+	}
+	private async allowedMetadata(page: BeaconPage, signal: AbortSignal): Promise<boolean> {
+		signal.throwIfAborted();
 		if (['oj-problem', 'oj-record', 'unsupported'].includes(page.kind)) { return false; }
 		if (page.uri?.startsWith('file:')) {
-			const file = fileURLToPath(page.uri);
-			const normalized = file.replace(/\\/g, '/').toLowerCase();
-			if (normalized.split('/').includes('.beaconwork') || isProtectedFilePath(file) || this.protectedRoots.some(root => { const base = root.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase(); return normalized === base || normalized.startsWith(base + '/'); })) { return false; }
+			try {
+				const file = fileURLToPath(page.uri);
+				const normalized = file.replace(/\\/g, '/').toLowerCase();
+				if (normalized.split('/').includes('.beaconwork') || isProtectedFilePath(file) || this.protectedRoots.some(root => { const base = root.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase(); return normalized === base || normalized.startsWith(base + '/'); })) { return false; }
+				const initial = await this.initialProtectedRoots;
+				signal.throwIfAborted();
+				if (!initial) { return false; }
+				const roots = [...initial, ...await Promise.all(this.protectedRoots.map(root => this.metadataPath(root)))];
+				const target = await this.metadataPath(file);
+				signal.throwIfAborted();
+				if (roots.some(root => { const relative = path.relative(root, target); return !relative || relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); })) { return false; }
+				await this.call('checkPageAccess', { source: file }, signal);
+			} catch (error) {
+				signal.throwIfAborted();
+				if (error instanceof Error && error.message === 'beacon-context-changed') { throw error; }
+				return false;
+			}
 		}
 		return true;
 	}
-	private allowedPage(page: BeaconPage): boolean { return this.allowedMetadata(page) && page.kind !== 'notebook' && !(page.kind === 'text' && ['c', 'cpp'].includes(page.languageId ?? '')); }
+	private async allowedPage(page: BeaconPage, signal: AbortSignal): Promise<boolean> { return page.kind !== 'notebook' && !(page.kind === 'text' && ['c', 'cpp'].includes(page.languageId ?? '')) && this.allowedMetadata(page, signal); }
 	async describe(signal: AbortSignal): Promise<string> {
-		const pages = (await this.call<BeaconPage[]>('pages', {}, signal)).filter(page => this.allowedMetadata(page));
+		const pages: BeaconPage[] = [];
+		for (const page of await this.call<BeaconPage[]>('pages', {}, signal)) { if (await this.allowedMetadata(page, signal)) { pages.push(page); } }
+		await this.call('context', {}, signal);
 		return JSON.stringify(redactValues({ beaconMode: this.scope.mode, beaconWorkspace: this.scope.root ? { path: this.scope.root, activityCollectionEligible: this.scope.usable } : null, pages }));
 	}
 	async execute(name: BeaconContextToolName, input: Record<string, unknown>, signal: AbortSignal): Promise<ContextOutput> {
@@ -189,13 +225,13 @@ export class ContextTools implements ContextAccess {
 				if (this.compacting) { return failure('unavailable', 'Compaction cannot read a new page.'); }
 				const page = (await this.call<BeaconPage[]>('pages', {}, signal)).find(page => page.id === input.id);
 				if (!page) { return failure('not_found', 'This page is no longer open.'); }
-				if (!this.allowedPage(page)) { return failure('unavailable', 'Use the dedicated code, problem or record tool for this source.'); }
+				if (!await this.allowedPage(page, signal)) { return failure('unavailable', 'Use the dedicated code, problem or record tool for this source.'); }
 				if (page.reason) { throw new Error(page.reason); }
 				if (page.kind === 'pdf' ? !input.pageNumber || !page.pageCount || Number(input.pageNumber) > page.pageCount : input.pageNumber !== undefined) { return failure('invalid_arguments', 'Use a valid physical PDF page number only for PDF pages.'); }
 				const captured = await this.call<IBeaconPageRead>('page', { ...input, version: page.version }, signal);
 				const current = (await this.call<BeaconPage[]>('pages', {}, signal)).find(value => value.id === page.id);
 				if (!current) { return sourceFailure(new Error('beacon-page-closed')); }
-				if (current.version !== page.version || current.uri !== page.uri || !this.allowedPage(current)) { return sourceFailure(new Error('beacon-page-changed')); }
+				if (current.version !== page.version || current.uri !== page.uri || !await this.allowedPage(current, signal)) { return sourceFailure(new Error('beacon-page-changed')); }
 				const source: ContextSource = { kind: 'page', id: page.id, origin: page.uri, version: page.version, ...(input.pageNumber ? { pageNumber: Number(input.pageNumber) } : {}), capturedAt: Date.now(), contentSha256: createHash('sha256').update(captured.contents).digest('hex'), representation: page.kind === 'pdf' ? 'PDF.js text extraction, no OCR' : 'authorized loaded page text' };
 				return this.text(captured.contents, input, { ...page, ...(input.pageNumber ? { pageNumber: input.pageNumber } : {}), source });
 			}

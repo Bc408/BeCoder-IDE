@@ -71,7 +71,7 @@ export class BeaconContextMainService extends Disposable implements IBeaconConte
 	}
 
 	getContext(windowId: number) { return this.coordinator.getContext(windowId); }
-	async getProtectedResourceRoots(_windowId: number): Promise<readonly string[]> { return this.protectedRoots; }
+	async getProtectedResourceRoots(_windowId: number): Promise<readonly string[]> { return this.coordinator.getProtectedResourceRoots(); }
 	getResume(windowId: number) { return this.coordinator.getResume(windowId); }
 	setView(windowId: number, view: IBeaconResume) { return this.coordinator.setView(windowId, view); }
 	selectWorkspace(windowId: number, root: string) { return this.coordinator.selectWorkspace(windowId, root); }

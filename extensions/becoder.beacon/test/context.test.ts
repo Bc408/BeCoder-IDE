@@ -218,9 +218,10 @@ suite('Beacon native context consumer', () => {
 	test('blackout reads only actual opened pages; full redaction precedes small range reads', async () => {
 		const state: IBeaconContext = { slot: 'one', usable: false, workspaceState: 'none', mode: 'blackout', epoch: 0, busy: false, runtimeBusy: false, collectionPending: false, recent: [] };
 		let opened = true; let records = 0;
-		const client = new BeaconContextClient(async operation => {
+		const client = new BeaconContextClient(async (operation, input) => {
 			if (operation === 'context') { return state; }
 			if (operation === 'pages') { return opened ? [{ id: 'page', kind: 'text', title: 'main.cpp', uri: 'file:///C:/outside/main.cpp', version: '2', dirty: true }] : []; }
+			if (operation === 'checkPageAccess') { assert.match((input as { source: string }).source, /[\\/]outside[\\/]main\.cpp$/); return; }
 			if (operation === 'page') { return { id: 'page', kind: 'text', title: 'main.cpp', uri: 'file:///C:/outside/main.cpp', version: '2', dirty: true, contents: 'api_key="secret-contents"; dirty V2', totalCharacters: 34 }; }
 			records++; throw new Error('Unexpected disk/runtime access');
 		});

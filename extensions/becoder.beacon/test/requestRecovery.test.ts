@@ -187,6 +187,39 @@ suite('Beacon request recovery', () => {
 		await session.send('question', createGenerator(async () => connection, async () => ++requests === 1 ? new Response(new ReadableStream({ start(controller) { controller.error(networkError()); } }), { headers: { 'Content-Type': 'text/event-stream' } }) : answer(), 'none', [], false, undefined, { wait }));
 		assert.equal(requests, 2); assert.equal(session.snapshot.messages[1].text, 'answer'); assert.equal(session.snapshot.error, '');
 	});
+	for (const completedTool of [false, true]) {
+		test(`an empty SDK response preserves reloadable history (${completedTool ? 'after a completed tool' : 'first step'})`, async () => {
+			let saved: HistoryData | undefined; let requests = 0; let reads = 0;
+			const source = { provider: connection.provider, baseURL: connection.baseURL, model: connection.model };
+			const history = new ChatHistory(undefined, async data => { saved = structuredClone(data); }, () => {}, () => 'empty response');
+			try {
+				await history.session.send('read once', createGenerator(async () => connection, async () => {
+					requests++;
+					if (completedTool && requests === 1) {
+						return new Response(chunk({ tool_calls: [{ index: 0, id: 'read-once', type: 'function', function: { name: 'inspectFile', arguments: '{"operation":"read","path":"main.cpp"}' } }] }) + chunk({}, 'tool_calls') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+					}
+					return new Response(chunk({}, 'stop') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+				}, completedTool ? 'workspace' : 'none', [], false), source, async input => { reads++; return { ok: true, path: input.path, kind: 'text', contents: 'retained code' }; });
+				assert.equal(history.snapshot.messages[1].status, 'error');
+				assert.equal(requests, completedTool ? 2 : 1); assert.equal(reads, completedTool ? 1 : 0);
+				await history.flush();
+				const parsed = readHistory(saved);
+				assert.deepStrictEqual(parsed.conversations[0].messages[1].protocol?.[0].stepEnds?.map(step => step.end), completedTool ? [2] : []);
+				const restored = new ChatHistory(parsed, async () => {}, () => {}, () => 'error');
+				try {
+					await restored.session.send('continue', async function* (messages) {
+						const context = JSON.stringify(messages);
+						assert.equal(context.includes('retained code'), completedTool);
+						assert.equal(messages.filter(message => message.role === 'tool').length, completedTool ? 1 : 0);
+						yield { type: 'text', text: 'continued answer' };
+					});
+					assert.equal(restored.snapshot.error, '');
+					assert.equal(restored.snapshot.messages.at(-1)?.text, 'continued answer');
+					assert.equal(reads, completedTool ? 1 : 0, 'Reloading and following up must not reexecute completed tools');
+				} finally { await restored.dispose(); }
+			} finally { await history.dispose(); }
+		});
+	}
 	test('partial text or reasoning and completed tools prevent replay after disconnection', async () => {
 		for (const type of ['content', 'reasoning_content']) {
 			let requests = 0; let stream: ReadableStreamDefaultController<Uint8Array>; let interrupted = false;

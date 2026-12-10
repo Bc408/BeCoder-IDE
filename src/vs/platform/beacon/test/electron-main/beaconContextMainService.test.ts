@@ -14,6 +14,7 @@ import type { ILogService } from '../../../log/common/log.js';
 import type { IStateService } from '../../../state/node/state.js';
 import type { IWindowsMainService } from '../../../windows/electron-main/windows.js';
 import type { ILifecycleMainService, ShutdownEvent } from '../../../lifecycle/electron-main/lifecycleMainService.js';
+import type { IEnvironmentMainService } from '../../../environment/electron-main/environmentMainService.js';
 import { BeaconContextMainService } from '../../electron-main/beaconContextMainService.js';
 import { BeaconStore, prepareBeaconWorkspace } from '../../node/beaconStore.js';
 import type { IBeaconRecordWrite, IBeaconWindowSelection } from '../../common/beaconContextTypes.js';
@@ -23,6 +24,22 @@ const nextTurn = () => new Promise<void>(resolve => setImmediate(resolve));
 
 suite('Beacon application shutdown publication', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
+	test('page metadata receives lexical and canonical application roots from the native service', async () => {
+		const root = await fs.mkdtemp(path.join(tmpdir(), 'beacon-protected-roots-'));
+		const disposables = new DisposableStore();
+		const event = <T>() => disposables.add(new Emitter<T>()).event;
+		try {
+			const profile = path.join(root, 'real-profile'), alias = path.join(root, 'profile-link'); await fs.mkdir(profile); await fs.symlink(profile, alias, 'junction');
+			const service = disposables.add(new BeaconContextMainService({
+				getWindows: () => [], onDidOpenWindow: event<never>(), onDidDestroyWindow: event<never>()
+			} as unknown as IWindowsMainService, { getItem: () => [], setItem: () => { } } as unknown as IStateService,
+				{ onWillShutdown: event<ShutdownEvent>() } as ILifecycleMainService, { error: () => { } } as unknown as ILogService,
+				{ userDataPath: alias } as IEnvironmentMainService));
+			assert.deepStrictEqual(await service.getProtectedResourceRoots(1), [path.join(alias, 'becoder'), path.join(profile, 'becoder')]);
+			await fs.mkdir(path.join(profile, 'becoder'));
+			assert.deepStrictEqual(await service.getProtectedResourceRoots(1), [path.join(alias, 'becoder'), path.join(profile, 'becoder')]);
+		} finally { disposables.dispose(); await nextTurn(); await fs.rm(root, { recursive: true, force: true }); }
+	});
 	for (const reject of [false, true]) {
 		test(`application shutdown waits for started publications to ${reject ? 'fail' : 'complete'} after normal window retirement`, async () => {
 			const root = await fs.mkdtemp(path.join(tmpdir(), 'beacon-shutdown-'));

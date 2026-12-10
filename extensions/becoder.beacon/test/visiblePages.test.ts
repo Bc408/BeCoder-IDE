@@ -42,9 +42,10 @@ test('visible Notebook works in every mode and without a root, with per-cell ful
 
 test('Notebook identity is in host metadata while readPage cannot read its content or results', async () => {
 	let pageReads = 0;
-	const client = new BeaconContextClient(async operation => {
+	const client = new BeaconContextClient(async (operation, input) => {
 		if (operation === 'context') { return state; }
 		if (operation === 'pages') { return [{ id: 'notebook', kind: 'notebook', title: 'notes.bcnb', uri: 'file:///C:/outside/notes.bcnb', version: '2', active: true, dirty: true }, { id: 'private', kind: 'notebook', title: 'private.bcnb', uri: 'file:///C:/chosen/.beaconWork/private.bcnb', version: '1' }]; }
+		if (operation === 'checkPageAccess') { assert.match((input as { source: string }).source, /[\\/]outside[\\/]notes\.bcnb$/); return; }
 		pageReads++; throw new Error('readPage must not reach the Notebook owner');
 	});
 	await client.refresh(); const tools = new ContextTools(client, client.captureScope());

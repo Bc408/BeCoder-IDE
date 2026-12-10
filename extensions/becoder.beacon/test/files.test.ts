@@ -540,6 +540,35 @@ suite('Beacon read-only permissions', () => {
 		await fs.symlink(foreign, privateRoot, 'junction');
 		assert.equal((await files.execute({ operation: 'read', path: path.join(privateRoot, 'problem-statements.json') }, signal)).ok, false);
 	}));
+	for (const initialized of [false, true]) {
+		test(`private file roots remain protected after ${initialized ? 'junction retargeting' : 'late creation'} in one response`, async () => fixture(async directory => {
+			const first = path.join(directory, 'first'), second = path.join(directory, 'second'), alias = path.join(directory, 'private-link');
+			await fs.mkdir(first); await fs.mkdir(second);
+			await fs.writeFile(path.join(first, 'history.json'), 'PRIVATE_CACHE_MARKER');
+			await fs.writeFile(path.join(second, 'problem-statements.json'), 'PRIVATE_CACHE_MARKER');
+			const publicFile = path.join(directory, 'public.txt'); await fs.writeFile(publicFile, 'ordinary text');
+			if (initialized) { await fs.symlink(first, alias, 'junction'); }
+			const files = new FileTools('computer', [], undefined, { protectedRoots: [alias] });
+			await files.authorize(publicFile, signal);
+			if (initialized) { await fs.unlink(alias); }
+			await fs.symlink(second, alias, 'junction');
+			for (const target of [alias, second, ...(initialized ? [first] : [])]) {
+				const file = path.join(target, target === first ? 'history.json' : 'problem-statements.json');
+				assert.equal((await files.execute({ operation: 'read', path: file }, signal)).ok, false);
+				assert.equal((await files.execute({ operation: 'list', path: target }, signal)).ok, false);
+			}
+			const listing = await files.execute({ operation: 'list', path: directory }, signal);
+			assert.equal(listing.ok, true); assert.match(listing.contents!, /public\.txt/);
+			assert.ok(!listing.contents!.includes(alias) && !listing.contents!.includes(second));
+			for (const operation of ['find', 'search'] as const) {
+				const result = await files.execute({ operation, path: directory, query: operation === 'find' ? 'problem-statements' : 'PRIVATE_CACHE_MARKER' }, signal);
+				assert.equal(result.ok, true);
+				assert.ok(!result.contents!.includes(second) && !result.contents!.includes(alias));
+				if (initialized) { assert.equal(result.contents, ''); }
+			}
+			assert.equal((await files.execute({ operation: 'read', path: publicFile }, signal)).contents, 'ordinary text');
+		}));
+	}
 	test('none rejects every operation; workspace real targets stay inside roots; computer still rejects private files', async () => fixture(async directory => {
 		const root = path.join(directory, 'workspace');
 		const outside = path.join(directory, 'outside');

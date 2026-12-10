@@ -33,14 +33,17 @@ export class ProtocolRecorder {
 	get sequence(): number { return this.stepEnds.length; }
 	get closedMessages(): ModelMessage[] { return structuredClone(this.sealed); }
 	seal(messages: ModelMessage[], stepId: string): void {
-		this.sealed.push(...structuredClone(messages)); this.stepEnds.push({ stepId, end: this.sealed.length }); this.step(messages);
+		// Empty SDK steps still retire in stream order, but add no history unit or
+		// safe cut point. Boundaries must advance and match the consumed sequence.
+		if (messages.length) { this.sealed.push(...structuredClone(messages)); this.stepEnds.push({ stepId, end: this.sealed.length }); }
+		this.step(messages);
 	}
 
 	step(messages: ModelMessage[]): void { this.steps.push(messages); }
 	finishStep(): void {
 		const messages = this.steps.shift();
 		if (!messages) { throw new Error('incomplete-protocol-step'); }
-		this.finished++;
+		if (messages.length) { this.finished++; }
 		const matched = new Set(messages.flatMap(message => message.role === 'tool' ? message.content.filter(part => part.type === 'tool-result').map(part => part.toolCallId) : []));
 		this.completed.push(...messages.map(message => message.role === 'assistant' && Array.isArray(message.content) ? { ...message, content: message.content.filter(part => part.type !== 'tool-call' || matched.has(part.toolCallId)) } : message));
 		this.assistant = []; this.results = []; this.parts.clear();

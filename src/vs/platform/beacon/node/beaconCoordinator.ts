@@ -452,6 +452,16 @@ export class BeaconCoordinator {
 		if (scope && (['slot', 'root', 'usable', 'mode', 'epoch', 'activeId'] as const).some(key => current[key] !== scope[key])) { throw new Error('beacon-context-changed'); }
 	}
 
+	/** Keep both names of private roots, including roots whose final directories do not exist yet. */
+	async getProtectedResourceRoots(): Promise<readonly string[]> {
+		const roots = new Set<string>();
+		for (const root of this.callbacks.protectedRoots ?? []) {
+			roots.add(root);
+			roots.add(await this.historicalSourcePath(root));
+		}
+		return [...roots];
+	}
+
 	/** Checks only metadata of a known open page; never reads its backing content. */
 	async checkPageAccess(id: number, file: string): Promise<void> {
 		return this.serial(id, false, async context => {
@@ -466,8 +476,9 @@ export class BeaconCoordinator {
 					suffix.unshift(path.basename(ancestor)); ancestor = path.dirname(ancestor);
 				}
 			}
+			const protectedRoots = await this.getProtectedResourceRoots();
 			for (const target of [file, canonical]) {
-				if (this.callbacks.protectedRoots?.some(root => { const relative = path.relative(root, target); return relative === '' || relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); })) { throw new Error('beacon-protected-page'); }
+				if (protectedRoots.some(root => { const relative = path.relative(root, target); return relative === '' || relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); })) { throw new Error('beacon-protected-page'); }
 				const parts = target.split(/[\\/]/);
 				if (parts.some(part => part.toLowerCase() === '.beaconwork')) { throw new Error('beacon-protected-page'); }
 				if (parts.some((part, index) => part.toLowerCase() === 'globalstorage' && parts[index + 1]?.toLowerCase() === 'becoder.beacon')) { throw new Error('beacon-protected-page'); }

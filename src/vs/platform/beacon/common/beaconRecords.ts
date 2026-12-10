@@ -13,7 +13,7 @@ const finite = (value: unknown): value is number => typeof value === 'number' &&
 const integer = (value: unknown) => Number.isSafeInteger(value);
 const timestamp = (value: unknown) => text(value) && /^\d{4}-\d\d-\d\dT.+(?:Z|[+-]\d\d:\d\d)$/.test(value) && Number.isFinite(Date.parse(value));
 const identifier = (value: unknown) => text(value) && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(value);
-const absolute = (value: unknown) => text(value) && !value.includes('\0') && (/^[A-Za-z]:[\\/]/.test(value) || value.startsWith('/'));
+const absolute = (value: unknown) => text(value) && !value.includes('\0') && (/^[A-Za-z]:[\\/]/.test(value) || value.startsWith('/') || /^\\\\[^\\/]+[\\/][^\\/]+(?:[\\/]|$)/.test(value));
 function requireValue(value: unknown): asserts value { if (!value) { throw new Error('beacon-invalid-record'); } }
 function object(value: unknown, required: string[], optional: string[] = []): ObjectValue {
 	requireValue(value && typeof value === 'object' && !Array.isArray(value));

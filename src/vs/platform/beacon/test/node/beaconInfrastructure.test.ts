@@ -33,6 +33,47 @@ suite('Beacon bounded context queues', function () {
 		try { await assert.rejects(coordinator.checkPageAccess(1, file), /beacon-protected-page/); }
 		finally { await coordinator.dispose(); }
 	}));
+	for (const junction of ['user-data', 'becoder']) {
+		test(`protected page roots cover both names of a ${junction} junction`, () => fixture(async root => {
+			const profile = path.join(root, 'profile'); await fs.mkdir(profile);
+			const realRoot = junction === 'user-data' ? path.join(root, 'real-profile', 'becoder') : path.join(root, 'real-becoder');
+			await fs.mkdir(realRoot, { recursive: true });
+			const protectedRoot = junction === 'user-data' ? path.join(root, 'profile-link', 'becoder') : path.join(profile, 'becoder');
+			await fs.symlink(junction === 'user-data' ? path.dirname(realRoot) : realRoot, junction === 'user-data' ? path.dirname(protectedRoot) : protectedRoot, 'junction');
+			await fs.writeFile(path.join(realRoot, 'problem-statements.json'), '{}');
+			const selection = { slot: 'test', mode: 'blackout' as const };
+			const coordinator = new BeaconCoordinator({ getSelection: () => selection, saveSelection: () => { }, getRecent: () => [], saveRecent: () => { }, changed: () => { }, protectedRoots: [protectedRoot] });
+			try {
+				await assert.rejects(coordinator.checkPageAccess(1, path.join(protectedRoot, 'problem-statements.json')), /beacon-protected-page/);
+				await assert.rejects(coordinator.checkPageAccess(1, path.join(realRoot, 'problem-statements.json')), /beacon-protected-page/);
+				const adjacent = path.join(path.dirname(realRoot), 'becoder-notes'); await fs.mkdir(adjacent); await fs.writeFile(path.join(adjacent, 'public.txt'), 'ordinary notes');
+				await assert.doesNotReject(coordinator.checkPageAccess(1, path.join(adjacent, 'public.txt')));
+			} finally { await coordinator.dispose(); }
+		}));
+	}
+	test('protected page roots retain missing suffixes through a real ancestor before and after creation', () => fixture(async root => {
+		const profile = path.join(root, 'real-profile'), alias = path.join(root, 'profile-link'); await fs.mkdir(profile); await fs.symlink(profile, alias, 'junction');
+		const protectedRoot = path.join(alias, 'becoder'), realRoot = path.join(profile, 'becoder');
+		const selection = { slot: 'test', mode: 'blackout' as const };
+		const coordinator = new BeaconCoordinator({ getSelection: () => selection, saveSelection: () => { }, getRecent: () => [], saveRecent: () => { }, changed: () => { }, protectedRoots: [protectedRoot] });
+		try {
+			await assert.rejects(coordinator.checkPageAccess(1, path.join(realRoot, 'problem-statements.json')), /beacon-protected-page/);
+			await fs.mkdir(realRoot); await fs.writeFile(path.join(realRoot, 'problem-statements.json'), '{}');
+			await assert.rejects(coordinator.checkPageAccess(1, path.join(realRoot, 'problem-statements.json')), /beacon-protected-page/);
+			await assert.rejects(coordinator.checkPageAccess(1, path.join(protectedRoot, 'problem-statements.json')), /beacon-protected-page/);
+		} finally { await coordinator.dispose(); }
+	}));
+	test('protected page roots follow the current junction target without retaining a cached identity', () => fixture(async root => {
+		const first = path.join(root, 'first'), second = path.join(root, 'second'), alias = path.join(root, 'profile-link');
+		await fs.mkdir(path.join(first, 'becoder'), { recursive: true }); await fs.mkdir(path.join(second, 'becoder'), { recursive: true }); await fs.symlink(first, alias, 'junction');
+		const selection = { slot: 'test', mode: 'blackout' as const };
+		const coordinator = new BeaconCoordinator({ getSelection: () => selection, saveSelection: () => { }, getRecent: () => [], saveRecent: () => { }, changed: () => { }, protectedRoots: [path.join(alias, 'becoder')] });
+		try {
+			await assert.rejects(coordinator.checkPageAccess(1, path.join(first, 'becoder', 'problem-statements.json')), /beacon-protected-page/);
+			await fs.unlink(alias); await fs.symlink(second, alias, 'junction');
+			await assert.rejects(coordinator.checkPageAccess(1, path.join(second, 'becoder', 'problem-statements.json')), /beacon-protected-page/);
+		} finally { await coordinator.dispose(); }
+	}));
 
 
 

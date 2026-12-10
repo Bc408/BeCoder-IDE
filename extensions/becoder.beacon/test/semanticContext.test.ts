@@ -5,14 +5,189 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import * as fs from 'fs/promises';
+import nativeFs from 'node:fs/promises';
+import * as path from 'path';
+import { tmpdir } from 'os';
+import { fileURLToPath, pathToFileURL } from 'url';
 import { ContextTools } from '../src/contextTools';
 import { BeaconContextClient } from '../src/context';
+import { FileTools } from '../src/fileTools';
 import { createGenerator } from '../src/provider';
 import { defaultCapabilities } from '../src/models';
 import { contextToolNames, contextInputValid, type BeaconContextToolName } from '../src/contextToolContract';
 
 const state = { slot: 'fixture', root: 'C:/practice', mode: 'spot', workspaceState: 'ready', usable: true, epoch: 1, busy: false, runtimeBusy: false, collectionPending: false, activeId: 'chat', recent: [] };
 const signal = new AbortController().signal;
+
+test('page metadata excludes protected targets through another junction in every mode', async () => {
+	const directory = await fs.mkdtemp(path.join(tmpdir(), 'beacon-page-metadata-'));
+	try {
+		const privateRoot = path.join(directory, 'private-becoder'), alias = path.join(directory, 'notes-link');
+		await fs.mkdir(privateRoot); await fs.symlink(privateRoot, alias, 'junction');
+		await fs.writeFile(path.join(privateRoot, 'problem-statements.json'), '{}');
+		const ordinary = path.join(directory, 'paper.pdf'); await fs.writeFile(ordinary, 'loaded page');
+		const access = new FileTools('computer', [], undefined, { protectedRoots: [privateRoot] });
+		for (const mode of ['blackout', 'spot', 'flood', 'no-root']) {
+			const client = new BeaconContextClient(async (operation, raw) => {
+				if (operation === 'context') { return { ...state, mode: mode === 'no-root' ? 'blackout' : mode, workspaceState: mode === 'no-root' ? 'none' : mode === 'blackout' ? 'blackout' : 'ready', ...(mode === 'no-root' ? { root: undefined, usable: false } : {}) }; }
+				if (operation === 'pages') { return [
+					...(['text', 'pdf', 'notebook'] as const).map(kind => ({ id: `private-${kind}`, kind, title: 'problem-statements.json', uri: pathToFileURL(path.join(alias, 'problem-statements.json')).href, version: '1' })),
+					{ id: 'ordinary-pdf', kind: 'pdf', title: 'paper.pdf', uri: pathToFileURL(ordinary).href, version: '1', pageCount: 1 },
+					{ id: 'untitled', kind: 'notebook', title: 'Untitled-1', uri: 'untitled:Untitled-1', version: '1' },
+					{ id: 'browser', kind: 'browser', title: 'Public page', uri: 'https://example.com', version: '1' }
+				]; }
+				if (operation === 'checkPageAccess') { await access.authorize((raw as { source: string }).source, signal); return; }
+				throw new Error('Metadata must not read page contents.');
+			});
+			await client.refresh(); const tools = new ContextTools(client, client.captureScope(), [privateRoot]);
+			const overview = JSON.parse(await tools.describe(signal));
+			assert.deepStrictEqual(overview.pages.map((page: { id: string }) => page.id), ['ordinary-pdf', 'untitled', 'browser']);
+			assert.doesNotMatch(JSON.stringify(overview.pages), /problem-statements|notes-link/);
+		}
+	} finally { await fs.rm(directory, { recursive: true, force: true }); }
+});
+
+test('page metadata propagates cancellation during the native access check', async () => {
+	const controller = new AbortController();
+	const client = new BeaconContextClient(async operation => {
+		if (operation === 'context') { return state; }
+		if (operation === 'pages') { return [{ id: 'page', kind: 'text', title: 'paper', uri: 'file:///C:/outside/paper.txt', version: '1' }]; }
+		if (operation === 'checkPageAccess') { controller.abort(); throw controller.signal.reason; }
+		throw new Error(operation);
+	});
+	await client.refresh(); const tools = new ContextTools(client, client.captureScope());
+	await assert.rejects(tools.describe(controller.signal), { name: 'AbortError' });
+});
+
+test('a metadata-only filesystem rejection still propagates cancellation', async t => {
+	const directory = await fs.mkdtemp(path.join(tmpdir(), 'beacon-cancel-page-metadata-'));
+	try {
+		const privateRoot = path.join(directory, 'private-assets'), alias = path.join(directory, 'notes-link');
+		await fs.mkdir(privateRoot); await fs.symlink(privateRoot, alias, 'junction');
+		await fs.writeFile(path.join(privateRoot, 'old-material.json'), '{}');
+		const file = path.join(alias, 'old-material.json'), controller = new AbortController(), reason = new Error('cancel during metadata identity resolution');
+		const realpath = nativeFs.realpath;
+		t.mock.method(nativeFs, 'realpath', async (...args: Parameters<typeof fs.realpath>) => {
+			const result = await realpath(...args); if (String(args[0]) === file) { controller.abort(reason); } return result;
+		});
+		const client = new BeaconContextClient(async operation => {
+			if (operation === 'context') { return state; }
+			if (operation === 'pages') { return [{ id: 'private', kind: 'text', title: 'old-material.json', uri: pathToFileURL(file).href, version: '1' }]; }
+			throw new Error('Private metadata must be rejected before its content is read.');
+		});
+		await client.refresh(); const tools = new ContextTools(client, client.captureScope(), [privateRoot]);
+		await assert.rejects(tools.execute('readPage', { id: 'private' }, controller.signal), error => error === reason);
+	} finally { await fs.rm(directory, { recursive: true, force: true }); }
+});
+
+test('page metadata excludes extra private roots whose junction targets have ordinary names', async () => {
+	const directory = await fs.mkdtemp(path.join(tmpdir(), 'beacon-extra-page-root-'));
+	try {
+		const privateRoot = path.join(directory, 'private-assets'), storage = path.join(directory, 'extension-storage'), alias = path.join(directory, 'notes-link');
+		await fs.mkdir(privateRoot); await fs.symlink(privateRoot, storage, 'junction'); await fs.symlink(privateRoot, alias, 'junction');
+		await fs.writeFile(path.join(privateRoot, 'old-material.json'), '{}');
+		const client = new BeaconContextClient(async operation => {
+			if (operation === 'context') { return state; }
+			if (operation === 'pages') { return [{ id: 'private', kind: 'text', title: 'old-material.json', uri: pathToFileURL(path.join(alias, 'old-material.json')).href, version: '1' }]; }
+			if (operation === 'checkPageAccess') { return; }
+			throw new Error(operation);
+		});
+		await client.refresh(); const tools = new ContextTools(client, client.captureScope(), [storage]);
+		assert.deepStrictEqual(JSON.parse(await tools.describe(signal)).pages, []);
+	} finally { await fs.rm(directory, { recursive: true, force: true }); }
+});
+
+test('page metadata retains initial private targets and follows current targets after retargeting', async () => {
+	const directory = await fs.mkdtemp(path.join(tmpdir(), 'beacon-retarget-page-root-'));
+	try {
+		const first = path.join(directory, 'first'), second = path.join(directory, 'second'), storage = path.join(directory, 'extension-storage');
+		await fs.mkdir(first); await fs.mkdir(second); await fs.symlink(first, storage, 'junction');
+		const ordinary = path.join(directory, 'paper.txt'); await fs.writeFile(ordinary, 'loaded');
+		for (const root of [first, second]) { await fs.writeFile(path.join(root, 'old-material.json'), '{}'); }
+		let opened = [ordinary];
+		const client = new BeaconContextClient(async operation => {
+			if (operation === 'context') { return state; }
+			if (operation === 'pages') { return opened.map(file => ({ id: file, kind: 'text', title: path.basename(file), uri: pathToFileURL(file).href, version: '1' })); }
+			if (operation === 'checkPageAccess') { return; }
+			throw new Error(operation);
+		});
+		await client.refresh(); const tools = new ContextTools(client, client.captureScope(), [storage]);
+		assert.equal(JSON.parse(await tools.describe(signal)).pages.length, 1);
+		await fs.unlink(storage); await fs.symlink(second, storage, 'junction');
+		opened = [path.join(first, 'old-material.json'), path.join(second, 'old-material.json')];
+		assert.deepStrictEqual(JSON.parse(await tools.describe(signal)).pages, []);
+		assert.deepStrictEqual(JSON.parse(await tools.compactionView().describe(signal)).pages, []);
+	} finally { await fs.rm(directory, { recursive: true, force: true }); }
+});
+
+test('metadata root checks resolve missing private suffixes while preserving adjacent dirty documents', async () => {
+	const directory = await fs.mkdtemp(path.join(tmpdir(), 'beacon-missing-page-root-'));
+	try {
+		const profile = path.join(directory, 'profile'), storage = path.join(directory, 'profile-link'), alias = path.join(directory, 'notes-link');
+		await fs.mkdir(profile); await fs.symlink(profile, storage, 'junction'); await fs.symlink(profile, alias, 'junction');
+		const privateRoot = path.join(storage, 'missing', 'private-assets');
+		const client = new BeaconContextClient(async operation => {
+			if (operation === 'context') { return { ...state, mode: 'blackout', workspaceState: 'blackout' }; }
+			if (operation === 'pages') { return [
+				{ id: 'private', kind: 'notebook', title: 'old.bcnb', uri: pathToFileURL(path.join(alias, 'missing', 'private-assets', 'old.bcnb')).href, version: '1', dirty: true },
+				{ id: 'ordinary', kind: 'notebook', title: 'dirty.bcnb', uri: pathToFileURL(path.join(alias, 'missing', 'private-assets-notes', 'dirty.bcnb')).href, version: '1', dirty: true }
+			]; }
+			if (operation === 'checkPageAccess') { return; }
+			throw new Error(operation);
+		});
+		await client.refresh(); const tools = new ContextTools(client, client.captureScope(), [privateRoot]);
+		assert.deepStrictEqual(JSON.parse(await tools.describe(signal)).pages.map((page: { id: string }) => page.id), ['ordinary']);
+	} finally { await fs.rm(directory, { recursive: true, force: true }); }
+});
+
+test('page metadata propagates a scope replacement during the native access check', async () => {
+	let current = { ...state };
+	const client = new BeaconContextClient(async operation => {
+		if (operation === 'context') { return current; }
+		if (operation === 'pages') { return [{ id: 'page', kind: 'text', title: 'paper', uri: 'file:///C:/outside/paper.txt', version: '1' }]; }
+		if (operation === 'checkPageAccess') { current = { ...current, epoch: current.epoch + 1 }; return; }
+		throw new Error(operation);
+	});
+	await client.refresh(); const tools = new ContextTools(client, client.captureScope());
+	await assert.rejects(tools.describe(signal), /beacon-context-changed/);
+});
+
+test('page metadata retains loaded dirty documents without requiring a surviving backing file', async () => {
+	const page = { id: 'dirty', kind: 'notebook', title: 'dirty.bcnb', uri: 'file:///C:/outside/removed/dirty.bcnb', version: '1', dirty: true };
+	const client = new BeaconContextClient(async operation => {
+		if (operation === 'context') { return { ...state, mode: 'blackout', workspaceState: 'blackout' }; }
+		if (operation === 'pages') { return [page]; }
+		if (operation === 'checkPageAccess') { return; }
+		throw new Error('Metadata must not read backing files.');
+	});
+	await client.refresh(); const tools = new ContextTools(client, client.captureScope(), [], { authorizeLocal: async () => { throw new Error('Ordinary file permission does not govern loaded pages.'); } });
+	const overview = JSON.parse(await tools.describe(signal));
+	assert.deepStrictEqual(overview.pages, [page]);
+});
+
+test('page access is checked again after delivery when its junction becomes protected', async () => {
+	const directory = await fs.mkdtemp(path.join(tmpdir(), 'beacon-page-access-'));
+	try {
+		const ordinary = path.join(directory, 'ordinary'), privateRoot = path.join(directory, 'private-becoder'), alias = path.join(directory, 'notes-link');
+		await fs.mkdir(ordinary); await fs.mkdir(privateRoot); await fs.symlink(ordinary, alias, 'junction');
+		for (const root of [ordinary, privateRoot]) { await fs.writeFile(path.join(root, 'paper.txt'), 'loaded content'); }
+		const access = new FileTools('computer', [], undefined, { protectedRoots: [privateRoot] });
+		const page = { id: 'page', kind: 'text', title: 'paper', uri: pathToFileURL(path.join(alias, 'paper.txt')).href, version: '1' };
+		const client = new BeaconContextClient(async (operation, raw) => {
+			if (operation === 'context') { return state; }
+			if (operation === 'pages') { return [page]; }
+			if (operation === 'checkPageAccess') { await access.authorize((raw as { source: string }).source, signal); return; }
+			if (operation === 'page') { await fs.unlink(alias); await fs.symlink(privateRoot, alias, 'junction'); return { ...page, contents: 'must-not-deliver', totalCharacters: 16 }; }
+			throw new Error(operation);
+		});
+		await client.refresh(); const tools = new ContextTools(client, client.captureScope(), [privateRoot]);
+		const result = await tools.execute('readPage', { id: 'page' }, signal);
+		assert.ok(result.error); assert.equal(result.contents, undefined);
+		assert.equal(await fs.realpath(fileURLToPath(page.uri)), path.join(privateRoot, 'paper.txt'));
+	} finally { await fs.rm(directory, { recursive: true, force: true }); }
+});
+
 test('fetchProblem reads only the requested cached language in every mode without network or timestamps', async () => {
 	for (const mode of ['blackout', 'spot', 'flood'] as const) {
 		const current = { ...state, mode, workspaceState: mode === 'blackout' ? 'blackout' : 'ready' };

@@ -138,6 +138,11 @@ async function checkBusyKeySetup(context) {
 		else { await page.getByRole('button', { name: '添加 API 密钥', exact: true }).click(); }
 		await page.getByLabel('API 密钥', { exact: true }).fill('fixture-key');
 		await page.getByRole('button', { name: flow === 'replace' ? '保存并检测' : '下一步', exact: true }).click();
+		await frame();
+		for (const key of ['Tab', 'Shift+Tab', 'Tab']) {
+			await page.keyboard.press(key);
+			assert.equal(await page.evaluate(() => !!document.activeElement?.closest('.settings-dialog')), true, `The ${flow} key dialog retains ${key} focus after its submit control becomes disabled`);
+		}
 		// The program may start while the save/confirmation callback is awaiting
 		// its acknowledgement. Automatic testing must consult the newest state.
 		await publish({ revision: 2, keyConfigured: { deepseek: true } }, flow === 'replace');
@@ -151,6 +156,8 @@ async function checkBusyKeySetup(context) {
 		}
 		assert.equal(await page.evaluate(() => window.messages.filter(message => message.type === 'testProvider').length), 0, `The ${flow} key flow saves without starting a blocked connection test`);
 		await page.getByRole('dialog').waitFor({ state: 'detached' });
+		await page.locator('#settings-provider').focus();
+		assert.equal(await page.locator('#settings-provider').evaluate(element => document.activeElement === element), true, 'Closing the dialog restores background keyboard access');
 		await page.locator('.notification-text').filter({ hasText: /^设置已保存。当前正忙，请空闲后主动检测模型连接。$/ }).waitFor();
 		await publish({}, false);
 		assert.equal(await page.evaluate(() => window.messages.filter(message => message.type === 'testProvider').length), 0, 'Becoming idle never replays the skipped test');
@@ -459,6 +466,21 @@ async function renderExistingUI(context) {
 	await checkLinkRouting(page);
 	// Editing stays local until the actual host has admitted this exact revision.
 	await page.evaluate(() => window.fixtureSnapshot({ type: 'snapshot', screen: 'conversation', activeId: 'edit-admission', configured: true, canSend: true, busy: false, responseBusy: false, context: { slot: 'test', root: 'C:/fixture', usable: true, workspaceState: 'ready', mode: 'spot', busy: false, runtimeBusy: false, collectionPending: false, recent: [] }, messages: [{ id: 1, role: 'user', text: 'original question', status: 'complete', activities: [] }, { id: 2, role: 'assistant', text: 'original answer', status: 'complete', activities: [] }] }, '*'));
+	await page.mouse.move(0, 0);
+	await page.locator('.header-actions > button').last().focus();
+	for (const label of ['复制消息', '编辑消息']) {
+		await page.keyboard.press('Tab');
+		assert.equal(await page.evaluate(label => document.activeElement?.getAttribute('aria-label') === label && getComputedStyle(document.activeElement.closest('.user-actions')).opacity === '1', label), true, `Plain user messages expose ${label} through keyboard focus without a mouse hover`);
+		if (label === '复制消息') {
+			await page.keyboard.press('Space');
+			assert.deepStrictEqual(await page.evaluate(() => window.messages.at(-1)), { type: 'copy', id: 1 });
+		}
+	}
+	await page.keyboard.press('Shift+Tab');
+	assert.equal(await page.locator('.user-actions button').first().evaluate(element => document.activeElement === element), true, 'Shift+Tab returns to the user-message copy action');
+	await page.keyboard.press('Tab'); await page.keyboard.press('Enter');
+	await page.getByRole('textbox', { name: '编辑消息', exact: true }).waitFor();
+	await page.locator('.message-edit').getByRole('button', { name: '取消', exact: true }).click();
 	const editDraft = page.getByRole('textbox', { name: '编辑消息', exact: true });
 	const submitEdit = () => page.locator('.message-edit .edit-submit').click();
 	const latestEdit = () => page.evaluate(() => window.messages.findLast(message => message.type === 'edit'));

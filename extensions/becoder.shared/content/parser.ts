@@ -298,10 +298,20 @@ function getLuoguProcessor() {
 export function parseBeaconMarkdown(source: string, options: { streaming?: boolean } = {}): Root {
 	const processor = getBeaconProcessor();
 	const tree = processor.parse(source);
-	const isCodeFree = containsCodeSyntax(source) ? createCodeOffsetLookup(source, tree) : () => true;
-	const normalized = normalizeMath(source, options.streaming ?? false, isCodeFree);
+	const isCodeFree = createMathOffsetLookup(source, tree);
+	const displayMathOffsets: number[] = [];
+	const normalized = normalizeMath(source, options.streaming ?? false, isCodeFree, displayMathOffsets);
 	// Standard delimiters and code-only streams keep their original parsed tree.
-	return processor.runSync(normalized === source ? tree : processor.parse(normalized), new VFile(normalized)) as Root;
+	const parsed = normalized === source ? tree : processor.parse(normalized);
+	if (displayMathOffsets.length) {
+		const starts = new Set(displayMathOffsets);
+		visit(parsed, 'inlineMath', (node: MutableNode) => {
+			if (starts.has(node.position?.start.offset ?? -1)) {
+				node.data = { ...node.data, hProperties: { ...node.data?.hProperties, className: ['language-math', 'math-display'] } };
+			}
+		});
+	}
+	return processor.runSync(parsed, new VFile(normalized)) as Root;
 }
 
 /** Shared content pipeline; dialects retain their existing math/content policies. */
@@ -336,7 +346,7 @@ let markdownStructureParser: Processor<MarkdownRoot>;
 function containsCodeSyntax(source: string): boolean {
 	return source.includes('`') || source.includes('~~~') || source.includes('    ') || source.includes('\t');
 }
-function createCodeOffsetLookup(src: string, parsed: MarkdownRoot) {
+function createMathOffsetLookup(src: string, parsed: MarkdownRoot) {
 	let ranges: { start: number; end: number }[] | undefined;
 	return (start: number, end = start + 1) => {
 		if (!ranges) {
@@ -352,10 +362,23 @@ function createCodeOffsetLookup(src: string, parsed: MarkdownRoot) {
 			}
 			ranges = [];
 			visit(parsed, node => {
-				if ((node.type === 'code' || node.type === 'inlineCode') && node.position) {
+				if (['code', 'inlineCode', 'definition', 'image', 'imageReference', 'html'].includes(node.type) && node.position) {
 					ranges!.push({ start: node.position.start.offset!, end: node.position.end.offset! });
 				}
+				if ((node.type === 'link' || node.type === 'linkReference') && node.position) {
+					// Keep labels eligible, but never rewrite a destination/title or autolink.
+					const start = node.position.start.offset!;
+					const labelEnd = node.children.at(-1)?.position?.end.offset;
+					const labelIsIdentifier = node.type === 'linkReference' && node.referenceType !== 'full';
+					ranges!.push({ start: src[start] === '[' && !labelIsIdentifier ? labelEnd ?? start : start, end: node.position.end.offset! });
+				}
 			});
+			ranges = ranges.sort((a, b) => a.start - b.start).reduce<{ start: number; end: number }[]>((merged, range) => {
+				const previous = merged.at(-1);
+				if (previous && previous.end >= range.start) { previous.end = Math.max(previous.end, range.end); }
+				else { merged.push(range); }
+				return merged;
+			}, []);
 		}
 		let low = 0;
 		let high = ranges.length;

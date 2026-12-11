@@ -316,7 +316,7 @@ suite('Beacon math delimiters', () => {
 	});
 	test('normalizes TeX inline/display math while preserving dollars and ordinary brackets', () => {
 		assert.equal(normalizeMath('A \\(x^2\\) B'), 'A $x^2$ B');
-		assert.equal(normalizeMath('\\[x^2\\]'), '\n\n$$\nx^2\n$$\n\n');
+		assert.equal(normalizeMath('\\[x^2\\]'), '$$x^2$$');
 		assert.equal(normalizeMath('$x$ $$y$$ (z) [w]'), '$x$ $$y$$ (z) [w]');
 	});
 	test('moves multiline display delimiters onto their own lines without swallowing later prose', () => {
@@ -332,7 +332,7 @@ suite('Beacon math delimiters', () => {
 		assert.equal(normalizeMath('\\(x\\)'), '$x$');
 		assert.equal(normalizeMath('推导中：$x^2', true), '推导中：$x^2$');
 		assert.equal(normalizeMath('$$\n\\sum_{i=1}^{n} i', true), '$$\n\\sum_{i=1}^{n} i\n$$');
-		assert.equal(normalizeMath('当前行内式：\\[\\frac{a}{b}', true), '当前行内式：\n\n$$\n\\frac{a}{b}\n$$\n\n');
+		assert.equal(normalizeMath('当前行内式：\\[\\frac{a}{b}', true), '当前行内式：$$\\frac{a}{b}$$');
 		assert.equal(normalizeMath('```cpp\n$notMath\n', true), '```cpp\n$notMath\n');
 	});
 });

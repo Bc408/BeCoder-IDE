@@ -120,6 +120,8 @@ try {
 			assert.equal(request.type, 'setTranslationService');
 			await page.evaluate(request => { window.publish({ translationService: 'microsoft', revision: window.settings.revision + 1 }); window.postMessage({ type: 'settingsResult', requestId: request.requestId, ok: true }, '*'); }, request);
 			await thinking.waitFor({ state: 'detached' });
+			while (await page.locator('.settings-notifications .notification-close:enabled').count()) { await page.locator('.settings-notifications .notification-close:enabled').first().click({ force: true }); }
+			await page.waitForFunction(() => document.querySelectorAll('.settings-notifications .notification-card').length === 0);
 		}
 		await page.getByRole('button', { name: t('Model configuration', '模型配置'), exact: true }).click();
 		for (const width of [280, 360, 540, 900]) {

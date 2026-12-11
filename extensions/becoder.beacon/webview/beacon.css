@@ -200,8 +200,8 @@ main[data-navigation-lock] .send:disabled:not([data-unavailable]):hover { filter
 .message-actions time { margin: 0 4px; font-size: 11px; }
 .message-actions button { flex: 0 0 auto; width: var(--icon-target); height: var(--icon-target); padding: 3px; border-radius: 50%; color: var(--chat-muted); }
 .message-actions svg { width: var(--icon-size); height: var(--icon-size); }
-.user-actions { justify-content: flex-end; opacity: 0; visibility: hidden; }
-.user:hover .user-actions, .user:focus-within .user-actions { opacity: 1; visibility: visible; }
+.user-actions { justify-content: flex-end; opacity: 0; }
+.user:hover .user-actions, .user:focus-within .user-actions { opacity: 1; }
 .assistant-actions time { opacity: 0; visibility: hidden; }
 .assistant:hover .assistant-actions time, .assistant:focus-within .assistant-actions time { opacity: 1; visibility: visible; }
 .thought { margin: 0 0 16px; padding: 0 0 9px; border-bottom: 1px solid var(--vscode-panel-border, color-mix(in srgb, var(--vscode-foreground) 14%, transparent)); color: var(--vscode-descriptionForeground); font-size: 12px; }

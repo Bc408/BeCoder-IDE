@@ -27,6 +27,16 @@ try {
 	const page = await browser.newPage();
 	await page.goto(`http://127.0.0.1:${address.port}`);
 	const publish = (text: string, status = 'streaming') => page.evaluate(({ text, status }) => window.postMessage({ type: 'snapshot', configured: true, busy: status === 'streaming', messages: [{ id: 100, role: 'assistant', text, reasoning: '', activities: [], status, createdAt: Date.now() }] }, '*'), { text, status });
+	const nestedSource = '> '.repeat(200) + 'end';
+	for (const status of ['streaming', 'complete']) {
+		await publish(nestedSource, status);
+		await page.waitForFunction(source => document.querySelector('.assistant .markdown')?.textContent === source, nestedSource);
+		assert.equal(await page.locator('.assistant .markdown blockquote').count(), 0, 'Excessive Markdown nesting falls back to intact source before creating unsafe DOM');
+	}
+	await page.locator('.composer textarea').fill('The chat remains usable');
+	await publish('> Normal quote\n\n$z^2$', 'complete');
+	await page.waitForSelector('.assistant .markdown blockquote');
+	await page.waitForFunction(() => document.querySelector('.assistant .katex annotation')?.textContent === 'z^2');
 	const literalSource = 'auto s="```";\nauto t="\\(x\\)";\n';
 	for (const source of [
 		'> ```cpp\n' + literalSource.trimEnd().split('\n').map(line => '> ' + line).join('\n') + '\n> ```',

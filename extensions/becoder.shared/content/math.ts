@@ -29,6 +29,23 @@ function normalizeMultilineMath(source: string, index: number, isCodeFree: (star
 	return { text: `$$${lineBreak}${normalized}${lineBreak}$$`, next: end + 2 };
 }
 
+function displayMath(source: string, start: number, end: number, content: string): string {
+	const lineBreak = content.match(/\r\n|\n|\r/)?.[0];
+	const lineStart = Math.max(source.lastIndexOf('\n', start), source.lastIndexOf('\r', start)) + 1;
+	const prefix = source.slice(lineStart, start);
+	if (!lineBreak || !/^(?:[\t ]*>[\t ]?|[\t ]*(?:[-+*]|\d+[.)])[\t ]+)*[\t ]*$/.test(prefix)) { return `$$${content}$$`; }
+	// Flow math needs isolated fences. Continue the existing quote/list instead
+	// of emitting root-level lines or treating the opening content as fence meta.
+	const continuation = prefix.replace(/[-+*]|\d+[.)]/g, marker => ' '.repeat(marker.length));
+	const opening = /^[\t ]*(?:\r\n|\n|\r)/.test(content) ? '' : lineBreak + continuation;
+	const lastLine = content.slice(Math.max(content.lastIndexOf('\n'), content.lastIndexOf('\r')) + 1);
+	const closing = lastLine.trim() === continuation.trim() ? '' : lineBreak + continuation;
+	let lineEnd = end + 2;
+	while (lineEnd < source.length && source[lineEnd] !== '\n' && source[lineEnd] !== '\r') { lineEnd++; }
+	const following = source.slice(end + 2, lineEnd).trim() ? lineBreak + continuation : '';
+	return `$$${opening}${content}${closing}$$${following}`;
+}
+
 /** Normalize TeX delimiters before Markdown consumes their escapes. Code stays verbatim. */
 function closeOpenMath(source: string, isCodeFree: (start: number, end?: number) => boolean): string {
 	let opening: { marker: string; index: number } | undefined;
@@ -64,13 +81,15 @@ function closeOpenMath(source: string, isCodeFree: (start: number, end?: number)
 	}
 }
 
-export function normalizeMath(source: string, streaming: boolean, isCodeFree: (start: number, end?: number) => boolean): string {
+export function normalizeMath(source: string, streaming: boolean, isCodeFree: (start: number, end?: number) => boolean, displayMathOffsets?: number[]): string {
 	if (!source.includes('$') && !source.includes('\\(') && !source.includes('\\[')) { return source; }
 	source = streaming ? closeOpenMath(source, isCodeFree) : source;
 	let result = '';
 	let index = 0;
+	let previousDisplayEnd = -1;
 	while (index < source.length) {
 		if ((source[index] === '$' || source[index] === '\\') && !isCodeFree(index)) { result += source[index++]; continue; }
+		if (source[index] === '$' && result.length === previousDisplayEnd && !isEscaped(source, index)) { result += ' '; }
 		if (source.startsWith('$$', index) && !isEscaped(source, index)) {
 			const normalized = normalizeMultilineMath(source, index, isCodeFree);
 			if (normalized) { result += normalized.text; index = normalized.next; continue; }
@@ -79,10 +98,15 @@ export function normalizeMath(source: string, streaming: boolean, isCodeFree: (s
 		if (source[index] === '\\' && (source[index + 1] === '(' || source[index + 1] === '[')) {
 			const block = source[index + 1] === '[';
 			const closing = block ? '\\]' : '\\)';
-			const end = source.indexOf(closing, index + 2);
+			const end = findUnescaped(source, closing, index + 2);
 			if (end >= 0 && isCodeFree(index, end + 2)) {
 				const content = source.slice(index + 2, end);
-				result += block ? `\n\n$$\n${content.trim()}\n$$\n\n` : `$${content}$`;
+				// Leave Markdown container prefixes and surrounding inline markup intact.
+				// The parser remembers converted display delimiters separately from native $$.
+				if (result.length === previousDisplayEnd || block && result.endsWith('$')) { result += ' '; }
+				if (block) { displayMathOffsets?.push(result.length); }
+				result += block ? displayMath(source, index, end, content) : `$${content}$`;
+				previousDisplayEnd = block ? result.length : -1;
 				index = end + 2; continue;
 			}
 			// Preserve an unfinished delimiter visibly while a response is streaming.

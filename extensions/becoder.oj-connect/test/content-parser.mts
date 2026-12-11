@@ -238,6 +238,50 @@ assert.ok(elements(beacon, 'span').some(node => hasClass(node, 'math-formula') &
 assert.equal(text(elements(beacon, 'code')[0]), '$literal$\n');
 const normalizedMath = parser.parseMarkdown('Inline \\(a+b\\)\n\nGrowing $x+\\sqrt{', { dialect: 'beacon', streaming: true });
 assert.equal(elements(normalizedMath, 'span').filter(node => hasClass(node, 'math-formula')).length, 2, 'shared Beacon entry owns delimiter and incomplete-math normalization');
+for (const streaming of [false, true]) {
+	const links = parser.parseBeaconMarkdown('[function](https://en.wikipedia.org/wiki/Function_\\(mathematics\\)) [label \\(x\\)](https://example.org/a\\[b\\] "\\[title\\]")\n\n[reference][target]\n\n[target]: https://example.org/\\(literal\\)', { streaming });
+	assert.deepEqual(elements(links, 'a').map(node => [node.properties.href, node.properties.title]), [
+		['https://en.wikipedia.org/wiki/Function_(mathematics)', undefined],
+		['https://example.org/a%5Bb%5D', undefined],
+		['https://example.org/(literal)', undefined]
+	], 'TeX normalization preserves Markdown link destinations, titles and definitions');
+	assert.deepEqual(elements(links, 'span').filter(node => hasClass(node, 'math-formula')).map(text), ['x'], 'link labels still render formulas');
+	const references = parser.parseBeaconMarkdown('[label \\(x\\)][\\(target\\)] [\\(target\\)][] [\\(target\\)]\n\n[\\(target\\)]: https://example.org/reference', { streaming });
+	assert.deepEqual(elements(references, 'a').map(node => node.properties.href), ['https://example.org/reference', 'https://example.org/reference', 'https://example.org/reference'], 'normalization preserves explicit, collapsed and shortcut reference identities');
+	const codeReference = parser.parseBeaconMarkdown('[`code` \\(x\\)][]\n\n[`code` \\(x\\)]: https://example.org/code', { streaming });
+	assert.deepEqual(elements(codeReference, 'a').map(node => node.properties.href), ['https://example.org/code'], 'nested code ranges cannot reopen a protected reference identifier');
+	for (const [source, container] of [['> \\[a+b\\]', 'blockquote'], ['- \\[a+b\\]', 'li'], ['**\\[a+b\\]**', 'strong'], ['> \\[\n> a+b\n> \\]', 'blockquote']]) {
+		const nested = parser.parseBeaconMarkdown(source, { streaming });
+		const owner = elements(nested, container)[0];
+		assert.ok(owner, 'the original Markdown container remains');
+		assert.deepEqual(elements(owner, 'span').filter(node => hasClass(node, 'math-formula') && hasClass(node, 'math-display')).map(node => text(node).trim()), ['a+b'], 'TeX display math remains inside its Markdown container without container markers in the formula');
+	}
+	const dollars = parser.parseBeaconMarkdown('$$inline$$\n\n$$\nblock\n$$', { streaming });
+	assert.deepEqual(elements(dollars, 'span').filter(node => hasClass(node, 'math-formula')).map(node => node.properties.className), [['math-formula', 'math-inline'], ['math-formula', 'math-display']], 'native dollar delimiters retain their existing inline/flow distinction');
+	for (const source of ['\\[a+\nb\\]', '> \\[a+\n> b\\]', '- \\[a+\n  b\\]']) {
+		const multiline = parser.parseBeaconMarkdown(source, { streaming });
+		assert.deepEqual(elements(multiline, 'span').filter(node => hasClass(node, 'math-formula')).map(node => text(node).replace(/\s/g, '')), ['a+b'], 'multiline display formulas retain content attached to their opening line');
+	}
+	for (const [source, container] of [['\\[a+\r\nb\\] after', 'root'], ['> \\[a+\n> b\\] after', 'blockquote'], ['- \\[a+\n  b\\] after', 'li'], ['**\\[a+\nb\\]** after', 'strong']]) {
+		const followed = parser.parseBeaconMarkdown(source, { streaming });
+		const owner = container === 'root' ? followed : elements(followed, container)[0];
+		assert.deepEqual(elements(owner, 'span').filter(node => hasClass(node, 'math-formula')).map(node => text(node).replace(/\s/g, '')), ['a+b'], 'multiline displays retain their owner and CRLF content');
+		assert.ok(text(followed).includes('after'), 'following prose is retained outside the formula');
+	}
+	const mixed = parser.parseBeaconMarkdown('$$a+\nb$$\n\n```cpp\n\\[literal\\]\n```\n\n\\[c+d\\]', { streaming });
+	assert.deepEqual(elements(mixed, 'span').filter(node => hasClass(node, 'math-formula')).map(node => text(node).replace(/\s/g, '')), ['a+b', 'c+d'], 'earlier normalization never shifts later protected-code or display offsets');
+	assert.deepEqual(elements(mixed, 'code').map(text), ['\\[literal\\]\n']);
+	const adjacent = parser.parseBeaconMarkdown('\\[a\\]\\[b\\]', { streaming });
+	assert.deepEqual(elements(adjacent, 'span').filter(node => hasClass(node, 'math-formula')).map(text), ['a', 'b'], 'adjacent TeX displays remain separate formulas');
+	for (const source of [String.raw`\[a\]$b$`, String.raw`\[a\]$$b$$`, String.raw`$a$\[b\]`, String.raw`\[a\]\(b\)`, String.raw`\(a\)\[b\]`]) {
+		const mixedDelimiters = parser.parseBeaconMarkdown(source, { streaming });
+		assert.deepEqual(elements(mixedDelimiters, 'span').filter(node => hasClass(node, 'math-formula')).map(text), ['a', 'b'], 'adjacent TeX and native dollar delimiters remain separate formulas');
+	}
+	for (const source of [String.raw`\(x\\) + y\)`, String.raw`\[x\\] + y\]`]) {
+		const escaped = parser.parseBeaconMarkdown(source, { streaming });
+		assert.deepEqual(elements(escaped, 'span').filter(node => hasClass(node, 'math-formula')).map(text), [source.startsWith('\\(') ? String.raw`x\\) + y` : String.raw`x\\] + y`], 'a TeX line break followed by a bracket cannot terminate the formula');
+	}
+}
 const beaconLinks = parser.parseMarkdown('[relative](/account) [safe](https://example.org/a)', { dialect: 'beacon' });
 assert.equal(elements(beaconLinks, 'a')[0].properties.href, '/account', 'Beacon relative links never inherit the Luogu site origin');
 assert.equal(elements(beaconLinks, 'a')[1].properties.href, 'https://example.org/a');

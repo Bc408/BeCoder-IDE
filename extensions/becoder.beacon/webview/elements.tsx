@@ -191,6 +191,16 @@ export const MessageResponse = memo(function MessageResponse({ children, streami
 	useEffect(() => () => window.clearTimeout(timer.current), []);
 	const content = useMemo(() => {
 		const tree = parseBeaconMarkdown(text, { streaming });
+		// Deeply nested author markup can crash the native renderer before an
+		// error boundary can intervene. Preserve the complete source as text.
+		const pending: { node: Root | Element; depth: number }[] = [{ node: tree, depth: 0 }];
+		while (pending.length) {
+			const { node, depth } = pending.pop()!;
+			if (depth > 64) { return <span style={{ whiteSpace: 'pre-wrap' }}>{text}</span>; }
+			for (const child of node.children) {
+				if (child.type === 'element') { pending.push({ node: child, depth: depth + 1 }); }
+			}
+		}
 		rehypeStreamingText()(tree);
 		return toJsxRuntime(tree, { Fragment, jsx, jsxs, components });
 	}, [text, streaming]);

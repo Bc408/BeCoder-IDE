@@ -76,6 +76,15 @@ export function SettingsDialog({ title, heading, close, children }: { title: str
 	useEffect(() => {
 		const previous = document.activeElement as HTMLElement | null;
 		const root = ref.current!;
+		// A pending action may disable the focused control; keep background controls out of Tab order.
+		const background: [HTMLElement, boolean][] = [];
+		for (let branch: HTMLElement = root; branch !== document.body && branch.parentElement; branch = branch.parentElement) {
+			for (const sibling of branch.parentElement.children) {
+				if (sibling !== branch && sibling instanceof HTMLElement) {
+					background.push([sibling, sibling.inert]); sibling.inert = true;
+				}
+			}
+		}
 		root.querySelector<HTMLElement>('button:not(:disabled), input:not(:disabled)')?.focus();
 		const key = (event: KeyboardEvent) => {
 			if (event.key === 'Escape') { event.preventDefault(); closeRef.current(); }
@@ -86,7 +95,7 @@ export function SettingsDialog({ title, heading, close, children }: { title: str
 			else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
 		};
 		root.addEventListener('keydown', key);
-		return () => { root.removeEventListener('keydown', key); if (previous?.isConnected) { previous.focus(); } };
+		return () => { root.removeEventListener('keydown', key); for (const [element, inert] of background) { element.inert = inert; } if (previous?.isConnected) { previous.focus(); } };
 	}, []);
 	return <div className="settings-overlay"><div ref={ref} className="settings-dialog" role="dialog" aria-modal="true" aria-label={title}><header><h2>{heading ?? title}</h2><button className="settings-icon" aria-label={t('Close dialog', '关闭弹窗')} onClick={close}><Icon name="close" /></button></header>{children}</div></div>;
 }

@@ -55,6 +55,54 @@ suite('Beacon pure prompt composition', () => {
 });
 
 suite('Beacon prompt request assembly', () => {
+	const reloadReply = (session: ChatSession) => {
+		const snapshot = { version: 1, activeId: 'chat', conversations: [{ id: 'chat', title: 'chat', updatedAt: 1, error: '', workspace: [], messages: session.snapshot.messages }] };
+		return readHistory(JSON.parse(JSON.stringify(snapshot))).conversations[0].messages[1];
+	};
+
+	for (const [name, input] of [['readPage', { id: 'x'.repeat(4097) }], ['readRunRecord', { filePath: 'x'.repeat(4097) }]] as const) {
+		test(`invalid ${name} arguments keep the SDK error and a readable history`, async () => {
+			const connection: Connection = { provider: 'ollama', baseURL: providers.ollama.baseURL, model: 'fixture', parameters: {} };
+			let requests = 0, executions = 0;
+			const generate = createGenerator(async () => connection, async () => {
+				if (++requests === 1) { return answer([{ tool_calls: [{ index: 0, id: 'bad-context', type: 'function', function: { name, arguments: JSON.stringify(input) } }] }], 'tool_calls'); }
+				return answer();
+			}, 'none', [], false, undefined, {}, { names: [name], describe: async () => '', execute: async () => { executions++; return {}; } });
+			const session = new ChatSession(() => {}, String);
+			await session.send('read', generate, connection);
+			assert.equal(session.snapshot.error, '');
+			assert.equal(executions, 0);
+			assert.equal(requests, 2);
+			const reply = reloadReply(session);
+			assert.equal(reply.activities[0].error, 'invalid-input');
+			assert.match(JSON.stringify(reply.protocol), /invalid_arguments/);
+		});
+	}
+
+	test('long SDK call IDs keep distinct file activities and original protocol pairs on reload', async () => {
+		const connection: Connection = { provider: 'ollama', baseURL: providers.ollama.baseURL, model: 'fixture', parameters: {} };
+		const ids = ['a', 'b'].map(suffix => 'x'.repeat(256) + suffix);
+		let requests = 0;
+		const generate = createGenerator(async () => connection, async () => {
+			if (++requests === 1) {
+				return answer([{ tool_calls: ids.map((id, index) => ({ index, id, type: 'function', function: { name: 'inspectFile', arguments: JSON.stringify({ operation: 'read', path: `${index}.cpp` }) } })) }], 'tool_calls');
+			}
+			return answer();
+		}, 'workspace', [], false);
+		const session = new ChatSession(() => {}, String);
+		await session.send('read both', generate, connection, async input => ({ ok: true, path: input.path, contents: 'code' }));
+		assert.equal(session.snapshot.error, '');
+		assert.equal(requests, 2);
+		const reply = reloadReply(session);
+		assert.equal(new Set(reply.activities.map(item => item.id)).size, 2);
+		assert.equal(reply.toolResults?.length, 2);
+		for (const result of reply.toolResults!) {
+			assert.equal(reply.activities.find(activity => activity.id === result.id)?.path, result.path);
+		}
+		const messages = reply.protocol!.flatMap(turn => turn.messages);
+		assert.deepEqual(messages.flatMap(message => message.role === 'assistant' && Array.isArray(message.content) ? message.content.filter(part => part.type === 'tool-call').map(part => part.toolCallId) : []).sort(), ids);
+		assert.deepEqual(messages.flatMap(message => message.role === 'tool' ? message.content.filter(part => part.type === 'tool-result').map(part => part.toolCallId) : []).sort(), ids);
+	});
 	test('invalid file call shapes never execute or create unreadable raw history', async () => {
 		for (const input of [{ operation: 'read' }, { operation: 'read', path: 123 }, { path: 'missing.cpp' }, null]) {
 			let executions = 0, requests = 0;
@@ -71,8 +119,7 @@ suite('Beacon prompt request assembly', () => {
 			assert.equal(session.snapshot.error, ''); assert.equal(executions, 0); assert.equal(requests, 2);
 			assert.equal(session.snapshot.messages[1].toolResults, undefined);
 			assert.equal(session.snapshot.messages[1].activities.at(-1)?.error, 'invalid-input');
-			const persisted = JSON.parse(JSON.stringify({ version: 1, activeId: 'chat', conversations: [{ id: 'chat', title: 'chat', updatedAt: 1, error: '', workspace: [], messages: session.snapshot.messages }] }));
-			assert.doesNotThrow(() => readHistory(persisted));
+			assert.doesNotThrow(() => reloadReply(session));
 		}
 	});
 	test('new_step_normalization_does_not_rewrite_same_id_in_older_history', () => {

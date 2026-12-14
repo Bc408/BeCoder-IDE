@@ -328,6 +328,40 @@ suite('Beacon native context consumer', () => {
 		await assert.rejects(client.refresh());
 		assert.equal(client.permission, 'none');
 	});
+	test('a history binding rejects an unreadable checkpoint before publishing and can save a corrected one', async () => {
+		const current = selected();
+		const data = { id: current.activeId!, title: 'chat', updatedAt: 1, messages: [], error: '', workspace: [{ name: 'chosen', path: current.root! }] };
+		const revisions: number[] = [];
+		const client = new BeaconContextClient(async (operation, input) => {
+			if (operation === 'context') { return current; }
+			if (operation === 'history') { return [{ ...data, revision: 1 }]; }
+			if (operation === 'open') { return { revision: 1, data }; }
+			if (operation === 'save') {
+				const change = input as { revision: number; data: typeof data };
+				revisions.push(change.revision);
+				return { revision: change.revision + 1, data: change.data };
+			}
+			throw new Error('unexpected-operation');
+		});
+		const binding = await client.bindHistory({ id: data.id });
+		const changed = structuredClone(binding.data);
+		changed.conversations[0].messages.push({ id: 1, role: 'assistant', text: 'reply', status: 'complete', activities: [{ id: 'tool', path: 'x'.repeat(4097), type: 'read', status: 'error' }] });
+		await assert.rejects(binding.save(changed), /invalid-history/);
+		assert.deepStrictEqual(revisions, []);
+		changed.conversations[0].messages[0].activities[0].path = 'readPage';
+		const message = changed.conversations[0].messages[0];
+		message.protocol = [{ provider: 'fixture', model: 'test', baseURL: '', messages: [
+			{ role: 'assistant', content: [{ type: 'file', data: new Uint8Array([1]), mediaType: 'image/png' }] }
+		] }];
+		// The SDK accepts a typed array in memory, but JSON turns it into a plain object.
+		assert.doesNotThrow(() => readHistory(changed));
+		await assert.rejects(binding.save(changed), /invalid-history/);
+		assert.deepStrictEqual(revisions, []);
+		delete message.protocol;
+		await binding.save(changed);
+		assert.deepStrictEqual(revisions, [1]);
+		assert.equal(binding.revision, 2);
+	});
 	test('a history binding cannot save its conversation after the selected root changes', async () => {
 		let current = selected(); let saves = 0;
 		const data = { id: 'conversation-one', title: 'chat', updatedAt: 1, messages: [], error: '', workspace: [{ name: 'chosen', path: current.root! }] };

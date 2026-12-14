@@ -125,6 +125,27 @@ suite('Application problem statement cache', () => {
 		assert.notStrictEqual((await owner.acquireTranslation(2, source, 'zh-CN')).id, ticket.id);
 	}));
 
+	test('translation admission rejects an old panel after another window acquires the site target', () => fixture(async ({ OjStatementCacheStore, OjStatementCacheOwner }, root) => {
+		const owner = new OjStatementCacheOwner(new OjStatementCacheStore(root)), original = document(1000);
+		await owner.publishAcquired(original);
+		const source = (await owner.read(original.ref, 'en'))!;
+		await owner.publishAcquired({ ...original, bodies: [...original.bodies, ...document(1000, 'Site Chinese', 'zh-CN').bodies] });
+		assert.deepStrictEqual(await owner.read(original.ref, 'en'), source);
+		await assert.rejects(owner.acquireTranslation(1, source, 'zh-CN'), /statement-source-changed/);
+		assert.strictEqual((await owner.read(original.ref, 'zh-CN'))?.version.origin, 'site');
+	}));
+
+	test('translation admission permits explicit replacement of a generated target', () => fixture(async ({ OjStatementCacheStore, OjStatementCacheOwner }, root) => {
+		const owner = new OjStatementCacheOwner(new OjStatementCacheStore(root)), original = document(1000);
+		await owner.publishAcquired(original);
+		const source = (await owner.read(original.ref, 'en'))!;
+		for (const title of ['First translation', 'Revised translation']) {
+			const ticket = await owner.acquireTranslation(1, source, 'zh-CN');
+			await owner.publishTranslation(1, ticket.id, { ...source.version, language: 'zh-CN', origin: 'translation', title });
+			assert.strictEqual((await owner.read(original.ref, 'zh-CN'))?.version.title, title);
+		}
+	}));
+
 	test('retry ownership validation preserves eviction but rejects changed reverted released and foreign tasks', () => fixture(async ({ OjStatementCacheStore, OjStatementCacheOwner }, root) => {
 		const owner = new OjStatementCacheOwner(new OjStatementCacheStore(root));
 		await owner.publishAcquired(document(1000));

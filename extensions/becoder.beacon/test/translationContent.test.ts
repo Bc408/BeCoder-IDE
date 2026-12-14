@@ -474,6 +474,21 @@ test('distinct numeric identities cannot be joined or acquire a different sign o
 	}
 });
 
+test('translations cannot append Unicode decimal digits to a protected number', () => {
+	for (const digit of ['０', '٣', '𝟙']) {
+		assert.throws(() => translatedContent('Print 10 values', text => text.replace(' values', digit + ' values')), /translation-protected-content:numeric/, digit);
+	}
+});
+
+test('Unicode decimal values move intact and cannot join another numeric atom', () => {
+	const content = 'Keep -１２.３e+４ and 10 separate';
+	const result = rewritePart(content, 'markdown', (part, values) => part.text.includes('Keep') ? '分别保留 ' + tokenFor(values, '10') + ' 和 ' + tokenFor(values, '-１２.３e+４') : part.text);
+	assert.equal(result, '分别保留 10 和 -１２.３e+４');
+	for (const value of ['１２', '&#xFF11;']) {
+		assert.throws(() => translatedContent('<p>Keep ' + value + ' and 10 separate</p>', text => text.replace(' and ', ''), 'html'), /translation-protected-content:numeric/, value);
+	}
+});
+
 test('raw mapping values and pronouns do not replace required formula IDs', () => {
 	for (const replacement of ['<var>a</var>', '其']) {
 		assert.throws(() => rewritePart('<p>Keep <var>a</var> intact.</p>', 'html', (part, values) => part.text.includes('Keep') ? '保留 ' + replacement + '。' : part.text.replace(tokenFor(values, '<var>a</var>'), replacement)), /translation-protected-content:missing-token/);

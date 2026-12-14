@@ -6,7 +6,7 @@
 import { Children, cloneElement, isValidElement, useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { normalizeBaseURL, requiresApiKey, type ModelParameterName, type ProviderId } from '../src/connection';
 import { resolveCapabilities, type CapabilityField, type ModelCapabilities, type ModelSettings } from '../src/models';
-import { modelParameterIssues, parameterPolicy, type ConfiguredModel, type SettingsCommand, type SettingsResult, type SettingsSnapshot } from '../src/modelConfiguration';
+import { defaultModelName, modelParameterIssues, parameterPolicy, type ConfiguredModel, type SettingsCommand, type SettingsResult, type SettingsSnapshot } from '../src/modelConfiguration';
 import { ModelDiscoveryDialog, SettingsSelect, ProviderSelector, SettingsDialog } from './SettingsDialogs';
 import { Notifications, type Notification } from './Notifications';
 import { ApiKeyDialog, ProviderTestResults, SavedApiKey, type RunSettings as Run } from './ApiKeyControls';
@@ -111,7 +111,7 @@ function ModelForm({ provider, snapshot, model, run, close }: { provider: Provid
 	return <form className="model-form settings-card" onSubmit={async event => { event.preventDefault(); if (await run({ type: 'saveModel', model: draft, originalId: model?.id }, initialRevision)) { close(); } }}>
 		<div className="model-form-body"><section className="model-identity">
 		<h3>{t('Basic information', '基础信息')}</h3>
-		<Field label={t('Model ID', '模型 ID')}><input readOnly={!!model} required maxLength={256} value={draft.id} disabled={pending} spellCheck={false} onChange={event => { const id = event.target.value; setDraft({ ...draft, id, name: !draft.name.trim() || draft.name === draft.id.trim().slice(0, 120) ? id.trim().slice(0, 120) : draft.name }); }} /></Field>
+		<Field label={t('Model ID', '模型 ID')}><input readOnly={!!model} required maxLength={256} value={draft.id} disabled={pending} spellCheck={false} onChange={event => { const id = event.target.value; setDraft({ ...draft, id, name: !draft.name.trim() || draft.name === defaultModelName(draft.id) ? defaultModelName(id) : draft.name }); }} /></Field>
 		<Field label={t('Display name', '显示名称')}><input required maxLength={120} value={draft.name} disabled={pending} onChange={event => setDraft({ ...draft, name: event.target.value })} /></Field>
 		</section><section className="model-capability-section">
 		<div className="model-choice-row"><span>{t('Model capabilities', '模型能力')}</span><div>{capabilityButton('reasoning')}{capabilityButton('tools')}</div></div>

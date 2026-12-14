@@ -101,8 +101,11 @@ export function SettingsDialog({ title, heading, close, children }: { title: str
 }
 export function ModelDiscoveryDialog({ provider, discovery, configuredIds, pending, error, confirm, cancel, setup, retry }: { provider: ProviderId; discovery?: ModelDiscovery; configuredIds: string[]; pending: boolean; error?: string; confirm(ids: string[]): void; cancel(): void; setup?: boolean; retry?(): void }) {
 	const [query, setQuery] = useState('');
-	const [selected, setSelected] = useState<string[]>([]);
-	useEffect(() => { if (discovery) { setSelected(discovery.models.filter(model => configuredIds.includes(model.id)).map(model => model.id)); } }, [discovery?.id]);
+	// The first interactive render must already include configured models.
+	// Only user edits belong to local state, scoped to this discovery.
+	const [selection, setSelection] = useState<{ discoveryId: string; ids: string[] }>();
+	const selected = !discovery ? [] : selection?.discoveryId === discovery.id ? selection.ids : discovery.models.filter(model => configuredIds.includes(model.id)).map(model => model.id);
+	const setSelected = (ids: string[]) => { if (discovery) { setSelection({ discoveryId: discovery.id, ids }); } };
 	const visible = discovery?.models.filter(model => (model.id + ' ' + (model.name ?? '')).toLowerCase().includes(query.toLowerCase())) ?? [];
 	const all = !!visible.length && visible.every(model => selected.includes(model.id));
 	return <SettingsDialog title={setup ? t('Choose models', '选择模型') : t('Fetch models', '获取模型')} close={cancel}><div className="settings-dialog-body">

@@ -32,14 +32,15 @@ export function publicWebURL(value: unknown): string | undefined {
 		const host = url.hostname.toLowerCase().replace(/\.$/, '');
 		if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.port || isIP(host) || host.startsWith('[') || !host.includes('.') || /(^|\.)(localhost|local|internal|lan|test|invalid|example)$/.test(host)) { return; }
 		url.hash = '';
-		return url.href;
+		// Percent-encoding may expand a short URL beyond the persisted source limit.
+		return url.href.length <= 2048 ? url.href : undefined;
 	} catch { return; }
 }
 
 export function isWebSource(value: unknown): value is WebSource {
 	if (!value || typeof value !== 'object') { return false; }
 	const source = value as WebSource;
-	return typeof source.id === 'string' && /^web-[a-f0-9]{16}$/.test(source.id) && typeof source.title === 'string' && source.title.length <= 512 && publicWebURL(source.url) === source.url && typeof source.text === 'string' && source.text.length <= 8000 && ['search', 'page'].includes(source.kind) && Number.isFinite(source.retrievedAt) && source.retrievedAt >= 0 && source.retrievedAt <= 8640000000000000 && typeof source.truncated === 'boolean';
+	return typeof source.id === 'string' && /^web-[a-f0-9]{16}$/.test(source.id) && typeof source.title === 'string' && source.title.length <= 512 && typeof source.url === 'string' && publicWebURL(source.url) === source.url && typeof source.text === 'string' && source.text.length <= 8000 && ['search', 'page'].includes(source.kind) && Number.isFinite(source.retrievedAt) && source.retrievedAt >= 0 && source.retrievedAt <= 8640000000000000 && typeof source.truncated === 'boolean';
 }
 
 class LookupError extends Error { constructor(readonly code: WebError) { super(code); } }

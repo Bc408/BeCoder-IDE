@@ -121,6 +121,40 @@ test('page metadata retains initial private targets and follows current targets 
 	} finally { await fs.rm(directory, { recursive: true, force: true }); }
 });
 
+for (const observer of ['response', 'compaction'] as const) {
+	test(`page metadata retains every private target observed by the ${observer} after repeated retargeting`, async () => {
+		const directory = await fs.mkdtemp(path.join(tmpdir(), 'beacon-repeat-page-root-'));
+		try {
+			const first = path.join(directory, 'first'), middle = path.join(directory, 'middle'), last = path.join(directory, 'last'), storage = path.join(directory, 'profile-storage');
+			for (const root of [first, middle, last]) { await fs.mkdir(root); await fs.writeFile(path.join(root, 'history.json'), 'PRIVATE_CHAT_MARKER'); }
+			const ordinary = path.join(directory, 'paper.txt'); await fs.writeFile(ordinary, 'ordinary');
+			await fs.symlink(first, storage, 'junction');
+			let opened = [ordinary];
+			const client = new BeaconContextClient(async operation => {
+				if (operation === 'context') { return state; }
+				if (operation === 'pages') { return opened.map(file => ({ id: file, kind: 'text', title: path.basename(file), uri: pathToFileURL(file).href, version: '1' })); }
+				if (operation === 'checkPageAccess') { return; }
+				if (operation === 'page') { return { contents: 'PRIVATE_CHAT_MARKER' }; }
+				throw new Error(operation);
+			});
+			await client.refresh(); const tools = new ContextTools(client, client.captureScope(), [storage]), compaction = tools.compactionView();
+			assert.deepStrictEqual(JSON.parse(await tools.describe(signal)).pages.map((page: { id: string }) => page.id), [ordinary]);
+			await fs.unlink(storage); await fs.symlink(middle, storage, 'junction');
+			opened = [path.join(middle, 'history.json')];
+			assert.deepStrictEqual(JSON.parse(await (observer === 'response' ? tools : compaction).describe(signal)).pages, []);
+			await fs.unlink(storage); await fs.symlink(last, storage, 'junction');
+			opened = [first, middle, last].map(root => path.join(root, 'history.json')).concat(ordinary);
+			for (const view of [tools, compaction, tools.compactionView()]) {
+				assert.deepStrictEqual(JSON.parse(await view.describe(signal)).pages.map((page: { id: string }) => page.id), [ordinary]);
+			}
+			const result = await tools.execute('readPage', { id: path.join(middle, 'history.json') }, signal);
+			assert.ok(result.error); assert.equal(result.contents, undefined);
+			const next = new ContextTools(client, client.captureScope(), [storage]);
+			assert.deepStrictEqual(JSON.parse(await next.describe(signal)).pages.map((page: { id: string }) => page.id), [path.join(first, 'history.json'), path.join(middle, 'history.json'), ordinary]);
+		} finally { await fs.rm(directory, { recursive: true, force: true }); }
+	});
+}
+
 test('metadata root checks resolve missing private suffixes while preserving adjacent dirty documents', async () => {
 	const directory = await fs.mkdtemp(path.join(tmpdir(), 'beacon-missing-page-root-'));
 	try {

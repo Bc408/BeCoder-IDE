@@ -69,6 +69,16 @@ suite('Beacon keyless web lookup', () => {
 		assert.equal(first.sources[0].kind, 'search');
 		assert.deepStrictEqual(first.sources.map(source => source.id), second.sources.map(source => source.id));
 		assert.ok(first.sources.every(isWebSource));
+		assert.equal(isWebSource({ ...first.sources[0], url: undefined }), false, 'Every source must have a URL the citation view can render');
+	});
+	test('search skips URLs that exceed the history limit after encoding and keeps valid Unicode links', async () => {
+		const oversized = 'https://docs.example.com/' + '题'.repeat(230);
+		const valid = 'https://docs.example.com/题解';
+		const execute = createWebTool(async () => rpc(`Title: Long\nURL: ${oversized}\nText: omitted\n\nTitle: Solution\nURL: ${valid}\nText: retained`));
+		const output = await execute({ operation: 'search', query: 'solution' }, signal());
+		assert.ok(output.ok);
+		assert.ok(output.sources.every(isWebSource));
+		assert.deepStrictEqual(output.sources.map(item => item.url), [new URL(valid).href]);
 	});
 	test('page reads use the verified fetch schema and preserve excerpt/truncation identity', async () => {
 		const output = await createWebTool(async (_url, init) => {
@@ -171,6 +181,18 @@ suite('Beacon web conversation lifecycle', () => {
 				assert.equal(session.snapshot.error, '');
 			}
 		}
+	});
+	test('stopping after a completed SDK search preserves its citations before stream consumption', async () => {
+		const session = new ChatSession(() => {}, String);
+		const generate = createGenerator(async () => connection, async () => modelStream([webCall()], 'tool_calls'), 'none', [], true, async (_url, init) => rpc(excerpt, JSON.parse(String(init?.body)).id));
+		await session.send('Find vector docs', (messages, signal, files, progress, generation) => generate(messages, signal, files, progress, generation && {
+			...generation,
+			acceptCompletedTool: (...args) => { generation.acceptCompletedTool(...args); session.stop(); }
+		}));
+		const reply = session.snapshot.messages[1];
+		assert.equal(reply.status, 'stopped');
+		assert.equal(reply.sources?.length, 2);
+		assert.equal(reply.sources[0].url, pageURL);
 	});
 	test('pausing an actual SDK web call retires the request and does not replay an unfinished tool', async () => {
 		let started!: () => void;

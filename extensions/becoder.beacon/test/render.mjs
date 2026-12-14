@@ -654,6 +654,7 @@ async function renderExistingUI(context) {
 	// Runtime producers block sending in both persistent and workspace-free sessions.
 	const runtimeDraft = page.getByRole('textbox', { name: '向 Beacon 提问', exact: true });
 	await runtimeDraft.fill('运行结束后由我再次发送');
+	const sendArrow = await page.locator('.composer .send svg path').getAttribute('d');
 	const beforeRuntime = await page.evaluate(() => window.messages.filter(message => ['send', 'stop', 'continue'].includes(message.type)).length);
 	for (const workspace of [false, true]) {
 		for (const activity of ['context', 'runtime', ...(workspace ? ['collection'] : [])]) {
@@ -1052,6 +1053,21 @@ async function renderExistingUI(context) {
 	await page.locator('.composer .send:enabled').waitFor();
 	assert.ok(await page.getByRole('button', { name: '继续回答', exact: true }).isEnabled(), 'An empty paused answer can continue');
 	assert.ok(await page.getByRole('button', { name: '重新回答', exact: true }).isEnabled(), 'An empty paused answer can regenerate');
+	const continueIcon = await page.locator('.composer .send svg path').getAttribute('d');
+	assert.notEqual(continueIcon, sendArrow);
+	const continueCount = () => page.evaluate(() => window.messages.filter(message => message.type === 'continue').length);
+	const beforeBlockedContinue = await continueCount();
+	for (const gate of ['runtimeBusy', 'collectionPending']) {
+		await page.evaluate(gate => window.fixtureSnapshot({ type: 'snapshot', context: { ...window.fixtureState().context, [gate]: true } }, '*'), gate);
+		await page.locator('.composer .send:disabled').waitFor();
+		assert.equal(await page.locator('.composer .send svg path').getAttribute('d'), sendArrow, 'A paused answer shows the disabled send arrow while ' + gate);
+		assert.equal(await page.locator('.composer .send').getAttribute('aria-label'), '发送');
+		await runtimeDraft.press('Enter');
+		await page.evaluate(gate => window.fixtureSnapshot({ type: 'snapshot', context: { ...window.fixtureState().context, [gate]: false } }, '*'), gate);
+		await page.locator('.composer .send:enabled').waitFor();
+		assert.equal(await page.locator('.composer .send svg path').getAttribute('d'), continueIcon);
+		assert.equal(await continueCount(), beforeBlockedContinue, 'Unblocking does not automatically continue a paused answer');
+	}
 	await page.screenshot({ path: path.join(output, 'paused-response-dark-360.png') });
 	await page.emulateMedia({ reducedMotion: 'reduce' });
 	await publishAnswer(burst, '', 'streaming', undefined, 24);
@@ -1266,14 +1282,17 @@ async function renderExistingUI(context) {
 		await palette.evaluate(element => element.remove());
 	}
 	await page.getByRole('button', { name: '连接设置', exact: true }).hover();
-	assert.equal(await page.getByRole('button', { name: '重命名聊天', exact: true }).first().isVisible(), false);
+	await page.waitForFunction(() => {
+		const style = getComputedStyle(document.querySelector('.history-actions'));
+		return style.opacity === '0' && style.pointerEvents === 'none';
+	});
 	await page.locator('.history-row').first().hover();
 	await page.getByRole('button', { name: '重命名聊天', exact: true }).first().click();
 	assert.deepStrictEqual(await page.evaluate(() => window.messages.at(-1)), { type: 'renameHistory', conversationId: 'one' });
 	await page.locator('.history-row').last().hover();
 	await page.getByRole('button', { name: '删除聊天', exact: true }).last().click();
 	assert.equal(await page.getByRole('button', { name: '确认删除', exact: true }).count(), 1);
-	assert.equal(await page.getByRole('button', { name: '重命名聊天', exact: true }).last().isVisible(), false);
+	assert.equal(await page.locator('.history-rename').last().isVisible(), false);
 	await page.screenshot({ path: path.join(output, 'history-confirm-dark-360.png') });
 	await page.getByRole('button', { name: '连接设置', exact: true }).hover();
 	assert.equal(await page.getByRole('button', { name: '确认删除', exact: true }).count(), 0);
@@ -1281,6 +1300,27 @@ async function renderExistingUI(context) {
 	await page.getByRole('button', { name: '删除聊天', exact: true }).last().click();
 	await page.getByRole('button', { name: '确认删除', exact: true }).click();
 	assert.deepStrictEqual(await page.evaluate(() => window.messages.at(-1)), { type: 'deleteHistory', conversationId: 'two' });
+	await page.mouse.move(0, 0);
+	const armDelete = async () => {
+		await page.locator('.history-open').first().focus();
+		await page.keyboard.press('Tab');
+		assert.ok(await page.locator('.history-rename').first().evaluate(button => document.activeElement === button));
+		await page.waitForFunction(() => getComputedStyle(document.querySelector('.history-actions')).opacity === '1');
+		await page.keyboard.press('Tab');
+		assert.ok(await page.locator('.history-delete').first().evaluate(button => document.activeElement === button));
+		await page.keyboard.press('Enter');
+		await page.locator('.history-delete.delete-confirm').first().waitFor();
+	};
+	await armDelete();
+	await page.keyboard.press('Tab');
+	assert.equal(await page.locator('.history-row.confirming').count(), 0, 'Moving keyboard focus off a history row cancels its pending deletion');
+	await armDelete();
+	await page.evaluate(() => window.fixtureSnapshot({ type: 'snapshot', generation: window.fixtureState().generation + 1, draftText: 'new home' }, '*'));
+	await page.waitForFunction(() => document.querySelector('.composer textarea').value === 'new home');
+	assert.equal(await page.locator('.history-row.confirming').count(), 0, 'The same history ID in a different view requires fresh confirmation');
+	await armDelete();
+	await page.keyboard.press('Enter');
+	assert.deepStrictEqual(await page.evaluate(() => window.messages.at(-1)), { type: 'deleteHistory', conversationId: 'one' });
 	await page.locator('.history-open').last().click();
 	assert.deepStrictEqual(await page.evaluate(() => window.messages.at(-1)), { type: 'openHistory', conversationId: 'two' });
 	await page.evaluate(() => window.fixtureSnapshot({ type: 'snapshot', activeId: 'two', messages: [] }, '*'));
@@ -1639,8 +1679,22 @@ async function renderExistingUI(context) {
 	assert.equal(await page.locator('#connection-key').textContent(), '••••••••');
 	assert.equal(await page.getByText('已保存，修改将在下一轮回复中生效。', { exact: true }).count(), 0);
 	await page.getByRole('button', { name: '同步模型', exact: true }).click();
+	await page.evaluate(() => {
+		window.firstDiscoverySelection = new Promise(resolve => {
+			const observer = new MutationObserver(() => {
+				const rows = document.querySelectorAll('.discovery-row input[type="checkbox"]');
+				if (rows.length) {
+					observer.disconnect();
+					resolve(Array.from(rows, row => row.checked));
+				}
+			});
+			observer.observe(document.body, { childList: true, subtree: true });
+		});
+	});
 	await settingsPublish({ discovery: { id: 'candidate-1', revision: 1, provider: 'deepseek', models: [{ id: 'deepseek-flash', name: 'DeepSeek Flash', capabilities: caps }, { id: 'new-pro', name: 'New Pro', capabilities: { ...caps, vision: false } }] } }); await settingsAck();
 	const dialog = page.getByRole('dialog');
+	await dialog.locator('.discovery-row').first().waitFor();
+	assert.deepStrictEqual(await page.evaluate(() => window.firstDiscoverySelection), [true, false], 'The first visible candidate list already selects configured models');
 	assert.equal(await dialog.getByText(/已选择：/).count(), 0);
 	assert.equal(await dialog.getByText('确认后移除该供应商的全部模型。', { exact: true }).count(), 0);
 	assert.equal(await dialog.getByRole('checkbox', { name: /DeepSeek Flash/ }).isChecked(), true);
@@ -1678,6 +1732,7 @@ async function renderExistingUI(context) {
 	assert.equal(await page.getByRole('dialog').count(), 0, 'Stale candidates do not masquerade as a pending fetch');
 	await page.getByRole('button', { name: '同步模型', exact: true }).click();
 	await settingsPublish({ discovery: { id: 'candidate-2', revision: 2, provider: 'deepseek', models: [{ id: 'deepseek-flash', name: 'DeepSeek Flash', capabilities: caps }, { id: 'new-pro', name: 'New Pro', capabilities: caps }] } }); await settingsAck();
+	assert.equal(await dialog.getByRole('checkbox', { name: /New Pro/ }).isChecked(), false, 'A new discovery starts from saved models, without discarded selections');
 	await dialog.getByRole('checkbox', { name: /New Pro/ }).check();
 	await dialog.getByRole('button', { name: '确认', exact: true }).click();
 	assert.deepStrictEqual((await page.evaluate(() => window.messages.at(-1))).ids, ['deepseek-flash', 'new-pro']);

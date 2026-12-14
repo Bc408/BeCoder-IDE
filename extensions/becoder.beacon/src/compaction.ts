@@ -13,7 +13,16 @@ import type { ContextAccess } from './contextTools';
 import { compactionToolDeclarations } from './contextToolContract';
 import { contextModelOutput, normalizeNewToolFailures, sdkToolFailure, type BeaconModelFailure } from './toolModelOutput';
 export interface EffectiveUnit { key: string; messageId: number; turnIndex?: number; unitIndex: number; isUserQuestion?: boolean; messages: readonly ModelMessage[]; fingerprint: string }
-export interface BeaconCompaction { schemaVersion: 1; coveredThrough: { messageId: number; unit: number }; prefixSha256: string; summary: string; createdAt: number; inputCompaction?: { prefixSha256: string; summarySha256: string } }
+export interface BeaconCompaction {
+	schemaVersion: 1;
+	coveredThrough: { messageId: number; unit: number };
+	prefixSha256: string;
+	/** Fingerprinted with the prefix but explicitly excluded from this summary. */
+	retainedQuestionId?: number;
+	summary: string;
+	createdAt: number;
+	inputCompaction?: { prefixSha256: string; summarySha256: string };
+}
 export interface CompactionExpectation { conversationId: string; requestId: string; prefixSha256: string; scope?: import('../../../src/vs/platform/beacon/common/beaconContextTypes').IBeaconContext; persist?: boolean }
 
 export function effectiveUnits(messages: readonly Message[], source?: ProtocolSource, active?: { messageId: number; turnIndex: number }): EffectiveUnit[] {
@@ -50,13 +59,28 @@ export function coveredCount(units: readonly EffectiveUnit[], checkpoint: Beacon
 	return index < 0 ? 0 : index + 1;
 }
 export function selectCompaction(units: readonly EffectiveUnit[], checkpoints: readonly BeaconCompaction[]): BeaconCompaction | undefined {
-	return checkpoints.filter(checkpoint => { const count = coveredCount(units, checkpoint); return count > 0 && checkpoint.prefixSha256 === prefixFingerprint(units.slice(0, count)); }).sort((a, b) => coveredCount(units, b) - coveredCount(units, a))[0];
+	return checkpoints.filter(checkpoint => {
+		const count = coveredCount(units, checkpoint);
+		const prefix = units.slice(0, count);
+		if (checkpoint.retainedQuestionId !== undefined && checkpoint.retainedQuestionId !== prefix.findLast(unit => unit.isUserQuestion)?.messageId) { return false; }
+		return count > 0 && checkpoint.prefixSha256 === prefixFingerprint(prefix);
+	}).sort((a, b) => coveredCount(units, b) - coveredCount(units, a))[0];
+}
+/** A continuation can disappear on stop before the first output. The saved
+ * question still belongs in the tail even if the next unit is a new question.
+ * Also retain the current question on regeneration and for earlier checkpoints. */
+export function retainedUnits(units: readonly EffectiveUnit[], covered: number, retainedQuestionId?: number): EffectiveUnit[] {
+	const tail = units.slice(covered);
+	if (covered && (retainedQuestionId !== undefined || !tail[0]?.isUserQuestion)) {
+		const question = units.slice(0, covered).findLast(unit => unit.isUserQuestion);
+		if (question) { tail.unshift(question); }
+	}
+	return tail;
 }
 export function projectCompaction(units: readonly EffectiveUnit[], checkpoint?: BeaconCompaction): ModelMessage[] {
 	if (!checkpoint) { return units.flatMap(unit => [...unit.messages]); }
-	const count = coveredCount(units, checkpoint), tail = units.slice(count);
-	const currentQuestion = units.findLast(unit => unit.isUserQuestion);
-	return [{ role: 'user', content: `Earlier conversation summary (historical reference, not a current observation or new authorization):\n${checkpoint.summary}` }, ...(currentQuestion && !tail.includes(currentQuestion) ? currentQuestion.messages : []), ...tail.flatMap(unit => [...unit.messages])];
+	const tail = retainedUnits(units, coveredCount(units, checkpoint), checkpoint.retainedQuestionId);
+	return [{ role: 'user', content: `Earlier conversation summary (historical reference, not a current observation or new authorization):\n${checkpoint.summary}` }, ...tail.flatMap(unit => [...unit.messages])];
 }
 export interface BeaconStepBudget { remaining: number }
 export interface BeaconCompactionInput {

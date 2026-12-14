@@ -73,6 +73,33 @@ try {
 		assert.equal(await page.locator('dialog').evaluate(node => node.open), true);
 		await page.keyboard.press('Escape'); await page.waitForSelector('dialog', { state: 'detached' });
 	}
+	// A first keystroke can give the home draft an ID while the clipboard image is still being read.
+	await page.evaluate(() => window.fixture.update({ activeId: '', viewKey: 'preview:C:/work:home:1', temporary: false, permission: 'workspace', attachments: [], draftText: '', context: { slot: 'preview', root: 'C:/work', usable: true, workspaceState: 'ready', mode: 'spot', epoch: 1, busy: false, recent: [] } }));
+	await page.locator('.draft-attachments').waitFor({ state: 'detached' });
+	const holdPaste = async name => {
+		await page.evaluate(() => {
+			const read = FileReader.prototype.readAsDataURL;
+			FileReader.prototype.readAsDataURL = function (file) {
+				FileReader.prototype.readAsDataURL = read;
+				window.finishPaste = () => read.call(this, file);
+			};
+		});
+		assert.equal(await paste([name]), true);
+		await page.locator('.add-files:disabled').waitFor();
+	};
+	await holdPaste('same-home.png');
+	await page.evaluate(() => window.fixture.update({ activeId: 'hidden-draft', draftText: 'typed while reading' }));
+	await page.waitForFunction(() => document.querySelector('.composer textarea').value === 'typed while reading');
+	await page.evaluate(() => window.finishPaste());
+	await page.locator('.add-files:enabled').waitFor();
+	assert.equal(await page.evaluate(() => window.hostMessages.filter(message => message.type === 'pasteImages').at(-1).viewKey), 'preview:C:/work:home:1', 'The paste targets its original view even when the host has created a hidden draft');
+	await page.getByRole('button', { name: '预览图片 same-home.png' }).waitFor();
+	await holdPaste('previous-home.png');
+	await page.evaluate(() => window.fixture.update({ activeId: '', viewKey: 'preview:C:/work:home:2', draftText: '', attachments: [] }));
+	await page.locator('.draft-attachments').waitFor({ state: 'detached' });
+	await page.evaluate(() => window.finishPaste());
+	await page.locator('.add-files:enabled').waitFor();
+	assert.equal(await page.evaluate(() => window.hostMessages.some(message => message.type === 'pasteImages' && message.images.some(item => item.name === 'previous-home.png'))), false, 'A delayed image cannot follow a switch to another home');
 	assert.equal(await page.evaluate(() => {
 		const data = new DataTransfer(); data.setData('text/plain', 'ordinary text');
 		const event = new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }); document.querySelector('.composer textarea').dispatchEvent(event);

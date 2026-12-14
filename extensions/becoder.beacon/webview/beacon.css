@@ -180,8 +180,9 @@ main[data-navigation-lock] .send:disabled:not([data-unavailable]):hover { filter
 .history-open > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .history-open time { flex: 0 0 auto; white-space: nowrap; overflow-wrap: normal; color: var(--chat-muted); font-size: 11px; opacity: 1; }
 .history-row:hover .history-open time, .history-row:has(:focus-visible) .history-open time, .history-row.confirming .history-open time { opacity: 0; }
-.history-actions { position: absolute; right: 6px; top: 50%; display: flex; align-items: center; transform: translate(3px, -50%); opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 30ms linear, transform 40ms ease-out; }
-.history-row:hover .history-actions, .history-row:has(:focus-visible) .history-actions { transform: translate(0, -50%); opacity: 1; visibility: visible; pointer-events: auto; transition-delay: 0s; }
+/* Keep actions in the Tab order while focus moves between controls in a row. */
+.history-actions { position: absolute; right: 6px; top: 50%; display: flex; align-items: center; transform: translate(3px, -50%); opacity: 0; pointer-events: none; transition: opacity 30ms linear, transform 40ms ease-out; }
+.history-row:hover .history-actions, .history-row:has(:focus-visible) .history-actions { transform: translate(0, -50%); opacity: 1; pointer-events: auto; transition-delay: 0s; }
 .history-actions button { width: var(--icon-target); height: var(--icon-target); padding: 3px; border-radius: 50%; color: var(--chat-muted); overflow: hidden; white-space: nowrap; }
 .history-actions button:enabled:not(.delete-confirm):hover { color: var(--chat-title); background: transparent; }
 .history-actions button:enabled:not(.delete-confirm):hover svg { filter: drop-shadow(0 0 2px color-mix(in srgb, currentColor 45%, transparent)); }

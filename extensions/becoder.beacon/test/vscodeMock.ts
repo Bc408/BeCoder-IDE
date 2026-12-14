@@ -51,7 +51,7 @@ export const window = {
 	onDidChangeWindowState: () => ({ dispose() {} }),
 	registerWebviewViewProvider: (id: string, provider: typeof viewProviders extends Map<string, infer T> ? T : never) => { viewProviders.set(id, provider); return { dispose: () => viewProviders.delete(id) }; },
 	showOpenDialog: async (): Promise<ReturnType<typeof Uri.file>[] | undefined> => undefined,
-	showInputBox: async () => undefined,
+	showInputBox: async (): Promise<string | undefined> => undefined,
 	showQuickPick: async <T>(items: readonly T[]): Promise<T | undefined> => { const index = controls.quickPicks?.shift(); return index === undefined ? undefined : items[index]; }
 };
 function makePanel() {

@@ -533,6 +533,26 @@ suite('Beacon read-only permissions', () => {
 		assert.equal((await files.execute({ operation: 'read', path: path.join(directory, 'neighbor.txt') }, signal)).ok, false);
 		assert.equal((await files.execute({ operation: 'list', path: directory }, signal)).ok, false);
 	}));
+	test('private roots retain every observed target after repeated retargeting in one response', async () => fixture(async directory => {
+		const first = path.join(directory, 'first'), middle = path.join(directory, 'middle'), last = path.join(directory, 'last'), storage = path.join(directory, 'profile-storage');
+		for (const root of [first, middle, last]) { await fs.mkdir(root); await fs.writeFile(path.join(root, 'history.json'), 'PRIVATE_CHAT_MARKER'); }
+		const ordinary = path.join(directory, 'paper.txt'); await fs.writeFile(ordinary, 'ordinary');
+		await fs.symlink(first, storage, 'junction');
+		const tools = new FileTools('computer', [], undefined, { protectedRoots: [storage] });
+		assert.equal((await tools.execute({ operation: 'read', path: ordinary }, signal)).contents, 'ordinary');
+		await fs.unlink(storage); await fs.symlink(middle, storage, 'junction');
+		assert.equal((await tools.execute({ operation: 'read', path: path.join(middle, 'history.json') }, signal)).failureCode, 'beacon-assets');
+		await fs.unlink(storage); await fs.symlink(last, storage, 'junction');
+		for (const root of [first, middle, last]) {
+			const result = await tools.execute({ operation: 'read', path: path.join(root, 'history.json') }, signal);
+			assert.equal(result.failureCode, 'beacon-assets'); assert.equal(result.contents, undefined);
+		}
+		const search = await tools.execute({ operation: 'search', path: directory, query: 'PRIVATE_CHAT_MARKER' }, signal);
+		assert.equal(search.ok, true); assert.equal(search.contents, '');
+		assert.equal((await tools.execute({ operation: 'read', path: ordinary }, signal)).contents, 'ordinary');
+		const next = new FileTools('computer', [], undefined, { protectedRoots: [storage] });
+		assert.equal((await next.execute({ operation: 'read', path: path.join(middle, 'history.json') }, signal)).contents, 'PRIVATE_CHAT_MARKER');
+	}));
 	test('a later redirected application cache root is protected by its original path', async () => fixture(async directory => {
 		const privateRoot = path.join(directory, 'application-cache'), foreign = path.join(directory, 'foreign');
 		const files = new FileTools('computer', [], undefined, { protectedRoots: [privateRoot] });

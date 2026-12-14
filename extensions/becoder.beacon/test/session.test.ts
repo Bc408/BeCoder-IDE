@@ -565,6 +565,145 @@ suite('Beacon window session', () => {
 });
 
 
+suite('Beacon tool completion activity', () => {
+	const connection = { provider: 'deepseek' as const, baseURL: 'https://fixture.example', model: 'one', apiKey: 'synthetic', parameters: {}, capabilities: { purpose: 'chat' as const, vision: false, reasoning: false, tools: true, source: 'service' as const } };
+	const toolResponse = (calls: { id: string; name: string; input: string }[], text = '') => new Response('data: ' + JSON.stringify({ id: 'completion-activity', choices: [{ index: 0, delta: { ...(text ? { content: text } : {}), tool_calls: calls.map((call, index) => ({ index, id: call.id, type: 'function', function: { name: call.name, arguments: call.input } })) }, finish_reason: null }] }) + '\n\ndata: ' + JSON.stringify({ id: 'completion-activity', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+	const stopAfterCompletion = (session: ChatSession, generate: Generate): Generate => (messages, signal, files, progress, generation) => generate(messages, signal, files, progress, generation && {
+		...generation,
+		acceptCompletedTool: (...args) => { generation.acceptCompletedTool(...args); session.stop(); }
+	});
+
+	for (const outcome of ['success', 'file-error', 'context-error', 'web-error', 'execution-error', 'invalid-input'] as const) {
+		test(`completed SDK tool activity survives Stop before result consumption (${outcome})`, async () => {
+			const session = new ChatSession(() => { }, String);
+			const name = outcome === 'context-error' ? 'readCurrentCode' : outcome === 'web-error' ? 'browseWeb' : 'inspectFile';
+			const input = name === 'readCurrentCode' ? '{}' : name === 'browseWeb' ? '{"operation":"search","query":"binary search"}' : JSON.stringify({ operation: outcome === 'invalid-input' ? 'invalid' : 'read', path: 'A.cpp' });
+			let requests = 0;
+			const generate = createGenerator(async () => connection, async () => { requests++; return toolResponse([{ id: 'completed', name, input }]); }, 'workspace', [], outcome === 'web-error', async () => new Response('', { status: 429 }), {}, {
+				names: ['readCurrentCode'], describe: async () => '', execute: async () => ({ error: { code: 'beacon-page-changed', message: 'The page changed.' } })
+			});
+			await session.send('Read the material', stopAfterCompletion(session, generate), connection, async file => {
+				if (outcome === 'invalid-input') { assert.fail('SDK argument rejection must not execute the file read'); }
+				if (outcome === 'execution-error') { throw new Error('private exception'); }
+				return outcome === 'file-error' ? { ok: false, path: file.path, code: 'protected', failureCode: 'read_failed', error: 'The file could not be read.' } : { ok: true, path: file.path, contents: 'int main() {}' };
+			});
+			const reply = session.snapshot.messages[1];
+			const feedback = outcome === 'success' ? { status: 'complete' } : { status: 'error', error: outcome === 'file-error' ? 'protected' : outcome === 'context-error' ? 'page-changed' : outcome === 'web-error' ? 'rate-limit' : outcome === 'invalid-input' ? 'invalid-input' : 'unavailable' };
+			assert.equal(requests, 1);
+			assert.equal(reply.status, 'stopped');
+			assert.deepStrictEqual(reply.activities, [{ id: 'completed', type: name === 'browseWeb' ? 'web-search' : 'read', path: name === 'browseWeb' ? 'binary search' : name === 'readCurrentCode' ? name : 'A.cpp', ...feedback }]);
+			assert.match(JSON.stringify(reply.protocol), /tool-result/);
+			if (outcome === 'file-error') { assert.match(JSON.stringify(reply.protocol), /read_failed/); }
+		});
+	}
+
+	test('a completed image read remains visible to capability checks when stopped before consumption', async () => {
+		const session = new ChatSession(() => { }, String);
+		const vision = { ...connection, capabilities: { ...connection.capabilities, vision: true } };
+		const generate = createGenerator(async () => vision, async () => toolResponse([{ id: 'image', name: 'inspectFile', input: '{"operation":"read","path":"diagram.png"}' }]), 'workspace', [], false);
+		await session.send('Read the diagram', stopAfterCompletion(session, generate), vision, async file => ({ ok: true, path: file.path, kind: 'image', mediaType: 'image/png', contents: 'AQID' }));
+		const reply = session.snapshot.messages[1];
+		assert.equal(reply.status, 'stopped');
+		assert.equal(reply.toolResults?.length, 1);
+		assert.equal(reply.toolResults[0].output.kind, 'image');
+		assert.equal(reply.toolResults[0].id, reply.activities[0].id);
+	});
+
+	for (const [scenario, id] of [['long', 'x'.repeat(256)], ['colliding', 'reused']]) {
+		test(`resumed SDK activity with a ${scenario} ID preserves the previous activity on reload`, async () => {
+			const session = new ChatSession(() => { }, String);
+			session.restore({ error: '', messages: [
+				{ id: 1, role: 'user', text: 'Read the files', activities: [], status: 'complete' },
+				{ id: 2, role: 'assistant', text: 'accepted prefix', activities: [{ id: 'reused:1', type: 'read', path: 'old.cpp', status: 'complete' }], status: 'stopped' }
+			] });
+			const generate = createGenerator(async () => connection, async () => toolResponse([{ id, name: 'inspectFile', input: '{"operation":"read","path":"new.cpp"}' }]), 'workspace', [], false);
+			await session.resume(2, stopAfterCompletion(session, generate), connection, async file => ({ ok: true, path: file.path, contents: 'code' }));
+			const saved = JSON.parse(JSON.stringify({ version: 1, activeId: 'chat', conversations: [{ id: 'chat', title: 'chat', updatedAt: 1, error: '', workspace: [], messages: session.snapshot.messages }] }));
+			const reply = readHistory(saved).conversations[0].messages[1];
+			assert.deepStrictEqual(reply.activities.map(item => item.path), ['old.cpp', 'new.cpp']);
+			assert.notEqual(reply.activities[0].id, reply.activities[1].id);
+			assert.equal(reply.toolResults?.[0].id, reply.activities[1].id);
+			assert.ok(JSON.stringify(reply.protocol).includes(`"toolCallId":"${id}"`));
+		});
+	}
+
+	test('completed SDK activity uses the resumed offset while another call remains interrupted', async () => {
+		const activitiesReady = Promise.withResolvers<void>();
+		const session = new ChatSession(snapshot => {
+			if (snapshot.messages[1]?.activities.some(activity => activity.id === 'interrupted:1' && activity.status === 'running')) { activitiesReady.resolve(); }
+		}, String);
+		session.restore({ error: '', messages: [
+			{ id: 1, role: 'user', text: 'Read the files', activities: [], status: 'complete' },
+			{ id: 2, role: 'assistant', text: 'accepted prefix', activities: [{ id: 'reused', type: 'read', path: 'old.cpp', status: 'error', error: 'protected' }], status: 'stopped' }
+		] });
+		const generate = createGenerator(async () => connection, async () => toolResponse([
+			{ id: 'reused', name: 'inspectFile', input: '{"operation":"read","path":"done.cpp"}' },
+			{ id: 'interrupted', name: 'inspectFile', input: '{"operation":"read","path":"waiting.cpp"}' }
+		]), 'workspace', [], false);
+		await session.resume(2, stopAfterCompletion(session, generate), connection, async (file, signal) => {
+			if (file.path === 'done.cpp') { await activitiesReady.promise; return { ok: true, path: file.path, contents: 'completed observation' }; }
+			await new Promise<void>((_resolve, reject) => { signal.addEventListener('abort', () => reject(signal.reason), { once: true }); });
+			assert.fail('An interrupted read must not return a completed result');
+		});
+		const reply = session.snapshot.messages[1];
+		assert.equal(reply.text, 'accepted prefix');
+		assert.deepStrictEqual(reply.activities, [
+			{ id: 'reused', type: 'read', path: 'old.cpp', status: 'error', error: 'protected' },
+			{ id: 'reused:1', type: 'read', path: 'done.cpp', status: 'complete' },
+			{ id: 'interrupted:1', type: 'read', path: 'waiting.cpp', status: 'stopped' }
+		]);
+		assert.match(JSON.stringify(reply.protocol), /completed observation/);
+		assert.doesNotMatch(JSON.stringify(reply.protocol), /"toolCallId":"interrupted"/);
+	});
+
+	test('buffered SDK running activity cannot downgrade a completion already accepted by its observer', { timeout: 5000 }, async () => {
+		const session = new ChatSession(() => { }, String);
+		const completed = Promise.withResolvers<void>();
+		let completionObserved = false, bufferedRunning = false, requests = 0;
+		const generate = createGenerator(async () => connection, async () => { requests++; return toolResponse([{ id: 'buffered', name: 'inspectFile', input: '{"operation":"read","path":"A.cpp"}' }], 'prefix'); }, 'workspace', [], false);
+		const observed: Generate = async function* (messages, signal, files, progress, generation) {
+			for await (const delta of generate(messages, signal, files, progress, generation && {
+				...generation,
+				acceptCompletedTool: (...args) => { generation.acceptCompletedTool(...args); completionObserved = true; completed.resolve(); }
+			})) {
+				yield delta;
+				// Backpressure only the consumer: the real SDK completes its tool while
+				// this earlier text delta remains the latest consumed stream event.
+				if (delta.type === 'text') { await completed.promise; }
+				if (delta.type === 'activity' && delta.activity.status === 'running') { bufferedRunning = completionObserved; session.stop(); }
+			}
+		};
+		await session.send('Read A.cpp', observed, connection, async input => ({ ok: true, path: input.path, contents: 'completed observation' }));
+		assert.equal(requests, 1);
+		assert.equal(bufferedRunning, true);
+		assert.equal(session.snapshot.messages[1].status, 'stopped');
+		assert.deepStrictEqual(session.snapshot.messages[1].activities, [{ id: 'buffered', type: 'read', path: 'A.cpp', status: 'complete' }]);
+	});
+
+	test('a new SDK step reusing a completed call id still becomes running and can be interrupted', { timeout: 5000 }, async () => {
+		let secondRunning = false;
+		const session = new ChatSession(snapshot => {
+			if (!snapshot.stopping && snapshot.messages[1]?.activities.some(activity => activity.path === 'waiting.cpp' && activity.status === 'running')) { secondRunning = true; session.stop(); }
+		}, String);
+		let requests = 0;
+		const generate = createGenerator(async () => connection, async () => toolResponse([{ id: 'reused', name: 'inspectFile', input: JSON.stringify({ operation: 'read', path: ++requests === 1 ? 'done.cpp' : 'waiting.cpp' }) }]), 'workspace', [], false);
+		const safety = setTimeout(() => session.stop(), 1000);
+		try {
+			await session.send('Read both files', generate, connection, async (input, signal) => {
+				if (input.path === 'done.cpp') { return { ok: true, path: input.path, contents: 'first completed' }; }
+				await new Promise<void>((_resolve, reject) => { if (signal.aborted) { reject(signal.reason); } else { signal.addEventListener('abort', () => reject(signal.reason), { once: true }); } });
+				assert.fail('The second tool must be interrupted');
+			});
+		} finally { clearTimeout(safety); }
+		assert.equal(requests, 2);
+		assert.equal(secondRunning, true);
+		assert.deepStrictEqual(session.snapshot.messages[1].activities, [{ id: 'reused', type: 'read', path: 'waiting.cpp', status: 'stopped' }]);
+		const protocol = JSON.stringify(session.snapshot.messages[1].protocol);
+		assert.match(protocol, /first completed/);
+		assert.doesNotMatch(protocol, /waiting.cpp/);
+	});
+});
+
 suite('Beacon provider connections', () => {
 	for (const provider of Object.keys(providers) as ProviderId[]) {
 		test(provider + ' lists models with isolated credentials and no credential redirects', async () => {

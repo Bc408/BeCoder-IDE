@@ -7,7 +7,7 @@ import * as path from 'path';
 import { fileURLToPath } from 'url';
 import type { BeaconMode, IBeaconContext, IBeaconConversation, IBeaconHistoryItem, IBeaconStoredConversation, IBeaconPage, IBeaconResume } from '../../../src/vs/platform/beacon/common/beaconContextTypes';
 import type { FileInput, FileOutput, FilePermission, FileRoot, FileTool } from './fileTools';
-import { readHistory, type Conversation, type HistoryData } from './history';
+import { readHistory, readSerializedConversation, type Conversation, type HistoryData } from './history';
 
 export type BeaconTransport = <T>(operation: string, input?: unknown) => Promise<T>;
 export interface BeaconHistoryBinding { root?: string; readonly revision?: number; data: HistoryData; save(data: HistoryData, expectedScope?: IBeaconContext): Promise<HistoryData> }
@@ -160,12 +160,17 @@ export class BeaconContextClient {
 			if (!id) { if (value.activeId || value.conversations.some(item => item.messages.length)) { throw new Error('beacon-conversation-owner'); } return value; }
 			const changed = value.conversations.find(item => item.id === id);
 			if (!changed || value.activeId !== id) { throw new Error('beacon-conversation-owner'); }
-			if (JSON.stringify(changed) === baseline) { return value; }
+			const serialized = JSON.stringify(changed);
+			if (serialized === baseline) { return value; }
 			await this.refresh();
 			if (!this.consumingWorkspace || this.state.root !== root || this.state.slot !== slot || this.state.activeId !== id) { throw new Error('beacon-conversation-owner'); }
-			const saved = await this.call<IBeaconStoredConversation>('save', { data: changed as IBeaconConversation, revision, ...(expectedScope ? { scope: expectedScope } : {}) });
-			const next = readHistory({ version: 1, activeId: id, conversations: [saved.data] }).conversations[0];
-			revision = saved.revision; baseline = JSON.stringify(next);
+			// The native store checks only the envelope. Never replace a readable
+			// revision with a checkpoint the extension would reject on reopen.
+			const candidate = readSerializedConversation(id, serialized);
+			const saved = await this.call<IBeaconStoredConversation>('save', { data: candidate as IBeaconConversation, revision, ...(expectedScope ? { scope: expectedScope } : {}) });
+			const persisted = JSON.stringify(saved.data);
+			const next = persisted === serialized ? candidate : readSerializedConversation(id, persisted);
+			revision = saved.revision; baseline = persisted;
 			return { ...value, conversations: value.conversations.map(item => item.id === id ? next : item) };
 		} };
 	}

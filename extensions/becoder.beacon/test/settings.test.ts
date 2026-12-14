@@ -660,6 +660,41 @@ suite('Beacon settings', () => {
 		assert.ok(!JSON.stringify(connections.settings).includes('mock-secret'));
 		assert.ok(!JSON.stringify(connections.snapshot).includes('replacement'));
 	}));
+	for (const next of ['later-window-key', undefined]) {
+		test(`failed connection save preserves a later ${next ? 'replacement' : 'deletion'} of its provider key`, async () => fixture(async (connections, context) => {
+			const before = connections.settings.providers;
+			const store = context.secrets.store;
+			context.secrets.store = async (key, value) => {
+				await store(key, value);
+				if (key === secretName('deepseek') && value === 'replacement') {
+					if (next) { await store(key, next); } else { await context.secrets.delete(key); }
+				}
+			};
+			mock.controls.updateError = new Error('disk');
+			try {
+				await assert.rejects(apply(connections, { type: 'saveConnection', baseURL: 'https://other.example/v1', key: 'replacement' }), /disk/);
+				assert.equal(await context.secrets.get(secretName('deepseek')), next);
+				assert.equal(connections.settings.keyConfigured.deepseek, !!next);
+				assert.equal(connections.configured, !!next);
+				assert.deepStrictEqual(connections.settings.providers, before);
+			} finally { context.secrets.store = store; delete mock.controls.updateError; }
+		}));
+	}
+	test('failed connection save preserves a key saved after its credential deletion', async () => fixture(async (connections, context) => {
+		const before = connections.settings.providers;
+		const remove = context.secrets.delete;
+		context.secrets.delete = async key => {
+			await remove(key);
+			await context.secrets.store(key, 'later-window-key');
+		};
+		mock.controls.updateError = new Error('disk');
+		try {
+			await assert.rejects(apply(connections, { type: 'saveConnection', baseURL: 'https://other.example/v1', clearKey: true }), /disk/);
+			assert.equal(await context.secrets.get(secretName('deepseek')), 'later-window-key');
+			assert.equal(connections.settings.keyConfigured.deepseek, true);
+			assert.deepStrictEqual(connections.settings.providers, before);
+		} finally { context.secrets.delete = remove; delete mock.controls.updateError; }
+	}));
 	test('fetch merges discovery without replacing saved names/parameters or silently selecting a model', async () => fixture(async connections => {
 		await apply(connections, { type: 'saveModel', originalId: 'deepseek-chat', model: { id: 'deepseek-chat', name: 'My chat', enabled: false, parameters: { temperature: 0.4 }, settings: {} } });
 		const original = globalThis.fetch;
@@ -709,4 +744,40 @@ suite('Beacon settings', () => {
 			assert.equal(connections.configured, false);
 		} finally { release(); globalThis.fetch = original; }
 	}));
+	test('long discovered model IDs survive confirmation and configuration reload without a display name', async () => fixture(async connections => {
+		const id = 'model-'.repeat(20) + 'v2';
+		const named = id + '-named';
+		const prefix = 'm'.repeat(119);
+		const unicode = prefix + '🚀';
+		const unpaired = '\uD800';
+		const original = globalThis.fetch;
+		try {
+			await apply(connections, { type: 'saveConnection', provider: 'custom', baseURL: 'https://host.test/api' });
+			globalThis.fetch = async () => Response.json({ data: [{ id }, { id: named, name: 'Service name' }, { id: unicode }, { id: unpaired }] });
+			await apply(connections, { type: 'fetchModels', provider: 'custom' });
+			await apply(connections, { type: 'confirmModels', provider: 'custom', discoveryId: connections.settings.discovery!.id, ids: [id, named, unicode, unpaired] });
+			await connections.refresh();
+			assert.equal(connections.settings.error, '');
+			assert.deepStrictEqual(connections.settings.providers.custom.models.map(({ id, name }) => ({ id, name })), [
+				{ id, name: id.slice(0, 120) }, { id: named, name: 'Service name' }, { id: unicode, name: prefix }, { id: unpaired, name: unpaired }
+			]);
+			await apply(connections, { type: 'selectModel', provider: 'custom', id });
+			assert.equal(connections.snapshot.model, id);
+		} finally { globalThis.fetch = original; }
+	}));
+	test('only previously stored model names copied from the full ID can exceed the display limit', () => {
+		const data = emptyConfiguration();
+		const id = 'm'.repeat(256);
+		const model = { id, name: id, parameters: {}, settings: {} };
+		data.providers.custom.models.push(model);
+		data.selection = { provider: 'custom', model: id };
+		const parsed = parseConfiguration(data);
+		assert.equal(parsed.providers.custom.models[0].name, id.slice(0, 120));
+		assert.equal(parsed.providers.custom.models[0].id, id);
+		assert.deepStrictEqual(parsed.selection, data.selection);
+		assert.equal(model.name, id, 'Reading a saved profile does not mutate its input');
+		assert.throws(() => parseModel(model), /invalid-model/);
+		model.name = 'x'.repeat(121);
+		assert.throws(() => parseConfiguration(data), /invalid-model/);
+	});
 });

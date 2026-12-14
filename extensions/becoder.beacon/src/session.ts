@@ -61,11 +61,12 @@ export interface Snapshot {
 	stopping?: boolean;
 }
 
-export type Delta = { type: 'text'; text: string; turn?: ProtocolTurn; sequence?: number } | { type: 'reasoning'; text: string; turn?: ProtocolTurn; sequence?: number } | { type: 'activity'; activity: ToolActivity } | { type: 'tool-result'; result: FileResult } | { type: 'web-result'; sources: WebSource[] } | { type: 'protocol'; turn: ProtocolTurn; sequence?: number };
+export type ToolResultDelta = { type: 'tool-result'; result: FileResult } | { type: 'web-result'; sources: WebSource[] };
+export type Delta = { type: 'text'; text: string; turn?: ProtocolTurn; sequence?: number } | { type: 'reasoning'; text: string; turn?: ProtocolTurn; sequence?: number } | { type: 'activity'; activity: ToolActivity; logicalStepId?: string } | ToolResultDelta | { type: 'protocol'; turn: ProtocolTurn; sequence?: number };
 export interface GenerationContext {
 	requestId: string; replyId: number; turnIndex: number;
 	acceptClosed(snapshot: ClosedProtocolSnapshot): void;
-	acceptCompletedTool(fact: CompletedToolFact): void;
+	acceptCompletedTool(fact: CompletedToolFact, activity?: ToolActivity, result?: ToolResultDelta): void;
 	prepare(snapshot: ClosedProtocolSnapshot, signal: AbortSignal): Promise<{ conversationId: string; units: readonly EffectiveUnit[]; checkpoints: readonly BeaconCompaction[] }>;
 	commitCompaction(candidate: BeaconCompaction, expected: CompactionExpectation, signal: AbortSignal): Promise<void>;
 }
@@ -171,7 +172,37 @@ export class ChatSession {
 		const protocolOffset = reply.protocol?.length ?? 0;
 		this.activeTurn = { messageId: reply.id, turnIndex: protocolOffset };
 		const activityOffset = reply.activities.length;
-		const activityId = (id: string) => activityOffset ? `${id}:${activityOffset}` : id;
+		// Activities and file results share a bounded local ID. Keep the provider's
+		// original call ID in the protocol, including on a resumed answer.
+		const activityIds = new Map<string, string>();
+		const usedIds = new Set(reply.activities.map(item => item.id));
+		for (const result of reply.toolResults ?? []) { usedIds.add(result.id); }
+		const activityId = (id: string) => {
+			const existing = activityIds.get(id);
+			if (existing) { return existing; }
+			let local = activityOffset ? `${id}:${activityOffset}` : id;
+			while (!local || local.length > 256 || usedIds.has(local)) { local = randomUUID(); }
+			usedIds.add(local);
+			activityIds.set(id, local);
+			return local;
+		};
+		const installActivity = (value: ToolActivity) => {
+			const activity = { ...value, id: activityId(value.id) };
+			const index = reply.activities.findIndex(item => item.id === activity.id);
+			if (index < 0) { reply.activities.push(activity); }
+			else { reply.activities[index] = activity; }
+		};
+		const installResult = (delta: ToolResultDelta) => {
+			if (delta.type === 'tool-result') {
+				(reply.toolResults ??= []).push({ ...structuredClone(delta.result), id: activityId(delta.result.id) });
+				return;
+			}
+			const sources = new Map((reply.sources ?? []).map(source => [source.id, source]));
+			for (const source of delta.sources) {
+				if (sources.get(source.id)?.kind !== 'page' || source.kind === 'page') { sources.set(source.id, structuredClone(source)); }
+			}
+			reply.sources = [...sources.values()];
+		};
 		reply.status = 'streaming';
 		delete reply.failure;
 		reply.activeStartedAt = startedAt;
@@ -185,6 +216,7 @@ export class ChatSession {
 		const requestId = randomUUID(); let installedSequence = 0;
 		this.requestId = requestId;
 		const completed = new Map<string, CompletedToolFact>();
+		const completedActivities = new Set<string>();
 		let raw: ProtocolTurn = { provider: source?.provider ?? '', baseURL: source?.baseURL ?? '', model: source?.model ?? '', messages: [] };
 		const install = () => {
 			const sealedSteps = new Set(raw.stepEnds?.map(step => step.stepId) ?? []);
@@ -203,10 +235,14 @@ export class ChatSession {
 				if (snapshot.requestId !== requestId || snapshot.sequence <= installedSequence || this.controller !== controller) { return; }
 				installedSequence = snapshot.sequence; raw = structuredClone({ ...snapshot.turn, stepEnds: [...snapshot.stepEnds] }); install();
 			},
-			acceptCompletedTool: fact => {
+			acceptCompletedTool: (fact, activity, result) => {
 				if (fact.requestId !== requestId || fact.turnIndex !== protocolOffset || this.controller !== controller) { return; }
 				const key = `${fact.logicalStepId}:${fact.toolCallId}`;
-				if (completed.has(key)) { return; } completed.set(key, structuredClone(fact)); install();
+				if (completed.has(key)) { return; }
+				completed.set(key, structuredClone(fact));
+				if (activity?.id === fact.toolCallId) { installActivity(activity); completedActivities.add(key); }
+				if (result) { installResult(result); }
+				install();
 			},
 			prepare: async (snapshot, signal) => {
 				signal.throwIfAborted(); generation.acceptClosed(snapshot);
@@ -239,19 +275,12 @@ export class ChatSession {
 					reply.text += delta.text;
 				} else if (delta.type === 'reasoning') {
 					reply.reasoning = (reply.reasoning ?? '') + delta.text;
-				} else if (delta.type === 'tool-result') {
-					(reply.toolResults ??= []).push({ ...delta.result, id: activityId(delta.result.id), output: { ...delta.result.output } });
-				} else if (delta.type === 'web-result') {
-					const sources = new Map((reply.sources ?? []).map(source => [source.id, source]));
-					for (const source of delta.sources) {
-						if (sources.get(source.id)?.kind !== 'page' || source.kind === 'page') { sources.set(source.id, structuredClone(source)); }
-					}
-					reply.sources = [...sources.values()];
+				} else if (delta.type === 'tool-result' || delta.type === 'web-result') {
+					installResult(delta);
 				} else {
-					const activity = { ...delta.activity, id: activityId(delta.activity.id) };
-					const index = reply.activities.findIndex(item => item.id === activity.id);
-					if (index < 0) { reply.activities.push(activity); }
-					else { reply.activities[index] = activity; }
+					// An execution observer can finish before its buffered stream events
+					// arrive. Keep that step's terminal state; a later step may reuse the ID.
+					if (!delta.logicalStepId || !completedActivities.has(`${delta.logicalStepId}:${delta.activity.id}`)) { installActivity(delta.activity); }
 				}
 				this.publish();
 			}

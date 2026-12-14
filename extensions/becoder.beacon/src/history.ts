@@ -43,8 +43,18 @@ export interface HistoryItem {
 /** Validate persisted data before it can become model context. Never replace unreadable history. */
 export function readHistory(value: unknown): HistoryData {
 	if (value === undefined) { return { version: 1, activeId: '', conversations: [] }; }
+	return validateHistory(structuredClone(value));
+}
+
+/** Check the JSON representation the native store will publish. The parsed
+ * record is privately owned, so validation can normalize it without a copy. */
+export function readSerializedConversation(id: string, serialized: string): Conversation {
+	return validateHistory({ version: 1, activeId: id, conversations: [JSON.parse(serialized)] }).conversations[0];
+}
+
+function validateHistory(value: unknown): HistoryData {
 	if (!value || typeof value !== 'object') { throw new Error('invalid-history'); }
-	const data = structuredClone(value) as HistoryData;
+	const data = value as HistoryData;
 	if (data.version !== 1 || typeof data.activeId !== 'string' || !Array.isArray(data.conversations)) { throw new Error('invalid-history'); }
 	const ids = new Set<string>();
 	for (const item of data.conversations) {
@@ -81,7 +91,7 @@ export function readHistory(value: unknown): HistoryData {
 		}
 	}
 	if (data.activeId && !ids.has(data.activeId)) { throw new Error('invalid-history'); }
-	return structuredClone(data);
+	return data;
 }
 
 /** One live request per window. The supplied binding determines storage ownership. */

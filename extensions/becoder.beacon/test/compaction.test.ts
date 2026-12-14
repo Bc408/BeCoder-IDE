@@ -101,6 +101,7 @@ test('summary is valid across tail edits and append, but invalid inside covered 
 	const raw = messages(), units = effectiveUnits(raw, source);
 	const checkpoint: BeaconCompaction = { schemaVersion: 1, summary: 'Earlier discussion', createdAt: 1, coveredThrough: { messageId: units[1].messageId, unit: units[1].unitIndex }, prefixSha256: prefixFingerprint(units.slice(0, 2)) };
 	assert.deepEqual(selectCompaction(units, [checkpoint]), checkpoint);
+	assert.equal(selectCompaction(units, [{ ...checkpoint, retainedQuestionId: units[2].messageId }]), undefined);
 	raw[3].text = 'tail edited'; raw.push({ id: 5, role: 'user', text: 'append', activities: [], status: 'complete' });
 	assert.deepEqual(selectCompaction(effectiveUnits(raw, source), [checkpoint]), checkpoint);
 	raw[0].text = 'changed permission'; assert.equal(selectCompaction(effectiveUnits(raw, source), [checkpoint]), undefined);
@@ -112,8 +113,10 @@ test('summary projection leaves raw messages untouched and retains current quest
 	assert.ok(projected.includes('earlier')); assert.ok(projected.includes('original 2')); assert.deepEqual(raw, before);
 });
 
-for (const needsCompaction of [false, true]) {
-	test(`resuming a compacted answer retains the original question and attachment (${needsCompaction ? 'another compaction' : 'saved summary'})`, async () => {
+for (const scenario of ['saved summary', 'another compaction', 'stopped after compaction before output']) {
+	test(`resuming a compacted answer retains the original question and attachment (${scenario})`, async () => {
+		const needsCompaction = scenario !== 'saved summary';
+		const stopBeforeOutput = scenario === 'stopped after compaction before output';
 		const connection = { provider: 'deepseek' as const, baseURL: 'https://fixture.example', model: 'one', apiKey: 'synthetic', parameters: {}, capabilities: { ...defaultCapabilities, tools: true, contextWindow: 40000, maxInputTokens: 30000, maxOutputTokens: 8192 } };
 		const question = 'Explain why the loop at line 17 skips the final element.';
 		const attachment = 'User requirement: preserve the existing loop structure.';
@@ -134,7 +137,9 @@ for (const needsCompaction of [false, true]) {
 			await history.session.resume(2, createGenerator(async () => connection, async (_url, init) => {
 				const body = JSON.parse(String(init?.body)), input = JSON.stringify(body.messages);
 				if (body.messages[0].content.startsWith('Summarize')) { summaryInputs.push(input); return response(JSON.stringify({ summary: 'The earlier code reads completed; the loop explanation is unfinished.' })); }
-				answerInputs.push(input); return response(' suffix');
+				answerInputs.push(input);
+				if (stopBeforeOutput) { history.session.stop(); }
+				return response(' suffix');
 			}, 'none', [], false), connection);
 			assert.equal(history.snapshot.error, '');
 			assert.equal(summaryInputs.length, needsCompaction ? 1 : 0);
@@ -144,7 +149,30 @@ for (const needsCompaction of [false, true]) {
 				assert.ok(input.includes(attachment), 'The current question retains its original attachment');
 				assert.ok(input.includes('appended to the existing answer'), 'The continuation instruction is retained alongside the question');
 			}
-			assert.equal(history.snapshot.messages[1].text, 'accepted prefix suffix');
+			assert.equal(history.snapshot.messages[1].text, stopBeforeOutput ? 'accepted prefix' : 'accepted prefix suffix');
+			assert.equal(history.snapshot.messages[1].status, stopBeforeOutput ? 'stopped' : 'complete');
+			await history.flush();
+			const reopened = new ChatHistory(JSON.parse(JSON.stringify(history.checkpoint)), async data => data, () => { }, String);
+			try {
+				const inputs: string[] = [];
+				await reopened.session.send('And if the list is empty?', createGenerator(async () => connection, async (_url, init) => {
+					const body = JSON.parse(String(init?.body));
+					inputs.push(JSON.stringify(body.messages));
+					if (body.messages[0].content.startsWith('Summarize')) { return response('{"summary":"Discussed the final loop element and the original loop constraint."}'); }
+					return inputs.length === 1 ? streamFailure('context_length_exceeded') : response('follow-up answer');
+				}, 'none', [], false), connection);
+				assert.ok(inputs[0].includes(attachment), 'A new question must not displace a retained question before summarization');
+				assert.equal(reopened.snapshot.error, '');
+				assert.equal(inputs.length, 3);
+				for (const input of inputs.slice(0, 2)) {
+					assert.equal(input.split(question).length, 2, 'The prior question remains available until included in a summary');
+					assert.equal(input.split(attachment).length, 2, 'The prior question keeps its original attachment exactly once');
+					assert.ok(input.indexOf(question) < input.indexOf('And if the list is empty?'));
+				}
+				assert.ok(inputs[1].indexOf(attachment) < inputs[1].indexOf('Summarize the earlier material above'));
+				assert.ok(inputs[2].includes('original loop constraint'));
+				assert.ok(!inputs[2].includes(attachment), 'A summarized attachment is no longer part of the retained tail');
+			} finally { await reopened.dispose(); }
 		} finally { await history.dispose(); }
 	});
 }

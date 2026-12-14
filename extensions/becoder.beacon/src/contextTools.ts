@@ -90,6 +90,7 @@ export class ContextTools implements ContextAccess {
 	private readonly pending = new Map<string, Promise<IBeaconRecordByKind[BeaconRecordKind]>>();
 	private compacting = false;
 	private initialProtectedRoots: Promise<string[] | undefined>;
+	private observedProtectedRoots = new Set<string>();
 	constructor(private readonly client: BeaconContextClient, private readonly scope: IBeaconContext, private readonly protectedRoots: string[] = [], private readonly options: ContextToolOptions = {}) {
 		this.initialProtectedRoots = Promise.all(protectedRoots.map(root => this.metadataPath(root))).catch(() => undefined);
 	}
@@ -100,6 +101,7 @@ export class ContextTools implements ContextAccess {
 	compactionView(): ContextAccess {
 		const view = new ContextTools(this.client, this.scope, this.protectedRoots, this.options); view.compacting = true;
 		view.initialProtectedRoots = this.initialProtectedRoots;
+		view.observedProtectedRoots = this.observedProtectedRoots;
 		for (const [key, value] of this.fixed) { view.fixed.set(key, structuredClone(value)); }
 		return view;
 	}
@@ -137,9 +139,10 @@ export class ContextTools implements ContextAccess {
 				signal.throwIfAborted();
 				if (!initial) { return false; }
 				const roots = [...initial, ...await Promise.all(this.protectedRoots.map(root => this.metadataPath(root)))];
+				for (const root of roots) { this.observedProtectedRoots.add(root); }
 				const target = await this.metadataPath(file);
 				signal.throwIfAborted();
-				if (roots.some(root => { const relative = path.relative(root, target); return !relative || relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); })) { return false; }
+				if ([...this.observedProtectedRoots].some(root => { const relative = path.relative(root, target); return !relative || relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); })) { return false; }
 				await this.call('checkPageAccess', { source: file }, signal);
 			} catch (error) {
 				signal.throwIfAborted();

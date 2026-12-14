@@ -185,7 +185,13 @@ export class Connections implements vscode.Disposable {
 					if (replace) { await this.writeKey(value.provider, next); }
 					try { await this.persist(data); }
 					catch (error) {
-						if (replace) { try { await this.writeKey(value.provider, previous); } catch { await this.refresh(); } }
+						if (replace) {
+							try {
+								// Do not restore over a later value already visible in shared secret storage.
+								if (await this.context.secrets.get(secretName(value.provider)) === next) { await this.writeKey(value.provider, previous); }
+								else { this.refreshNeeded = true; }
+							} catch { await this.refresh(); }
+						}
 						throw error;
 					}
 					this.keys[value.provider] = next;

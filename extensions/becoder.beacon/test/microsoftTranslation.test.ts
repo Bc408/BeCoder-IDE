@@ -125,6 +125,19 @@ test('prose-run responses cannot introduce digits or replace immutable source si
 	assert.equal(result.sections[0].content, 'Read -2, +3 and $x-y$; then finish\\.');
 });
 
+test('Microsoft translation keeps Unicode decimal numbers out of prose requests', async () => {
+	const requests: string[] = [];
+	const result = await translateMicrosoftStatement(ticket('Read １２ and 𝟙 values'), new AbortController().signal, () => {}, {
+		fetch: async (_url, init) => {
+			const texts = inputTexts(init);
+			requests.push(...texts);
+			return response(texts.map(text => text.replace('Read', '读取').replace('and', '和').replace('values', '个值')));
+		}
+	});
+	assert.deepEqual(requests, ['Addition', 'Read', 'and', 'values']);
+	assert.equal(result.sections[0].content, '读取 １２ 和 𝟙 个值');
+});
+
 test('a trailing Unicode combining mark stays with its translated source letter', async () => {
 	const result = await translateMicrosoftStatement(ticket('Read Cafe\u0301.'), new AbortController().signal, () => {}, {
 		fetch: async (_url, init) => response(inputTexts(init).map(text => {

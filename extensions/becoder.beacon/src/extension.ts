@@ -17,7 +17,7 @@ import { translateStatement, TranslationRetryGate } from './translation';
 import { ContextTools, redactContext } from './contextTools';
 import { createBeCoderInfoReader } from './productInfo';
 import { isFilePermission, type FilePermission } from './fileTools';
-import { AttachmentError, attachmentBudget, captureClipboardImages, checkAttachmentSource, readAttachments, type Attachment, type AttachmentSource } from './attachments';
+import { AttachmentError, attachmentBudget, captureClipboardImages, checkAttachmentSource, readAttachments, validAttachments, type Attachment, type AttachmentSource } from './attachments';
 import { ModelCapabilityError } from './models';
 
 const streamSnapshotIntervalMs = 33;
@@ -198,7 +198,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			case 'draft': if (typeof value.text === 'string' && typeof value.viewKey === 'string') { updateDraft(value.text, value.viewKey); } break;
 			case 'send': if (typeof value.text === 'string') { void track(send(value.text, value.editRevision, value.viewKey)); } break;
 			case 'addFiles': void pickFiles(); break;
-			case 'pasteImages': addClipboardImages(value.images, value.activeId); break;
+			case 'pasteImages': void addClipboardImages(value.images, value.activeId, value.viewKey); break;
 			case 'attachmentInputError': if (value.code === 'image' || value.code === 'budget' || value.code === 'busy') { attachmentNotice(new AttachmentError(value.code)); } break;
 			case 'unsupportedDrop': attachmentNotice(new AttachmentError('source')); break;
 			case 'removeAttachment': if (!busy() && typeof value.id === 'string') {
@@ -499,9 +499,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		const text = error instanceof AttachmentError ? error.code === 'busy' ? vscode.l10n.t('Pause the response before adding attachments.') : error.code === 'permission' || error.code === 'source' ? vscode.l10n.t('Could not identify local files in this drop. Use Add files or paste an image.') : error.code === 'image' ? vscode.l10n.t('The image is invalid or unsupported. Use PNG, JPEG, WebP or GIF, up to 4 MiB each.') : error.code === 'budget' ? vscode.l10n.t('Attachments exceed the limit: 8 MiB in total, up to 64 files.') : vscode.l10n.t('Could not read attachment {0}. Check its location, permissions and whether it is a private file.', error.file) : describeError(error);
 		requestNotice = { id: Date.now(), text: contextText ?? text }; publish();
 	}
-	async function addClipboardImages(images: unknown, activeId: string | undefined): Promise<void> {
+	async function addClipboardImages(images: unknown, activeId: string | undefined, expectedViewKey?: string): Promise<void> {
+		// First input creates a hidden draft without changing the originating view.
+		const target = viewKey();
+		if (historyUnreadable || (expectedViewKey !== undefined ? expectedViewKey !== target : activeId !== history.snapshot.activeId)) { publish(); return; }
 		if (busy()) { attachmentNotice(new AttachmentError('busy')); return; }
-		if (historyUnreadable || activeId !== history.snapshot.activeId) { publish(); return; }
 		try {
 			const captured = captureClipboardImages(images);
 			const append = () => {
@@ -510,7 +512,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 				return setDraft(draft().text, next);
 			};
 			if (temporary || modeDraft) { const saved = append(); publish(); await saved; }
-			else { draftTail = draftTail.then(async () => { await append(); publish(); }).catch(attachmentNotice); await draftTail; }
+			else { draftTail = draftTail.then(async () => { if (alive && target === viewKey()) { await append(); publish(); } }).catch(attachmentNotice); await draftTail; }
 		} catch (error) { attachmentNotice(error); }
 	}
 	async function addResources(uris: readonly vscode.Uri[], source: AttachmentSource): Promise<void> {
@@ -528,9 +530,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			// edits made during capture cannot be overwritten by a stale snapshot.
 			const committed = draftTail.then(async () => {
 				controller.signal.throwIfAborted();
-				const merged = new Map(attachments().map(item => [item.path, item]));
-				for (const item of captured) { merged.set(item.path, item); }
-				const next = [...merged.values()];
+				// Replacing a file must not collapse separate selections from one document.
+				const next = [...attachments()];
+				for (const item of captured) {
+					const index = next.findIndex(existing => existing.path === item.path);
+					if (index < 0) { next.push(item); }
+					else { next[index] = item; }
+				}
 				if (next.length > 64 || next.reduce((size, item) => size + Buffer.byteLength(item.contents, 'utf8'), 0) > attachmentBudget) { throw new AttachmentError('budget'); }
 				await setDraft(draft().text, next);
 			});
@@ -588,6 +594,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			draftTail = preparing.catch(attachmentNotice);
 			await preparing;
 			const refs = attachments();
+			if (!validAttachments(refs)) { throw new AttachmentError('read'); }
 			const activeId = history.snapshot.activeId;
 			let next = await request();
 			if (refs.some(item => item.kind === 'image') && !next.capabilities.vision) { throw new ModelCapabilityError('vision'); }
@@ -691,8 +698,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 				await replaceHistory(await native.bindHistory(active && active !== id ? { id: active } : undefined));
 			});
 		} else {
+			const target = viewKey(), owner = history;
+			const current = () => alive && target === viewKey() && owner === history && native.consumingWorkspace;
 			const title = await vscode.window.showInputBox({ title: vscode.l10n.t('Rename chat'), value: item.title, ignoreFocusOut: true, validateInput: value => value.trim() && value.trim().length <= 80 ? undefined : vscode.l10n.t('Enter a title between 1 and 80 characters.') });
-			if (title !== undefined) { await workspaceAction(async () => {
+			if (title !== undefined && current()) { await workspaceAction(async () => {
+				if (!current()) { return; }
 				const active = history.snapshot.activeId;
 				await native.rename(id, title);
 				await replaceHistory(await native.bindHistory(active ? { id: active } : undefined));
@@ -701,24 +711,28 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	}
 	async function addSelection(capture: () => Promise<{ uri: vscode.Uri; contents: string; name: string; isCurrent(): boolean } | undefined>): Promise<void> {
 		if (busy()) { void vscode.window.showInformationMessage(vscode.l10n.t('Wait for the current response before adding a selection.')); return; }
-		const active = history.snapshot.activeId; const scope = native.captureScope();
+		const target = viewKey(), scope = native.captureScope();
 		let selected: { uri: vscode.Uri; contents: string; name: string; isCurrent(): boolean } | undefined;
 		try { selected = await capture(); } catch { void vscode.window.showInformationMessage(vscode.l10n.t('The selected page is no longer available. Select the text again.')); return; }
 		if (!selected || !selected.isCurrent()) { return; }
 		const uri = selected.uri;
 		if (uri.scheme === 'file') { try { await vscode.commands.executeCommand('_becoder.beacon.context', 'checkPageAccess', { source: uri.fsPath }); } catch { void vscode.window.showInformationMessage(vscode.l10n.t('This page is excluded from Beacon access.')); return; } }
-		if (!alive || busy() || !selected.isCurrent() || history.snapshot.activeId !== active || native.state.root !== scope.root || native.state.epoch !== scope.epoch) { return; }
+		const currentSelection = () => alive && viewKey() === target && native.state.root === scope.root && native.state.epoch === scope.epoch && selected.isCurrent();
+		if (busy() || !currentSelection()) { return; }
 		const contents = redactContext(selected.contents); const previous = attachments();
 		if (Buffer.byteLength(contents) + previous.reduce((total, item) => total + Buffer.byteLength(item.contents), 0) > attachmentBudget || previous.length >= 64) { void vscode.window.showInformationMessage(vscode.l10n.t('This selection exceeds the conversation attachment budget.')); return; }
-		const id = randomUUID(); const target = viewKey();
+		const item: Attachment = { id: randomUUID(), name: selected.name, path: 'selection:' + uri.toString(), source: 'internal', kind: 'text', contents, truncated: false };
+		if (!validAttachments([item])) { attachmentNotice(new AttachmentError('read', selected.name)); return; }
+		let added = false;
 		draftTail = draftTail.then(async () => {
-			if (!alive || target !== viewKey()) { return; }
+			if (!currentSelection()) { return; }
 			const current = attachments();
 			if (current.length >= 64 || Buffer.byteLength(contents) + current.reduce((total, item) => total + Buffer.byteLength(item.contents), 0) > attachmentBudget) { throw new AttachmentError('budget'); }
-			await setDraft(draft().text, [...current, { id, name: selected.name, path: 'selection:' + uri.toString(), source: 'internal', kind: 'text', contents, truncated: false }]);
+			await setDraft(draft().text, [...current, item]);
+			added = true;
 		}).catch(attachmentNotice);
 		await draftTail;
-		await vscode.commands.executeCommand('becoder.beacon.chat.focus'); publish();
+		if (added && alive && target === viewKey()) { await vscode.commands.executeCommand('becoder.beacon.chat.focus'); publish(); }
 	}
 	try { if (!historyUnreadable) { await restoreWorkspace(true); } } catch { historyUnreadable = true; }
 	context.subscriptions.push(

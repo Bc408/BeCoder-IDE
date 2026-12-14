@@ -116,9 +116,13 @@ export class FileTools {
 	constructor(readonly permission: FilePermission, roots: FileRoot[], private readonly openText: (file: string) => string | FileText | undefined | Promise<string | FileText | undefined> = () => undefined, private readonly options: FileAccessOptions = {}) {
 		const canonical = async (files: string[]) => Promise.all(files.map(async file => { try { return await fs.realpath(file); } catch { return path.resolve(file); } }));
 		const initialProtectedRoots = canonical(options.protectedRoots ?? []);
+		const observedProtectedRoots = new Set<string>();
 		// Private locations can be created or redirected while the response is active.
-		// Keep the original exclusions and resolve their current targets at every authorization.
-		this.protectedRoots = async () => [...await initialProtectedRoots, ...await canonical(options.protectedRoots ?? [])];
+		// Retain every observed target for this response, including intermediate redirects.
+		this.protectedRoots = async () => {
+			for (const root of [...await initialProtectedRoots, ...await canonical(options.protectedRoots ?? [])]) { observedProtectedRoots.add(root); }
+			return [...observedProtectedRoots];
+		};
 		this.suppliedFiles = options.suppliedFiles ? canonical(options.suppliedFiles) : undefined;
 		this.roots = permission === 'none' ? Promise.resolve([]) : Promise.all(roots.map(async root => {
 			try { return { ...root, path: await fs.realpath(root.path) }; } catch { return undefined; }

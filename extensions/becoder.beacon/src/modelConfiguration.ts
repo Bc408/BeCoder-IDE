@@ -60,6 +60,10 @@ export function emptyConfiguration(): ModelConfiguration {
 	const profile = (id: ProviderId): ProviderConfiguration => ({ baseURL: providers[id].baseURL, models: [] });
 	return { providers: { deepseek: profile('deepseek'), bailian: profile('bailian'), moonshot: profile('moonshot'), ollama: profile('ollama'), custom: profile('custom') } };
 }
+export function defaultModelName(id: string): string {
+	const value = id.trim();
+	return value.length > 120 ? value.slice(0, 120).replace(/[\uD800-\uDBFF]$/, '').trimEnd() : value;
+}
 export function parseModel(value: unknown): ConfiguredModel {
 	if (!record(value) || typeof value.id !== 'string' || !value.id.trim() || value.id.trim().length > 256 || typeof value.name !== 'string' || !value.name.trim() || value.name.trim().length > 120 || (value.enabled !== undefined && typeof value.enabled !== 'boolean') || !record(value.parameters)) { throw new Error('invalid-model'); }
 	const parameters: ModelParameters = {};
@@ -80,7 +84,13 @@ export function parseConfiguration(value: unknown): ModelConfiguration {
 		if (id === 'custom' && !Object.hasOwn(value.providers, id)) { continue; }
 		const stored = value.providers[id];
 		if (!record(stored) || typeof stored.baseURL !== 'string' || !Array.isArray(stored.models) || stored.models.length > 2000) { throw new Error('invalid-configuration'); }
-		const models = stored.models.map(parseModel);
+		const models = stored.models.map(model => {
+			// Earlier discovery copied long IDs into the shorter display-name field.
+			if (record(model) && typeof model.id === 'string' && model.name === model.id && model.id.length > 120) {
+				return parseModel({ ...model, name: defaultModelName(model.id) });
+			}
+			return parseModel(model);
+		});
 		if (new Set(models.map(model => model.id)).size !== models.length) { throw new Error('duplicate-model'); }
 		if (stored.enabled !== undefined && typeof stored.enabled !== 'boolean') { throw new Error('invalid-configuration'); }
 		result.providers[id] = { baseURL: id === 'custom' && stored.baseURL === '' ? '' : normalizeBaseURL(stored.baseURL, id), models, ...(stored.enabled !== undefined ? { enabled: stored.enabled as boolean } : {}) };
@@ -115,7 +125,7 @@ export function replaceDiscoveredModels(current: ProviderConfiguration, candidat
 		const candidate = candidates.find(item => item.id === id)!;
 		const old = current.models.find(item => item.id === id);
 		const settings = { ...old?.settings }; delete settings.overrides;
-		return { id, name: old?.name ?? candidate.name ?? id, parameters: { ...old?.parameters }, settings, discovered: candidate.capabilities };
+		return { id, name: old?.name ?? candidate.name ?? defaultModelName(id), parameters: { ...old?.parameters }, settings, discovered: candidate.capabilities };
 	}) };
 }
 

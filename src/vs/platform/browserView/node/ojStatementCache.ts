@@ -17,6 +17,12 @@ const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'E
 const samePath = (a: string, b: string) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 export const statementSourceHash = (read: StatementRead): string => createHash('sha256').update(JSON.stringify(read)).digest('hex');
 
+function canTranslate(document: StatementContent, source: StatementRead, target: StatementLanguage): boolean {
+	if (document.bodies.some(body => body.locale === target && body.origin === 'site')) { return false; }
+	const latest = selectStatementVersion(document, source.version.language);
+	return !!latest && statementSourceHash(latest) === statementSourceHash(source);
+}
+
 /** One instance is owned by the application service. Reads never mutate retention order. */
 export class OjStatementCacheStore {
 	readonly directory: string;
@@ -82,16 +88,22 @@ export class OjStatementCacheStore {
 	private serial<T>(operation: () => Promise<T>): Promise<T> {
 		const result = this.tail.then(operation); this.tail = result.then(() => undefined, () => undefined); return result;
 	}
+	private async cachedDocument(key: string): Promise<StatementContent | undefined> {
+		await this.tail;
+		return (await this.load()).entries.find(entry => statementKey(entry.document.ref) === key)?.document;
+	}
 	async read(ref: ProblemRef, language: StatementLanguage): Promise<StatementRead | undefined> {
 		const key = statementKey(ref); if (!isStatementLanguage(language)) { throw new Error('statement-invalid-language'); }
-		await this.tail;
-		const entry = (await this.load()).entries.find(entry => statementKey(entry.document.ref) === key);
-		return entry && selectStatementVersion(entry.document, language);
+		const cached = await this.cachedDocument(key);
+		return cached && selectStatementVersion(cached, language);
+	}
+	async validateTranslationSource(source: StatementRead, target: StatementLanguage): Promise<void> {
+		const cached = await this.cachedDocument(statementKey(source.ref));
+		if (cached && !canTranslate(cached, source, target)) { throw new Error('statement-source-changed'); }
 	}
 	async merge(input: StatementContent): Promise<StatementContent> {
 		const document = statementContent(input), key = statementKey(document.ref);
-		await this.tail;
-		const cached = (await this.load()).entries.find(entry => statementKey(entry.document.ref) === key)?.document;
+		const cached = await this.cachedDocument(key);
 		if (!cached) { return document; }
 		for (const body of document.bodies) {
 			if (body.origin === 'translation') { continue; }
@@ -127,9 +139,7 @@ export class OjStatementCacheStore {
 			const version = validateStatementVersion(input, source.samples.length), key = statementKey(source.ref);
 			if (source.version.origin !== 'site' || version.origin !== 'translation' || version.language === source.version.language) { throw new Error('statement-invalid-content'); }
 			const current = await this.load(), previous = current.entries.find(entry => statementKey(entry.document.ref) === key);
-			const latest = previous && selectStatementVersion(previous.document, source.version.language);
-			if (previous && (!latest || statementSourceHash(latest) !== statementSourceHash(source))) { throw new Error('statement-source-changed'); }
-			if (previous?.document.bodies.some(body => body.locale === version.language && body.origin === 'site')) { throw new Error('statement-source-changed'); }
+			if (previous && !canTranslate(previous.document, source, version.language)) { throw new Error('statement-source-changed'); }
 			const { version: original, ...facts } = source;
 			const base = previous?.document ?? { ...facts, title: original.title, bodies: [{ locale: original.language, ...original }] };
 			const document = statementContent({ ...base, bodies: [...base.bodies.filter(body => body.locale !== version.language), { locale: version.language, title: version.title, origin: version.origin, sections: version.sections }] });
@@ -153,8 +163,7 @@ export class OjStatementCacheOwner {
 		const result = await this.store.publishAcquired(document), key = statementKey(result.ref);
 		for (const [id, { ticket }] of this.tickets) {
 			if (statementKey(ticket.source.ref) !== key) { continue; }
-			const source = selectStatementVersion(result, ticket.source.version.language);
-			if (!source || statementSourceHash(source) !== statementSourceHash(ticket.source) || result.bodies.some(body => body.locale === ticket.targetLanguage && body.origin === 'site')) { this.tickets.delete(id); }
+			if (!canTranslate(result, ticket.source, ticket.targetLanguage)) { this.tickets.delete(id); }
 		}
 		return result;
 	}
@@ -168,8 +177,7 @@ export class OjStatementCacheOwner {
 		this.acquiring.add(key);
 		const epoch = this.epochs.get(windowId) ?? 0;
 		try {
-			const latest = await this.store.read(source.ref, source.version.language);
-			if (latest && statementSourceHash(latest) !== statementSourceHash(source)) { throw new Error('statement-source-changed'); }
+			await this.store.validateTranslationSource(source, target);
 			if ((this.epochs.get(windowId) ?? 0) !== epoch) { throw new Error('statement-translation-owner'); }
 			const ticket = { id: randomUUID(), source, targetLanguage: target };
 			this.tickets.set(ticket.id, { windowId, ticket }); return structuredClone(ticket);

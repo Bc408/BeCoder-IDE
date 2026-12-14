@@ -39,6 +39,15 @@ const markdown = unified().use(remarkParse).use(remarkGfm).use(remarkMath).use(r
 const protectedTags = new Set(['pre', 'code', 'var', 'math', 'svg', 'script', 'style', 'textarea']);
 const blocks = new Set(['p', 'li', 'td', 'th', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'div', 'section', 'blockquote', 'summary', 'caption', 'ul', 'ol', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'details', 'article', 'header', 'footer', 'figure', 'figcaption', 'dl', 'dt', 'dd', 'pre', 'hr']);
 const protectedTokenPattern = /__BC(?:\d+_)*\d+__/g;
+const decimalLiteral = /[+-]?(?:\p{Nd}+(?:[.,]\p{Nd}+)*|\.\p{Nd}+)(?:[eE][+-]?\p{Nd}+)?/u;
+const numericAtom = new RegExp('^' + decimalLiteral.source + '$', 'u');
+// Match decimal digits across scripts, but keep entity names and URL schemes ASCII.
+const inlineAtomPattern = new RegExp([
+	/\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|(?<!\\)\$\$[\s\S]*?(?<!\\)\$\$|(?<!\\)\$[^\r\n$]*?(?<!\\)\$|\\[!-/:-@[-`{-~]/.source,
+	/&(?:#\d+|#[xX][a-fA-F0-9]+|[a-zA-Z][a-zA-Z\d]*);|[hH][tT][tT][pP][sS]?:\/\/[^\s<>]+/.source,
+	decimalLiteral.source,
+	/\r\n|\r|\n/.source
+].join('|'), 'gu');
 const callouts = new Set(['info', 'warning', 'success', 'error']);
 const bounds = (node: TreeNode): Range | undefined => {
 	const start = node.position?.start.offset, end = node.position?.end.offset;
@@ -305,7 +314,7 @@ export function prepareStatementTranslation(input: StatementRead, target: Statem
 		for (const piece of excludeRanges(textRanges, excluded).sort((a, b) => a.start - b.start)) {
 			if (piece.start < cursor || piece.end > range.end) { throw new Error('translation-invalid-structure'); }
 			text += preserve(raw.slice(cursor, piece.start), cursor);
-			text += raw.slice(piece.start, piece.end).replace(/\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|(?<!\\)\$\$[\s\S]*?(?<!\\)\$\$|(?<!\\)\$[^\r\n$]*?(?<!\\)\$|\\[!-/:-@[-`{-~]|&(?:#\d+|#x[a-f0-9]+|[a-z][a-z\d]*);|https?:\/\/[^\s<>]+|[+-]?(?:[0-9]+(?:[.,][0-9]+)*|\.[0-9]+)(?:[eE][+-]?\d+)?|\r\n|\r|\n/gi, value => emit(value, /[\r\n]/.test(value) ? 'fixed' : 'atom'));
+			text += raw.slice(piece.start, piece.end).replace(inlineAtomPattern, value => emit(value, /[\r\n]/.test(value) ? 'fixed' : 'atom'));
 			cursor = piece.end;
 		}
 		text += preserve(raw.slice(cursor, range.end), cursor);
@@ -383,7 +392,6 @@ function escapeAttribute(value: string): string {
 	return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 function numericFrame(text: string, protectedContent: Readonly<Record<string, string>>, original: string, rules: Record<string, ProtectionRule>): string {
-	const number = /^[+-]?(?:[0-9]+(?:[.,][0-9]+)*|\.[0-9]+)(?:[eE][+-]?\d+)?$/;
 	const wordHyphens = new Map(Array.from(original.matchAll(new RegExp('([a-z]+)-(' + protectedTokenPattern.source + ')', 'gi')), match => [match[2], match[1] + '-']));
 	const frame: string[][] = [];
 	let gap = '';
@@ -391,7 +399,7 @@ function numericFrame(text: string, protectedContent: Readonly<Record<string, st
 		if (!Object.hasOwn(protectedContent, piece)) { gap += piece; continue; }
 		const value = protectedContent[piece];
 		const entity = /^&(?:#\d+|#x[a-f0-9]+|[a-z][a-z\d]*);?$/i.test(value) ? visibleText(fromHtml(value, { fragment: true }) as unknown as TreeNode) : undefined;
-		if (!number.test(entity ?? value) && !/^<(?:var|math|code)\b/i.test(value) && !/^(?:`|\$|\\[([])/.test(value)) {
+		if (!numericAtom.test(entity ?? value) && !/^<(?:var|math|code)\b/i.test(value) && !/^(?:`|\$|\\[([])/.test(value)) {
 			if (rules[piece]?.kind === 'open' || rules[piece]?.kind === 'close') { continue; }
 			gap += entity ?? (/^\\[!-/:-@[-`{-~]$/.test(value) ? value.slice(1) : ' ');
 			continue;
@@ -448,7 +456,7 @@ export function validateTranslationPart(prepared: PreparedStatementTranslation, 
 	const expected = new Set(slot.tokens), actual = new Set(tokens);
 	const issue = tokens.some(token => !expected.has(token)) ? 'unknown-token' : actual.size !== tokens.length ? 'duplicate-token' : tokens.length !== slot.tokens.length ? 'missing-token' : !validProtectionOrder(slot, tokens) ? 'token-order' : undefined;
 	if (issue) { throw new TranslationValidationError({ code: 'translation-protected-content', issue, partId: slot.partId, expectedTokens: slot.tokens.length, actualTokens: tokens.length, ...(issue === 'missing-token' ? { missingTokens: slot.tokens.filter(token => !actual.has(token)) } : {}) }); }
-	if (/\d/.test(raw.replace(protectedTokenPattern, '')) || numericFrame(raw, prepared.protected, original.text, slot.rules) !== numericFrame(original.text, prepared.protected, original.text, slot.rules)) { throw new TranslationValidationError({ code: 'translation-protected-content', issue: 'numeric', partId: slot.partId }); }
+	if (/\p{Nd}/u.test(raw.replace(protectedTokenPattern, '')) || numericFrame(raw, prepared.protected, original.text, slot.rules) !== numericFrame(original.text, prepared.protected, original.text, slot.rules)) { throw new TranslationValidationError({ code: 'translation-protected-content', issue: 'numeric', partId: slot.partId }); }
 	if (!validHtmlEntityBoundaries(prepared, slot, raw)) { throw new TranslationValidationError({ code: 'translation-protected-content', issue: 'structure', partId: slot.partId }); }
 	const prose = (text: string) => /\p{L}/u.test(text.replace(protectedTokenPattern, ''));
 	if (prose(original.text) && !prose(raw)) { throw new TranslationValidationError({ code: 'translation-missing-prose', issue: 'missing-prose', partId: slot.partId }); }

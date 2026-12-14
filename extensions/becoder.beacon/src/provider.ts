@@ -8,7 +8,7 @@ import { createDeepSeek } from '@ai-sdk/deepseek';
 import { createOpenAI } from '@ai-sdk/openai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { InvalidToolInputError, jsonSchema, streamText, tool, wrapLanguageModel, type FilePart, type TextPart, type LanguageModel, type ModelMessage } from 'ai';
-import { fileModelOutput, type Generate, type ToolActivity } from './session';
+import { fileModelOutput, type Generate, type ToolActivity, type ToolResultDelta } from './session';
 import { safeFileError, type FileInput, type FileOutput, type FilePermission, type FileRoot } from './fileTools';
 import { ConnectionError, normalizeBaseURL, requiresApiKey, type Connection, type ModelInfo, type ProviderId } from './connection';
 import { defaultCapabilities, ModelCapabilityError, reasoningOptions, resolveCapabilities, serviceCapabilities, translationModelSettings, translationReasoningOptions, validCapability, type ModelCapabilities } from './models';
@@ -20,7 +20,7 @@ import type { ContextAccess, ContextOutput } from './contextTools';
 import { contextToolSchema, contextToolNames, contextToolDescriptions, type BeaconContextToolName } from './contextToolContract';
 import { composeBeaconPrompt, type BeaconToolName } from './prompts';
 import { measureBeaconRequest, beaconContextInputTokens, beaconFingerprint, beaconMedia, type PreparedBeaconRequest, type BeaconUsageAnchor } from './contextBudget';
-import { compactBeaconContext, coveredCount, prefixFingerprint, projectCompaction, selectCompaction, type BeaconCompaction, type EffectiveUnit } from './compaction';
+import { compactBeaconContext, coveredCount, prefixFingerprint, projectCompaction, retainedUnits, selectCompaction, type BeaconCompaction, type EffectiveUnit } from './compaction';
 import { contextModelOutput, modelFailureOutput, normalizeNewToolFailures, sdkToolFailure, type BeaconModelFailure } from './toolModelOutput';
 
 class BeaconPreparationError extends Error { constructor() { super('beacon-context-capacity'); } }
@@ -396,7 +396,9 @@ function toolActivity(id: string, input: unknown, status: ToolActivity['status']
 	const feedback = error ? { error } : {};
 	if (contextToolNames.includes(name as BeaconContextToolName)) {
 		const value = input as Record<string, unknown> | undefined;
-		return { id, type: name.endsWith('Record') && !value?.id && !value?.latest ? 'list' : 'read', path: String(value?.id ?? value?.filePath ?? name), status, ...feedback };
+		// Rejected calls also carry their original, potentially invalid arguments.
+		const path = value?.id ?? value?.filePath;
+		return { id, type: name.endsWith('Record') && !value?.id && !value?.latest ? 'list' : 'read', path: typeof path === 'string' && path.length <= 4096 ? path : name, status, ...feedback };
 	}
 	if (name === 'browseWeb') {
 		const value = input as Partial<WebInput> | undefined;
@@ -406,6 +408,10 @@ function toolActivity(id: string, input: unknown, status: ToolActivity['status']
 	const path = input && typeof input === 'object' && 'path' in input && typeof input.path === 'string' ? input.path.slice(0, 1024) : '';
 	const operation = input && typeof input === 'object' && 'operation' in input ? input.operation : 'read';
 	return { id, type: operation === 'list' || operation === 'find' || operation === 'search' ? operation : 'read', path, status, ...feedback };
+}
+
+function fileResult(id: string, input: unknown, output: FileOutput): ToolResultDelta {
+	return { type: 'tool-result', result: { id, path: toolActivity(id, input, 'complete').path, input: input as FileInput, output } };
 }
 
 function fileMessages(messages: ModelMessage[], vision: boolean): ModelMessage[] {
@@ -518,11 +524,12 @@ export function createGenerator(readConnection: () => PromiseLike<Connection>, f
 			let newlyClosed: { count: number; failures: Map<string, BeaconModelFailure> } | undefined;
 			const accepted = new Set<string>();
 			const rejected = new Map<string, BeaconModelFailure>();
-			const acceptTool = (toolCallId: string, toolName: string, input: unknown, output: import('./toolModelOutput').BeaconModelOutput) => {
+			const acceptTool = (toolCallId: string, toolName: string, input: unknown, output: import('./toolModelOutput').BeaconModelOutput, activity?: ToolActivity, result?: ToolResultDelta) => {
 				if (!generation) { return; }
 				const key = `${logicalStepId()}:${toolCallId}`;
 				if (accepted.has(key)) { return; }
-				generation.acceptCompletedTool({ requestId: generation.requestId, turnIndex: generation.turnIndex, logicalStepId: logicalStepId(), toolCallId, toolName, input, output }); accepted.add(key);
+				generation.acceptCompletedTool({ requestId: generation.requestId, turnIndex: generation.turnIndex, logicalStepId: logicalStepId(), toolCallId, toolName, input, output }, activity, result);
+				accepted.add(key);
 			};
 			const model = wrapLanguageModel({ model: adapters[connection.provider].createModel(connection, guardedFetch) as Exclude<LanguageModel, string>, middleware: { transformParams: async ({ params }) => { hardGate(prepared(undefined, params.prompt, (params.tools ?? []).map((definition, index) => ({ name: 'name' in definition ? definition.name : String(index), definition })))); return params; } } });
 			const declarations = Object.entries(tools).map(([name, definition]) => ({ name, definition: { description: definition.description, inputSchema: definition.inputSchema } }));
@@ -539,17 +546,23 @@ export function createGenerator(readConnection: () => PromiseLike<Connection>, f
 				if (!force && measured.estimatedInput < measured.trigger) { return projection; }
 				if (repairUsed || stepStarted) { throw new BeaconPreparationError(); } repairUsed = true;
 				const count = state.units.length - 1, already = old ? coveredCount(state.units, old) : 0;
-				if (count <= already || count < 1) { throw new BeaconPreparationError(); }
-				const prefix = state.units.slice(0, count), tailUnits = state.units.slice(count), question = state.units.findLast(unit => unit.isUserQuestion);
-				const tail = [...(question && !tailUnits.includes(question) ? question.messages : []), ...tailUnits.flatMap(unit => [...unit.messages])];
+				if (count < already || count < 1) { throw new BeaconPreparationError(); }
+				const prefix = state.units.slice(0, count);
+				const retainedUnitsForAnswer = retainedUnits(state.units, count);
+				// With a new question after an interrupted continuation, even an
+				// unchanged prefix may still have one unsummarized question.
+				const pending = retainedUnits(state.units, already, old?.retainedQuestionId).slice(0, -1);
+				if (count === already && !pending.some(unit => !retainedUnitsForAnswer.includes(unit))) { throw new BeaconPreparationError(); }
+				const tail = retainedUnitsForAnswer.flatMap(unit => [...unit.messages]);
 				const last = prefix.at(-1)!;
 				const candidate: BeaconCompaction = { schemaVersion: 1, coveredThrough: { messageId: last.messageId, unit: last.unitIndex }, prefixSha256: prefixFingerprint(prefix), summary: '', createdAt: 0, ...(old ? { inputCompaction: { prefixSha256: old.prefixSha256, summarySha256: beaconFingerprint(old.summary) } } : {}) };
+				if (retainedUnitsForAnswer.length > 1) { candidate.retainedQuestionId = retainedUnitsForAnswer[0].messageId; }
 				// Reserve the unchanged answer contract and retained question/tool batch,
 				// including media, before assigning the summary's share of the 60% goal.
 				const retained = measureBeaconRequest(prepared(prompt.system, prepareMessages(projectCompaction(state.units, candidate)), declarations));
 				const summaryTargetTokens = Math.max(0, measured.target - retained.estimatedInput);
 				requestPhase = 'compaction';
-				try { candidate.summary = (await compactBeaconContext({ model, prepared: { ...input, phase: 'compaction' }, units: prefix.slice(already), old, tail, context: capabilities.tools ? context?.compactionView?.() : undefined, parameters: connection.parameters, providerOptions, prepareMessages, steps, summaryTargetTokens }, requestSignal)).summary; }
+				try { candidate.summary = (await compactBeaconContext({ model, prepared: { ...input, phase: 'compaction' }, units: pending, old, tail, context: capabilities.tools ? context?.compactionView?.() : undefined, parameters: connection.parameters, providerOptions, prepareMessages, steps, summaryTargetTokens }, requestSignal)).summary; }
 				finally { requestPhase = 'answer'; }
 				candidate.createdAt = Date.now();
 				projection = prepareMessages(projectCompaction(state.units, candidate));
@@ -560,6 +573,8 @@ export function createGenerator(readConnection: () => PromiseLike<Connection>, f
 			};
 			while (true) {
 				const checkpoint = () => ({ type: 'protocol' as const, sequence: protocol.consumedSequence, turn: { provider: connection.provider, baseURL: connection.baseURL, model: connection.model, messages: protocol.messages, stepEnds: protocol.stepEnds.slice(0, protocol.consumedSequence) } });
+				const streamStepId = () => protocol.stepEnds[protocol.consumedSequence]?.stepId ?? logicalStepId();
+				const activityDelta = (activity: ToolActivity) => ({ type: 'activity' as const, activity, logicalStepId: streamStepId() });
 				const attemptController = new AbortController();
 				let preparationFailed = false;
 				const result = streamText({
@@ -586,7 +601,12 @@ export function createGenerator(readConnection: () => PromiseLike<Connection>, f
 									if (!failures.has(part.toolCallId)) { failures.set(part.toolCallId, sdkToolFailure(part.error)); }
 								}
 							}
-							for (const part of step.content) { if (!requestSignal.aborted && part.type === 'tool-call' && failures.has(part.toolCallId)) { acceptTool(part.toolCallId, part.toolName, part.input, modelFailureOutput(failures.get(part.toolCallId)!)); } }
+							for (const part of step.content) {
+								if (!requestSignal.aborted && part.type === 'tool-call' && failures.has(part.toolCallId)) {
+									const failure = failures.get(part.toolCallId)!;
+									acceptTool(part.toolCallId, part.toolName, part.input, modelFailureOutput(failure), Object.hasOwn(tools, part.toolName) ? toolActivity(part.toolCallId, part.input, 'error', part.toolName, failure.code === 'invalid_arguments' ? 'invalid-input' : 'unavailable') : undefined);
+								}
+							}
 							newlyClosed = { count: step.response.messages.length, failures };
 							protocol.seal(normalizeNewToolFailures(step.response.messages, failures), logicalStepId());
 							generation?.acceptClosed({ requestId: generation.requestId, sequence: protocol.sequence, turn: { provider: connection.provider, baseURL: connection.baseURL, model: connection.model, messages: protocol.closedMessages, stepEnds: protocol.stepEnds }, stepEnds: protocol.stepEnds });
@@ -604,7 +624,23 @@ export function createGenerator(readConnection: () => PromiseLike<Connection>, f
 							const name = event.toolCall.toolName, result = event.toolOutput;
 							if (result.type === 'tool-error' && requestSignal.aborted) { return; }
 							const output = result.type === 'tool-error' ? modelFailureOutput(sdkToolFailure(result.error)) : name === 'inspectFile' ? fileModelOutput(result.output as FileOutput) : name === 'browseWeb' ? webModelOutput(result.output as WebOutput) : contextModelOutput(name as BeaconContextToolName, result.output as ContextOutput);
-							acceptTool(event.toolCall.toolCallId, name, event.toolCall.input, output);
+							let error: ToolError | undefined;
+							let detail: ToolResultDelta | undefined;
+							if (result.type === 'tool-error') { error = InvalidToolInputError.isInstance(result.error) ? 'invalid-input' : 'unavailable'; }
+							else if (name === 'inspectFile') {
+								const value = result.output as FileOutput;
+								error = value.ok === true ? undefined : toolErrorCode(value.code);
+								detail = fileResult(event.toolCall.toolCallId, event.toolCall.input, value);
+							}
+							else if (name === 'browseWeb') {
+								const value = result.output as WebOutput;
+								if (value.ok) { detail = { type: 'web-result', sources: value.sources }; }
+								else { error = value.error; }
+							}
+							else { const value = result.output as ContextOutput; error = !value.error ? undefined : toolErrorCode(typeof value.error === 'object' ? value.error.code : value.error); }
+							const activity = Object.hasOwn(tools, name) ? toolActivity(event.toolCall.toolCallId, event.toolCall.input, error ? 'error' : 'complete', name, error) : undefined;
+							// Stop may retire the consumer before the stream delivers these details.
+							acceptTool(event.toolCall.toolCallId, name, event.toolCall.input, output, activity, detail);
 						} catch (error) { observerError = error; }
 					},
 					tools: Object.keys(tools).length ? tools : undefined,
@@ -636,31 +672,31 @@ export function createGenerator(readConnection: () => PromiseLike<Connection>, f
 							rejected.delete(part.toolCallId);
 							if (part.invalid) { rejected.set(part.toolCallId, sdkToolFailure(part.error)); }
 							protocol.call({ type: 'tool-call', toolCallId: part.toolCallId, toolName: part.toolName, input: part.input, providerOptions: part.providerMetadata });
-							if (Object.hasOwn(tools, part.toolName)) { yield { type: 'activity', activity: toolActivity(part.toolCallId, part.input, 'running', part.toolName) }; }
+							if (Object.hasOwn(tools, part.toolName)) { yield activityDelta(toolActivity(part.toolCallId, part.input, 'running', part.toolName)); }
 						}
 						if (part.type === 'tool-result' && part.toolName === 'inspectFile') {
 							const output = part.output as FileOutput;
 							protocol.result({ type: 'tool-result', toolCallId: part.toolCallId, toolName: part.toolName, output: fileModelOutput(output), providerOptions: part.providerMetadata });
 							yield checkpoint();
-							yield { type: 'tool-result', result: { id: part.toolCallId, path: toolActivity(part.toolCallId, part.input, 'complete').path, input: part.input as FileInput, output } };
-							yield { type: 'activity', activity: toolActivity(part.toolCallId, part.input, output?.ok === true ? 'complete' : 'error', part.toolName, output?.ok === true ? undefined : toolErrorCode(output?.code)) };
+							if (!accepted.has(`${streamStepId()}:${part.toolCallId}`)) { yield fileResult(part.toolCallId, part.input, output); }
+							yield activityDelta(toolActivity(part.toolCallId, part.input, output?.ok === true ? 'complete' : 'error', part.toolName, output?.ok === true ? undefined : toolErrorCode(output?.code)));
 						}
 						if (part.type === 'tool-result' && part.toolName === 'browseWeb') {
 							const output = part.output as WebOutput;
 							protocol.result({ type: 'tool-result', toolCallId: part.toolCallId, toolName: part.toolName, output: webModelOutput(output), providerOptions: part.providerMetadata });
 							yield checkpoint();
-							if (output.ok) { yield { type: 'web-result', sources: output.sources }; }
-							yield { type: 'activity', activity: toolActivity(part.toolCallId, part.input, output.ok ? 'complete' : 'error', part.toolName, output.ok ? undefined : output.error) };
+							if (output.ok && !accepted.has(`${streamStepId()}:${part.toolCallId}`)) { yield { type: 'web-result', sources: output.sources }; }
+							yield activityDelta(toolActivity(part.toolCallId, part.input, output.ok ? 'complete' : 'error', part.toolName, output.ok ? undefined : output.error));
 						}
 						if (part.type === 'tool-result' && contextToolNames.includes(part.toolName as BeaconContextToolName)) {
 							const output = part.output as ContextOutput;
 							protocol.result({ type: 'tool-result', toolCallId: part.toolCallId, toolName: part.toolName, output: contextModelOutput(part.toolName as BeaconContextToolName, output), providerOptions: part.providerMetadata });
 							yield checkpoint();
-							yield { type: 'activity', activity: toolActivity(part.toolCallId, part.input, !output.error ? 'complete' : 'error', part.toolName, !output.error ? undefined : toolErrorCode(typeof output.error === 'object' ? output.error.code : output.error)) };
+							yield activityDelta(toolActivity(part.toolCallId, part.input, !output.error ? 'complete' : 'error', part.toolName, !output.error ? undefined : toolErrorCode(typeof output.error === 'object' ? output.error.code : output.error)));
 						}
 						if (part.type === 'tool-error' && !requestSignal.aborted) {
 							protocol.result({ type: 'tool-result', toolCallId: part.toolCallId, toolName: part.toolName, output: modelFailureOutput(rejected.get(part.toolCallId) ?? sdkToolFailure(part.error)), providerOptions: part.providerMetadata }); yield checkpoint();
-							if (Object.hasOwn(tools, part.toolName)) { yield { type: 'activity', activity: toolActivity(part.toolCallId, part.input, 'error', part.toolName, rejected.get(part.toolCallId)?.code === 'invalid_arguments' || InvalidToolInputError.isInstance(part.error) ? 'invalid-input' : 'unavailable') }; }
+							if (Object.hasOwn(tools, part.toolName)) { yield activityDelta(toolActivity(part.toolCallId, part.input, 'error', part.toolName, rejected.get(part.toolCallId)?.code === 'invalid_arguments' || InvalidToolInputError.isInstance(part.error) ? 'invalid-input' : 'unavailable')); }
 						}
 						if (part.type === 'error') { throw part.error; }
 						if (part.type === 'finish' && part.finishReason !== 'stop') { throw new Error('incomplete-response'); }

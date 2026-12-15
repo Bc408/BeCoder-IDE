@@ -5,7 +5,6 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { fileURLToPath } from 'url';
 import type { SourceLookupRequest } from 'becoder-source';
 import { assertIdentity, captureSourceFile, captureSourceRoot, ordinary, pathKey, snapshotTarget } from './sourcePaths';
 
@@ -24,26 +23,29 @@ export function locateSourceFile(request: SourceLookupRequest): { sourcePath?: s
 		check();
 		let identity: fs.BigIntStats;
 		try { identity = ordinary(child, true); } catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || request.associatedSourceUri !== undefined) { throw error; }
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
 			check(); return { assertCurrent: check };
 		}
 		if (pathKey(path.dirname(fs.realpathSync.native(child))) !== pathKey(fs.realpathSync.native(folder))) { throw new Error('The source directory escaped the workspace.'); }
 		directories.push({ value: child, identity }); folder = child;
 	}
-	let source: string | undefined;
-	if (request.associatedSourceUri !== undefined) {
-		source = fileURLToPath(request.associatedSourceUri);
-		if (pathKey(path.dirname(source)) !== pathKey(folder) || !['.c', '.cpp', '.cc', '.cxx'].includes(path.extname(source).toLowerCase())) { throw new Error('Invalid associated source.'); }
-	} else {
+	const uniqueSource = () => {
 		const candidates = fs.readdirSync(folder).filter(name => {
 			const extension = path.extname(name);
 			return ['.c', '.cpp', '.cc', '.cxx'].includes(extension.toLowerCase()) && pathKey(name.slice(0, -extension.length)) === pathKey(target.stem);
 		});
 		if (candidates.length > 1) { throw new Error('oj-connect-source-ambiguous'); }
-		if (candidates.length) { source = path.join(folder, candidates[0]); }
-	}
+		return candidates.length ? path.join(folder, candidates[0]) : undefined;
+	};
+	const source = uniqueSource();
 	check();
 	if (!source) { return { assertCurrent: check }; }
 	const file = captureSourceFile(source, folder);
-	return { sourcePath: file.sourcePath, assertCurrent: () => { check(); file.assertCurrent(); } };
+	return {
+		sourcePath: file.sourcePath,
+		assertCurrent: () => {
+			check(); file.assertCurrent();
+			if (uniqueSource() !== source) { throw new Error('The source file changed.'); }
+		}
+	};
 }

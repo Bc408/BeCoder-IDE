@@ -6,9 +6,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
-import { ImportedProblem, parseImportedProblem, problemIdentity, sourceProblemIdentity, sampleProblem, CphSampleProblem } from './problem';
+import { ImportedProblem, parseImportedProblem, sourceProblemIdentity, hasKnownProblemIdentity, sampleProblem, CphSampleProblem } from './problem';
 import { acquireWorkspaceLease } from './workspaceLease';
-import { pathToFileURL } from 'url';
 import type { SourceImportLease } from 'becoder-source';
 
 export interface StoredProblem extends ImportedProblem {
@@ -29,8 +28,12 @@ export interface ProblemSnapshot {
 	readonly metadataPath: string;
 }
 
+export type AssociationPhase = 'beforeCreate' | 'existing';
+export type ExactRecord = { readonly kind: 'missing' } | { readonly kind: 'invalid' | 'unreadable' }
+	| ({ readonly kind: 'valid' } & ProblemSnapshot);
+
 export class ProblemStoreError extends Error {
-	constructor(readonly code: 'busy' | 'unsafe-path' | 'invalid-data' | 'changed' | 'ambiguous', detail: string) {
+	constructor(readonly code: 'busy' | 'unsafe-path' | 'invalid-data' | 'changed' | 'invalid-record' | 'unreadable-record' | 'association-conflict' | 'association-unverified', detail: string) {
 		super(detail);
 	}
 }
@@ -58,6 +61,20 @@ function ordinary(candidate: string, directory = false): fs.Stats {
 		throw new ProblemStoreError('unsafe-path', candidate);
 	}
 	return stat;
+}
+
+function ordinaryIfPresent(candidate: string, directory = false): fs.Stats | undefined {
+	try { return ordinary(candidate, directory); } catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') { return undefined; }
+		throw error;
+	}
+}
+
+function assertIdentity(candidate: string, expected: fs.Stats | undefined, directory = false): void {
+	const current = ordinaryIfPresent(candidate, directory);
+	if (current?.dev !== expected?.dev || current?.ino !== expected?.ino) {
+		throw new ProblemStoreError('changed', candidate);
+	}
 }
 
 function readMetadata(candidate: string): string {
@@ -152,61 +169,6 @@ export class ProblemStore {
 			tests: value.tests.map((item: { id: number; input: string; output: string }) => ({ id: item.id, input: item.input, output: item.output })) };
 	}
 
-	private find(url: string): { file: string; raw: string; problem: StoredProblem } | undefined {
-		this.checkDataDirectory();
-		let found: { file: string; raw: string; problem: StoredProblem } | undefined;
-		for (const name of fs.readdirSync(this.dataDirectory).filter(name => name.endsWith('.prob'))) {
-			const file = path.join(this.dataDirectory, name);
-			const raw = readMetadata(file);
-			let value;
-			try {
-				value = JSON.parse(raw);
-			} catch {
-				throw new ProblemStoreError('invalid-data', file);
-			}
-			if (typeof value?.url !== 'string') {
-				throw new ProblemStoreError('invalid-data', file);
-			}
-			// Local CPH tasks use a filesystem path as URL; leave them untouched.
-			if (value.local === true) {
-				continue;
-			}
-			if (sourceProblemIdentity(value.url) !== sourceProblemIdentity(url)) {
-				continue;
-			}
-			if (found) {
-				throw new ProblemStoreError('ambiguous', url);
-			}
-			const problem = this.decode(raw);
-			ordinary(problem.srcPath);
-			found = { file, raw, problem };
-		}
-		return found;
-	}
-
-	/** The current same-problem record is a readonly candidate, never a fallback hint. */
-	readImportSource(problem: ImportedProblem): { readonly sourceUri: string; assertCurrent(): void } | undefined {
-		this.checkRoot();
-		if (!fs.existsSync(this.dataDirectory)) { return undefined; }
-		const directory = fs.lstatSync(this.dataDirectory, { bigint: true });
-		const found = this.find(problemIdentity(problem.url));
-		if (!found) { return undefined; }
-		const source = this.existingSource(found.problem.srcPath);
-		const identity = fs.lstatSync(source, { bigint: true });
-		const metadata = fs.lstatSync(found.file, { bigint: true });
-		return Object.freeze({ sourceUri: pathToFileURL(source).href, assertCurrent: () => {
-			this.checkDataDirectory();
-			const currentDirectory = fs.lstatSync(this.dataDirectory, { bigint: true });
-			const currentMetadata = fs.lstatSync(found.file, { bigint: true });
-			const currentSource = fs.lstatSync(this.existingSource(source), { bigint: true });
-			if (currentDirectory.dev !== directory.dev || currentDirectory.ino !== directory.ino || currentMetadata.dev !== metadata.dev || currentMetadata.ino !== metadata.ino
-				|| currentSource.dev !== identity.dev || currentSource.ino !== identity.ino || readMetadata(found.file) !== found.raw) {
-				throw new ProblemStoreError('changed', 'The problem association changed.');
-			}
-		} });
-	}
-
-	/** Resolve only a case alias of the same ordinary file in this exact directory. */
 	private existingSource(source: string): string {
 		const identity = fs.lstatSync(source, { bigint: true });
 		if (identity.isSymbolicLink() || !identity.isFile() || identity.nlink !== 1n) { throw new ProblemStoreError('unsafe-path', source); }
@@ -220,36 +182,88 @@ export class ProblemStore {
 		return canonical;
 	}
 
-	load(source: string): ProblemSnapshot | undefined {
+	/** Only the nominated path may be absent, and only before exclusive creation. */
+	private readExact(source: string, phase: AssociationPhase): ExactRecord {
 		this.checkRoot();
-		if (path.dirname(source) !== this.root) { throw new ProblemStoreError('unsafe-path', source); }
-		if (fs.existsSync(source)) { source = this.existingSource(source); }
-		if (!fs.existsSync(this.dataDirectory)) { return undefined; }
-		this.checkDataDirectory();
-		const file = path.join(this.dataDirectory, metadataName(source));
-		if (!fs.existsSync(file)) { return undefined; }
-		const raw = readMetadata(file);
-		const problem = this.decode(raw);
-		if (problem.srcPath !== source) { throw new ProblemStoreError('invalid-data', file); }
-		ordinary(source);
-		return { problem, revision: hash(raw), metadataPath: file };
+		if (path.dirname(source) !== this.root || !/\.(c|cpp|cc|cxx)$/i.test(source)) { throw new ProblemStoreError('unsafe-path', source); }
+		const sourceIdentity = phase === 'beforeCreate' ? ordinaryIfPresent(source) : ordinary(source);
+		if (sourceIdentity) { source = this.existingSource(source); }
+		const directory = ordinaryIfPresent(this.dataDirectory, true);
+		const metadataPath = path.join(this.dataDirectory, metadataName(source));
+		let metadata: fs.Stats | undefined;
+		try {
+			if (!directory) { return { kind: 'missing' }; }
+			this.checkDataDirectory();
+			metadata = ordinaryIfPresent(metadataPath);
+			if (!metadata) { return { kind: 'missing' }; }
+			if (metadata.size > 8 * 1024 * 1024) { return { kind: 'invalid' }; }
+			let raw: string;
+			try {
+				raw = fs.readFileSync(metadataPath, 'utf8');
+			} catch (error) {
+				// Only a read failure on the verified ordinary record is a recoverable data error.
+				if (!['EACCES', 'EPERM', 'EBUSY', 'EIO'].includes((error as NodeJS.ErrnoException).code ?? '')) { throw error; }
+				return { kind: 'unreadable' };
+			}
+			let problem: StoredProblem;
+			try { problem = this.decode(raw); } catch (error) {
+				if (error instanceof ProblemStoreError && error.code !== 'invalid-data') { throw error; }
+				return { kind: 'invalid' };
+			}
+			if (problem.srcPath !== source) { return { kind: 'invalid' }; }
+			return { kind: 'valid', problem, revision: hash(raw), metadataPath };
+		} finally {
+			this.checkRoot();
+			assertIdentity(source, sourceIdentity);
+			assertIdentity(this.dataDirectory, directory, true);
+			if (directory) { assertIdentity(metadataPath, metadata); }
+		}
 	}
 
-	/** Preserve CPH's local-problem workflow while treating the existing source as user-owned. */
+	async inspectExact(source: string, phase: AssociationPhase): Promise<ExactRecord> {
+		return this.readExact(source, phase);
+	}
+
+	load(source: string): ProblemSnapshot | undefined {
+		return this.readSnapshot(source, 'existing');
+	}
+
+	private readSnapshot(source: string, phase: AssociationPhase): ProblemSnapshot | undefined {
+		const record = this.readExact(source, phase);
+		switch (record.kind) {
+			case 'missing': return undefined;
+			case 'invalid': throw new ProblemStoreError('invalid-record', 'The local CPH sample data is invalid.');
+			case 'unreadable': throw new ProblemStoreError('unreadable-record', 'The local CPH sample data could not be read.');
+			case 'valid': return { problem: record.problem, revision: record.revision, metadataPath: record.metadataPath };
+		}
+	}
+
+	checkImport(source: string, phase: AssociationPhase, url: string): ProblemSnapshot | undefined {
+		const exact = this.readSnapshot(source, phase);
+		if (exact && !exact.problem.local && sourceProblemIdentity(exact.problem.url) !== sourceProblemIdentity(url)) {
+			if (!hasKnownProblemIdentity(exact.problem.url) || !hasKnownProblemIdentity(url)) {
+				throw new ProblemStoreError('association-unverified', 'The existing CPH problem link could not be verified. Its samples were kept.');
+			}
+			throw new ProblemStoreError('association-conflict', 'The selected source is already associated with a different problem.');
+		}
+		return exact;
+	}
+
 	async createLocal(source: string): Promise<ProblemSnapshot> {
 		this.checkRoot();
 		if (path.dirname(source) !== this.root) { throw new ProblemStoreError('unsafe-path', source); }
 		source = this.existingSource(source);
-		if (fs.existsSync(this.dataDirectory)) {
-			this.checkDataDirectory();
-			const existing = this.load(source);
-			if (existing) { return existing; }
-		} else {
-			fs.mkdirSync(this.dataDirectory);
-			this.checkDataDirectory();
-		}
+		const sourceIdentity = ordinary(source);
+		const current = this.load(source);
+		if (current) { return current; }
+		if (!ordinaryIfPresent(this.dataDirectory, true)) { fs.mkdirSync(this.dataDirectory); }
+		this.checkDataDirectory();
+		const directoryIdentity = ordinary(this.dataDirectory, true);
 		const release = await acquireWorkspaceLease(this.root);
 		try {
+			this.checkDataDirectory();
+			assertIdentity(this.dataDirectory, directoryIdentity, true);
+			assertIdentity(source, sourceIdentity);
 			const existing = this.load(source);
 			if (existing) { return existing; }
 			const problem: StoredProblem = {
@@ -361,17 +375,16 @@ export class ProblemStore {
 		};
 		try {
 			check();
-			const exact = this.load(target.source);
-			if (exact && !exact.problem.local && sourceProblemIdentity(exact.problem.url) !== sourceProblemIdentity(problem.url)) { throw new ProblemStoreError('invalid-data', 'The selected source is already associated with a different problem.'); }
-
-			const existing = exact && { file: exact.metadataPath, raw: readMetadata(exact.metadataPath), problem: exact.problem };
+			const existing = this.checkImport(target.source, 'existing', problem.url);
 			if (existing) {
+				const identity = ordinary(existing.metadataPath);
+				const checkExisting = () => {
+					check();
+					assertIdentity(existing.metadataPath, identity);
+					if (hash(readMetadata(existing.metadataPath)) !== existing.revision) { throw new ProblemStoreError('changed', existing.metadataPath); }
+				};
 				const accepted = await confirmReplacement(structuredClone(existing.problem));
-				check();
-				if (hash(readMetadata(existing.file)) !== hash(existing.raw)) {
-					throw new ProblemStoreError('changed', existing.file);
-				}
-				ordinary(existing.problem.srcPath);
+				checkExisting();
 				if (!accepted) {
 					return { kind: 'kept', problem: existing.problem };
 				}
@@ -382,11 +395,8 @@ export class ProblemStore {
 				let published = false;
 				try {
 					// External applications do not honor our lease; recheck before publication.
-					check();
-					if (readMetadata(existing.file) !== existing.raw) {
-						throw new ProblemStoreError('changed', existing.file);
-					}
-					fs.renameSync(temporary, existing.file);
+					checkExisting();
+					fs.renameSync(temporary, existing.metadataPath);
 					published = true;
 				} finally {
 					if (!published) {
@@ -400,31 +410,17 @@ export class ProblemStore {
 			const stored = { ...this.withSource(problem, source), ...(target.defaults ? { localLimitDefaults: target.defaults } : {}) };
 			check();
 			const metadata = path.join(this.dataDirectory, metadataName(source));
-			const previous = fs.existsSync(metadata) ? readMetadata(metadata) : undefined;
-			if (previous !== undefined) { this.decode(previous); }
 			const temporary = path.join(this.dataDirectory, `.becoder-${token}.tmp`);
 			fs.writeFileSync(temporary, JSON.stringify(stored), { flag: 'wx' });
 			const identity = ordinary(temporary);
-			let published = false;
 			try {
 				check();
-				const current = fs.lstatSync(this.existingSource(source), { bigint: true });
-				if (current.dev !== sourceIdentity.dev || current.ino !== sourceIdentity.ino) { throw new ProblemStoreError('changed', source); }
-				if (previous === undefined) {
-					// Exclusive creation also protects metadata appearing after the initial check.
-					fs.copyFileSync(temporary, metadata, fs.constants.COPYFILE_EXCL);
-				} else {
-					if (readMetadata(metadata) !== previous) { throw new ProblemStoreError('changed', metadata); }
-					fs.renameSync(temporary, metadata);
-					published = true;
-				}
+				// Never replace a record that appeared after observing a missing association.
+				fs.copyFileSync(temporary, metadata, fs.constants.COPYFILE_EXCL);
 			} finally {
-				if (!published) {
-					this.checkDataDirectory();
-					this.removeTemporary(temporary, identity);
-				}
+				this.removeTemporary(temporary, identity);
 			}
-			return { kind: previous === undefined ? 'created' : 'replaced', problem: stored };
+			return { kind: 'created', problem: stored };
 		} finally {
 			await release?.();
 		}

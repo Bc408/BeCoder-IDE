@@ -32,6 +32,7 @@ async function fixture(t: TestContext) {
 	const none = () => ({ dispose() { } });
 	const uri = (source: string) => ({ scheme: 'file', fsPath: source, toString: () => pathToFileURL(source).href });
 	const documents = sources.map(source => ({ uri: uri(source), languageId: 'cpp', getText: () => fs.readFileSync(source, 'utf8'), save: async () => true }));
+	let runs = 0;
 	let view: any, finish!: () => void, started!: () => void, held = false;
 	const running = new Promise<void>(resolve => { started = resolve; });
 	const vscode = {
@@ -55,6 +56,7 @@ async function fixture(t: TestContext) {
 			return { CphExecutor: class {
 				constructor(private readonly options: any) { }
 				async judge(problem: any, source: string) {
+					runs++;
 					await this.options.prepareCompilation(source, 'private.exe', root);
 					started();
 					if (held) { await new Promise<void>(resolve => { finish = resolve; }); }
@@ -71,7 +73,7 @@ async function fixture(t: TestContext) {
 	await new Promise(resolve => setImmediate(resolve));
 	view.view = { webview: { postMessage: async (message: unknown) => { messages.push(message); return true; } } };
 	return {
-		api, view, sources, documents, store, commands, messages, errors, running,
+		api, view, sources, documents, store, commands, messages, errors, running, get runs() { return runs; },
 		hold: () => { held = true; }, finish: () => finish(),
 		focus: (index: number) => { vscode.window.activeTextEditor = { document: documents[index] }; changed.fire(vscode.window.activeTextEditor); },
 		close: (index: number) => closed.fire(documents[index]),
@@ -133,4 +135,28 @@ test('explicit CPH import preflight rejects running, dirty or untrusted state be
 	await assert.rejects(f.commands.get('_becoder.cph.importSamplesForSource')!({}), /Save the edited samples/);
 	f.untrust();
 	assert.throws(() => f.api.assertImportAvailable(), /Trust this workspace/);
+});
+
+test('malformed local data blocks the shortcut, active judge and explicit creation', async t => {
+	const f = await fixture(t), [source] = f.sources, snapshot = f.store.load(source)!;
+	fs.writeFileSync(snapshot.metadataPath, '{');
+	await assert.rejects(f.commands.get('becoder.cph.runTestCases')!(), /local CPH sample data is invalid/);
+	await assert.rejects(f.commands.get('becoder.cph.openCurrent')!(), /local CPH sample data is invalid/);
+	await f.run();
+	assert.strictEqual(f.runs, 0);
+	assert.strictEqual(fs.readFileSync(snapshot.metadataPath, 'utf8'), '{');
+	assert.deepStrictEqual(await f.api.inspectSourceAssociation(pathToFileURL(source).href, 'existing'), { kind: 'invalid' });
+});
+
+test('the OJ inspection gives only exact identity information and enforces workspace trust', async t => {
+	const f = await fixture(t), [source] = f.sources, stored = f.store.load(source)!;
+	const uri = pathToFileURL(source).href;
+	assert.deepStrictEqual(await f.api.inspectSourceAssociation(uri, 'existing'), { kind: 'valid', url: source, local: true, revision: stored.revision });
+	const missing = path.join(f.store.root, 'new.cpp');
+	assert.deepStrictEqual(await f.api.inspectSourceAssociation(pathToFileURL(missing).href, 'beforeCreate'), { kind: 'missing' });
+	assert.strictEqual(fs.existsSync(missing), false);
+	await assert.rejects(f.api.inspectSourceAssociation(pathToFileURL(missing).href, 'existing'), { code: 'ENOENT' });
+	await assert.rejects(f.api.inspectSourceAssociation(pathToFileURL(path.join(f.store.root, '..', 'outside.cpp')).href, 'beforeCreate'), { code: 'unsafe-path' });
+	f.untrust();
+	await assert.rejects(f.api.inspectSourceAssociation(uri, 'existing'), { code: 'unsafe-path' });
 });

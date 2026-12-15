@@ -3,7 +3,7 @@
  *  Licensed under GPL-3.0-or-later. See LICENSE in the project root.
  *--------------------------------------------------------------------------------------------*/
 
-import { ImportedProblem, parseImportedProblem, sourceProblemIdentity } from './problem';
+import { ImportedProblem, parseImportedProblem } from './problem';
 import { ImportResult, ProblemStore, ProblemStoreError, StoredProblem, safeSourceName } from './problemStore';
 import { problemDisplayName, problemFileStem } from './importPreferences';
 import type { SourcePreparationApi, SourceTarget, SourceImportLease } from 'becoder-source';
@@ -112,28 +112,23 @@ export class ImportController {
 				return store;
 			};
 			const initialStore = readStore();
-			const association = initialStore?.readImportSource(problem);
-			const checkAssociation = () => {
-				assertCurrent(); initialStore?.assertCurrent(); association?.assertCurrent();
-				if (!association && readStore()?.readImportSource(problem)) { throw new ProblemStoreError('changed', 'The problem association changed.'); }
-			};
-			checkAssociation();
+			const checkDirectory = () => { assertCurrent(); initialStore?.assertCurrent(); };
 			const source = await sources.prepareSource({ root: folder, target, signal: controller.signal,
-				associatedSourceUri: association?.sourceUri,
 				presentation: presentation ? { kind: 'problem', ...presentation } : { kind: 'beside' },
-				assertCurrent: checkAssociation,
-				assertAssociation: async uri => {
-					checkAssociation();
-					const current = readStore()?.load(fileURLToPath(uri));
-					if (current && !current.problem.local && sourceProblemIdentity(current.problem.url) !== sourceProblemIdentity(problem.url)) { throw new ProblemStoreError('invalid-data', 'The selected source is already associated with a different problem.'); }
+				assertCurrent: checkDirectory,
+				assertAssociation: async (sourceUri, phase) => {
+					checkDirectory();
+					const current = readStore();
+					if (!current) { throw new ProblemStoreError('changed', 'The source directory is unavailable.'); }
+					current.checkImport(fileURLToPath(sourceUri), phase, problem.url);
 				}
 			});
-			checkAssociation();
+			checkDirectory();
 			const store = readStore();
 			if (!store) { throw new ProblemStoreError('changed', 'The source directory is unavailable.'); }
 			const result = await store.importProblem(problem, async existing => {
-				const accepted = await this.host.confirmReplacement(existing); checkAssociation(); return accepted;
-			}, controller.signal, { source: fileURLToPath(source.sourceUri) }, store === rootStore ? rootLease : undefined, checkAssociation);
+				const accepted = await this.host.confirmReplacement(existing); checkDirectory(); return accepted;
+			}, controller.signal, { source: fileURLToPath(source.sourceUri) }, store === rootStore ? rootLease : undefined, checkDirectory);
 			assertCurrent(); store.assertCurrent();
 			await this.host.showProblem(result, controller.signal, presentation);
 			assertCurrent();

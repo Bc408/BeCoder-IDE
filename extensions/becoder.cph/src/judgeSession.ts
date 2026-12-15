@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as path from 'path';
-import { ProblemStore, ProblemSnapshot } from './problemStore';
+import { ProblemStore, ProblemStoreError, ProblemSnapshot } from './problemStore';
 import { JudgeRun } from './execution';
 import { ImportedProblem } from './problem';
 
@@ -66,6 +66,9 @@ export class JudgeSession {
 			await this.saveSource(snapshot.problem.srcPath);
 			if (this.disposed) { throw new Error('CPH closed.'); }
 			if (this.cancelled) { throw new Error('CPH request cancelled.'); }
+			if (this.store.load(snapshot.problem.srcPath)?.revision !== snapshot.revision) {
+				throw new ProblemStoreError('changed', 'Problem changed. Reopen it before running samples.');
+			}
 			const run = await this.engine.judge({ ...snapshot.problem, tests: selected }, snapshot.problem.srcPath, compileOnly, selected.map(sample => snapshot.problem.tests.indexOf(sample) + 1), id === undefined ? 'test-all' : 'test-one');
 			return { run, ids: selected.map(sample => sample.id) };
 		} finally { this.running = false; }

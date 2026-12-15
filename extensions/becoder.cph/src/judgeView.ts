@@ -10,11 +10,19 @@ import { stripVTControlCharacters } from 'util';
 import * as vscode from 'vscode';
 import { CheckerRun, CphExecutor, JudgeRun } from './execution';
 import { JudgeSession } from './judgeSession';
-import { StoredProblem, ProblemStore } from './problemStore';
+import { StoredProblem, ProblemStore, ProblemStoreError } from './problemStore';
 import { displayOutput } from './outputPresentation';
 import { acquireWorkspaceLease } from './workspaceLease';
 import { diffOutput, DiffResult } from './diffOutput';
 import type { RunnerCompilerApi, RuntimeEvidence } from './toolchain';
+
+export function localSampleError(error: unknown): unknown {
+	if (error instanceof ProblemStoreError) {
+		if (error.code === 'invalid-record') { error.message = vscode.l10n.t('The local CPH sample data is invalid.'); }
+		if (error.code === 'unreadable-record') { error.message = vscode.l10n.t('The local CPH sample data could not be read.'); }
+	}
+	return error;
+}
 
 const labels: Record<string, [string, string]> = {
 	usageInstructions: ['Usage Instructions', '使用说明'], invocationFormat: ['Invocation Format', '调用格式'], documentation: ['Documentation', '文档'],
@@ -202,7 +210,8 @@ export class JudgeView implements vscode.WebviewViewProvider, vscode.Disposable 
 		} catch (error) {
 			// Keep the existing session intact and let the user retry the failed target.
 			this.switchReady = false;
-			this.message = vscode.l10n.t('CPH request failed: {0}', error instanceof Error ? error.message : String(error));
+			const failure = localSampleError(error);
+			this.message = vscode.l10n.t('CPH request failed: {0}', failure instanceof Error ? failure.message : String(failure));
 			await this.publish();
 			return;
 		}
@@ -398,7 +407,8 @@ export class JudgeView implements vscode.WebviewViewProvider, vscode.Disposable 
 			}
 		} catch (error) {
 			failed = true;
-			this.message = vscode.l10n.t('CPH request failed: {0}', error instanceof Error ? error.message : String(error));
+			const failure = localSampleError(error);
+			this.message = vscode.l10n.t('CPH request failed: {0}', failure instanceof Error ? failure.message : String(failure));
 		} finally {
 			if (this.samplesSaved) { this.dirty = this.dirtyVersion !== dirtyVersion; }
 			this.beaconActivity = undefined; this.evidence = undefined; this.reportEvidenceFailure = undefined;

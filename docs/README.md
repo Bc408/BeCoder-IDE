@@ -24,6 +24,8 @@
 | [产品方向](../VISION.md) | 产品目的、体验目标与模块职责 |
 | [仓库规则](../AGENTS.md) · [开发指南](development.md) | 开发授权、检查、构建与贡献 |
 | [发行与安装维护](distribution.md) | 当前安装规则、数据所有权、载荷与发行入口 |
+| [取题、编码与 Beacon 启动设计](superpowers/specs/2026-12-15-programming-workflow-reliability-design.md) | [分模块实施计划与验证记录](superpowers/plans/2026-12-15-programming-workflow-reliability.md)，实际窗口体验待验收 |
+| [C/C++ 语言服务决策](c-cpp-language-services-decisions.md) | clangd 进程的保留与释放、GCC 实时诊断的触发与复用、验证边界 |
 | [Beacon 需求与架构](beacon/README.md) | 需求、工具合同、架构及实现／验证状态 |
 | [OJ Connect 产品与开发](oj-connect/README.md) | 当前五站范围、扩展与宿主职责及技术依据 |
 | [维护与历史记录](maintenance-history.md) | 专项结项、历次交付、设计与审查证据索引 |

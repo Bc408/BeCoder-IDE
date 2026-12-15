@@ -33,13 +33,16 @@ test('shared source targets retain Unicode and all existing suffixes', t => {
 	}
 });
 
-test('associated source never falls back after disappearance', t => {
+test('only the target stem can be selected, even with a stale association hint', t => {
 	const { locateSourceFile } = require('../src/sourceLocator');
-	const f = fixture(t); const source = path.join(f.root, 'old.c');
-	fs.writeFileSync(source, 'old'); fs.writeFileSync(path.join(f.root, '中文_题目.cpp'), 'new');
-	const request = { ...f.request, associatedSourceUri: pathToFileURL(source).href };
-	const found = locateSourceFile(request); assert.strictEqual(found.sourcePath, source);
-	fs.unlinkSync(source); assert.throws(() => found.assertCurrent()); assert.throws(() => locateSourceFile(request));
+	const f = fixture(t), old = path.join(f.root, 'old.c'), target = path.join(f.root, '中文_题目.cpp');
+	fs.writeFileSync(old, 'old'); fs.writeFileSync(target, 'new');
+	const request = { ...f.request, associatedSourceUri: pathToFileURL(old).href };
+	const found = locateSourceFile(request); assert.strictEqual(found.sourcePath, target);
+	fs.writeFileSync(path.join(f.root, '中文_题目.cc'), 'second');
+	assert.throws(() => locateSourceFile(request), /ambiguous/);
+	assert.throws(() => found.assertCurrent(), /ambiguous/);
+	fs.unlinkSync(target); assert.throws(() => found.assertCurrent());
 });
 
 test('ambiguous and redirected sources are rejected', t => {

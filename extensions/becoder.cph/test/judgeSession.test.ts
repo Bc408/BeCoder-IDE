@@ -102,3 +102,12 @@ test('zero samples, malformed edits and duplicate IDs never start the compiler',
 	await assert.rejects(session.run(current.revision, []), /No sample/);
 	assert.strictEqual(state.calls(), 0);
 });
+
+test('does not launch when metadata becomes invalid while the source is saved', async t => {
+	const state = await setup(t);
+	const session = new JudgeSession(state.engine, async () => { fs.writeFileSync(snapshot.metadataPath, '{'); });
+	const snapshot = session.open(state.source)!;
+	await assert.rejects(session.run(snapshot.revision, snapshot.problem.tests), { code: 'invalid-record' });
+	assert.strictEqual(state.calls(), 0);
+	assert.strictEqual(fs.readFileSync(snapshot.metadataPath, 'utf8'), '{');
+});

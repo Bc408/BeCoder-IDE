@@ -6,6 +6,15 @@
 import * as vscode from 'vscode';
 import { OperationError } from './operationError';
 function errorCode(error: unknown): string {
+	// CPH rechecks the exact record while an import awaits confirmation. Never display raw error text.
+	if (error instanceof Error) {
+		switch ((error as Error & { code?: unknown }).code) {
+			case 'invalid-record': return 'oj-connect-cph-invalid';
+			case 'unreadable-record': return 'oj-connect-cph-unreadable';
+			case 'association-unverified': return 'oj-connect-cph-unknown';
+			case 'association-conflict': return vscode.l10n.t('The selected source is already associated with a different problem.');
+		}
+	}
 	const message = error instanceof Error ? error.message : String(error);
 	return message === 'Sign in to Luogu in the browser.' ? 'luogu-login-required' : message;
 }
@@ -16,6 +25,10 @@ export function userError(error: unknown): string {
 	if (message === 'oj-connect-single-folder-required') { return vscode.l10n.t('Open a single local folder before using Get Problem or statement source actions.'); }
 	if (message === 'oj-connect-source-missing') { return vscode.l10n.t('No matching C/C++ source was found in the current problem directory. Click "Get Problem" on the official problem page, or check the problem directory and filename.'); }
 	if (message === 'oj-connect-source-ambiguous') { return vscode.l10n.t('Multiple C/C++ sources match this problem in its directory. Keep one matching source, then try again.'); }
+	if (message === 'oj-connect-cph-invalid') { return vscode.l10n.t('The local CPH sample record for this source is damaged. Check the record before continuing.'); }
+	if (message === 'oj-connect-cph-unreadable') { return vscode.l10n.t('The local CPH sample record for this source cannot be read. Check file permissions and try again.'); }
+	if (message === 'oj-connect-cph-unknown') { return vscode.l10n.t('The problem link in the local CPH record could not be verified. Samples were not imported.'); }
+	if (message === 'oj-connect-cph-check-failed') { return vscode.l10n.t('The local CPH association could not be verified. Check the workspace and source path, then try again.'); }
 	if (message === 'oj-connect-source-conflict') { return vscode.l10n.t('The source directory and filename conflict with its saved CPH problem link. Correct the association before continuing.'); }
 	if (message === 'translation-model-unavailable') { return vscode.l10n.t('Choose Microsoft Translator or an available model in Beacon Settings → Problem translation.'); }
 	if (message === 'translation-response-timeout') { return vscode.l10n.t('The translation service did not respond in time. The original statement is retained. Try again or choose another service.'); }

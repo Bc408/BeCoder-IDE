@@ -101,7 +101,7 @@ test('browser Get opens its editor URI, reuses the shortcut panel and retains CP
 				importCph: async () => { imports.push(layouts.at(-1)!); return { sourceColumn: 1, readingColumn: 2 }; }
 			});
 			const host: ImportHost = { folders: () => [workspace], directories: () => defaultDirectories, byContest: () => byContest,
-				sources: async () => shared, acquireLease: async root => ({ root, assertCurrent() { }, async release() { } }), withoutSourceFollowing: async operation => operation(),
+				sources: async () => shared, acquireLease: async root => ({ root, assertCurrent() { }, async release() { } }), assertAssociation: async () => { }, withoutSourceFollowing: async operation => operation(),
 				open: async (uri, document, signal, presentation) => { await panels.open(document, uri, await openTextDocument(URI.parse(uri)), () => !signal.aborted, presentation); }
 			};
 			const importer = new ImportController([adapter], host);

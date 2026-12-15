@@ -3,14 +3,17 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 'use strict';
+const os = require('os');
 const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const executable = path.resolve(process.argv[2]);
 const extension = path.resolve(__dirname, '..');
+const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-gcc-profile-'));
 const env = { ...process.env };
+delete env.VSCODE_PORTABLE;
 delete env.ELECTRON_RUN_AS_NODE;
-const child = spawn(executable, ['--new-window', '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes', `--extensionDevelopmentPath=${extension}`, `--extensionTestsPath=${path.join(__dirname, 'editorDiagnostics.cjs')}`], { env, windowsHide: true });
+const child = spawn(executable, ['--new-window', '--user-data-dir', path.join(temporary, 'user-data'), '--extensions-dir', path.join(temporary, 'extensions'), '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes', `--extensionDevelopmentPath=${extension}`, `--extensionTestsPath=${path.join(__dirname, 'editorDiagnostics.cjs')}`], { env, windowsHide: true });
 let output = '';
 child.stdout.on('data', data => output += data);
 child.stderr.on('data', data => output += data);
@@ -28,4 +31,5 @@ child.on('close', code => {
 	console.log(output.slice(-7000));
 	console.log(JSON.stringify({ code, timedOut }));
 	process.exitCode = timedOut ? 124 : code ?? 1;
+	fs.rmSync(temporary, { recursive: true, force: true, maxRetries: 3 });
 });

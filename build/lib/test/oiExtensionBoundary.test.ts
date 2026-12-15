@@ -1646,6 +1646,15 @@ suite('OI extension boundary', () => {
 		assert.ok(!fs.existsSync(path.join(repositoryRoot, 'resources', 'oi-defaults', 'first-run-preload.js')));
 	});
 
+	test('does not register application scoped window defaults', () => {
+		const manifest = readJson<{ contributes: { configurationDefaults: Record<string, unknown> } }>(path.join(extensionsRoot, 'becoder.setup', 'package.json'));
+		const defaults = manifest.contributes.configurationDefaults;
+		for (const key of ['window.systemColorTheme', 'window.titleBarStyle']) {
+			assert.strictEqual(Object.hasOwn(defaults, key), false, key);
+		}
+		assert.strictEqual(defaults['files.autoSave'], 'onFocusChange');
+	});
+
 	test('owns Stage 4.2 diagnostics in a private bundled GCC extension', () => {
 		const extensionPath = path.join(extensionsRoot, 'becoder.gcc-diagnostics');
 		const manifest = readJson<{

@@ -1,4 +1,7 @@
 {
+	"The existing CPH problem link could not be verified. Its samples were kept.": "无法核对当前源码关联的 CPH 题目链接，已保留原样例。",
+	"The local CPH sample data is invalid.": "当前源码的本地 CPH 样例数据损坏或格式无效。",
+	"The local CPH sample data could not be read.": "无法读取当前源码的本地 CPH 样例数据。",
 	"BeCoder Runner input control is unavailable.": "BeCoder Runner 输入控制服务不可用。",
 	"Another problem import or sample save is active in this workspace.": "当前工作区已有题目导入或样例保存操作，请结束后重新发起。",
 	"The browser import is no longer available.": "本次浏览器导入已失效，请重新发起。",

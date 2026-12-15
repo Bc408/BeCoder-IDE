@@ -41,13 +41,21 @@ export async function verifyCurrentEdits(document: vscode.TextDocument): Promise
 		respond = () => foreign;
 		await assert.rejects(edits.rename(document, new vscode.Position(0, 0), 'x', cancellation.token), /current document|当前文档/);
 		respond = () => { registry.configurationChanged(); return local; };
-		await assert.rejects(edits.rename(document, new vscode.Position(0, 0), 'x', cancellation.token), /current document|当前文档/);
+		assert.strictEqual(await edits.rename(document, new vscode.Position(0, 0), 'x', cancellation.token), undefined);
 		respond = () => [{ title: 'Foreign', edit: foreign }, { title: 'Resource', edit: { documentChanges: [{ kind: 'create', uri: source }] } }, { title: 'Mixed', edit: local, command }, { title: 'Unknown', command: { ...command, command: 'server.unsupported' } }];
 		assert.ok((await provide()).every(action => action.disabled && !action.command && !action.edit));
 		respond = () => [{ title: 'Resolve', data: {} }];
 		const [unresolved] = await provide();
 		respond = () => { registry.configurationChanged(); return { title: 'Late', edit: local }; };
-		await assert.rejects(edits.resolve(unresolved, cancellation.token), /current document|当前文档/);
+		assert.strictEqual(await edits.resolve(unresolved, cancellation.token), undefined);
+		respond = () => [{ title: 'Cancel resolve', data: {} }];
+		const [cancelled] = await provide();
+		const cancelError = new protocol.ResponseError(protocol.LSPErrorCodes.RequestCancelled, 'cancelled');
+		respond = () => { throw cancelError; };
+		await assert.rejects(edits.resolve(cancelled, cancellation.token), error => error === cancelError);
+		respond = () => { registry.configurationChanged(); throw cancelError; };
+		assert.strictEqual(await edits.resolve(cancelled, cancellation.token), undefined);
+		assert.strictEqual(document.getText(), original);
 		for (const scenario of ['foreign', 'twice', 'late', 'failed']) {
 			respond = () => [{ title: scenario, command }];
 			const [action] = await provide();

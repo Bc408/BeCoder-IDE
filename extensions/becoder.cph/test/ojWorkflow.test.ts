@@ -33,8 +33,28 @@ async function acquireLease(root: string) {
 	const release = await acquireWorkspaceLease(root);
 	return { root, assertCurrent() { }, release };
 }
-function sharedHost(sources: SourcePreparationApi) {
-	return { sources: async () => sources, acquireLease, withoutSourceFollowing: async <T>(operation: () => Promise<T>) => operation() };
+type AssociationPhase = 'beforeCreate' | 'existing';
+type Inspection = { kind: 'missing' | 'invalid' | 'unreadable' } | { kind: 'valid'; local: boolean; url: string };
+const { browserProblem } = require(path.join(oj, 'browserProblem.js'));
+function sharedHost(sources: SourcePreparationApi, cph?: { inspectSourceAssociation(uri: string, phase: AssociationPhase): Promise<Inspection> }) {
+	const assertAssociation = async (uri: string, ref: { site: string; nativeId: string }, operation: 'get' | 'import' | 'submit', phase: AssociationPhase) => {
+		const source = fileURLToPath(uri);
+		const record = cph ? await cph.inspectSourceAssociation(uri, phase) : await new ProblemStore(path.dirname(source)).inspectExact(source, phase);
+		if (record.kind === 'missing') { return; }
+		if (record.kind !== 'valid') {
+			if (operation !== 'get') { throw new Error('Local CPH sample data is unavailable.'); }
+			return;
+		}
+		const association = 'problem' in record ? record.problem : record;
+		if (association.local) { return; }
+		const linked = browserProblem(association.url);
+		if (!linked) {
+			if (operation !== 'get') { throw new Error('Cannot verify the associated problem.'); }
+			return;
+		}
+		if (linked.site !== ref.site || linked.nativeId !== ref.nativeId) { throw new Error('The selected source is already associated with a different problem.'); }
+	};
+	return { sources: async () => sources, acquireLease, assertAssociation, withoutSourceFollowing: async <T>(operation: () => Promise<T>) => operation() };
 }
 const resolveDestination = async (folder: string, problem: { url: string }, destination: { settings?: { byContest: boolean } }) => sourceTarget(browserImportTarget(problem.url, () => directories, adapters, { root: folder, byContest: destination.settings?.byContest ?? false }));
 
@@ -45,6 +65,7 @@ test('browser CPH commands reuse the actual OJ target and preserve existing dirt
 	const commands = new Map<string, (...args: any[]) => Promise<any>>(), subscriptions: { dispose(): void }[] = [];
 	const shown: string[] = [], displayed: string[] = [];
 	let currentRoot = root, replace = false, dirty = false, busy = false, confirmations = 0;
+	let duringConfirmation: (() => void) | undefined;
 	let ojApi: any, cphApi: any, shared: SourcePreparationApi;
 	const event = () => ({ dispose() { } });
 	const uri = (filename: string) => ({ scheme: 'file', fsPath: filename, toString: () => pathToFileURL(filename).href });
@@ -60,7 +81,7 @@ test('browser CPH commands reuse the actual OJ target and preserve existing dirt
 		commands: { registerCommand: (name: string, action: (...args: any[]) => Promise<any>) => { commands.set(name, action); return event(); }, executeCommand: async (name: string, ...args: unknown[]) => name === '_becoder.ojConnect.prepareLayout' || name === '_becoder.ojConnect.readLayout' ? { sourceColumn: 1, readingColumn: 2 } : commands.get(name)?.(...args) },
 		window: { onDidChangeActiveTextEditor: event, registerWebviewViewProvider: event,
 			showTextDocument: async (document: { uri: { fsPath: string } }) => { shown.push(document.uri.fsPath); return { edit: async () => assert.fail('an existing dirty source cannot be edited') }; },
-			showWarningMessage: async () => { confirmations++; return replace ? 'Replace Samples' : undefined; }, showInformationMessage: async () => undefined }
+			showWarningMessage: async () => { confirmations++; duringConfirmation?.(); return replace ? 'Replace Samples' : undefined; }, showInformationMessage: async () => undefined }
 	};
 	Module._load = function (name: string, parent: any, ...rest: unknown[]) {
 		if (name === 'vscode') { return vscode; }
@@ -96,6 +117,16 @@ test('browser CPH commands reuse the actual OJ target and preserve existing dirt
 			assert.strictEqual((await importProblem()).kind, 'kept'); assert.strictEqual(confirmations, before + 1);
 			replace = true; assert.strictEqual((await importProblem()).kind, 'replaced'); replace = false;
 			assert.strictEqual(shown.at(-1), source); assert.strictEqual(displayed.at(-1), source);
+			const previous = new ProblemStore(folder).load(source)!;
+			const draft = document.getText(), concurrent = JSON.stringify({ ...previous.problem, tests: [] });
+			const presentations = displayed.length;
+			duringConfirmation = () => { fs.writeFileSync(previous.metadataPath, concurrent); };
+			replace = true;
+			try { await assert.rejects(importProblem(), { code: 'changed' }); }
+			finally { duringConfirmation = undefined; replace = false; }
+			assert.strictEqual(fs.readFileSync(previous.metadataPath, 'utf8'), concurrent);
+			assert.strictEqual(displayed.length, presentations);
+			assert.strictEqual(document.getText(), draft);
 			assert.strictEqual(fs.readFileSync(source, 'utf8'), contents); assert.strictEqual(document.getText(), contents + '\n// unsaved draft');
 			assert.deepStrictEqual(fs.readdirSync(folder).sort(), ['.cph', path.basename(source)].sort());
 		}
@@ -166,16 +197,16 @@ test('three OJs: Get Problem → statement send to CPH preserves source, samples
 		const panels = new ProblemPanel({}, { preferredLanguage: () => undefined, selectLanguage: () => undefined, submit: async () => assert.fail('no online submission'),
 			resolveSource: async (value: any) => {
 				const adapter = adapters.find(adapter => adapter.site === value.ref.site);
-				const sourceUri = await shared.locateSource({ root: currentRoot, target: { directories: [directories[value.ref.site as keyof typeof directories]], stem: adapter.fileName(value.ref).slice(0, -4) }, signal: new AbortController().signal, assertCurrent() { }, async assertAssociation() { } });
+				const sourceUri = await shared.locateSource({ root: currentRoot, target: { directories: [directories[value.ref.site as keyof typeof directories]], stem: adapter.fileName(value.ref).slice(0, -4) }, signal: new AbortController().signal, assertCurrent() { }, assertAssociation: (uri, phase) => sharedHost(shared, cphApi).assertAssociation(uri, value.ref, 'submit', phase) });
 				if (!sourceUri) { throw new Error('oj-connect-source-missing'); }
 				return document(fileURLToPath(sourceUri));
 			},
 			importCph: async (value: unknown, current: () => void) => {
 				cphApi.assertImportAvailable();
-				await importer.withPreparedSource(value, { byContest: false, directories }, { kind: 'beside' }, new AbortController().signal, current, async ({ sourceUri }: { sourceUri: string }, lease: unknown) => cphApi.importSamplesForSource(sourceUri, cphSamples(value), new AbortController().signal, lease));
+				await importer.withPreparedSource('import', value, { byContest: false, directories }, { kind: 'beside' }, new AbortController().signal, current, async ({ sourceUri }: { sourceUri: string }, lease: unknown) => cphApi.importSamplesForSource(sourceUri, cphSamples(value), new AbortController().signal, lease));
 			}, openOriginal: async () => assert.fail('no browser navigation') });
 		const importer = new OjImportController(adapters, { folders: () => [currentRoot], directories: () => directories, byContest: () => false,
-			...sharedHost(shared), readAssociation: (root: string, target: SourceTarget, value: unknown) => cphApi.readImportSource(root, target, cphSamples(value)),
+			...sharedHost(shared, cphApi),
 			open: async (sourceUri: string, value: unknown) => panels.open(value, sourceUri, document(fileURLToPath(sourceUri))) });
 		const direct = new ImportController({ workspaceFolders: () => [root], selectFolder: async () => assert.fail(), requestWorkspace: async () => assert.fail(),
 			confirmReplacement: async () => replace, showProblem: async value => { displayed.push(value.problem.srcPath); },
@@ -230,10 +261,13 @@ test('three OJs: Get Problem → statement send to CPH preserves source, samples
 				assert.strictEqual(fs.existsSync(source), false, 'refused imports cannot recreate missing source files');
 			}
 			busy = false; dirty = false;
-			await assert.rejects(action({ action: 'importCph' }), /ENOENT|unavailable|missing/i);
-			assert.strictEqual(fs.existsSync(source), false, 'a missing associated source never falls back to a new file');
+			const previous = fs.readFileSync(saved.metadataPath);
+			replace = false;
+			await action({ action: 'importCph' });
+			assert.strictEqual(fs.readFileSync(source, 'utf8'), '', 'a missing target is recreated without following the renamed solution');
 			assert.strictEqual(fs.readFileSync(moved, 'utf8'), solution);
-			fs.renameSync(moved, source);
+			assert.deepStrictEqual(fs.readFileSync(saved.metadataPath), previous, 'declining replacement preserves the exact record');
+			replace = true;
 
 			const fresh = path.join(root, 'direct-first-' + ref.site); fs.mkdirSync(fresh);
 			const directFirst = new ImportController({ workspaceFolders: () => [fresh], selectFolder: async () => assert.fail(), requestWorkspace: async () => assert.fail(),

@@ -71,6 +71,9 @@ test('a missing or replaced real file invalidates snapshots before watcher deliv
 	assert.strictEqual(registry.capture(document), undefined);
 	assert.ok(!registry.isCurrent(snapshot));
 	fs.writeFileSync(file, 'int a;');
+	assert.strictEqual(registry.capture(document, snapshot.serverGeneration), undefined, 'the old process cannot bind a request to a replaced file');
+	registry.serverChanged();
+	registry.select(document);
 	assert.ok(registry.capture(document));
 	assert.ok(!registry.isCurrent(snapshot), 'a new file at the same path is a different lifetime');
 });

@@ -32,6 +32,11 @@ async function fixture(run: (directory: string) => Promise<void>) {
 	const directory = await fs.mkdtemp(path.join(root, 'beacon-attachments-'));
 	try { await run(directory); } finally { assert.ok(directory.startsWith(root + path.sep)); await fs.rm(directory, { recursive: true, force: true }); }
 }
+async function openChat(view: ReturnType<typeof mock.makeView>): Promise<void> {
+	mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+	view.receive({ type: 'ready' });
+	await view.untilMessage('snapshot');
+}
 function response(text = 'answer') {
 	return new Response('data: ' + JSON.stringify({ id: 'attachments', choices: [{ index: 0, delta: { content: text }, finish_reason: null }] }) + '\n\ndata: ' + JSON.stringify({ id: 'attachments', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
 }
@@ -109,7 +114,7 @@ suite('Beacon attachments', () => {
 		const openExternal = t.mock.method(mock.env, 'openExternal', async () => true);
 		try {
 			await activate(context as unknown as vscode.ExtensionContext);
-			mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await openChat(view);
 			view.receive({ type: 'link', url: 'https://example.org/beacon' });
 			assert.equal(openExternal.mock.callCount(), 0, 'Links must go through the host opener and its confirmation');
 		} finally { await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
@@ -155,7 +160,7 @@ suite('Beacon attachments', () => {
 		globalThis.fetch = async (_url, init) => { requests.push(String(init?.body)); return requests.length === 1 ? contextResponse({ operation: 'currentCode' }) : response('已读取当前代码'); };
 		const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { configured: boolean };
 		try {
-			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 			view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
 			view.receive({ type: 'selectWorkspace', root: directory }); await until(() => snapshot().busy); await until(() => !snapshot().busy);
 			view.receive({ type: 'send', text: '我这份代码写对了吗' }); await until(() => snapshot().messages.length === 2 && !snapshot().busy);
@@ -181,7 +186,7 @@ suite('Beacon attachments', () => {
 			mock.commandHandlers.set('_becoder.beacon.context', (operation, input) => operation === 'pages' ? ['a', 'b'].map(id => ({ id, kind: 'text', title: id + '.cpp', version: '1', languageId: 'cpp', active: id === active })) : native(operation, input));
 			const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { configured: boolean; usedTarget?: string; selectedTarget?: string };
 			try {
-				await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+				await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 				view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
 				view.receive({ type: 'send', text: 'Discuss B even though A is open' });
 				if (paused) { await until(() => snapshot().messages.at(-1)?.text === 'half'); view.receive({ type: 'stop' }); }
@@ -221,7 +226,7 @@ suite('Beacon attachments', () => {
 			});
 			const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { configured: boolean; requestNotice?: { text: string } };
 			try {
-				await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+				await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 				view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
 				view.receive({ type: 'selectWorkspace', root: directory }); await until(() => snapshot().busy); await until(() => !snapshot().busy);
 				view.receive({ type: 'send', text: 'Explain V1' }); await until(() => requests.length === 2 && !snapshot().busy);
@@ -267,7 +272,7 @@ suite('Beacon attachments', () => {
 			});
 			const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { configured: boolean; activeId: string };
 			try {
-				await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+				await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 				view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
 				view.receive({ type: 'selectWorkspace', root: directory }); await until(() => snapshot().busy); await until(() => !snapshot().busy);
 				view.receive({ type: 'send', text: 'First question A' }); await until(() => requests.length === 2 && !snapshot().busy);
@@ -312,7 +317,7 @@ suite('Beacon attachments', () => {
 		});
 		const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { configured: boolean; requestNotice?: { text: string } };
 		try {
-			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 			view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
 			view.receive({ type: 'selectWorkspace', root: directory }); await until(() => snapshot().busy); await until(() => !snapshot().busy);
 			view.receive({ type: 'send', text: 'A conceptual question without reading A' }); await until(() => requests.length === 1 && !snapshot().busy);
@@ -338,7 +343,7 @@ suite('Beacon attachments', () => {
 		mock.commandHandlers.set('_becoder.beacon.context', (operation, input) => operation === 'pages' ? ['a', 'b'].map(id => ({ id, kind: 'text', title: id + '.cpp', version: id + ':2', languageId: 'cpp', active: id === active })) : native(operation, input));
 		const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { configured: boolean; usedTarget?: string };
 		try {
-			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 			view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
 			view.receive({ type: 'send', text: 'Where is the error?' }); await until(() => snapshot().messages.length === 2 && !snapshot().busy);
 			assert.equal(snapshot().usedTarget, undefined);
@@ -354,7 +359,7 @@ suite('Beacon attachments', () => {
 		const context = mock.reset(directory); const view = mock.makeView();
 		await context.secrets.store(secretName('bailian'), 'bailian-key-for-reveal');
 		try {
-			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 			view.receive({ type: 'settings' }); const panel = mock.panels.at(-1)!; panel.receive({ type: 'ready' });
 			const settings = () => (panel.messages.filter(message => message.type === 'settingsSnapshot').at(-1) as { settings: { revision: number; pending: boolean } } | undefined)?.settings;
 			await until(() => !!settings() && !settings()!.pending);
@@ -368,7 +373,7 @@ suite('Beacon attachments', () => {
 		const context = mock.reset(directory); const view = mock.makeView();
 		const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { requestNotice?: unknown };
 		try {
-			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 			view.receive({ type: 'ready' }); await until(() => !!snapshot());
 			view.receive({ type: 'settings' }); const panel = mock.panels.at(-1)!; panel.receive({ type: 'ready' });
 			const settings = () => (panel.messages.filter(message => message.type === 'settingsSnapshot').at(-1) as { settings: { revision: number } }).settings;
@@ -391,7 +396,7 @@ suite('Beacon attachments', () => {
 		globalThis.fetch = async (_url, options) => { calls++; return new Promise((_resolve, reject) => options?.signal?.addEventListener('abort', () => { aborted = true; reject(options.signal?.reason); }, { once: true })); };
 		const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { configured: boolean; viewKey: string; draftText: string };
 		try {
-			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 			view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
 			view.receive({ type: 'draft', text: 'unsent question', viewKey: snapshot().viewKey }); await until(() => snapshot().draftText === 'unsent question');
 			view.receive({ type: 'settings' }); const panel = mock.panels.at(-1)!; panel.receive({ type: 'ready' });
@@ -418,7 +423,7 @@ suite('Beacon attachments', () => {
 		let finish!: () => void;
 		const originalTransport = mock.commandHandlers.get('_becoder.beacon.context')!;
 		try {
-			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 			view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
 			view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy);
 			view.receive({ type: 'send', text: 'source' }); await until(() => snapshot().messages.length === 2 && !snapshot().busy);
@@ -445,7 +450,7 @@ suite('Beacon attachments', () => {
 		const navigate = async (message: unknown) => { view.receive(message); await until(() => snapshot().busy); await until(() => !snapshot().busy); };
 		const write = async (text: string) => { view.receive({ type: 'draft', text, viewKey: snapshot().viewKey }); await until(() => snapshot().draftText === text); };
 		try {
-			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 			view.receive({ type: 'ready' }); await until(() => snapshot()?.configured); await navigate({ type: 'selectWorkspace', root: directory });
 			view.receive({ type: 'send', text: 'saved source' }); await until(() => snapshot().messages.length === 2 && !snapshot().busy);
 			const sourceId = snapshot().activeId; await write('detail input');
@@ -480,7 +485,7 @@ suite('Beacon attachments', () => {
 		const navigate = async (message: unknown) => { view.receive(message); await until(() => snapshot().busy); await until(() => !snapshot().busy); };
 		const write = async (text: string) => { view.receive({ type: 'draft', text, viewKey: snapshot().viewKey }); await until(() => snapshot().draftText === text); };
 		try {
-			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 			view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
 			await navigate({ type: 'selectWorkspace', root: directory });
 			view.receive({ type: 'send', text: 'original question' }); await until(() => snapshot().messages.length === 2 && !snapshot().busy);
@@ -529,7 +534,7 @@ suite('Beacon attachments', () => {
 			assert.equal(snapshot().messages.length, 6); assert.equal(snapshot().messages[0].text, 'original question');
 			assert.equal(snapshot().messages[2].transition, 'temporary'); assert.equal(snapshot().messages[4].transition, 'persistent');
 			await deactivate(); await activate(context as unknown as vscode.ExtensionContext);
-			const reopened = mock.makeView(); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(reopened); reopened.receive({ type: 'ready' });
+			const reopened = mock.makeView(); await openChat(reopened); reopened.receive({ type: 'ready' });
 			const restored = () => reopened.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as ReturnType<typeof snapshot>;
 			await until(() => restored()?.activeId === savedId && restored().messages.length === 6);
 			assert.equal(restored().messages[2].transition, 'temporary'); assert.equal(restored().messages[4].transition, 'persistent');
@@ -541,7 +546,7 @@ suite('Beacon attachments', () => {
 			let requests = 0; globalThis.fetch = async () => { requests++; return response(); };
 			const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { configured: boolean; viewKey: string; draftText: string };
 			try {
-				await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+				await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 				view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
 				const staleView = snapshot().viewKey;
 				view.receive({ type: 'send', text: 'current question', viewKey: staleView });
@@ -567,7 +572,7 @@ suite('Beacon attachments', () => {
 			const snapshot = () => snapshots().at(-1) as unknown as Snapshot & { configured: boolean; viewKey: string; responseBusy: boolean };
 			const acknowledgements = () => view.messages.filter(message => message.type === 'editAccepted');
 			try {
-				await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+				await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 				view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
 				if (persistent) { view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy); }
 				view.receive({ type: 'send', text: 'original question' }); await until(() => snapshot().messages.at(-1)?.status === 'complete' && !snapshot().busy);
@@ -596,7 +601,7 @@ suite('Beacon attachments', () => {
 			let requests = 0; globalThis.fetch = async () => { requests++; return response(); };
 			const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { configured: boolean; viewKey: string; draftText: string; attachments: Attachment[] };
 			try {
-				await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+				await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 				view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
 				view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy);
 				const file = path.join(directory, 'main.cpp'); await fs.writeFile(file, 'int main() {}');
@@ -637,7 +642,7 @@ suite('Beacon attachments', () => {
 		let release!: () => void;
 		const barrier = new Promise<void>(resolve => { release = resolve; });
 		try {
-			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 			view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
 			view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy);
 			view.receive({ type: 'draft', text: 'accepted question', viewKey: snapshot().viewKey }); await until(() => snapshot().draftText === 'accepted question');
@@ -670,7 +675,7 @@ suite('Beacon attachments', () => {
 		const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { configured: boolean; viewKey: string; requestNotice?: { text: string } };
 		const native = mock.commandHandlers.get('_becoder.beacon.context')!;
 		try {
-			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 			view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
 			view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy);
 			view.receive({ type: 'send', text: 'source question' }); await until(() => snapshot().messages.at(-1)?.status === 'complete' && !snapshot().busy);
@@ -697,7 +702,7 @@ suite('Beacon attachments', () => {
 		let requests = 0; globalThis.fetch = async () => { requests++; return response(); };
 		const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { configured: boolean; viewKey: string; draftText: string; attachments: Attachment[] };
 		try {
-			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 			view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
 			view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy);
 			const file = path.join(directory, 'main.cpp'); await fs.writeFile(file, 'int main() {}');
@@ -727,7 +732,7 @@ suite('Beacon attachments', () => {
 			const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { draftText: string; viewKey: string; screen: string; activeId: string; configured: boolean; attachments: Attachment[] };
 			const navigate = async (message: unknown) => { view.receive(message); await until(() => snapshot().busy); await until(() => !snapshot().busy); };
 			try {
-				await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+				await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 				view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
 				await navigate({ type: 'selectWorkspace', root: directory });
 				if (target === 'workspace') { await navigate({ type: 'setPermission', permission: 'none' }); }
@@ -763,7 +768,7 @@ suite('Beacon attachments', () => {
 			const native = mock.commandHandlers.get('_becoder.beacon.context')!;
 			let finish!: () => void;
 			try {
-				await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+				await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 				view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
 				view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy);
 				view.receive({ type: 'send', text: 'source' }); await until(() => snapshot().messages.length === 2 && !snapshot().busy);
@@ -797,7 +802,7 @@ suite('Beacon attachments', () => {
 			const snapshots = () => view.messages.filter(message => message.type === 'snapshot');
 			const snapshot = () => snapshots().at(-1) as unknown as Snapshot & { configured: boolean; viewKey: string; draftText: string; responseBusy: boolean; context: { runtimeBusy: boolean } };
 			try {
-				await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+				await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 				view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
 				if (persistent) { view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy); }
 				view.receive({ type: 'send', text: 'first question' }); await until(() => snapshot().messages.at(-1)?.status === 'complete' && !snapshot().busy);
@@ -826,7 +831,7 @@ suite('Beacon attachments', () => {
 		const context = mock.reset(directory); const view = mock.makeView();
 		const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { draftText: string; viewKey: string; screen: string; activeId: string; history: unknown[]; homeHasDraft: boolean; configured: boolean };
 		try {
-			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 			view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
 			view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy);
 			view.receive({ type: 'draft', text: 'remember me', viewKey: snapshot().viewKey });
@@ -844,7 +849,7 @@ suite('Beacon attachments', () => {
 			assert.equal([...mock.beaconConversations.values()][0].data.draftOnly, true);
 			await deactivate();
 			await activate(context as unknown as vscode.ExtensionContext);
-			const reopened = mock.makeView(); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(reopened); reopened.receive({ type: 'ready' });
+			const reopened = mock.makeView(); await openChat(reopened); reopened.receive({ type: 'ready' });
 			const restored = () => reopened.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as ReturnType<typeof snapshot>;
 			await until(() => restored()?.draftText === 'remember me', 'draft restored');
 			assert.equal(restored().screen, 'home');
@@ -859,7 +864,7 @@ suite('Beacon attachments', () => {
 		const navigate = async (message: unknown) => { view.receive(message); await until(() => snapshot().busy); await until(() => !snapshot().busy); };
 		const write = async (text: string) => { view.receive({ type: 'draft', text, viewKey: snapshot().viewKey }); await until(() => snapshot().draftText === text); };
 		try {
-			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 			view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
 			await navigate({ type: 'selectWorkspace', root: directory });
 			view.receive({ type: 'send', text: 'a real chat' }); await until(() => snapshot().messages.at(-1)?.status === 'complete' && !snapshot().busy);
@@ -889,7 +894,7 @@ suite('Beacon attachments', () => {
 		const context = mock.reset(directory); const view = mock.makeView();
 		const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { draftText: string; viewKey: string; temporary: boolean; configured: boolean };
 		try {
-			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 			view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
 			view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy);
 			view.receive({ type: 'draft', text: 'pending before root loss', viewKey: snapshot().viewKey }); await until(() => snapshot().draftText === 'pending before root loss');
@@ -912,7 +917,7 @@ suite('Beacon attachments', () => {
 			t.mock.method(globalThis, 'fetch', async () => response());
 			t.mock.method(mock.window, 'showInputBox', async () => { entered(); await held; return 'Title from the original workspace'; });
 			try {
-				await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+				await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 				view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
 				view.receive({ type: 'selectWorkspace', root: directory }); await until(() => snapshot().context.root === directory && !snapshot().busy);
 				view.receive({ type: 'send', text: 'Original question' }); await until(() => snapshot().messages.length === 2 && !snapshot().busy);
@@ -941,7 +946,7 @@ suite('Beacon attachments', () => {
 		const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as { busy: boolean; attachments: Attachment[] };
 		let start!: () => void; let finish!: () => void; const started = new Promise<void>(resolve => { start = resolve; }); const held = new Promise<void>(resolve => { finish = resolve; });
 		try {
-			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 			mock.extensions.getExtension = () => ({ activate: async () => ({ captureSelection: async () => { start(); await held; return { uri: mock.Uri.file(path.join(directory, 'missing.pdf')).toString(), contents: 'old selection', isCurrent: () => true }; } }) });
 			const request = mock.commands.executeCommand('becoder.beacon.askPdfSelection'); await started;
 			view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy); finish(); await request;
@@ -955,7 +960,7 @@ suite('Beacon attachments', () => {
 			const context = mock.reset(directory); const view = mock.makeView();
 			const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as { activeId: string; canSend: boolean; busy: boolean; attachments: Attachment[]; messages: unknown[] };
 			try {
-				await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+				await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 				if (selected) { view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy); }
 				mock.extensions.getExtension = () => ({ activate: async () => ({ captureSelection: async () => ({ uri: mock.Uri.file(path.join(directory, 'missing.pdf')).toString(), contents: ' selected problem\ntext ', isCurrent: () => true }) }) });
 				await mock.commands.executeCommand('becoder.beacon.askPdfSelection');
@@ -972,7 +977,7 @@ suite('Beacon attachments', () => {
 			const context = mock.reset(directory); const view = mock.makeView();
 			const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as { activeId: string; canSend: boolean; busy: boolean; attachments: Attachment[]; messages: unknown[] };
 			try {
-				await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+				await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 				if (selected) { view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy); assert.equal(mock.beaconConversations.size, 0); }
 				let selection = 'dirty selected code';
 				const document = { uri: mock.Uri.file(path.join(directory, 'missing.cpp')), isClosed: false, getText: () => selection };
@@ -1011,7 +1016,7 @@ suite('Beacon attachments', () => {
 		const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { viewKey: string; draftText: string; attachments: Attachment[] };
 		const started = Promise.withResolvers<void>(), held = Promise.withResolvers<void>();
 		try {
-			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 			view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy);
 			view.receive({ type: 'draft', text: 'first', viewKey: snapshot().viewKey }); await until(() => snapshot().draftText === 'first');
 			const native = mock.commandHandlers.get('_becoder.beacon.context')!;
@@ -1037,7 +1042,7 @@ suite('Beacon attachments', () => {
 		const context = mock.reset(directory), view = mock.makeView();
 		const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { viewKey: string; draftText: string; attachments: Attachment[] };
 		try {
-			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 			view.receive({ type: 'draft', text: 'keep this question', viewKey: snapshot().viewKey }); await until(() => snapshot().draftText === 'keep this question');
 			const uri = { scheme: 'untitled', fsPath: '', toString: () => 'untitled:' + 'x'.repeat(4096) };
 			mock.window.activeTextEditor = { selection: { isEmpty: false }, document: { uri, isClosed: false, getText: () => 'selected code' } };
@@ -1054,7 +1059,7 @@ suite('Beacon attachments', () => {
 			const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { activeId: string; viewKey: string; draftText: string; attachments: Attachment[] };
 			const capture = Promise.withResolvers<void>(), started = Promise.withResolvers<void>();
 			try {
-				await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+				await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 				view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy);
 				const { activeId, viewKey } = snapshot();
 				assert.equal(activeId, '');
@@ -1088,7 +1093,7 @@ suite('Beacon attachments', () => {
 			let release: () => void = () => { }, entered: () => void = () => { };
 			const held = new Promise<void>(resolve => { release = resolve; }), started = new Promise<void>(resolve => { entered = resolve; });
 			try {
-				await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+				await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 				view.receive({ type: 'ready' }); await until(() => snapshot()?.configured);
 				view.receive({ type: 'selectWorkspace', root: directory }); await until(() => snapshot().context.root === directory && !snapshot().busy);
 				view.receive({ type: 'send', text: 'first question' }); await until(() => snapshot().messages.length === 2 && !snapshot().busy);
@@ -1137,7 +1142,7 @@ suite('Beacon attachments', () => {
 		const held = new Promise<void>(resolve => { release = resolve; });
 		const started = new Promise<void>(resolve => { entered = resolve; });
 		try {
-			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 			view.receive({ type: 'ready' }); await until(() => snapshot()?.configured === true);
 			const native = mock.commandHandlers.get('_becoder.beacon.context')!;
 			let hold = true;
@@ -1178,7 +1183,7 @@ suite('Beacon attachments', () => {
 		globalThis.fetch = async (_url, options) => { bodies.push(JSON.parse(String(options?.body))); return response(); };
 		const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { screen: 'home' | 'conversation'; activeId: string; configured: boolean; attachments: Attachment[] };
 		try {
-			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 			view.receive({ type: 'ready' }); await until(() => snapshot()?.configured === true);
 			for (const permission of ['workspace', 'computer', 'none']) {
 				await mock.workspace.getConfiguration().update('filePermission', permission);
@@ -1227,7 +1232,7 @@ suite('Beacon attachments', () => {
 			});
 			const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { viewKey: string; activeId: string; draftText: string; attachments: Attachment[]; context: { mode: string }; requestNotice?: { text: string } };
 			try {
-				await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+				await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 				view.receive({ type: 'selectWorkspace', root: directory }); await until(() => snapshot()?.context.mode === 'spot' && !snapshot().busy);
 				view.receive({ type: 'draft', text: 'existing draft', viewKey: snapshot().viewKey }); await until(() => !!snapshot().activeId && snapshot().draftText === 'existing draft');
 				hold = true;
@@ -1258,7 +1263,7 @@ suite('Beacon attachments', () => {
 			});
 			const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { viewKey: string; activeId: string; draftText: string; attachments: Attachment[]; context: { mode: string; root?: string } };
 			try {
-				await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+				await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 				view.receive({ type: 'selectWorkspace', root: directory }); await until(() => snapshot()?.context.mode === 'spot' && !snapshot().busy);
 				view.receive({ type: 'draft', text: 'existing draft', viewKey: snapshot().viewKey }); await until(() => !!snapshot().activeId && snapshot().draftText === 'existing draft');
 				hold = true;
@@ -1294,7 +1299,7 @@ suite('Beacon attachments', () => {
 			});
 			const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { viewKey: string; activeId: string; draftText: string; attachments: Attachment[]; context: { mode: string }; requestNotice?: { text: string } };
 			try {
-				await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+				await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 				view.receive({ type: 'selectWorkspace', root: directory }); await until(() => snapshot()?.context.mode === 'spot' && !snapshot().busy);
 				view.receive({ type: 'draft', text: 'original draft', viewKey: snapshot().viewKey }); await until(() => !!snapshot().activeId && snapshot().draftText === 'original draft');
 				if (action === 'remove') {
@@ -1335,7 +1340,7 @@ suite('Beacon attachments', () => {
 		globalThis.fetch = async () => response();
 		const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { screen: 'home' | 'conversation'; canSend: boolean; context: { root?: string; mode: string; workspaceState: string }; activeId: string; history: { id: string }[]; permission: string; configured: boolean };
 		try {
-			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 			view.receive({ type: 'ready' }); await until(() => snapshot()?.configured === true);
 			view.receive({ type: 'selectWorkspace', root: directory }); await until(() => snapshot().context.mode === 'spot' && !snapshot().busy);
 			view.receive({ type: 'send', text: 'persist this' }); await until(() => snapshot().messages.at(-1)?.status === 'complete' && !snapshot().busy);
@@ -1359,7 +1364,7 @@ suite('Beacon attachments', () => {
 		const file = path.join(directory, 'main.cpp'); await fs.writeFile(file, 'int main() {}');
 		const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { configured: boolean; attachments: Attachment[]; requestNotice?: { id: number } };
 		try {
-			await activate(context as unknown as vscode.ExtensionContext); mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 			view.receive({ type: 'ready' }); await until(() => snapshot()?.configured === true);
 			view.receive({ type: 'openAttachment', id: 'forged', path: file }); assert.equal(mock.commandCalls.filter(call => call.id === 'vscode.open').length, 0);
 			view.drop({ uris: [mock.Uri.file(file)], source: 'internal' }); await until(() => snapshot().attachments.length === 1 && !snapshot().busy);
@@ -1453,7 +1458,7 @@ suite('Beacon attachments', () => {
 		const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { configured: boolean; attachments: Attachment[]; connection: { model: string } };
 		try {
 			await activate(context as unknown as vscode.ExtensionContext);
-			mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view);
+			await openChat(view);
 			view.receive({ type: 'ready' }); await until(() => snapshot()?.configured === true);
 			view.receive({ type: 'drop', source: 'internal', paths: [file] }); assert.equal(snapshot().attachments.length, 0);
 			view.drop({ uris: [mock.Uri.file(file)], source: 'external' }); await until(() => snapshot().attachments.length === 1 && !snapshot().busy);

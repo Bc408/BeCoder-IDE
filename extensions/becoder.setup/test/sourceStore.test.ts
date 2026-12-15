@@ -14,13 +14,13 @@ test('creation race reuses one validated source without initialization', async t
 	const { SourceStore } = require('../src/sourceStore');
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-create-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	const target = { directories: ['站点', '比赛'], stem: '中文_题目' }, signal = new AbortController().signal;
-	const first = await new SourceStore().openOrCreate(root, target, signal, () => { });
+	const first = await new SourceStore().openOrCreate(root, target, signal, () => { }, async () => { });
 	assert.strictEqual(first.created, true); assert.strictEqual(fs.readFileSync(first.sourcePath, 'utf8'), ''); first.assertCurrent();
 	fs.writeFileSync(first.sourcePath, 'retained');
-	assert.strictEqual((await new SourceStore().openOrCreate(root, target, signal, () => { })).created, false);
+	assert.strictEqual((await new SourceStore().openOrCreate(root, target, signal, () => { }, async () => { })).created, false);
 	fs.unlinkSync(first.sourcePath);
 	const race = new SourceStore(() => fs.writeFileSync(first.sourcePath.replace(/cpp$/, 'c'), 'racing'));
-	const reused = await race.openOrCreate(root, target, signal, () => { });
+	const reused = await race.openOrCreate(root, target, signal, () => { }, async () => { });
 	assert.strictEqual(reused.created, false); assert.ok(reused.sourcePath.endsWith('.c')); assert.strictEqual(fs.readFileSync(reused.sourcePath, 'utf8'), 'racing');
 });
 
@@ -29,16 +29,16 @@ test('replacement and close failure preserve foreign assets', async t => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-create-replace-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	const target = { directories: ['site'], stem: 'main' };
 	const store = new SourceStore(() => { fs.renameSync(path.join(root, 'site'), path.join(root, 'old')); fs.mkdirSync(path.join(root, 'site')); });
-	await assert.rejects(store.openOrCreate(root, target, new AbortController().signal, () => { }));
+	await assert.rejects(store.openOrCreate(root, target, new AbortController().signal, () => { }, async () => { }));
 	assert.deepStrictEqual(fs.readdirSync(path.join(root, 'site')), []);
-	const result = await new SourceStore().openOrCreate(root, { directories: [], stem: 'main' }, new AbortController().signal, () => { });
+	const result = await new SourceStore().openOrCreate(root, { directories: [], stem: 'main' }, new AbortController().signal, () => { }, async () => { });
 	fs.renameSync(result.sourcePath, result.sourcePath + '.old'); fs.writeFileSync(result.sourcePath, 'foreign');
 	assert.throws(() => result.assertCurrent()); assert.strictEqual(fs.readFileSync(result.sourcePath, 'utf8'), 'foreign');
 });
 
 
 function openSource(store: SourceStore, root: string, directory: string, fileName: string, signal: AbortSignal, subdirectory?: string) {
-	return store.openOrCreate(root, { directories: [directory, ...(subdirectory ? [subdirectory] : [])], stem: fileName.slice(0, -4) }, signal, () => { });
+	return store.openOrCreate(root, { directories: [directory, ...(subdirectory ? [subdirectory] : [])], stem: fileName.slice(0, -4) }, signal, () => { }, async () => { });
 }
 
 test('Windows native path expansion retains the selected directory spelling and existing filename', { skip: process.platform !== 'win32' }, async t => {

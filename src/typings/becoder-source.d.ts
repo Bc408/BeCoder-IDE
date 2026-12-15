@@ -11,9 +11,8 @@ declare module 'becoder-source' {
 		readonly root: string;
 		readonly target: SourceTarget;
 		readonly signal: AbortSignal;
-		readonly associatedSourceUri?: string;
 		assertCurrent(): void;
-		assertAssociation(sourceUri: string): Promise<void>;
+		assertAssociation(sourceUri: string, phase: 'beforeCreate' | 'existing'): Promise<void>;
 	}
 	export type SourcePresentation = { readonly kind: 'beside' } | {
 		readonly kind: 'problem'; readonly readingGroupId?: number;

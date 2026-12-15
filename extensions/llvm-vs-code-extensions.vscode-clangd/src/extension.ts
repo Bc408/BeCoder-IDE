@@ -7,7 +7,8 @@ import * as path from 'path';
 import { ClangdContext, type ManagedProgram } from './clangd-context';
 import { compilerSettings } from './compilerConfiguration';
 import { CurrentProgram } from './currentProgram';
-import { ManagedDocumentRegistry, type NotebookDocumentIdentity } from './managedDocuments';
+import { ManagedDocumentRegistry } from './managedDocuments';
+import { currentSelection, ProgramSelection, type RefreshReason, watchSourceFile } from './programSelection';
 import { currentActionCommand } from './currentDocumentEdits';
 import type { NotebookLanguageDocumentApi } from '../../becoder.notebook/src/languageDocuments';
 
@@ -19,9 +20,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	context.subscriptions.push(output);
 	const registry = new ManagedDocumentRegistry();
 	let notebookApi: NotebookLanguageDocumentApi | undefined;
-	let selected: vscode.TextDocument | undefined;
-	let identity: string | undefined;
-	let unexpectedRestarts = 0;
+	const programs = new ProgramSelection();
 	let disposed = false;
 	let watchedFile: string | undefined;
 	let fileWatchers: vscode.Disposable[] = [];
@@ -31,44 +30,45 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		for (const disposable of fileWatchers) { disposable.dispose(); }
 		fileWatchers = []; watchedFile = file;
 		if (file) {
-			const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(path.dirname(file), path.basename(file)), false, true, false);
-			fileWatchers.push(watcher, watcher.onDidCreate(() => refresh(true)), watcher.onDidDelete(() => refresh(true)));
+			const pattern = new vscode.RelativePattern(path.dirname(file), path.basename(file));
+			fileWatchers = watchSourceFile(vscode.workspace, pattern, reason => {
+				if (file === watchedFile) { refresh(reason); }
+			});
 		}
 	};
 	const service = new CurrentProgram<ManagedProgram, ClangdContext>(async (program, signal) =>
 		ClangdContext.create(context.globalStoragePath, output, program, signal, () => {
 			if (disposed || signal.aborted) { return; }
-			if (unexpectedRestarts++ === 0) { refresh(true, true); }
+			if (programs.allowRecovery()) { refresh('recovery'); }
 			else {
-				registry.serverChanged(); service.select(undefined); identity = undefined;
+				registry.serverChanged(); service.select(undefined);
 				output.appendLine(vscode.l10n.t('The language service stopped repeatedly. Select the document again to retry.'));
 			}
 		}));
-	stop = () => service.dispose();
-	context.subscriptions.push({ dispose: () => { disposed = true; for (const disposable of fileWatchers) { disposable.dispose(); } void service.dispose().catch(error => output.appendLine(String(error))); } });
-	const refresh = (force = false, recovery = false) => {
+	const shutdown = () => {
+		if (!disposed) {
+			disposed = true;
+			registry.serverChanged();
+			registry.select(undefined);
+			for (const disposable of fileWatchers) { disposable.dispose(); }
+		}
+		return service.dispose();
+	};
+	stop = shutdown;
+	context.subscriptions.push({ dispose: () => { void shutdown().catch(error => output.appendLine(String(error))); } });
+	const refresh = (reason: RefreshReason = 'check') => {
 		if (disposed) { return; }
-		const editorDocument = vscode.window.activeTextEditor?.document;
-		const notebookEditor = vscode.window.activeNotebookEditor;
-		const notebookDocument = notebookEditor && notebookEditor.selection.start < notebookEditor.notebook.cellCount ? notebookEditor.notebook.cellAt(notebookEditor.selection.start).document : undefined;
-		// Container selection can move before the previous cell editor loses focus.
-		// The active Notebook owns its selected program even outside cell edit mode.
-		let document = notebookEditor ? notebookDocument : editorDocument;
-		// Keep watching an orphaned open model so same-path recreation can restart.
+		const selection = currentSelection(vscode.window, programs.previous, notebookApi);
+		if (!programs.update(selection, reason)) { return; }
+		const document = selection?.document;
 		watchSource(document);
-		const notebook = document && notebookApi?.describe(document);
-		if (!document || document.isClosed || !['c', 'cpp'].includes(document.languageId) || (document.uri.scheme !== 'file' && !notebook)) { document = undefined; }
-		const nextIdentity = document && JSON.stringify([document.uri.toString(), document.languageId, notebook?.notebookInstance, notebook?.cellId, notebook?.baseDirectory, notebook?.contextGeneration]);
-		if (!force && document === selected && nextIdentity === identity) { return; }
-		if (!recovery) { unexpectedRestarts = 0; }
-		selected = document; identity = nextIdentity;
 		registry.serverChanged();
-		registry.select(document, notebook as NotebookDocumentIdentity | undefined);
+		registry.select(document, selection?.notebook, selection?.fileIdentity);
 		try {
 			const snapshot = document && registry.capture(document);
 			service.select(document && snapshot ? { document, registry, settings: compilerSettings(document.languageId as 'c' | 'cpp'), baseDirectory: snapshot.baseDirectory, serverGeneration: snapshot.serverGeneration } : undefined);
 		} catch (error) { service.select(undefined); output.appendLine(String(error)); }
-		void service.ready().catch(error => { identity = undefined; output.appendLine(String(error)); });
+		void service.ready().catch(error => { programs.failedStart(); output.appendLine(String(error)); });
 	};
 	context.subscriptions.push(
 		vscode.commands.registerCommand(currentActionCommand, async (id: string) => {
@@ -76,19 +76,23 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			if (!running) { throw new Error(vscode.l10n.t('The current document language service is not ready.')); }
 			await running.executeAction(id);
 		}),
-		vscode.window.onDidChangeActiveTextEditor(() => refresh()),
-		vscode.window.onDidChangeActiveNotebookEditor(() => refresh()),
-		vscode.window.onDidChangeNotebookEditorSelection(() => refresh()),
+		vscode.window.onDidChangeActiveTextEditor(() => refresh('selection')),
+		vscode.window.onDidChangeActiveNotebookEditor(() => refresh('selection')),
+		vscode.window.onDidChangeNotebookEditorSelection(event => refresh(event.notebookEditor === vscode.window.activeNotebookEditor ? 'selection' : 'check')),
+		vscode.window.onDidChangeVisibleTextEditors(() => refresh()),
+		vscode.window.onDidChangeVisibleNotebookEditors(() => refresh()),
+		vscode.window.onDidChangeNotebookEditorVisibleRanges(() => refresh()),
+		vscode.workspace.onDidCloseNotebookDocument(() => refresh()),
 		vscode.workspace.onDidOpenTextDocument(() => refresh()),
-		vscode.workspace.onDidCloseTextDocument(document => { if (document === selected) { refresh(true); } }),
-		vscode.workspace.onDidDeleteFiles(event => { if (event.files.some(uri => uri.fsPath === watchedFile)) { refresh(true); } }),
-		vscode.workspace.onDidRenameFiles(event => { if (event.files.some(file => file.oldUri.fsPath === watchedFile)) { refresh(true); } }),
+		vscode.workspace.onDidCloseTextDocument(document => { if (document === programs.document) { refresh('restart'); } }),
+		vscode.workspace.onDidDeleteFiles(event => { if (event.files.some(uri => uri.fsPath === watchedFile)) { refresh('restart'); } }),
+		vscode.workspace.onDidRenameFiles(event => { if (event.files.some(file => file.oldUri.fsPath === watchedFile)) { refresh('restart'); } }),
 		vscode.workspace.onDidChangeConfiguration(event => {
-			if (event.affectsConfiguration('becoder.runner')) { registry.configurationChanged(); refresh(true); }
+			if (event.affectsConfiguration('becoder.runner')) { registry.configurationChanged(); refresh('restart'); }
 		})
 	);
 	const styleWatcher = vscode.workspace.createFileSystemWatcher('**/{.clang-format,_clang-format}');
-	context.subscriptions.push(styleWatcher, styleWatcher.onDidChange(() => refresh(true)), styleWatcher.onDidCreate(() => refresh(true)), styleWatcher.onDidDelete(() => refresh(true)));
+	context.subscriptions.push(styleWatcher, styleWatcher.onDidChange(() => refresh('restart')), styleWatcher.onDidCreate(() => refresh('restart')), styleWatcher.onDidDelete(() => refresh('restart')));
 	refresh();
 	const notebookExtension = vscode.extensions.getExtension<{ languageDocuments?: NotebookLanguageDocumentApi }>('becoder.notebook');
 	if (notebookExtension) {

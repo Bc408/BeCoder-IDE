@@ -12,7 +12,7 @@ import { toBeaconProblemRecord, toBeaconVerdictRecord } from './beaconRecords';
 import { resolveBeaconProblemId } from './browserProblem';
 import { StatementCacheClient } from './statementCache';
 import type { StatementTranslationTicket, StatementVersion } from 'becoder-oj-connect';
-import type { BeCoderIdeApi, SourceTarget, SourceImportLease } from 'becoder-source';
+import type { BeCoderIdeApi, SourceImportLease } from 'becoder-source';
 import { CommandBrowserHost, CommandLuoguHost, CommandNowcoderHost, CommandCodeforcesHost, CommandLanqiaoHost } from './browserHost';
 import { LanqiaoAdapter } from './adapters/lanqiao/adapter';
 import { AtCoderAdapter } from './adapters/atcoder/adapter';
@@ -22,7 +22,7 @@ import { LuoguAdapter } from './adapters/luogu/adapter';
 import { SubmissionController } from './workflowController';
 import { ImportController, browserImportTarget } from './importController';
 import { readDirectories, readImportSettings, type ProblemImportSettings, type SiteId } from './settings';
-import { resolveProblem, assertProblemAssociation } from './problemResolver';
+import { resolveProblem, sameProblem, type ProblemResolution } from './problemResolver';
 import { ProblemPanel } from './views/problemPanel';
 import { RecordPanel } from './views/recordPanel';
 import { LoginView } from './views/loginView';
@@ -202,9 +202,13 @@ export async function activate(context: vscode.ExtensionContext) {
 		if (vscode.workspace.workspaceFile || folders.length !== 1 || folders[0].uri.scheme !== 'file') { throw new Error('oj-connect-single-folder-required'); }
 		return folders[0].uri.fsPath;
 	};
+	type AssociationPhase = 'beforeCreate' | 'existing';
+	type AssociationCheck = { kind: 'missing' | 'invalid' | 'unreadable' } | { kind: 'valid'; url: string; local: boolean; revision: string };
+	type AssociationOperation = 'get' | 'view' | 'import' | 'submit';
+	type AssociationState = 'missing' | 'invalid' | 'unreadable' | 'local' | 'same' | 'other' | 'unknown';
 	interface CphApi {
 		acquireImportLease(root: string): Promise<SourceImportLease>;
-		readImportSource(root: string, target: SourceTarget, problem: ReturnType<typeof cphSamples>): Promise<{ sourceUri: string; assertCurrent(): void } | undefined>;
+		inspectSourceAssociation(sourceUri: string, phase: AssociationPhase): Promise<AssociationCheck>;
 		importSamplesForSource(sourceUri: string, problem: ReturnType<typeof cphSamples>, signal: AbortSignal, lease?: SourceImportLease): Promise<unknown>;
 		withoutSourceFollowing<T>(operation: () => Promise<T>): Promise<T>;
 		assertImportAvailable(): void;
@@ -213,6 +217,45 @@ export async function activate(context: vscode.ExtensionContext) {
 		const cph = vscode.extensions.getExtension<CphApi>('becoder.cph');
 		if (!cph) { throw new Error(vscode.l10n.t('The problem import service is unavailable.')); }
 		return cph.activate();
+	};
+	const associationError = (operation: AssociationOperation, reason: string) => operation === 'submit'
+		? new OperationError('prepare', 'not-sent', reason) : new Error(reason);
+	const assertAllowed = (operation: AssociationOperation, state: AssociationState, independentlyIdentified: boolean): void => {
+		if (state === 'other') { throw associationError(operation, 'oj-connect-source-conflict'); }
+		if (state === 'invalid' || state === 'unreadable') {
+			if (operation === 'get' || operation === 'view' && independentlyIdentified) { return; }
+			throw associationError(operation, 'oj-connect-cph-' + state);
+		}
+		if (state === 'unknown' && operation === 'submit') {
+			throw associationError(operation, vscode.l10n.t('OJ Connect cannot submit the problem saved for this source. Open its official page to submit.'));
+		}
+		if (state === 'unknown' && operation === 'import') { throw associationError(operation, 'oj-connect-cph-unknown'); }
+	};
+	// Only an exact record can identify a source. An unknown external site is not proof of a mismatch.
+	const checkAssociation = async (sourceUri: string, phase: AssociationPhase, operation: AssociationOperation, target?: ProblemRef, resolution?: ProblemResolution): Promise<{ problem?: ProblemRef; browserUrl?: string }> => {
+		let record: AssociationCheck;
+		try { record = await (await cphApi()).inspectSourceAssociation(sourceUri, phase); }
+		catch (error) {
+			if (error instanceof Error && error.name === 'AbortError') { throw error; }
+			throw associationError(operation, 'oj-connect-cph-check-failed');
+		}
+		const independent = !!target || resolution?.kind === 'problem';
+		if (record.kind !== 'valid' || record.local) {
+			assertAllowed(operation, record.kind === 'valid' ? 'local' : record.kind, independent);
+			return {};
+		}
+		let url: URL | undefined;
+		try { url = new URL(record.url); } catch { /* A malformed saved URL is not a filename or a problem number. */ }
+		const safeUrl = url && ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password;
+		const linked = safeUrl ? adapters.map(adapter => adapter.resolve(record.url)).find(value => !!value) : undefined;
+		if (!linked) {
+			assertAllowed(operation, 'unknown', independent);
+			if (operation === 'view' && !safeUrl) { throw new Error(vscode.l10n.t('Invalid problem URL.')); }
+			return { browserUrl: record.url };
+		}
+		const conflict = (target && !sameProblem(target, linked)) || (resolution?.kind === 'problem' && !sameProblem(resolution.problem, linked));
+		assertAllowed(operation, conflict ? 'other' : 'same', independent);
+		return { problem: linked };
 	};
 	const openInBrowser = async (url: string) => { await vscode.commands.executeCommand('workbench.action.browser.open', { url, openToSide: true }); };
 	const login = new LoginView(context, adapters, execute, openInBrowser, site => problems?.refreshLanguages(site));
@@ -316,27 +359,29 @@ export async function activate(context: vscode.ExtensionContext) {
 		if (preparingSubmission) { throw new OperationError('prepare', 'not-sent', 'A submission is already in progress.'); }
 		controller!.assertAvailable();
 		const input = snapshot(document), value = presentation();
+		const root = workspaceRoot(document.uri.fsPath);
+		const assertWorkspace = () => {
+			if (!vscode.workspace.isTrusted || workspaceRoot(document.uri.fsPath) !== root) {
+				throw associationError('submit', vscode.l10n.t('The selected workspace changed.'));
+			}
+		};
 		let site: SiteId | undefined;
 		let scope: IBeaconCollectionScope | undefined;
 		let submission: ReturnType<SubmissionController['submit']>;
 		preparingSubmission = true;
 		try {
-			const resolution = resolveProblem(document.uri.fsPath, directories(), adapters, workspaceRoot(document.uri.fsPath));
-			const cph = vscode.extensions.getExtension<{ readProblemAssociation?(sourceUri: string): Promise<{ url: string } | undefined> }>('becoder.cph');
-			const association = await (await cph?.activate())?.readProblemAssociation?.(input.uri);
-			if (association) {
-				let url: URL | undefined;
-				try { url = new URL(association.url); } catch { /* An invalid saved association must never fall back to the filename. */ }
-				const associated = url && ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password ? adapters.map(adapter => adapter.resolve(association.url)).find(value => !!value) : undefined;
-				if (!associated) { throw new Error(vscode.l10n.t('OJ Connect cannot submit the problem saved for this source. Open its official page to submit.')); }
-				assertProblemAssociation(resolution, associated);
-				if (problem) { assertProblemAssociation({ kind: 'problem', problem }, associated); }
-				else { problem = associated; }
-			}
+			const resolution = resolveProblem(document.uri.fsPath, directories(), adapters, root);
+			const association = await checkAssociation(input.uri, 'existing', 'submit', problem, resolution);
+			problem ??= association.problem;
 			scope = await collectionScope();
 			site = problem?.site ?? (resolution.kind === 'problem' ? resolution.problem.site : resolution.site);
 			// The controller takes ownership synchronously; layout and notification waits remain independent.
-			submission = controller!.submit(input, problem, scope, value, problem => { site = problem.site; });
+			assertWorkspace();
+			submission = controller!.submit(input, problem, scope, value, resolved => { site = resolved.site; }, async resolved => {
+				assertWorkspace();
+				await checkAssociation(input.uri, 'existing', 'submit', resolved, resolution);
+				assertWorkspace();
+			});
 		} finally { preparingSubmission = false; }
 		let outcome: Awaited<ReturnType<SubmissionController['submit']>>;
 		try { outcome = await submission; }
@@ -368,12 +413,10 @@ export async function activate(context: vscode.ExtensionContext) {
 			const adapter = adapters.find(adapter => adapter.site === document.ref.site)!;
 			const named = problemImportTarget(document.ref, settings.directories[document.ref.site], adapter.fileName(document.ref), { root, byContest: settings.byContest, contestTitle: document.contestTitle, readOnly: true });
 			const target = { directories: [named.directory, ...(named.subdirectory ? [named.subdirectory] : [])], stem: named.fileName.slice(0, -4) };
-			const cph = await cphApi(); check();
-			const association = await cph.readImportSource(root, target, cphSamples(document)); check();
 			const sources = await sourceApi(); check();
 			const sourceUri = await sources.locateSource({
-				root, target, signal, associatedSourceUri: association?.sourceUri,
-				assertCurrent: () => { check(); association?.assertCurrent(); }, assertAssociation: async uri => { await assertAssociation(uri, document.ref); check(); }
+				root, target, signal, assertCurrent: check,
+				assertAssociation: async (uri, phase) => { check(); await checkAssociation(uri, phase, 'submit', document.ref); check(); }
 			});
 			if (!sourceUri) { throw new Error('oj-connect-source-missing'); }
 			const source = await vscode.workspace.openTextDocument(vscode.Uri.parse(sourceUri)); check();
@@ -385,7 +428,7 @@ export async function activate(context: vscode.ExtensionContext) {
 			const cph = await cphApi(); assertCurrent(); cph.assertImportAvailable();
 			const value = presentation(), settings = importSettings();
 			const scope = await collectionScope(); assertCurrent();
-			return importer.withPreparedSource(document, settings, { kind: 'problem', ...value }, new AbortController().signal, assertCurrent, async ({ sourceUri }, lease) => {
+			return importer.withPreparedSource('import', document, settings, { kind: 'problem', ...value }, new AbortController().signal, assertCurrent, async ({ sourceUri }, lease) => {
 				const imported = await cph.importSamplesForSource(sourceUri, cphSamples(document), new AbortController().signal, lease);
 				assertCurrent(); lease.assertCurrent();
 				if (imported) { await publishAcquiredProblem(document, sourceUri, Date.now(), 'import-cph', scope); }
@@ -410,25 +453,19 @@ export async function activate(context: vscode.ExtensionContext) {
 		}
 		catch (error) { if (error instanceof Error && error.name !== 'AbortError') { error.message = userError(error); } throw error; }
 	};
-	const assertAssociation = async (sourceUri: string, problem: ProblemRef) => {
-		const cph = vscode.extensions.getExtension<{ readProblemAssociation?(uri: string): Promise<{ url: string } | undefined> }>('becoder.cph');
-		const association = await (await cph?.activate())?.readProblemAssociation?.(sourceUri);
-		if (!association) { return; }
-		const linked = adapters.map(adapter => adapter.resolve(association.url)).find(value => !!value);
-		if (linked?.site !== problem.site || linked.nativeId !== problem.nativeId) { throw new Error(vscode.l10n.t('The selected source is already associated with a different problem.')); }
-	};
 	const importer = new ImportController(adapters, {
 		folders: () => (vscode.workspace.isTrusted ? vscode.workspace.workspaceFolders ?? [] : []).filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath), directories,
 		byContest: () => importSettings().byContest,
 		sources: sourceApi,
 		acquireLease: async root => (await cphApi()).acquireImportLease(root),
 		withoutSourceFollowing: async operation => (await cphApi()).withoutSourceFollowing(operation),
-		readAssociation: async (root, target, document) => (await cphApi()).readImportSource(root, target, cphSamples(document)),
-		assertAssociation,
+		assertAssociation: async (sourceUri, problem, operation, phase) => { await checkAssociation(sourceUri, phase, operation, problem); },
 		open: async (sourceUri, document, signal, value) => {
 			signal.throwIfAborted();
 			const root = singleFolder(), source = await vscode.workspace.openTextDocument(vscode.Uri.parse(sourceUri));
 			const assertCurrent = () => { signal.throwIfAborted(); if (singleFolder() !== root || source.isClosed) { throw new Error('The selected workspace changed.'); } };
+			assertCurrent();
+			await checkAssociation(sourceUri, 'existing', 'get', document.ref);
 			assertCurrent();
 			await problems.open(document, sourceUri, source, () => { assertCurrent(); return true; }, value);
 		},
@@ -474,23 +511,22 @@ export async function activate(context: vscode.ExtensionContext) {
 			const current = () => problemRead === read && !read.signal.aborted && !source.isClosed && source.uri.toString() === input.uri && vscode.window.activeTextEditor?.document === source && panelCurrent(ref);
 			const openBrowser = async (url: string) => {
 				if (!current()) { return; }
+				if (ref) {
+					await checkAssociation(input.uri, 'existing', 'view', ref);
+					if (!current()) { return; }
+				}
 				await vscode.commands.executeCommand('_becoder.ojConnect.openBrowserForSource', { sourceUri: input.uri, url, ...value });
 			};
 			try {
-				const cph = vscode.extensions.getExtension<{ readProblemAssociation?(sourceUri: string): Promise<{ url: string } | undefined> }>('becoder.cph');
-				const association = await (await cph?.activate())?.readProblemAssociation?.(input.uri);
+				const resolution = resolveProblem(source.uri.fsPath, directories(), adapters, workspaceRoot(source.uri.fsPath));
+				const association = await checkAssociation(input.uri, 'existing', 'view', undefined, resolution);
 				if (!current()) { return; }
-				if (association) {
-					const url = new URL(association.url);
-					if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) { throw new Error(vscode.l10n.t('Invalid problem URL.')); }
-					ref = adapters.map(adapter => adapter.resolve(association.url)).find(value => !!value);
-					if (!ref) { await openBrowser(association.url); return; }
-				} else {
-					const resolution = resolveProblem(source.uri.fsPath, directories(), adapters, workspaceRoot(source.uri.fsPath));
+				if (association.browserUrl) { await openBrowser(association.browserUrl); return; }
+				if (association.problem) { ref = association.problem; }
+				else {
 					if (resolution.kind === 'unsupported') { throw new Error(vscode.l10n.t('The {0} adapter is not available yet.', resolution.site)); }
 					ref = resolution.kind === 'problem' ? resolution.problem : await requestProblem(input.fileName, resolution.site);
 				}
-				if (association && ref) { assertProblemAssociation(resolveProblem(source.uri.fsPath, directories(), adapters, workspaceRoot(source.uri.fsPath)), ref); }
 				if (!ref || !current()) { return; }
 				const problem = ref;
 				const scope = await collectionScope();
@@ -506,6 +542,8 @@ export async function activate(context: vscode.ExtensionContext) {
 				}
 				if (!current()) { return; }
 				await prepareLayout(input.uri, value);
+				if (!current()) { return; }
+				await checkAssociation(input.uri, 'existing', 'view', problem, resolution);
 				if (!current()) { return; }
 				const publishing = publishAcquiredProblem(document, input.uri, Date.now(), 'get-problem', scope);
 				try { if (current()) { await problems.open(document, input.uri, source, current, value); } }

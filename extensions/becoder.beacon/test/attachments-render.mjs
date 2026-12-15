@@ -64,8 +64,11 @@ try {
 	}, { names, type, contents });
 	for (const permission of ['none', 'workspace', 'computer']) {
 		await page.evaluate(permission => window.fixture.update({ permission, attachments: [] }), permission);
+		// The previous card can still be mounted until the fixture snapshot is applied.
+		await page.locator('.draft-attachments').waitFor({ state: 'detached' });
 		assert.equal(await paste(['Screenshot.png']), true);
 		await page.waitForFunction(() => document.querySelectorAll('.draft-attachments .attachment-card').length === 1);
+		await page.locator('.add-files:enabled').waitFor();
 		assert.equal(await page.locator('.attachment-warning').count(), 0);
 		assert.equal(await page.getByRole('button', { name: '发送', exact: true }).isEnabled(), true);
 		await page.locator('.attachment-open').click();

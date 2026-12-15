@@ -172,10 +172,33 @@ async function runScenarios(): Promise<void> {
 		const before = children();
 		const pids = Array.isArray(before) ? before : [before];
 		assert.strictEqual(pids.length, 1, 'Exactly one owned language process before crash');
-		process.kill(pids[0]);
+		const column = vscode.window.activeTextEditor!.viewColumn;
+		const panel = vscode.window.createWebviewPanel('becoder.clangd.test.focus', 'Focus fixture', vscode.ViewColumn.Beside, {});
+		try {
+			await eventually(() => Promise.resolve(panel.active && !vscode.window.activeTextEditor &&
+				vscode.window.visibleTextEditors.some(editor => editor.document === document)), Boolean);
+			await eventually(ready, items => items.some(item => item.name.startsWith('main(')));
+			assert.deepStrictEqual(children(), before, 'A visible source keeps its PID while a non-code panel has focus');
+			await vscode.window.showTextDocument(document, { viewColumn: column });
+			await eventually(ready, items => items.some(item => item.name.startsWith('main(')));
+			assert.deepStrictEqual(children(), before, 'Returning to the source must reuse the same PID');
+			panel.reveal();
+			await eventually(() => Promise.resolve(panel.active && !vscode.window.activeTextEditor), Boolean);
+			const text = await vscode.workspace.openTextDocument({ language: 'plaintext' });
+			await vscode.window.showTextDocument(text, { viewColumn: column, preserveFocus: true });
+			await eventually(() => Promise.resolve(children()), value => Array.isArray(value) && value.length === 0);
+			assert.ok(panel.active, 'Hiding the source releases clangd without another active code editor');
+			console.log('NATIVE PASS visible source retained PID', before, 'then released while hidden');
+		} finally { panel.dispose(); }
+		await vscode.window.showTextDocument(document, { viewColumn: column });
+		await eventually(ready, items => items.some(item => item.name.startsWith('main(')));
+		const restarted = children();
+		const activePids = Array.isArray(restarted) ? restarted : [restarted];
+		assert.strictEqual(activePids.length, 1);
+		process.kill(activePids[0]);
 		await eventually(ready, items => items.some(item => item.name.startsWith('main(')));
 		const after = children();
-		assert.notDeepStrictEqual(after, before, 'Unexpected server closure must recover a fresh process');
+		assert.notDeepStrictEqual(after, restarted, 'Unexpected server closure must recover a fresh process');
 		console.log('NATIVE PASS unexpected clangd exit recovers current program');
 	}
 	const notebook = await vscode.workspace.openNotebookDocument(vscode.Uri.file(path.join(root, 'programs.bcnb')));

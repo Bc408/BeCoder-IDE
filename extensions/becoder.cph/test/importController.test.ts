@@ -9,7 +9,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { test } from 'node:test';
 import { ImportController, ImportHost } from '../src/importController';
-import { ProblemStore } from '../src/problemStore';
+import { ProblemStore, metadataName } from '../src/problemStore';
 import { BrowserImports } from '../src/browserImport';
 import type { SourceImportLease, SourcePreparationApi, SourceTarget } from 'becoder-source';
 import { acquireWorkspaceLease } from '../src/workspaceLease';
@@ -57,13 +57,14 @@ test('a browser matched source removed before publication is not recreated from 
 	const shared = createSourceServiceFixture();
 	const controller = new ImportController(testHost({ workspaceFolders: () => [root], selectFolder: async () => assert.fail(), requestWorkspace: async () => assert.fail(), confirmReplacement: async () => assert.fail(), showProblem: async () => assert.fail(),
 		sources: async () => ({ ...shared, locateSource: shared.locateSource.bind(shared), prepareSource: async request => {
-			const candidate = await shared.locateSource(request);
-			assert.ok(candidate); fs.unlinkSync(source);
-			return shared.prepareSource({ ...request, associatedSourceUri: candidate });
+			return shared.prepareSource({ ...request, assertAssociation: async (sourceUri, phase) => {
+				await request.assertAssociation(sourceUri, phase);
+				if (phase === 'existing') { fs.unlinkSync(source); }
+			} });
 		} }) }));
 	await assert.rejects(Reflect.apply(controller.import, controller, [json, url, { directory: 'codeforces', fileName: '1_a.cpp' }]), { code: 'ENOENT' });
 	assert.strictEqual(fs.existsSync(source), false);
-	assert.strictEqual(new ProblemStore(folder).load(source), undefined);
+	assert.throws(() => new ProblemStore(folder).load(source), { code: 'ENOENT' });
 });
 
 test('browser presentation is frozen before awaiting preferences and delivered only to the matching import', async t => {
@@ -356,6 +357,7 @@ test('pending native insertion rejects Get and CPH without replay and retains th
 		folders: () => [root], directories: () => ({ codeforces: 'codeforces' }), byContest: () => false,
 		sources: async () => shared, withoutSourceFollowing: async (run: () => Promise<unknown>) => run(),
 		acquireLease: async (folder: string) => ({ root: folder, assertCurrent() {}, release: await acquireWorkspaceLease(folder) }),
+		assertAssociation: async () => assert.fail('a rejected Get must not reach association inspection'),
 		open: async () => assert.fail('a rejected Get must not be replayed')
 	});
 	await assert.rejects(oj.import({ ref: { site: 'codeforces', nativeId: '1/A', url: 'https://codeforces.com/contest/1/problem/A' }, title: 'A', bodies: [], samples: [], limits: [], interactive: false }), { code: 'busy' });
@@ -378,4 +380,54 @@ test('pending native insertion rejects Get and CPH without replay and retains th
 	assert.strictEqual(insertions, 1, 'a retained file never receives the template again');
 	await (await acquireWorkspaceLease(root))();
 	oj.dispose();
+});
+
+test('ignores unrelated metadata and never selects one of two matching sources', async t => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cph-中文 副本-')));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const folder = path.join(root, 'codeforces'), data = path.join(folder, '.cph');
+	fs.mkdirSync(data, { recursive: true });
+	const source = path.join(folder, '1_a.c'), sibling = path.join(folder, 'renamed.cpp');
+	fs.writeFileSync(source, 'target'); fs.writeFileSync(sibling, 'sibling');
+	const store = new ProblemStore(folder);
+	await store.importProblem(JSON.parse(json), async () => true, undefined, { source: sibling });
+	const old = path.join(root, '旧目录', '1_a.cpp');
+	const copied = path.join(data, metadataName(old)), unrelated = path.join(data, 'bad.prob');
+	const bytes = JSON.stringify({ ...JSON.parse(json), srcPath: old });
+	fs.writeFileSync(copied, bytes); fs.writeFileSync(unrelated, '{');
+	const oldPathReads: string[] = [], read = fs.readFileSync;
+	t.mock.method(require('fs'), 'readFileSync', (file: string, encoding: BufferEncoding) => {
+		if ([old, copied, unrelated, sibling, path.join(data, metadataName(sibling))].includes(file)) { oldPathReads.push(file); }
+		return read(file, encoding);
+	});
+	const opened: string[] = [];
+	const controller = new ImportController(testHost({ workspaceFolders: () => [root], confirmReplacement: async () => assert.fail(),
+		showProblem: async result => { opened.push(result.problem.srcPath); } }));
+	const destination = { directory: 'codeforces', fileName: '1_a.cpp' };
+	assert.strictEqual((await controller.import(json, url, destination))?.problem.srcPath, source);
+	assert.deepStrictEqual(oldPathReads, []);
+	fs.writeFileSync(path.join(folder, '1_a.cpp'), 'another solution');
+	opened.length = 0;
+	await assert.rejects(controller.import(json, url, destination), /ambiguous/);
+	assert.deepStrictEqual(opened, []);
+	assert.deepStrictEqual(oldPathReads, []);
+	assert.strictEqual(read(copied, 'utf8'), bytes);
+	assert.strictEqual(read(unrelated, 'utf8'), '{');
+});
+
+test('rejects orphan conflicts and broken records before source creation', async t => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cph-orphan-')));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const source = path.join(root, 'A.cpp'), store = new ProblemStore(root);
+	fs.writeFileSync(source, 'old');
+	await store.importProblem({ ...JSON.parse(json), url: 'https://codeforces.com/contest/1/problem/B' }, async () => true, undefined, { source });
+	const { metadataPath } = store.load(source)!;
+	fs.unlinkSync(source);
+	const controller = new ImportController(testHost({ workspaceFolders: () => [root], confirmReplacement: async () => assert.fail(), showProblem: async () => assert.fail() }));
+	for (const [bytes, code] of [[fs.readFileSync(metadataPath, 'utf8'), 'association-conflict'], ['{', 'invalid-record']]) {
+		fs.writeFileSync(metadataPath, bytes);
+		await assert.rejects(controller.import(json, url), { code });
+		assert.strictEqual(fs.existsSync(source), false);
+		assert.strictEqual(fs.readFileSync(metadataPath, 'utf8'), bytes);
+	}
 });

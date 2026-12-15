@@ -81,12 +81,39 @@ export function problemIdentity(value: string): string {
 /** Known official display aliases may identify one task; contest context remains significant. */
 export function sourceProblemIdentity(value: string): string {
 	const url = new URL(problemIdentity(value));
+	if (url.origin === 'https://www.luogu.com.cn') {
+		const match = /^\/problem\/(P\d{4,5}|B\d{4}|[UT]\d{1,7}|CF\d{1,5}[A-Z]\d?|SP\d{1,7}|UVA\d{1,7}|AT_[a-zA-Z0-9_]+)\/?$/i.exec(url.pathname);
+		const contest = url.searchParams.get('contestId');
+		if (match && (!url.search || (url.searchParams.size === 1 && contest && /^[1-9]\d*$/.test(contest)))) {
+			const pid = /^AT_/i.test(match[1]) ? 'AT_' + match[1].slice(3) : match[1].toUpperCase();
+			return url.origin + '/problem/' + pid + (contest ? '?contestId=' + contest : '');
+		}
+	}
+	if (url.origin === 'https://ac.nowcoder.com' && !url.search && /^\/acm\/(?:problem\/[1-9]\d*|contest\/[1-9]\d*\/[A-Z][A-Z0-9]*)\/?$/.test(url.pathname)) {
+		return url.origin + url.pathname.replace(/\/$/, '');
+	}
+	if (url.origin === 'https://www.lanqiao.cn' && /^\/problems\/[1-9]\d{0,7}\/learning\/?$/.test(url.pathname)) {
+		const entries = [...url.searchParams];
+		if (new Set(url.searchParams.keys()).size === entries.length && entries.every(([key, id]) => ['page', 'first_category_id', 'second_category_id'].includes(key) && /^[1-9]\d{0,7}$/.test(id))) {
+			return url.origin + url.pathname.replace(/\/?$/, '/');
+		}
+	}
 	if (url.origin === 'https://codeforces.com' && [...url.searchParams.keys()].every(key => key === 'locale')) {
 		const match = /^\/(?:contest\/([1-9]\d*)\/problem\/([A-Z][A-Z0-9]*)|problemset\/problem\/([1-9]\d*)\/([A-Z][A-Z0-9]*))\/?$/i.exec(url.pathname);
 		if (match) { return 'https://codeforces.com/contest/' + (match[1] ?? match[3]) + '/problem/' + (match[2] ?? match[4]).toUpperCase(); }
 	}
 	if (url.origin === 'https://atcoder.jp' && /^\/contests\/[a-zA-Z0-9_-]+\/tasks\/[a-zA-Z0-9_-]+\/?$/.test(url.pathname) && [...url.searchParams.keys()].every(key => key === 'lang')) { url.search = ''; url.pathname = url.pathname.replace(/\/$/, ''); }
 	return url.href;
+}
+
+/** Only canonical task links justify a definite mismatch. Other links still protect existing samples. */
+export function hasKnownProblemIdentity(value: string): boolean {
+	const url = sourceProblemIdentity(value);
+	return /^https:\/\/codeforces\.com\/contest\/[1-9]\d*\/problem\/[A-Z][A-Z0-9]*$/.test(url)
+		|| /^https:\/\/atcoder\.jp\/contests\/[a-zA-Z0-9_-]+\/tasks\/[a-zA-Z0-9_-]+$/.test(url)
+		|| /^https:\/\/www\.luogu\.com\.cn\/problem\/(?:P\d{4,5}|B\d{4}|[UT]\d{1,7}|CF\d{1,5}[A-Z]\d?|SP\d{1,7}|UVA\d{1,7}|AT_[a-zA-Z0-9_]+)(?:\?contestId=[1-9]\d*)?$/.test(url)
+		|| /^https:\/\/ac\.nowcoder\.com\/acm\/(?:problem\/[1-9]\d*|contest\/[1-9]\d*\/[A-Z][A-Z0-9]*)$/.test(url)
+		|| /^https:\/\/www\.lanqiao\.cn\/problems\/[1-9]\d{0,7}\/learning\/$/.test(url);
 }
 
 function sampleText(value: unknown): string {

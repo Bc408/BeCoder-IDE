@@ -7,7 +7,7 @@ import * as path from 'path';
 import { fileURLToPath } from 'url';
 import type { BeaconMode, IBeaconContext, IBeaconConversation, IBeaconHistoryItem, IBeaconStoredConversation, IBeaconPage, IBeaconResume } from '../../../src/vs/platform/beacon/common/beaconContextTypes';
 import type { FileInput, FileOutput, FilePermission, FileRoot, FileTool } from './fileTools';
-import { readHistory, readSerializedConversation, type Conversation, type HistoryData } from './history';
+import type { Conversation, HistoryData } from './history';
 
 export type BeaconTransport = <T>(operation: string, input?: unknown) => Promise<T>;
 export interface BeaconHistoryBinding { root?: string; readonly revision?: number; data: HistoryData; save(data: HistoryData, expectedScope?: IBeaconContext): Promise<HistoryData> }
@@ -65,14 +65,20 @@ export class BeaconContextClient {
 	get roots(): FileRoot[] { return this.consumingWorkspace && this.state.root ? [{ name: path.basename(this.state.root) || this.state.root, path: this.state.root }] : []; }
 	get permission(): FilePermission { return this.state.mode === 'spot' ? 'workspace' : this.state.mode === 'flood' ? 'computer' : 'none'; }
 
-	private accept(value: unknown): IBeaconContext {
+	private validate(value: unknown): IBeaconContext {
 		const state = value as IBeaconContext;
 		if (!state || typeof state.slot !== 'string' || !state.slot || typeof state.usable !== 'boolean' || typeof state.busy !== 'boolean' || typeof state.runtimeBusy !== 'boolean' || typeof state.collectionPending !== 'boolean' || !Number.isSafeInteger(state.epoch) || state.epoch < 0
 			|| !Array.isArray(state.recent) || state.recent.some(root => typeof root !== 'string') || (state.root !== undefined && typeof state.root !== 'string')
 			|| !['none', 'ready', 'blackout', 'unavailable'].includes(state.workspaceState)
 			|| (!state.root ? state.usable || state.mode !== 'blackout' || state.workspaceState !== 'none'
 				: !path.isAbsolute(state.root) || (state.usable ? (state.mode === 'blackout' ? state.workspaceState !== 'blackout' : !['spot', 'flood'].includes(state.mode) || state.workspaceState !== 'ready') : state.mode !== 'blackout' || state.workspaceState !== 'unavailable'))) { throw new Error('beacon-invalid-context'); }
-		this.state = structuredClone(state);
+		return structuredClone(state);
+	}
+
+	// A slow selection capture must never roll back a newer chat binding.
+	async readScope(): Promise<IBeaconContext> { return this.validate(await this.call('context')); }
+	private accept(value: unknown): IBeaconContext {
+		this.state = this.validate(value);
 		return this.state;
 	}
 
@@ -100,8 +106,12 @@ export class BeaconContextClient {
 	async setView(value: IBeaconResume): Promise<void> { if (this.consumingWorkspace) { await this.call('view', { view: value }); } }
 	captureScope(): IBeaconContext { return structuredClone(this.state); }
 
+	matchesWorkspace(scope: IBeaconContext): boolean {
+		return (['slot', 'root', 'usable', 'mode', 'epoch'] as const).every(key => scope[key] === this.state[key]);
+	}
+
 	private matches(scope: IBeaconContext): boolean {
-		return (['slot', 'root', 'usable', 'mode', 'epoch', 'activeId'] as const).every(key => scope[key] === this.state[key]);
+		return this.matchesWorkspace(scope) && scope.activeId === this.state.activeId;
 	}
 
 	async scopedCall<T>(scope: IBeaconContext, operation: string, input: object, signal: AbortSignal): Promise<T> {
@@ -130,6 +140,7 @@ export class BeaconContextClient {
 	}
 
 	async metadata(active?: Conversation): Promise<HistoryData> {
+		const { readHistory } = await import('./history');
 		if (!this.consumingWorkspace) { return readHistory(undefined); }
 		const items = await this.call<IBeaconHistoryItem[]>('history');
 		if (!Array.isArray(items)) { throw new Error('beacon-unreadable-history'); }
@@ -138,15 +149,24 @@ export class BeaconContextClient {
 		return readHistory({ version: 1, activeId: active?.id ?? '', conversations });
 	}
 
-	async bindHistory(open?: { id: string; create?: boolean }): Promise<BeaconHistoryBinding> {
+	async bindHistory(open?: { id: string; create?: boolean }, draft?: { scope: IBeaconContext; acquired: boolean }): Promise<BeaconHistoryBinding> {
+		const { readHistory, readSerializedConversation } = await import('./history');
 		await this.refresh();
+		if (draft && (!this.matchesWorkspace(draft.scope) || !this.consumingWorkspace)) { throw new Error('beacon-conversation-owner'); }
 		if (!this.consumingWorkspace) { return { data: readHistory(undefined), save: async data => data }; }
 		// Read metadata before changing the active conversation: corrupt lists cannot silently close it.
-		await this.metadata();
+		const metadata = await this.metadata();
 		let active: Conversation | undefined;
 		let revision = 0;
 		if (open) {
+			if (draft) {
+				// Metadata may have yielded to a different owner. Never reacquire a lost lease.
+				await this.refresh();
+				if (!this.matchesWorkspace(draft.scope) || (this.state.activeId !== open.id && (this.state.activeId || draft.acquired))) { throw new Error('beacon-conversation-owner'); }
+				if (this.state.activeId === open.id) { open = { id: open.id }; }
+			}
 			const stored = await this.call<IBeaconStoredConversation>('open', open);
+			if (draft) { draft.acquired = true; }
 			active = readHistory({ version: 1, activeId: stored.data.id, conversations: [stored.data] }).conversations[0];
 			revision = stored.revision;
 			await this.refresh();
@@ -155,7 +175,11 @@ export class BeaconContextClient {
 		const slot = this.state.slot;
 		const id = active?.id;
 		let baseline = active ? JSON.stringify(active) : '';
-		const data = await this.metadata(active);
+		const data = active ? await this.metadata(active) : metadata;
+		if (draft) {
+			await this.refresh();
+			if (!this.matchesWorkspace(draft.scope) || id !== open?.id || this.state.activeId !== id) { throw new Error('beacon-conversation-owner'); }
+		}
 		return { root, data, get revision() { return revision; }, save: async (value, expectedScope) => {
 			if (!id) { if (value.activeId || value.conversations.some(item => item.messages.length)) { throw new Error('beacon-conversation-owner'); } return value; }
 			const changed = value.conversations.find(item => item.id === id);

@@ -26,7 +26,16 @@ export interface NotebookDocumentIdentity {
 	readonly contextGeneration: number;
 }
 
+export function sourceFileIdentity(document: vscode.TextDocument): string | undefined {
+	try {
+		const stat = fs.statSync(document.uri.fsPath, { bigint: true });
+		if (!stat.isFile()) { return undefined; }
+		return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+	} catch { return undefined; }
+}
+
 export class ManagedDocumentRegistry {
+	private fileIdentity: string | undefined;
 	private document: vscode.TextDocument | undefined;
 	private notebook: NotebookDocumentIdentity | undefined;
 	private configurationGeneration = 0;
@@ -34,7 +43,9 @@ export class ManagedDocumentRegistry {
 	private protocolUri: string | undefined;
 	private readonly owners = new WeakMap<ManagedDocumentSnapshot, vscode.TextDocument>();
 
-	select(document: vscode.TextDocument | undefined, notebook?: NotebookDocumentIdentity): void {
+	select(document: vscode.TextDocument | undefined, notebook?: NotebookDocumentIdentity,
+		fileIdentity = document?.uri.scheme === 'file' ? sourceFileIdentity(document) : undefined): void {
+		this.fileIdentity = fileIdentity;
 		this.document = document;
 		this.notebook = notebook;
 	}
@@ -50,14 +61,9 @@ export class ManagedDocumentRegistry {
 
 	capture(document: vscode.TextDocument, serverGeneration = this.serverGeneration): ManagedDocumentSnapshot | undefined {
 		if (serverGeneration !== this.serverGeneration || document !== this.document || document.isClosed || !['c', 'cpp'].includes(document.languageId)) { return undefined; }
-		let fileIdentity: string | undefined;
-		if (document.uri.scheme === 'file') {
-			try {
-				const stat = fs.statSync(document.uri.fsPath, { bigint: true });
-				if (!stat.isFile()) { return undefined; }
-				fileIdentity = `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
-			} catch { return undefined; }
-		}
+		const fileIdentity = document.uri.scheme === 'file' ? sourceFileIdentity(document) : undefined;
+		// A replaced path must not admit requests from the old process before its watcher fires.
+		if (document.uri.scheme === 'file' && (!fileIdentity || fileIdentity !== this.fileIdentity)) { return undefined; }
 		const snapshot: ManagedDocumentSnapshot = Object.freeze({
 			sourceUri: document.uri.toString(), version: document.version,
 			language: document.languageId as CompilerLanguage, fileIdentity,

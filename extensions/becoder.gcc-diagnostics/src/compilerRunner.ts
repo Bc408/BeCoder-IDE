@@ -12,6 +12,7 @@ import type * as vscode from 'vscode';
 import { compilerArguments, readCompilerSettings, type CompilerSettings } from '../../becoder.shared/node/compilerConfiguration';
 
 import { ParsedGccError, parseGccDiagnostics } from './diagnosticModel';
+import { parseDependencies } from './dependencyIndex';
 import { RequestResult } from './latestCoordinator';
 import { GccLanguage, bundledCompiler, privateCompilerEnvironment } from './toolchain';
 
@@ -32,8 +33,22 @@ export interface DiagnosticTarget {
 	readonly contextGeneration?: number;
 }
 
+const documentIds = new WeakMap<object, number>();
+let nextDocumentId = 0;
+
+export function diagnosticInputKey(target: DiagnosticTarget, document: object, dependencyGeneration: number): string {
+	let id = documentIds.get(document);
+	if (id === undefined) {
+		id = ++nextDocumentId;
+		documentIds.set(document, id);
+	}
+	return JSON.stringify([id, target.uri, target.version, target.language, target.configurationGeneration,
+		dependencyGeneration, target.baseDirectory, target.notebookInstance, target.cellId, target.contextGeneration]);
+}
+
 export interface CompilerMetrics {
 	readonly debounceWaitMs: number;
+	readonly mirrorMs: number;
 	readonly compilerSpawnMs: number;
 	readonly gccMs: number;
 	readonly parseMs: number;
@@ -41,6 +56,7 @@ export interface CompilerMetrics {
 
 export interface CompilerRun {
 	readonly errors: readonly ParsedGccError[];
+	readonly dependencies: readonly string[] | undefined;
 	readonly metrics: CompilerMetrics;
 }
 
@@ -60,6 +76,7 @@ export function diagnosticArguments(
 		'-x',
 		target.language === 'c' ? 'c' : 'c++',
 		...debuggerIsolation,
+		'-MMD', '-MF', path.join(requestDirectory, 'dependencies.d'), '-MT', 'source', '-H',
 		'-finput-charset=UTF-8',
 		'-fexec-charset=UTF-8',
 		'-fdiagnostics-format=sarif-stderr',
@@ -71,6 +88,19 @@ export function diagnosticArguments(
 		`-fmacro-prefix-map=${requestDirectory}=${sourceDirectory}`,
 		mirrorPath
 	];
+}
+
+async function readDependencies(requestDirectory: string, mirrorPath: string, includeRoot: string): Promise<string[] | undefined> {
+	const file = path.join(requestDirectory, 'dependencies.d');
+	try {
+		if ((await fs.promises.stat(file)).size > maximumOutputBytes) { return undefined; }
+		const paths = parseDependencies(await fs.promises.readFile(file, 'utf8'), mirrorPath);
+		// The diagnostic-only debugger shim belongs to the extension, not the user's project.
+		return paths?.filter(file => file !== path.join(includeRoot, 'bits', 'debugger.h'));
+	} catch {
+		// GCC may produce valid SARIF without a make rule (e.g. a missing include).
+		return undefined;
+	}
 }
 
 interface ProcessOutput {
@@ -103,6 +133,8 @@ export class CompilerRunner implements vscode.Disposable {
 			return { kind: 'failure', reason: `Bundled compiler is unavailable: ${compilerPath}` };
 		}
 
+		const mirrorStarted = Date.now();
+		const includeRoot = path.join(this.context.extensionPath, 'resources', 'diagnostic-include');
 		const requestDirectory = path.join(this.sessionRoot, crypto.randomUUID());
 		const mirrorPath = path.join(requestDirectory, path.basename(target.filePath));
 		try {
@@ -115,14 +147,13 @@ export class CompilerRunner implements vscode.Disposable {
 			for (const directory of [environment['TEMP'], environment['USERPROFILE'], environment['LOCALAPPDATA'], environment['APPDATA']]) {
 				await fs.promises.mkdir(directory, { recursive: true });
 			}
+			if (this.disposed || signal.aborted) {
+				return { kind: 'failure', reason: 'Request was canceled before compiler start.' };
+			}
+			const mirrorMs = Date.now() - mirrorStarted;
 			const processOutput = await this.runCompilerProcess(
 				compilerPath,
-				diagnosticArguments(
-					target,
-					mirrorPath,
-					requestDirectory,
-					path.join(this.context.extensionPath, 'resources', 'diagnostic-include')
-				),
+				diagnosticArguments(target, mirrorPath, requestDirectory, includeRoot),
 				target.baseDirectory ?? path.dirname(target.filePath),
 				environment,
 				signal
@@ -138,8 +169,13 @@ export class CompilerRunner implements vscode.Disposable {
 			}
 			const parseStarted = Date.now();
 			let errors: ParsedGccError[];
+			// GCC's -H writes its include trace ahead of the SARIF document. A
+			// successful PCH load (!) hides inherited headers from -MMD, even
+			// with -fpch-deps. Keep the diagnostics but never reuse that list.
+			const report = processOutput.stderr.search(/^\{"\$schema":/m);
+			const pch = report > 0 && /^! /m.test(processOutput.stderr.slice(0, report));
 			try {
-				errors = parseGccDiagnostics(processOutput.stderr, mirrorPath, target.filePath);
+				errors = parseGccDiagnostics(processOutput.stderr.slice(Math.max(0, report)), mirrorPath, target.filePath);
 			} catch (error) {
 				return { kind: 'failure', reason: error instanceof Error ? error.message : String(error) };
 			}
@@ -150,8 +186,10 @@ export class CompilerRunner implements vscode.Disposable {
 				kind: 'success',
 				value: {
 					errors,
+					dependencies: pch ? undefined : await readDependencies(requestDirectory, mirrorPath, includeRoot),
 					metrics: {
 						debounceWaitMs,
+						mirrorMs,
 						compilerSpawnMs: processOutput.compilerSpawnMs,
 						gccMs: processOutput.gccMs,
 						parseMs: Date.now() - parseStarted

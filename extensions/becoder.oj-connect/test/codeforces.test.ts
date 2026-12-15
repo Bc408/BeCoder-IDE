@@ -29,7 +29,7 @@ test('Codeforces browser import preserves one source and passes unchanged sample
 	const opened: string[] = [];
 	const { createSourceServiceFixture } = require(path.resolve(__dirname, '../../../becoder.setup/out-test/test/sourceServiceFixture.js'));
 	const importer = new ImportController([adapter], { folders: () => [root], directories: () => defaultDirectories,
-		sources: async () => createSourceServiceFixture(), acquireLease: async root => ({ root, assertCurrent() { }, async release() { } }), withoutSourceFollowing: async operation => operation(),
+		sources: async () => createSourceServiceFixture(), acquireLease: async root => ({ root, assertCurrent() { }, async release() { } }), assertAssociation: async () => { }, withoutSourceFollowing: async operation => operation(),
 		open: async source => { opened.push(source); } });
 	assert.deepStrictEqual(browserImportTarget('https://codeforces.com/problemset/problem/4/A', () => defaultDirectories, [adapter]), { directory: 'codeforces', fileName: '4_a.cpp' });
 	const first = await importer.import(problem); assert.ok(first);

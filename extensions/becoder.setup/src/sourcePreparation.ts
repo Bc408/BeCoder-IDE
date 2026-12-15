@@ -19,7 +19,7 @@ export class SourcePreparation implements SourcePreparationApi {
 		const located = locateSourceFile(request);
 		if (!located.sourcePath) { return undefined; }
 		const sourceUri = pathToFileURL(located.sourcePath).href;
-		await request.assertAssociation(sourceUri); located.assertCurrent();
+		await request.assertAssociation(sourceUri, 'existing'); located.assertCurrent();
 		return sourceUri;
 	}
 	async prepareSource(input: SourcePreparationRequest): Promise<PreparedSource> {
@@ -27,12 +27,13 @@ export class SourcePreparation implements SourcePreparationApi {
 		let located = locateSourceFile(request), sourceCreated = false, body: string | undefined;
 		if (!located.sourcePath) {
 			body = readSourceTemplate();
-			const result = await this.store.openOrCreate(request.root, request.target, request.signal, request.assertCurrent);
+			const result = await this.store.openOrCreate(request.root, request.target, request.signal, request.assertCurrent,
+				source => request.assertAssociation(pathToFileURL(source).href, 'beforeCreate'));
 			located = result; sourceCreated = result.created;
 		}
 		located.assertCurrent();
 		const sourceUri = pathToFileURL(located.sourcePath!).href;
-		await request.assertAssociation(sourceUri); located.assertCurrent();
+		await request.assertAssociation(sourceUri, 'existing'); located.assertCurrent();
 		const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(sourceUri));
 		// Freeze eligibility before any layout await; saving or reopening cannot restore it.
 		const initialVersion = sourceCreated && !document.isClosed && !document.isDirty && document.getText() === '' ? document.version : undefined;

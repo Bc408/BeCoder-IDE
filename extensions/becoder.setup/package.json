@@ -37,8 +37,6 @@
 			"files.autoSave": "onFocusChange",
 			"editor.formatOnSave": false,
 			"editor.formatOnPaste": false,
-			"window.systemColorTheme": "auto",
-			"window.titleBarStyle": "custom",
 			"workbench.iconTheme": "vs-seti",
 			"workbench.startupEditor": "welcomePage"
 		},

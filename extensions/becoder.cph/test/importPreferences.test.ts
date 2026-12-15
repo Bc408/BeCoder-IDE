@@ -31,10 +31,10 @@ test('existing C association survives reimport and keeps checker', async t => {
 	const store = new ProblemStore(root), source = path.join(root, '1A.c');
 	fs.writeFileSync(source, 'user template');
 	await store.importProblem(problem, async () => true, undefined, { source });
-	const association = store.readImportSource(problem)!;
-	assert.ok(association.sourceUri.endsWith('/1A.c')); association.assertCurrent();
-	const saved = await store.saveSamples(store.load(source)!, problem.tests.map((item, id) => ({ ...item, id })), 'checker.py');
-	assert.throws(association.assertCurrent, /changed/);
+	const association = store.load(source)!;
+	assert.strictEqual(association.problem.srcPath, source);
+	const saved = await store.saveSamples(association, problem.tests.map((item, id) => ({ ...item, id })), 'checker.py');
+	await assert.rejects(store.saveSamples(association, association.problem.tests), { code: 'changed' });
 	await assert.rejects(store.saveSamples(saved, saved.problem.tests, 'bad\0path'));
 	await store.importProblem(problem, async () => true, undefined, { source });
 	assert.strictEqual(fs.readFileSync(source, 'utf8'), 'user template');

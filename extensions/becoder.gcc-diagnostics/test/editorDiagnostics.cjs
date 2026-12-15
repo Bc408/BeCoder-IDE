@@ -43,7 +43,18 @@ exports.run = async () => {
 		assert.strictEqual(document.isDirty, true);
 		await replace('#include<bits/stdc++.h>\nint main() { int x=1; debug(x); return 0; }\n');
 		await waitFor(d => d.length === 0);
-		console.log('EDITOR_DIAGNOSTICS_PASSED: unsaved x error, exact UTF16 range, Error severity, clean debug clears markers.');
+		const subdirectory = path.join(root, 'inc');
+		fs.mkdirSync(subdirectory);
+		const header = path.join(subdirectory, 'missing.hpp');
+		await replace('#include "inc/missing.hpp"\nint main() { return ANSWER; }\n');
+		await waitFor(d => d.some(error => error.message.includes('inc/missing.hpp')));
+		fs.writeFileSync(header, '#define ANSWER 42\n');
+		await waitFor(d => d.length === 0);
+		fs.writeFileSync(header, '#define ANSWER missing_value\n');
+		await waitFor(d => d.some(error => error.message.includes('missing_value')));
+		fs.writeFileSync(header, '#define ANSWER 42\n');
+		await waitFor(d => d.length === 0);
+		console.log('EDITOR_DIAGNOSTICS_PASSED: header creation/replacement, unsaved x error, exact UTF16 range, Error severity, clean debug clears markers.');
 	} finally {
 		await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
 		fs.rmSync(root, { recursive: true, force: true });

@@ -25,7 +25,11 @@ async function submissionFixture(t: TestContext, options: {
 	const record = { problem: { site: 'luogu' as const, nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' }, id: '123', url: 'https://www.luogu.com.cn/record/123' };
 	const notify = async (message: string) => { notices.push(message); return options.notice?.(); };
 	const mock = {
-		extensions: { getExtension: () => ({ activate: async () => ({ readProblemAssociation: async () => { associationReads++; return options.association?.(); } }) }) },
+		extensions: { getExtension: () => ({ activate: async () => ({ inspectSourceAssociation: async () => {
+			associationReads++;
+			const association = await options.association?.();
+			return association ? { kind: 'valid', url: association.url, local: false, revision: 'original' } : { kind: 'missing' };
+		} }) }) },
 		Uri: { file: (fsPath: string) => ({ scheme: 'file', fsPath, toString: () => 'file:///' + fsPath }) },
 		ConfigurationTarget: { Global: 1 },
 		l10n: { t: (value: string, ...args: string[]) => value.replace('{0}', args[0]) },
@@ -64,25 +68,31 @@ async function submissionFixture(t: TestContext, options: {
 	return { sent, notices, record, submit: () => commands.get('becoder.ojConnect.submit')!(), associationReads: () => associationReads, scopeReads: () => scopeReads, settle: () => new Promise<void>(resolve => setImmediate(resolve)) };
 }
 
-for (const waiting of ['association', 'scope', 'sending'] as const) {
+for (const waiting of ['association', 'scope', 'verification', 'sending'] as const) {
 	test('overlapping shortcut during ' + waiting + ' is rejected immediately and cannot send later', async t => {
-		const first = Promise.withResolvers<undefined>(), second = Promise.withResolvers<undefined>();
-		let associationReads = 0, scopeReads = 0;
+		const first = Promise.withResolvers<undefined>();
+		let associationReads = 0;
 		const f = await submissionFixture(t, {
-			association: async () => waiting === 'association' ? (++associationReads === 1 ? first : second).promise : waiting === 'sending' && ++associationReads > 1 ? second.promise : undefined,
-			scope: async () => waiting === 'scope' ? (++scopeReads === 1 ? first : second).promise : undefined,
+			association: async () => {
+				const phase = ++associationReads === 1 ? 'association' : 'verification';
+				if (waiting === phase) { return first.promise; }
+				return undefined;
+			},
+			scope: async () => waiting === 'scope' ? first.promise : undefined,
 			send: async () => { if (waiting === 'sending') { await first.promise; } return { kind: 'record', record: f.record }; }
 		});
 		const originalSubmission = f.submit(); await f.settle();
+		const readsBeforeOverlap = f.associationReads();
 		let overlapSettled = false;
 		const overlap = f.submit().then(() => { overlapSettled = true; }); await f.settle();
 		const rejectedWhileWaiting = overlapSettled;
-		try { first.resolve(undefined); await originalSubmission; second.resolve(undefined); await overlap; }
-		finally { first.resolve(undefined); second.resolve(undefined); }
+		const readsDuringOverlap = f.associationReads();
+		first.resolve(undefined); await Promise.all([originalSubmission, overlap]);
+		assert.strictEqual(readsDuringOverlap, readsBeforeOverlap, 'rejection happens before another association read');
 		assert.deepStrictEqual(f.sent, ['P1001.cpp'], 'a rejected overlapping shortcut must never become a later send');
 		assert.deepStrictEqual(f.notices, ['No code was submitted: A submission is already in progress.']);
 		assert.strictEqual(rejectedWhileWaiting, true, 'the overlapping shortcut ends before the current request is released');
-		assert.strictEqual(f.associationReads(), 1, 'rejection happens before another association read');
+		assert.strictEqual(f.associationReads(), 2, 'only the original submission checks before preparation and before sending');
 		assert.strictEqual(f.scopeReads(), 1, 'rejection happens before another collection scope read');
 	});
 }
@@ -104,6 +114,7 @@ test('an association failure releases preparation ownership for a new shortcut',
 	const f = await submissionFixture(t, { association: async () => { if (++reads === 1) { throw new Error('association-unavailable'); } return undefined; } });
 	await f.submit();
 	assert.deepStrictEqual(f.sent, []);
+	assert.match(f.notices[0], /^No code was submitted: .*local CPH association/);
 	await f.submit();
 	assert.deepStrictEqual(f.sent, ['P1001.cpp']);
 });
@@ -208,7 +219,7 @@ test('shortcut sends with noncancelable status and preserves the manual verifica
 	let login!: { refresh: (options?: { reset?: boolean; sites?: readonly string[]; manual?: boolean }) => Promise<void> };
 	const source = { uri: { scheme: 'file', fsPath: 'C:/practice/luogu/P1001.cpp', toString: () => 'file:///C:/practice/luogu/P1001.cpp' }, languageId: 'cpp', version: 1, getText: () => 'int main() {}' };
 	const mock = {
-		extensions: { getExtension: () => ({ activate: async () => ({ readProblemAssociation: async () => undefined }) }) },
+		extensions: { getExtension: () => ({ activate: async () => ({ inspectSourceAssociation: async () => ({ kind: 'missing' }) }) }) },
 		Uri: { file: (fsPath: string) => ({ scheme: 'file', fsPath, toString: () => 'file:///' + fsPath }) },
 		ConfigurationTarget: { Global: 1 },
 		EventEmitter: class { event = disposable; fire() { } dispose() { } },

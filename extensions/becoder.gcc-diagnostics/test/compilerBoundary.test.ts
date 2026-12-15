@@ -29,6 +29,10 @@ suite('bundled GCC boundary', () => {
 		};
 		const arguments_ = diagnosticArguments(target, 'C:\\private\\main.cpp', 'C:\\private');
 		assert.ok(arguments_.includes('-fsyntax-only'));
+		const depIndex = arguments_.indexOf('-MMD');
+		assert.deepStrictEqual(arguments_.slice(depIndex, depIndex + 5), [
+			'-MMD', '-MF', path.join('C:\\private', 'dependencies.d'), '-MT', 'source'
+		]);
 		assert.ok(arguments_.includes('-O2'));
 		assert.deepStrictEqual(arguments_.slice(arguments_.indexOf('-x'), arguments_.indexOf('-x') + 2), ['-x', 'c++']);
 		assert.ok(arguments_.includes('-std=c++20'));

@@ -37,6 +37,13 @@ async function checkModeCopyAndSelection(context) {
 		await page.setViewportSize({ width: 440, height: 820 });
 		await page.goto(`http://127.0.0.1:${server.address().port}/${language === 'en' ? 'english' : ''}`);
 		await page.addStyleTag({ content: ':root{--vscode-sideBar-background:#21262d;--vscode-foreground:#d4d4d4;--vscode-descriptionForeground:#999fa8;--vscode-input-background:#1b1f24;--vscode-input-foreground:#d4d4d4;--vscode-font-family:Segoe UI,sans-serif;--vscode-font-size:13px}' });
+		await page.waitForFunction(() => window.messages.some(message => message.type === 'ready'));
+		await page.getByRole('status').filter({ hasText: t('Restoring chat…', '正在恢复聊天…') }).waitFor();
+		assert.equal(await page.locator('textarea, .send').count(), 0);
+		await page.evaluate(() => window.postMessage({ type: 'chatLoad', state: 'failed' }, '*'));
+		await page.getByRole('button', { name: t('Retry', '重试'), exact: true }).click();
+		assert.equal(await page.evaluate(() => window.messages.some(message => message.type === 'retryChat')), true);
+		assert.equal(await page.evaluate(() => window.messages.some(message => ['draft', 'send', 'edit', 'pasteImages'].includes(message.type))), false);
 		const publish = async (permission, configured, messages = [], usable = true) => {
 			await page.evaluate(({ permission, configured, messages, usable }) => window.postMessage({ type: 'snapshot', screen: messages.length ? 'conversation' : 'home', activeId: '', viewKey: 'intro', configured, canSend: true, busy: false, responseBusy: false, temporary: permission === 'none', permission, messages, attachments: [], history: [], error: '', context: { slot: 'intro', ...(usable ? { root: 'C:/fixture' } : {}), usable, workspaceState: usable ? permission === 'none' ? 'blackout' : 'ready' : 'none', mode: permission === 'none' ? 'blackout' : permission === 'workspace' ? 'spot' : 'flood', busy: false, runtimeBusy: false, collectionPending: false, recent: [] } }, '*'), { permission, configured, messages, usable });
 		};

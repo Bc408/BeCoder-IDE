@@ -6,7 +6,7 @@
 import { randomUUID } from 'crypto';
 import * as vscode from 'vscode';
 import { isProvider, normalizeBaseURL, providers, requiresApiKey, secretName, type Connection, type ConnectionState, type ProviderId, type TranslationConnection } from './connection';
-import { createGenerator, listModels, testModelConnection } from './provider';
+import type { Generate } from './session';
 import { ProviderTests } from './providerTests';
 import { ModelCapabilityError, resolveCapabilities, translationModelSettings } from './models';
 import { modelParameterIssues, replaceDiscoveredModels, emptyConfiguration, parseConfiguration, parseModel, validateModel, type ConfiguredModel, type ModelDiscovery, type ModelConfiguration, type SettingsCommand, type SettingsSnapshot } from './modelConfiguration';
@@ -54,7 +54,7 @@ export function connectionError(error: unknown): string {
 
 /** One connection per provider. Keys never enter a Webview snapshot. */
 export class Connections implements vscode.Disposable {
-	private readonly tests = new ProviderTests(testModelConnection, () => this.changed(), connectionError);
+	private readonly tests = new ProviderTests(async (connection, signal) => (await import('./modelProvider')).testModelConnection(connection, signal), () => this.changed(), connectionError);
 	get testing(): boolean { return this.tests.running; }
 	closeSettings(): void { this.tests.cancel(); this.cancelDiscovery(); }
 	private data = emptyConfiguration();
@@ -221,7 +221,7 @@ export class Connections implements vscode.Disposable {
 					const job = new AbortController(); this.discoveryJob = job;
 					const revision = this.revision;
 					try {
-						const models = await listModels({ provider: value.provider, baseURL: profile.baseURL, model: '', parameters: {}, apiKey: this.keys[value.provider] }, AbortSignal.any([this.controller.signal, job.signal, AbortSignal.timeout(20000)]));
+						const models = await (await import('./modelProvider')).listModels({ provider: value.provider, baseURL: profile.baseURL, model: '', parameters: {}, apiKey: this.keys[value.provider] }, AbortSignal.any([this.controller.signal, job.signal, AbortSignal.timeout(20000)]));
 						if (job.signal.aborted || this.disposed || revision !== this.revision || this.refreshNeeded) { throw new Error('settings-stale'); }
 						this.discovery = { id: randomUUID(), revision, provider: value.provider, models };
 					} catch (error) {
@@ -324,7 +324,14 @@ export class Connections implements vscode.Disposable {
 		const model = this.data.providers[state.provider].models.find(item => item.id === state.model)!;
 		validateModel(state.provider, state.baseURL, model);
 		const connection: Connection = structuredClone({ provider: state.provider, baseURL: state.baseURL, model: state.model, parameters: state.parameters, capabilities: state.capabilities, modelSettings: state.modelSettings, apiKey: this.keys[state.provider] });
-		return { capabilities: connection.capabilities!, source: { provider: connection.provider, baseURL: connection.baseURL, model: connection.model }, generate: createGenerator(async () => connection, fetch, permission, structuredClone(roots), webEnabled, fetch, { diagnostic: event => this.diagnostic?.({ ...event, provider: connection.provider }) }, context), files };
+		// Freeze all inputs now, even though the chat generator is only used on iteration.
+		const request = fetch, scope = structuredClone(roots), diagnostic = this.diagnostic;
+		const generate: Generate = async function* (...args) {
+			const { createGenerator } = await import('./provider');
+			const generateResponse = createGenerator(async () => connection, request, permission, scope, webEnabled, request, { diagnostic: event => diagnostic?.({ ...event, provider: connection.provider }) }, context);
+			yield* generateResponse(...args);
+		};
+		return { capabilities: connection.capabilities!, source: { provider: connection.provider, baseURL: connection.baseURL, model: connection.model }, generate, files };
 	}
 	dispose(): void { this.disposed = true; this.tests.dispose(); this.controller.abort(); this.cancelDiscovery(); for (const disposable of this.subscriptions) { disposable.dispose(); } }
 }

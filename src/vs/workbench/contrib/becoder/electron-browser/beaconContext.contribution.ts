@@ -3,6 +3,8 @@
  *  Licensed under the GPL-3.0-or-later license. See LICENSE in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { localize } from '../../../../nls.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { ProxyChannel } from '../../../../base/parts/ipc/common/ipc.js';
@@ -69,14 +71,15 @@ CommandsRegistry.registerCommand(beaconContextCommand, (accessor, operation: unk
 	throw new Error('beacon-invalid-command');
 });
 
-class BeaconContextContribution extends Disposable implements IWorkbenchContribution {
+export class BeaconContextContribution extends Disposable implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.beaconContext';
 	constructor(
 		@IMainProcessService mainProcess: IMainProcessService,
 		@ICommandService commands: ICommandService,
 		@IExtensionService extensions: IExtensionService,
 		@ILifecycleService lifecycle: ILifecycleService,
-		@ILogService log: ILogService
+		@ILogService log: ILogService,
+		@INotificationService notifications: INotificationService
 	) {
 		super();
 		this._register({ dispose: () => { pageProvider?.dispose(); pageProvider = undefined; } });
@@ -94,7 +97,11 @@ class BeaconContextContribution extends Disposable implements IWorkbenchContribu
 		// Save while the extension host is still running. onWillShutdown stops hosts concurrently.
 		this._register(lifecycle.onBeforeShutdown(event => {
 			if (CommandsRegistry.getCommand('_becoder.beacon.flush')) {
-				event.veto(commands.executeCommand('_becoder.beacon.flush').then(() => false, error => { log.error('Beacon window save', error); return false; }), 'beacon.drafts');
+				event.veto(commands.executeCommand('_becoder.beacon.flush').then(() => false, error => {
+					log.error('Beacon window save', error);
+					notifications.error(localize('beacon.saveBeforeShutdownFailed', 'Beacon could not save the conversation. The window was kept open. Please try again.'));
+					return true;
+				}), 'beacon.drafts');
 			}
 		}));
 		this._register(extensions.onDidChangeExtensionsStatus(ids => {

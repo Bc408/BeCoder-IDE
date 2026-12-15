@@ -7,6 +7,7 @@ import * as protocol from 'vscode-languageclient/node';
 import { randomUUID } from 'crypto';
 import { ManagedDocumentRegistry, ManagedDocumentSnapshot } from './managedDocuments';
 import { validateWorkspaceEdit } from './workspaceEdits';
+import { RequestLifecycle } from './requestLifecycle';
 
 export const currentActionCommand = 'becoder.clangd.applyCurrentAction';
 const rejected = () => new Error(vscode.l10n.t('This operation cannot be applied safely to the current document. Changes to other documents are not allowed.'));
@@ -20,7 +21,8 @@ export class CurrentDocumentEdits {
 	private diagnostics: protocol.PublishDiagnosticsParams | undefined;
 	private disposed = false;
 	private readonly disposables: vscode.Disposable[] = [];
-	constructor(private readonly client: protocol.LanguageClient, private readonly registry: ManagedDocumentRegistry, private readonly serverGeneration: number) {
+	constructor(private readonly client: protocol.LanguageClient, private readonly registry: ManagedDocumentRegistry, private readonly serverGeneration: number,
+		private readonly requests = new RequestLifecycle(registry, undefined, vscode.CancellationError)) {
 		this.disposables.push(client.onNotification(protocol.PublishDiagnosticsNotification.type, params => { this.diagnostics = params; }));
 		this.disposables.push(client.onRequest(protocol.ApplyWorkspaceEditRequest.type, params => {
 			const execution = this.executing;
@@ -41,11 +43,12 @@ export class CurrentDocumentEdits {
 		const edit = await this.client.sendRequest(protocol.RenameRequest.type, {
 			textDocument: this.client.code2ProtocolConverter.asTextDocumentIdentifier(document), position: this.client.code2ProtocolConverter.asPosition(position), newName
 		}, token);
-		if (!edit || token.isCancellationRequested) { return undefined; }
+		if (!edit || token.isCancellationRequested || !this.registry.isCurrent(snapshot)) { return undefined; }
 		this.check(edit, snapshot);
 		const converted = await this.client.protocol2CodeConverter.asWorkspaceEdit(edit, token);
+		if (token.isCancellationRequested || !this.registry.isCurrent(snapshot)) { return undefined; }
 		this.check(edit, snapshot);
-		return token.isCancellationRequested ? undefined : converted;
+		return converted;
 	}
 	async provide(document: vscode.TextDocument, range: vscode.Range, context: vscode.CodeActionContext, token: vscode.CancellationToken): Promise<vscode.CodeAction[]> {
 		const snapshot = this.registry.capture(document, this.serverGeneration);
@@ -75,20 +78,25 @@ export class CurrentDocumentEdits {
 		}
 		return item;
 	}
-	async resolve(item: vscode.CodeAction, token: vscode.CancellationToken): Promise<vscode.CodeAction> {
+	async resolve(item: vscode.CodeAction, token: vscode.CancellationToken): Promise<vscode.CodeAction | undefined> {
+		if (this.disposed || token.isCancellationRequested) { return undefined; }
 		const binding = this.unresolved.get(item);
-		if (!binding || token.isCancellationRequested) { return item; }
-		this.check(undefined, binding.snapshot);
-		const raw = await this.client.sendRequest(protocol.CodeActionResolveRequest.type, binding.raw, token);
-		this.check(raw.edit, binding.snapshot);
-		if (token.isCancellationRequested) { throw rejected(); }
-		return this.convert(raw, binding.snapshot, token);
+		if (!binding) { return item; }
+		return this.requests.run(binding.snapshot, token, async () => {
+			const raw = await this.client.sendRequest(protocol.CodeActionResolveRequest.type, binding.raw, token);
+			if (token.isCancellationRequested || !this.registry.isCurrent(binding.snapshot)) { return undefined; }
+			this.check(raw.edit, binding.snapshot);
+			return this.convert(raw, binding.snapshot, token);
+		});
 	}
 	async execute(id: string): Promise<void> {
 		const action = this.actions.get(id);
 		this.actions.delete(id);
 		if (!action || this.executing) { throw rejected(); }
 		this.check(action.edit, action.snapshot);
+		await this.requests.run(action.snapshot, undefined, () => this.apply(action));
+	}
+	private async apply(action: Action): Promise<void> {
 		const transaction = this.executing = { action, edits: action.edit ? [action.edit] : [], rejected: false, captureReason: `becoder-captured-${randomUUID()}` };
 		try {
 			if (action.command) {

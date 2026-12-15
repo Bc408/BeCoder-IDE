@@ -12,7 +12,8 @@ import { locateSourceFile } from './sourceLocator';
 /** Exclusive empty-file creation; the caller retains its import lease. */
 export class SourceStore {
 	constructor(private readonly beforeCreate?: () => void) { }
-	async openOrCreate(root: string, input: SourceTarget, signal: AbortSignal, assertCurrent: () => void): Promise<{ sourcePath: string; created: boolean; assertCurrent(): void }> {
+	async openOrCreate(root: string, input: SourceTarget, signal: AbortSignal, assertCurrent: () => void,
+		checkAssociation: (sourcePath: string) => Promise<void>): Promise<{ sourcePath: string; created: boolean; assertCurrent(): void }> {
 		const target = snapshotTarget(input); root = path.resolve(root);
 		const assertRoot = captureSourceRoot(root), directories: { value: string; identity: fs.BigIntStats }[] = [];
 		const check = () => { signal.throwIfAborted(); assertCurrent(); assertRoot(); for (const directory of directories) { assertIdentity(directory.value, directory.identity, true); } };
@@ -30,6 +31,11 @@ export class SourceStore {
 		const existing = lookup();
 		if (existing.sourcePath) { return { sourcePath: existing.sourcePath, created: false, assertCurrent: existing.assertCurrent }; }
 		const source = path.join(folder, `${target.stem}.cpp`);
+		await checkAssociation(source);
+		// The association lookup yields: the directory or the unique source may have changed.
+		check();
+		const current = lookup();
+		if (current.sourcePath) { return { sourcePath: current.sourcePath, created: false, assertCurrent: current.assertCurrent }; }
 		let descriptor: number | undefined, owned: fs.BigIntStats | undefined, committed = false, closeFailed = false;
 		try {
 			try { descriptor = fs.openSync(source, 'wx'); } catch (error) {
@@ -53,7 +59,7 @@ export class SourceStore {
 				assertRoot(); for (const directory of directories) { assertIdentity(directory.value, directory.identity, true); }
 				if (fs.existsSync(source)) {
 					const current = ordinary(source, false);
-					if (current.dev === owned.dev && current.ino === owned.ino) { fs.unlinkSync(source); }
+					if (current.dev === owned.dev && current.ino === owned.ino && current.size === 0n) { fs.unlinkSync(source); }
 				}
 			}
 		}

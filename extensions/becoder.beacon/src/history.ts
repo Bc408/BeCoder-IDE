@@ -103,7 +103,9 @@ export class ChatHistory {
 	private timer: ReturnType<typeof setTimeout> | undefined;
 	private disposed = false;
 	private restoring = false;
-	private saveFailed = false;
+	private saveFailure: { error: unknown } | undefined;
+	private get saveFailed(): boolean { return !!this.saveFailure; }
+	throwIfSaveFailed(): void { if (this.saveFailure) { throw this.saveFailure.error; } }
 	private compactionWriting: Promise<void> | undefined;
 
 	constructor(value: unknown, private readonly save: (data: HistoryData, expectedScope?: IBeaconContext) => PromiseLike<HistoryData | void>, private readonly changed: () => void, describeError: (error: unknown) => string, private readonly workspace: () => FileRoot[] = () => []) {
@@ -250,7 +252,7 @@ export class ChatHistory {
 			if (!local || !committed?.compaction) { throw new Error('beacon-compaction-save-failed'); }
 			local.compaction = structuredClone(committed.compaction);
 			if (this.pending) { this.pending = structuredClone(this.data); }
-			this.saveFailed = false; this.changed();
+			this.saveFailure = undefined; this.changed();
 		});
 		this.compactionWriting = operation;
 		try { await operation; } finally { this.compactionWriting = undefined; }
@@ -279,9 +281,9 @@ export class ChatHistory {
 						this.data = { version: 1, activeId: merged.has(this.data.activeId) ? this.data.activeId : '', conversations: [...merged.values()] };
 						if (this.pending) { this.pending = structuredClone(this.data); }
 					}
-					this.saveFailed = false;
+					this.saveFailure = undefined;
 				}
-				catch { this.saveFailed = true; this.pending = undefined; break; }
+				catch (error) { this.saveFailure = { error }; this.pending = undefined; break; }
 			}
 		} finally {
 			this.writing = undefined;

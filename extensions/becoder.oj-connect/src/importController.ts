@@ -5,7 +5,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import type { PreparedSource, SourcePreparationApi, SourceTarget, SourceImportLease, SourcePresentation } from 'becoder-source';
+import type { PreparedSource, SourcePreparationApi, SourceImportLease, SourcePresentation } from 'becoder-source';
 import type { OjAdapter } from './adapters/adapter';
 import { type ProblemDocument, validateProblem } from './domain';
 import { readImportSettings, type ProblemImportSettings, type SiteDirectories } from './settings';
@@ -41,8 +41,7 @@ export interface ImportHost {
 	acquireLease(root: string): Promise<SourceImportLease>;
 	sources(): Promise<SourcePreparationApi>;
 	withoutSourceFollowing<T>(operation: () => Promise<T>): Promise<T>;
-	readAssociation?(root: string, target: SourceTarget, document: ProblemDocument): Promise<{ readonly sourceUri: string; assertCurrent(): void } | undefined>;
-	assertAssociation?(sourceUri: string, problem: ProblemDocument['ref']): Promise<void>;
+	assertAssociation(sourceUri: string, problem: ProblemDocument['ref'], operation: 'get' | 'import', phase: 'beforeCreate' | 'existing'): Promise<void>;
 	open(sourceUri: string, document: ProblemDocument, signal: AbortSignal, presentation: ImportPresentation): Promise<void>;
 	acquired?(document: ProblemDocument, sourceUri: string, acquisition: IBeaconAcquisition | undefined): Promise<void>;
 }
@@ -70,7 +69,7 @@ export class ImportController {
 		if (folders.length !== 1) { throw new Error('oj-connect-single-folder-required'); }
 		return folders[0];
 	}
-	async withPreparedSource<T>(document: ProblemDocument, settings: ProblemImportSettings, presentation: SourcePresentation, signal: AbortSignal, assertCurrent: () => void, use: (source: PreparedSource, lease: SourceImportLease) => Promise<T>): Promise<T> {
+	async withPreparedSource<T>(operation: 'get' | 'import', document: ProblemDocument, settings: ProblemImportSettings, presentation: SourcePresentation, signal: AbortSignal, assertCurrent: () => void, use: (source: PreparedSource, lease: SourceImportLease) => Promise<T>): Promise<T> {
 		if (this.preparing || this.disposed) { throw new Error('A problem import is already in progress or OJ Connect is stopped.'); }
 		const root = this.singleRoot(), originalRoot = captureSourceRoot(root);
 		const check = () => {
@@ -89,15 +88,15 @@ export class ImportController {
 			return await this.host.withoutSourceFollowing(async () => {
 				const named = problemImportTarget(document.ref, settings.directories[document.ref.site], adapter.fileName(document.ref), { root, byContest: settings.byContest, contestTitle: document.contestTitle, signal });
 				const target = { directories: [named.directory, ...(named.subdirectory ? [named.subdirectory] : [])], stem: named.fileName.slice(0, -4) };
-				const association = await this.host.readAssociation?.(root, target, document);
-				const guard = () => { checkLease(); association?.assertCurrent(); };
-				guard();
-				const sources = await this.host.sources(); guard();
+				checkLease();
+				const sources = await this.host.sources(); checkLease();
 				const source = await sources.prepareSource({
-					root, target, signal, presentation, associatedSourceUri: association?.sourceUri,
-					assertCurrent: guard, assertAssociation: async uri => { guard(); await this.host.assertAssociation?.(uri, document.ref); guard(); }
+					root, target, signal, presentation, assertCurrent: checkLease,
+					assertAssociation: async (uri, phase) => {
+						checkLease(); await this.host.assertAssociation(uri, document.ref, operation, phase); checkLease();
+					}
 				});
-				guard();
+				checkLease();
 				const result = await use(source, { root: lease!.root, assertCurrent: checkLease, release: () => lease!.release() }); checkLease(); return result;
 			});
 		} finally {
@@ -120,7 +119,7 @@ export class ImportController {
 			const root = operation?.root ?? this.singleRoot();
 			const checkRoot = () => { signal.throwIfAborted(); operation?.assertRoot(); if (this.singleRoot() !== root) { throw new Error('The selected workspace changed.'); } };
 			checkRoot();
-			return await this.withPreparedSource(document, settings, { kind: 'problem', ...presentation }, signal, checkRoot, async ({ sourceUri }) => {
+			return await this.withPreparedSource('get', document, settings, { kind: 'problem', ...presentation }, signal, checkRoot, async ({ sourceUri }) => {
 				await this.host.open(sourceUri, document, signal, presentation); checkRoot();
 				try { await this.host.acquired?.(document, sourceUri, acquisition); } catch { /* Evidence storage cannot undo a successful user import. */ }
 				checkRoot(); return { sourceUri };

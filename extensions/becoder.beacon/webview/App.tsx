@@ -4,13 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent } from 'react';
-import { createRoot } from 'react-dom/client';
-import { installHovers } from '../../becoder.shared/browser/hover';
 import type { Snapshot } from '../src/session';
 import type { HistoryItem } from '../src/history';
 import { Conversation, ConversationContent, ConversationScrollButton, MessageResponse } from './elements';
 import { Icon } from './Icon';
-import { capabilitySummary, Settings } from './Settings';
+import { capabilitySummary } from './Settings';
 import { resolveCapabilities } from '../src/models';
 import { ResponseActivity } from './ResponseActivity';
 import { Workspace } from './Workspace';
@@ -24,13 +22,10 @@ import type { Attachment } from '../src/attachments';
 import { providers, type ConnectionState } from '../src/connection';
 import { providerName } from './ProviderIdentity';
 import beaconIcon from '@vscode/codicons/src/icons/mortar-board.svg';
-import 'katex/dist/katex.min.css';
-import './beacon.css';
 
 declare const acquireVsCodeApi: () => { postMessage(message: unknown): void };
 const api = acquireVsCodeApi();
 const zh = document.documentElement.lang.startsWith('zh');
-const configuration = document.body.dataset.surface === 'configuration';
 const t = (en: string, cn: string) => zh ? cn : en;
 type State = Snapshot & { navigationBusy?: boolean; modeTransitionPending?: boolean; responseBusy?: boolean; context?: IBeaconContext; screen: 'home' | 'conversation'; canSend: boolean; temporary: boolean; viewKey: string; draftText?: string; homeHasDraft?: boolean; attachments: Attachment[]; connection: ConnectionState; configured: boolean; activeId: string; history: HistoryItem[]; saveFailed: boolean; historyUnreadable: boolean; permission: FilePermission; webEnabled: boolean; requestNotice?: { id: number; text: string } };
 // Calendar-day comparison avoids daylight-saving transitions changing the date label.
@@ -68,12 +63,13 @@ function AttachmentCard({ item, remove, busy, preview }: { item: Attachment; rem
 	</div>;
 }
 
-function App() {
+export function App() {
 	const [state, setState] = useState<State>({ screen: 'home', canSend: false, temporary: true, viewKey: '', attachments: [], messages: [], busy: false, error: '', configured: false, connection: { provider: 'deepseek', baseURL: providers.deepseek.baseURL, model: providers.deepseek.model, parameters: {}, keyConfigured: false, loading: true, error: '' }, activeId: '', history: [], saveFailed: false, historyUnreadable: false, permission: 'none', webEnabled: true });
 	const [notices, setNotices] = useState<Notification[]>([]);
 	const lastNotice = useRef<number | undefined>(undefined);
 	const dismissNotice = useCallback((id: number) => setNotices(previous => previous.filter(notice => notice.id !== id)), []);
 	const [ready, setReady] = useState(false);
+	const [loadFailed, setLoadFailed] = useState(false);
 	const [draft, setDraft] = useState('');
 	const [now, setNow] = useState(Date.now);
 	const [confirmDelete, setConfirmDelete] = useState<string>();
@@ -117,6 +113,7 @@ function App() {
 					draftPending.current = false;
 				}
 			}
+			if (event.data?.type === 'chatLoad') { setLoadFailed(event.data.state === 'failed'); setReady(false); }
 			if (event.data?.type === 'snapshot') {
 				const notice = event.data.requestNotice as Notification | undefined;
 				if (notice && notice.id !== lastNotice.current) {
@@ -160,7 +157,7 @@ function App() {
 		textarea.style.height = `${Math.min(textarea.scrollHeight, 180)}px`;
 		textarea.scrollTop = scrollTop;
 	}, []);
-	useLayoutEffect(resizeInput, [draft, resizeInput]);
+	useLayoutEffect(resizeInput, [ready, draft, resizeInput]);
 	useLayoutEffect(() => {
 		const element = composer.current;
 		if (!element) { return; }
@@ -175,7 +172,7 @@ function App() {
 		});
 		observer.observe(element);
 		return () => { observer.disconnect(); cancelAnimationFrame(frame); };
-	}, [resizeInput]);
+	}, [ready, resizeInput]);
 	useEffect(() => {
 		if (editInput.current) { editInput.current.style.height = 'auto'; editInput.current.style.height = `${Math.min(editInput.current.scrollHeight, 180)}px`; }
 	}, [editing, editingDraft]);
@@ -239,6 +236,15 @@ function App() {
 		<button className="history-open" disabled={busy} aria-current={item.id === state.activeId ? 'true' : undefined} onClick={() => { setPending('navigation'); api.postMessage({ type: 'openHistory', conversationId: item.id }); }} data-becoder-tooltip={[item.title, ...(item.workspace ?? []).map(root => root.path)].join('\n')}><span>{item.title}</span><time dateTime={new Date(item.updatedAt).toISOString()}>{formatTime(item.updatedAt, now)}</time></button>
 		<div className="history-actions"><button className="history-rename" disabled={busy} onClick={() => api.postMessage({ type: 'renameHistory', conversationId: item.id })} data-becoder-tooltip={t('Rename chat', '重命名聊天')} aria-label={t('Rename chat', '重命名聊天')}><Icon name="edit" /></button><button className={`history-delete ${item.id === confirmDelete ? 'delete-confirm' : ''}`} disabled={busy} onClick={() => { if (item.id === confirmDelete) { setConfirmDelete(undefined); api.postMessage({ type: 'deleteHistory', conversationId: item.id }); } else { setConfirmDelete(item.id); } }} data-becoder-tooltip={item.id === confirmDelete ? t('Confirm delete', '确认删除') : t('Delete chat', '删除聊天')} aria-label={item.id === confirmDelete ? t('Confirm delete', '确认删除') : t('Delete chat', '删除聊天')}>{item.id === confirmDelete ? t('Confirm', '确认') : <Icon name="trash" />}</button></div>
 	</div>);
+	if (!ready) {
+		return <main>
+			<header className="workspace-header home-header"><div className="conversation-heading"><span className="conversation-title chats-title">{t('Chats', '聊天')}</span></div>
+				<div className="header-actions"><button onClick={() => api.postMessage({ type: 'settings' })} aria-label={t('Connection settings', '连接设置')}><Icon name="settings" /></button></div>
+			</header>
+			{loadFailed ? <div className="history-notice" role="alert">{t('Could not restore chat. Your saved data has been preserved.', '无法恢复聊天，已保留原有数据。')}<button onClick={() => api.postMessage({ type: 'retryChat' })}>{t('Retry', '重试')}</button></div>
+				: <div className="history-notice" role="status">{t('Restoring chat…', '正在恢复聊天…')}</div>}
+		</main>;
+	}
 	return <main data-navigation-lock={navigationOnly && ready && !state.historyUnreadable && !state.saveFailed || undefined} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); api.postMessage({ type: 'unsupportedDrop' }); }}>
 		<header className={`workspace-header ${home ? 'home-header' : ''}`}><div className="conversation-heading">
 			{hasConversation && <button className="conversation-back" disabled={busy} onClick={() => { api.postMessage({ type: 'back' }); }} data-becoder-tooltip={t('Back', '返回')} aria-label={t('Back', '返回')}><Icon name="back" /></button>}
@@ -326,6 +332,3 @@ function ModelPicker({ connection }: { connection: ConnectionState }) {
 		{open && <div className="model-picker-menu">{connection.choices?.map(model => <button type="button" key={model.provider + ':' + model.id} disabled={connection.loading} onClick={() => { setOpen(false); api.postMessage({ type: 'selectModel', provider: model.provider, id: model.id, revision: connection.revision, requestId: Date.now() }); }}><span>{model.name}<small>{model.provider === 'custom' ? providerName(model.provider) : providers[model.provider].name}</small></span>{connection.provider === model.provider && connection.model === model.id && <Icon name="check" />}</button>)}<button type="button" onClick={() => { setOpen(false); api.postMessage({ type: 'settings' }); }}><Icon name="settings" />{t('Manage models', '管理模型')}</button></div>}
 	</div>;
 }
-
-installHovers();
-createRoot(document.getElementById('root')!).render(configuration ? <Settings post={message => api.postMessage(message)} /> : <App />);

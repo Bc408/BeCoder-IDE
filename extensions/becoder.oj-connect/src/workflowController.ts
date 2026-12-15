@@ -47,7 +47,7 @@ export class SubmissionController {
 		if (this.disposed) { throw new OperationError('prepare', 'not-sent', 'OJ Connect is stopped.'); }
 		if (this.active) { throw new OperationError('prepare', 'not-sent', 'A submission is already in progress.'); }
 	}
-	async submit(input: ISourceSnapshot, explicitProblem?: ProblemRef, scope?: IBeaconCollectionScope, suppliedPresentation?: ImportPresentation, onProblemResolved?: (problem: ProblemRef) => void): Promise<SubmissionOutcome | undefined> {
+	async submit(input: ISourceSnapshot, explicitProblem?: ProblemRef, scope?: IBeaconCollectionScope, suppliedPresentation?: ImportPresentation, onProblemResolved?: (problem: ProblemRef) => void, verifyBeforeSend?: (problem: ProblemRef) => Promise<void>): Promise<SubmissionOutcome | undefined> {
 		this.assertAvailable();
 		const snapshot = Object.freeze({ ...input, source: input.source.replace(/\r\n/g, '\n') });
 		const presentation = suppliedPresentation === undefined ? undefined : readPresentation(suppliedPresentation);
@@ -89,6 +89,8 @@ export class SubmissionController {
 				if (session.hasDraft && !replaceDraft) { return undefined; }
 				if (this.preferredLanguage(adapter.site, snapshot.family) !== languageId) { await this.selectLanguage(adapter.site, snapshot.family, languageId); }
 				signal.throwIfAborted();
+				// Preparation, language selection and draft confirmation may all outlive a source association.
+				if (verifyBeforeSend) { await verifyBeforeSend(problem); signal.throwIfAborted(); }
 				let outcome: SubmissionOutcome;
 				let revealRecord = true;
 				try {

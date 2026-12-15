@@ -23,7 +23,7 @@ const { createSourceServiceFixture } = require(path.resolve(__dirname, '../../..
 function testLease(root: string, release: () => Promise<void> = async () => { }): SourceImportLease { return { root, assertCurrent() { }, release }; }
 function testHost(value: Partial<ImportHost> & Pick<ImportHost, 'folders'>): ImportHost {
 	const sources = createSourceServiceFixture();
-	return { directories: () => defaultDirectories, sources: async () => sources, acquireLease: async root => testLease(root), withoutSourceFollowing: async operation => operation(), open: async () => { }, ...value };
+	return { directories: () => defaultDirectories, sources: async () => sources, acquireLease: async root => testLease(root), withoutSourceFollowing: async operation => operation(), assertAssociation: async () => { }, open: async () => { }, ...value };
 }
 
 test('sample fields retain the raw title and only map known website limits', () => {
@@ -43,6 +43,24 @@ test('Get reuses the unique C or C++ source without creating a cpp duplicate', a
 	assert.strictEqual(fileURLToPath(result!.sourceUri), file);
 	assert.deepStrictEqual(fs.readdirSync(site), ['p1001.cxx']);
 	assert.strictEqual(fs.readFileSync(file, 'utf8'), 'existing solution');
+});
+
+test('Get checks the exact candidate before and after creation and reuses only the current path', async t => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oj-副本 练习-')));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const site = path.join(root, 'luogu'); fs.mkdirSync(site);
+	fs.writeFileSync(path.join(site, 'old.cpp'), 'previous solution');
+	const checked: unknown[][] = [];
+	const importer = new ImportController([{ site: 'luogu', fileName: () => 'p1001.cpp' }] as unknown as OjAdapter[], testHost({
+		folders: () => [root], assertAssociation: async (...args) => { checked.push(args); }
+	}));
+	const ref = { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' };
+	const document = { ref, title: 'A+B', bodies: [], samples: [], limits: [], interactive: false };
+	const { sourceUri } = await importer.import(document);
+	assert.strictEqual(fileURLToPath(sourceUri), path.join(site, 'p1001.cpp'));
+	await importer.import(document);
+	assert.deepStrictEqual(checked, [[sourceUri, ref, 'get', 'beforeCreate'], [sourceUri, ref, 'get', 'existing'], [sourceUri, ref, 'get', 'existing']]);
+	assert.strictEqual(fs.readFileSync(path.join(site, 'old.cpp'), 'utf8'), 'previous solution');
 });
 
 test('Get rejects multiple matching sources without showing or writing another file', async t => {

@@ -110,7 +110,7 @@ test('extension command binds imports to trusted local workspace and disposes re
 	wrapper(mockRequire, exports);
 	const { createSourceServiceFixture } = require(path.resolve('extensions/becoder.setup/out-test/test/sourceServiceFixture.js'));
 	const shared: SourcePreparationApi = createSourceServiceFixture({ api });
-	const extension = exports.activate!({ subscriptions, extensionPath: path.resolve('extensions/becoder.cph'), globalStorageUri: { fsPath: path.join(root, 'storage') } }) as { readProblemAssociation?: (sourceUri: string) => Promise<{ url: string } | undefined>; acquireImportLease(folder: string): Promise<SourceImportLease>; importSamplesForSource(sourceUri: string, problem: CphSampleProblem, signal: AbortSignal, lease?: SourceImportLease): Promise<unknown> };
+	const extension = exports.activate!({ subscriptions, extensionPath: path.resolve('extensions/becoder.cph'), globalStorageUri: { fsPath: path.join(root, 'storage') } }) as { inspectSourceAssociation(uri: string, phase: 'beforeCreate' | 'existing'): Promise<unknown>; readProblemAssociation?: (sourceUri: string) => Promise<{ url: string } | undefined>; acquireImportLease(folder: string): Promise<SourceImportLease>; importSamplesForSource(sourceUri: string, problem: CphSampleProblem, signal: AbortSignal, lease?: SourceImportLease): Promise<unknown> };
 	t.after(() => subscriptions.forEach(disposable => disposable.dispose()));
 	const importCommand = commands.get('_becoder.cph.importProblem')!;
 	const command = async (...args: any[]) => {
@@ -144,6 +144,22 @@ test('extension command binds imports to trusted local workspace and disposes re
 	assert.strictEqual(delivered.length, 1);
 	assert.strictEqual(path.dirname(opened[0]), fs.realpathSync(root));
 	assert.strictEqual(typeof extension.readProblemAssociation, 'function');
+	await t.test('only an authorized exact record exposes a revision and URL to OJ', async () => {
+		const uri = pathToFileURL(opened[0]).href;
+		const store = new ProblemStore(path.dirname(opened[0])), snapshot = store.load(opened[0])!;
+		assert.deepStrictEqual(await extension.inspectSourceAssociation(uri, 'existing'), { kind: 'valid', url, local: false, revision: snapshot.revision });
+		await assert.rejects(extension.inspectSourceAssociation('https://example.com/problem', 'existing'), { code: 'unsafe-path' });
+		const original = fs.readFileSync(snapshot.metadataPath);
+		try {
+			fs.writeFileSync(snapshot.metadataPath, '{');
+			assert.deepStrictEqual(await extension.inspectSourceAssociation(uri, 'existing'), { kind: 'invalid' });
+			await assert.rejects(command(json, url), /local CPH sample data is invalid/);
+			await assert.rejects(extension.importSamplesForSource(uri, JSON.parse(json), new AbortController().signal), /local CPH sample data is invalid/);
+			assert.strictEqual(fs.readFileSync(snapshot.metadataPath, 'utf8'), '{');
+			assert.strictEqual(delivered.length, 1);
+			assert.strictEqual(opened.length, 1);
+		} finally { fs.writeFileSync(snapshot.metadataPath, original); }
+	});
 	const layoutsBeforeLoad = layouts.length;
 	const judgeFocusBeforeImport = judgeFocusRequests.length;
 	focused = 'source';

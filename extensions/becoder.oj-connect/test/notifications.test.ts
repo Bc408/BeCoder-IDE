@@ -4,20 +4,42 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { readFileSync } from 'fs';
 import { test } from 'node:test';
+import { join } from 'path';
 import { OperationError } from '../src/operationError';
 
 test('notifications retain confirmed delivery and site-specific preparation guidance', async () => {
 	const Module = require('module'), original = Module._load;
+	const bundle: Record<string, string> = JSON.parse(readFileSync(join(__dirname, '../../l10n/bundle.l10n.zh-cn.json'), 'utf8'));
+	let localized = false;
+	const translate = (value: string, ...args: string[]) => (localized ? bundle[value] ?? value : value).replace(/\{(\d+)\}/g, (_: string, index: string) => args[Number(index)]);
 	const entry = require.resolve('../src/messages'); delete require.cache[entry];
 	const notices: { message: string; actions: string[] }[] = [];
 	const show = async (message: string, ...actions: string[]) => { notices.push({ message, actions }); return undefined; };
 	Module._load = function (id: string, ...args: unknown[]) {
-		if (id === 'vscode') { return { l10n: { t: (value: string, ...args: string[]) => value.replace(/\{(\d+)\}/g, (_: string, index: string) => args[Number(index)]) }, window: { showErrorMessage: show, showWarningMessage: show, showInformationMessage: show } }; }
+		if (id === 'vscode') { return { l10n: { t: translate }, window: { showErrorMessage: show, showWarningMessage: show, showInformationMessage: show } }; }
 		return original.call(this, id, ...args);
 	};
 	try {
 		const { notifyError, userError } = require('../src/messages');
+		const invalid = 'Invalid problem URL.';
+		assert.strictEqual(userError(new Error(translate(invalid))), invalid);
+		localized = true;
+		assert.strictEqual(translate(invalid), '题目链接无效。');
+		assert.strictEqual(userError(new Error(translate(invalid))), '题目链接无效。');
+		localized = false;
+		assert.match(userError('codeforces-operation-cancelled'), /cancelled/);
+		for (const [code, explanation] of [
+			['invalid-record', /CPH.*damaged/], ['unreadable-record', /CPH.*cannot be read/],
+			['association-unverified', /could not be verified/], ['association-conflict', /different problem/]
+		] as const) {
+			const error = Object.assign(new Error('private record contents'), { code });
+			await notifyError(error);
+			assert.match(notices.at(-1)!.message, explanation);
+			assert.doesNotMatch(notices.at(-1)!.message, /private record contents|website operation/i);
+			assert.deepStrictEqual(notices.at(-1)!.actions, []);
+		}
 		for (const site of ['luogu', 'atcoder', 'codeforces', 'nowcoder', 'lanqiao']) {
 			await notifyError(new OperationError('prepare', 'not-sent', site + '-login-required'));
 			assert.match(notices.at(-1)!.message, /^No code was submitted: Sign in to /);

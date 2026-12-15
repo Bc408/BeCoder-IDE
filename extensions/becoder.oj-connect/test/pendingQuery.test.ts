@@ -70,11 +70,12 @@ test('snapshot failure releases its registered collection without escaping accep
 	assert.deepStrictEqual(f.collectionEvents.map(event => event.operation), ['begin', 'end']);
 });
 
-async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeaconCollectionScope; scopeError?: boolean; importRoot?: string; confirmedSend?: boolean; failCapture?: boolean; captureError?: string; endError?: string; sourceUri?: string; sourcePath?: string; workspaceRoot?: string; directories?: Partial<SiteDirectories>; outside?: boolean; statementPublication?: ReturnType<typeof deferred<void>>; statementError?: string; publication?: ReturnType<typeof deferred<void>>; verification?: RecordSnapshot['sourceVerification']; association?: string; associationPending?: ReturnType<typeof deferred<{ url: string } | undefined>> } = {}) {
+async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeaconCollectionScope; scopeError?: boolean; importRoot?: string; confirmedSend?: boolean; failCapture?: boolean; captureError?: string; endError?: string; sourceUri?: string; sourcePath?: string; workspaceRoot?: string; directories?: Partial<SiteDirectories>; outside?: boolean; statementPublication?: ReturnType<typeof deferred<void>>; statementError?: string; publication?: ReturnType<typeof deferred<void>>; verification?: RecordSnapshot['sourceVerification']; association?: string; hasDraft?: boolean; recordState?: 'invalid' | 'unreadable' | 'local'; associationPending?: ReturnType<typeof deferred<{ url: string } | undefined>> } = {}) {
 	const Module = require('module'), original = Module._load;
 	const commands = new Map<string, (...args: any[]) => Promise<any>>();
 	let problemActions!: ProblemActions;
 	const imports: unknown[] = [];
+	const inspections: { sourceUri: string; phase: 'beforeCreate' | 'existing' }[] = [];
 	const notices: (ReturnType<typeof deferred<string | undefined>> & { message: string; actions: string[] })[] = [];
 	const warnings: string[] = [], information: string[] = [];
 	const errors: string[] = [], prepared: ProblemRef[] = [], sentInputs: unknown[] = [];
@@ -114,10 +115,14 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 	const vscode = {
 		extensions: { getExtension: (id: string) => ({ activate: async () => id === 'becoder.becoder-setup' ? { sources: shared } : {
 			acquireImportLease: async (root: string) => ({ root, assertCurrent() { }, async release() { } }),
-			readImportSource: async () => undefined,
 			importSamplesForSource: async (sourceUri: string, problem: unknown) => { presentationOrder.push('cph'); imports.push({ sourceUri, problem }); return true; },
 			withoutSourceFollowing: async <T>(operation: () => Promise<T>) => operation(), assertImportAvailable: () => { if (blockedSamples) { throw new Error('unsaved-samples'); } },
-			readProblemAssociation: async () => options.associationPending ? options.associationPending.promise : options.association ? { url: options.association } : undefined
+			inspectSourceAssociation: async (sourceUri: string, phase: 'beforeCreate' | 'existing') => {
+				inspections.push({ sourceUri, phase });
+				if (options.recordState === 'invalid' || options.recordState === 'unreadable') { return { kind: options.recordState }; }
+				const url = options.associationPending ? (await options.associationPending.promise)?.url : options.association;
+				return url ? { kind: 'valid', url, local: options.recordState === 'local', revision: 'original' } : { kind: 'missing' };
+			}
 		} }) },
 		Position: class { constructor(readonly line: number, readonly character: number) { } }, SnippetString: class { constructor(readonly value: string) { } },
 		ConfigurationTarget: { Global: 1 },
@@ -167,7 +172,7 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 					return undefined;
 				}
 				if (id === '_becoder.cph.importSamplesForSource') { presentationOrder.push('cph'); if (blockedSamples) { throw new Error('unsaved-samples'); } imports.push(args[0]); return true; }
-				if (id.endsWith('.prepare')) { prepared.push(args[0] as ProblemRef); return { handle: 'prepared', languages: [{ id: lanqiao ? 'cpp' : '27', family: 'cpp', label: lanqiao ? 'C++（g++17）' : 'C++' }], hasDraft: false }; }
+				if (id.endsWith('.prepare')) { prepared.push(args[0] as ProblemRef); return { handle: 'prepared', languages: [{ id: lanqiao ? 'cpp' : '27', family: 'cpp', label: lanqiao ? 'C++（g++17）' : 'C++' }], hasDraft: !!options.hasDraft }; }
 				if (id.endsWith('.send')) { sentInputs.push(args[1]); attempts++; if (options.confirmedSend) { previews.at(-1)!.closed = true; return record('a'.repeat(24)); } return { kind: 'unconfirmed', problem: prepared.at(-1) ?? problem, attemptId: 'attempt-' + attempts, message: 'Connection lost' }; }
 				if (id.endsWith('.reconcile')) { const result = deferred<SubmissionOutcome>(); queries.push({ attemptId: String(args[0]), result }); return result.promise; }
 				if (id.endsWith('.readProblem')) { readTargets.push(args[0]); const result = deferred<ProblemDocument>(); reads.push(result); return result.promise; }
@@ -238,7 +243,7 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 	const extension = require('../src/extension'); const api = await extension.activate({ subscriptions, globalState: { get: () => undefined, update: async () => { } } });
 	t.after(async () => { await extension.deactivate(); subscriptions.forEach(value => value.dispose()); Module._load = original; delete require.cache[extensionPath]; delete require.cache[messagesPath]; });
 	return {
-		queries, opened, recordPresentations, notices, warnings, information, errors, prepared, sentInputs, previews, captures, problemCaptures, collections, collectionEvents, imports, statements, api, nativeSnippetCalls,
+		queries, opened, recordPresentations, notices, warnings, information, errors, prepared, sentInputs, previews, captures, problemCaptures, collections, collectionEvents, imports, inspections, statements, api, nativeSnippetCalls,
 		captureRecord: (snapshot: RecordSnapshot, attemptId?: string, sourceUri = source.uri.toString()) => captureRecord(snapshot.ref, sourceUri, options.scopeError ? undefined : options.scope, attemptId),
 		importCph: (document: ProblemDocument) => problemActions.importCph(document, () => { }),
 		resolveSource: (document: ProblemDocument) => problemActions.resolveSource!(document, () => { }),
@@ -375,6 +380,105 @@ test('Get preflight ignores CPH draft state while its explicit sample import rem
 	assert.deepStrictEqual(fs.readdirSync(root), []); assert.deepStrictEqual(f.imports, []);
 });
 
+test('statement actions and Get refuse ambiguous sources before reading any associations', async t => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oj-ambiguous-')));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const folder = path.join(root, 'luogu'); fs.mkdirSync(folder);
+	const sourcePath = path.join(folder, 'p1001.cpp');
+	fs.writeFileSync(sourcePath, 'C++'); fs.writeFileSync(path.join(folder, 'p1001.c'), 'C');
+	const f = await fixture(t, false, { importRoot: root, sourcePath, association: 'https://www.luogu.com.cn/problem/P1001' });
+	const problem = f.problemDocument('P1001');
+	await assert.rejects(f.importBrowser(problem), /Multiple .* sources/);
+	await assert.rejects(f.importCph(problem), /source-ambiguous/);
+	await assert.rejects(f.resolveSource(problem), /source-ambiguous/);
+	assert.deepStrictEqual(f.inspections, []);
+	assert.deepStrictEqual([f.layouts.length, f.imports.length, f.prepared.length, f.sentInputs.length], [0, 0, 0, 0]);
+	f.editSource('int main() { return 0; }'); f.setSourceInitiallyDirty();
+	const submitting = f.submit(); await f.settle(); f.notices[0]?.resolve(undefined); await submitting;
+	assert.deepStrictEqual(f.inspections, Array(2).fill({ sourceUri: pathToFileURL(sourcePath).href, phase: 'existing' }));
+	assert.strictEqual(f.sentInputs.length, 1, 'the shortcut uses the current document');
+	assert.strictEqual((f.sentInputs[0] as { source: string }).source, 'int main() { return 0; }');
+	assert.strictEqual(fs.readFileSync(sourcePath, 'utf8'), 'C++');
+});
+
+test('an orphan official conflict stops Get and statement import before source creation', async t => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oj-orphan-')));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const sourcePath = path.join(root, 'luogu', 'p1001.cpp');
+	fs.mkdirSync(path.dirname(sourcePath));
+	const f = await fixture(t, false, { importRoot: root, association: 'https://www.luogu.com.cn/problem/P1002' });
+	const problem = f.problemDocument('P1001');
+	await assert.rejects(f.importBrowser(problem), /conflict|different problem/i);
+	await assert.rejects(f.importCph(problem), /source-conflict/);
+	assert.deepStrictEqual(f.inspections, Array(2).fill({ sourceUri: pathToFileURL(sourcePath).href, phase: 'beforeCreate' }));
+	assert.strictEqual(fs.existsSync(sourcePath), false);
+	assert.deepStrictEqual([f.layouts.length, f.imports.length, f.nativeSnippetCalls.length], [0, 0, 0]);
+});
+
+for (const state of ['invalid', 'unreadable'] as const) {
+	test('an ' + state + ' record permits independent Get and view but stops sample writes and both submissions', async t => {
+		const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oj-bad-record-')));
+		t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+		const sourcePath = path.join(root, 'luogu', 'p1001.cpp');
+		fs.mkdirSync(path.dirname(sourcePath));
+		const f = await fixture(t, false, { importRoot: root, sourcePath, recordState: state });
+		const problem = f.problemDocument('P1001');
+		await assert.rejects(f.importCph(problem), /cph-(invalid|unreadable)/);
+		assert.strictEqual(fs.existsSync(sourcePath), false);
+		await f.importBrowser(problem);
+		assert.deepStrictEqual(f.inspections.map(x => x.phase), ['beforeCreate', 'beforeCreate', 'existing', 'existing']);
+		assert.strictEqual(f.shown.length, 1);
+		const viewing = f.showProblem(); await f.settle(); f.reads[0].resolve(problem); await viewing;
+		assert.strictEqual(f.shown.length, 2);
+		await assert.rejects(f.importCph(problem), /cph-(invalid|unreadable)/);
+		for (const action of [() => f.resolveSource(problem), () => f.submitProblem(problem)]) {
+			await assert.rejects(action(), { delivery: 'not-sent', message: 'oj-connect-cph-' + state });
+		}
+		await f.submit();
+		assert.match(f.errors[0], /^No code was submitted: .*CPH/);
+		assert.deepStrictEqual([f.imports.length, f.prepared.length, f.sentInputs.length], [0, 0, 0]);
+	});
+}
+
+test('a changed association during statement loading prevents display and collection', async t => {
+	const options = { association: 'https://www.luogu.com.cn/problem/P1001', scope: { slot: 'chosen', root: 'C:/practice', workspaceIdentity: 'root', rootSelectionEpoch: 1 } };
+	const f = await fixture(t, false, options);
+	const reading = f.showProblem(); await f.settle();
+	options.association = 'https://www.luogu.com.cn/problem/P1002';
+	f.reads[0].resolve(f.problemDocument('P1001')); await reading;
+	assert.deepStrictEqual([f.shown.length, f.problemCaptures.length, f.statements.length, f.browsers.length], [0, 0, 0, 0]);
+	assert.match(f.errors[0], /conflict/i);
+});
+
+test('a damaged record without an independent identity does not open a guessed problem', async t => {
+	const f = await fixture(t, false, { sourcePath: 'C:/practice/solution.cpp', recordState: 'invalid' });
+	await f.showProblem();
+	assert.match(f.errors[0], /CPH.*damaged/);
+	assert.deepStrictEqual([f.reads.length, f.browsers.length, f.shown.length], [0, 0, 0]);
+});
+
+test('a CPH-only link does not block Get or prove a conflict, but cannot authorize replacement or submission', async t => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oj-other-site-')));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const sourcePath = path.join(root, 'luogu', 'p1001.cpp');
+	const f = await fixture(t, false, { importRoot: root, sourcePath, association: 'https://www.acwing.com/problem/content/1/' });
+	const problem = f.problemDocument('P1001');
+	await f.importBrowser(problem);
+	assert.strictEqual(f.shown.length, 1);
+	await assert.rejects(f.importCph(problem), /oj-connect-cph-unknown/);
+	await assert.rejects(f.resolveSource(problem), { delivery: 'not-sent', message: /cannot submit/ });
+	assert.deepStrictEqual([f.imports.length, f.prepared.length, f.sentInputs.length], [0, 0, 0]);
+});
+
+test('a local CPH path leaves official identity to the source filename', async t => {
+	const sourcePath = 'C:/practice/luogu/P1001.cpp';
+	const f = await fixture(t, false, { sourcePath, association: sourcePath, recordState: 'local' });
+	const viewing = f.showProblem(); await f.settle(); f.reads[0].resolve(f.problemDocument('P1001')); await viewing;
+	const submitting = f.submit(); await f.settle(); f.notices[0]?.resolve(undefined); await submitting;
+	assert.strictEqual(f.shown.length, 1); assert.strictEqual(f.sentInputs.length, 1);
+	assert.deepStrictEqual(f.errors, []); assert.deepStrictEqual(f.browsers, []);
+});
+
 test('actual panel source resolution reports missing source without writes and creates only on explicit import', async t => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-panel-source-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	const sourcePath = path.join(root, 'luogu', 'p1001.cpp'), f = await fixture(t, false, { importRoot: root, sourcePath });
@@ -455,6 +559,37 @@ test('an explicit query retains its side preference while reconciling a closed p
 	assert.deepStrictEqual(f.recordPresentations, [{ statementOnLeft: false }], 'changing the setting while waiting applies only to the next explicit action');
 });
 
+test('draft confirmation rechecks the exact source before sending', async t => {
+	for (const change of ['conflict', 'untrusted', 'other root'] as const) {
+		await t.test(change, async child => {
+			const options = { hasDraft: true, association: 'https://www.luogu.com.cn/problem/P1001', workspaceRoot: 'C:/workspace' };
+			const f = await fixture(child, false, options);
+			const submitting = f.submit(); await f.settle();
+			assert.match(f.notices[0].message, /Replace the code/);
+			if (change === 'conflict') { options.association = 'https://www.luogu.com.cn/problem/P1002'; }
+			if (change === 'untrusted') { f.setTrusted(false); }
+			if (change === 'other root') { options.workspaceRoot = 'C:/other'; }
+			f.notices[0].resolve('Replace Webpage Draft'); await f.settle();
+			f.notices[1]?.resolve(undefined); await submitting;
+			assert.deepStrictEqual(f.sentInputs, []);
+			assert.match(f.errors[0], /^No code was submitted:/);
+		});
+	}
+});
+
+test('Get rejects a newly conflicting association after layout and before opening the statement', async t => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oj-layout-')));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const sourcePath = path.join(root, 'luogu', 'p1001.cpp');
+	fs.mkdirSync(path.dirname(sourcePath)); fs.writeFileSync(sourcePath, 'keep this solution');
+	const options = { importRoot: root, sourcePath, association: 'https://www.luogu.com.cn/problem/P1001' };
+	const f = await fixture(t, false, options);
+	f.setBeforeSourceLayout(() => { options.association = 'https://www.luogu.com.cn/problem/P1002'; });
+	await assert.rejects(f.importBrowser(f.problemDocument('P1001')), /conflict|different problem/i);
+	assert.deepStrictEqual([f.shown.length, f.problemCaptures.length, f.imports.length], [0, 0, 0]);
+	assert.strictEqual(fs.readFileSync(sourcePath, 'utf8'), 'keep this solution');
+});
+
 test('submit shortcut confirms the matching saved association and keeps the original source snapshot during lookup', async t => {
 	const associationPending = deferred<{ url: string } | undefined>();
 	const f = await fixture(t, false, { associationPending });
@@ -507,6 +642,7 @@ test('look and submit shortcuts reject a saved CPH URL conflicting with the sour
 	assert.deepStrictEqual(f.shown, []); assert.deepStrictEqual(f.browsers, []);
 	assert.strictEqual(f.errors.length, 2);
 	assert.ok(f.errors.every(message => /conflict/i.test(message)));
+	assert.match(f.errors[1], /^No code was submitted:/);
 });
 
 test('shortcut opens an explicitly unsupported statement in the browser and retains source content', async t => {

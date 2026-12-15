@@ -14,7 +14,8 @@ const stage = path.resolve(root, process.argv[stageArgument + 1]);
 let executable = path.join(stage, 'BeCoder.exe');
 const extensionTestsPath = path.resolve(__dirname, process.argv.includes('--extension-suite') ? '../out/test/index.js' : '../out/test/native.js');
 for (const file of [executable, extensionTestsPath]) { assert.ok(fs.statSync(file).isFile(), file); }
-const evidence = path.join(root, '.superpowers/sdd/2026-12-04-c-cpp-editing-navigation');
+const evidence = path.join(root, '.superpowers/sdd/2026-12-15-clangd-lifecycle');
+fs.mkdirSync(evidence, { recursive: true });
 const owned = fs.mkdtempSync(path.join(evidence, 'native-'));
 const fixture = path.join(owned, 'workspace');
 fs.mkdirSync(fixture);

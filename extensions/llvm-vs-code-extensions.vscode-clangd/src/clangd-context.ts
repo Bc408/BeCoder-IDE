@@ -24,6 +24,7 @@ import * as install from './install';
 import type { CompilerSettings } from '../../becoder.shared/node/compilerConfiguration';
 import { ManagedDocumentRegistry } from './managedDocuments';
 import { CurrentDocumentEdits } from './currentDocumentEdits';
+import { RequestLifecycle } from './requestLifecycle';
 import { labelDocumentSymbols } from './documentSymbols';
 import { managedFormattingConfiguration } from './formatting';
 import { ProgramRetirementError, retireProgram } from './currentProgram';
@@ -291,14 +292,13 @@ export class ClangdContext implements vscode.Disposable {
     const abortOpen = () => markOpened();
     signal.addEventListener('abort', abortOpen, {once: true});
     void opened.then(() => signal.removeEventListener('abort', abortOpen));
+    const requests = new RequestLifecycle(registry, signal, vscode.CancellationError);
     const guard = async <T>(document: vscode.TextDocument, token: vscode.CancellationToken, request: () => vscode.ProviderResult<T>): Promise<T | undefined> => {
       const snapshot = registry.capture(document, program.serverGeneration);
       if (!snapshot || token.isCancellationRequested) { return undefined; }
       let cancel!: vscode.Disposable;
       await Promise.race([opened, new Promise<void>(resolve => { cancel = token.onCancellationRequested(resolve); })]).finally(() => cancel.dispose());
-      if (signal.aborted || token.isCancellationRequested || !registry.isCurrent(snapshot)) { return undefined; }
-      const value = await request();
-      return !token.isCancellationRequested && registry.isCurrent(snapshot) ? value ?? undefined : undefined;
+      return requests.run(snapshot, token, request);
     };
     const completions = new WeakMap<vscode.CompletionItem, ReturnType<ManagedDocumentRegistry['capture']>>();
 
@@ -418,8 +418,8 @@ export class ClangdContext implements vscode.Disposable {
         },
         resolveCompletionItem: async (item, token, next) => {
           const snapshot = completions.get(item);
-          if (!snapshot || token.isCancellationRequested || !registry.isCurrent(snapshot)) { return item; }
-          const resolved = await next(item, token);
+          if (!snapshot) { return undefined; }
+          const resolved = await requests.run(snapshot, token, () => next(item, token));
           if (!resolved || token.isCancellationRequested || !registry.isCurrent(snapshot)) { return undefined; }
           resolved.additionalTextEdits = undefined;
           resolved.command = item.command?.command === 'editor.action.triggerParameterHints' ? item.command : undefined;
@@ -437,7 +437,7 @@ export class ClangdContext implements vscode.Disposable {
     // Let the close transition finish before our owner retires and replaces the
     // service. Calling LanguageClient.stop() from EPIPE races its close handler.
     client.clientOptions.errorHandler = { error: () => ({action: vscodelc.ErrorAction.Continue}), closed: () => ({action: vscodelc.CloseAction.DoNotRestart, handled: true}) };
-    const edits = new CurrentDocumentEdits(client, registry, program.serverGeneration);
+    const edits = new CurrentDocumentEdits(client, registry, program.serverGeneration, requests);
     editHandlers.set(client, edits);
     client.registerFeature(new EnableEditsNearCursorFeature);
     return client;

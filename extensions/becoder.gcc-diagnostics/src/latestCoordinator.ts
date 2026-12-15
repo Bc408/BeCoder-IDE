@@ -6,6 +6,13 @@
 export interface VersionedTarget {
 	readonly uri: string;
 	readonly version: number;
+	readonly inputKey: string;
+}
+
+export type Trigger = 'open' | 'edit' | 'focus' | 'save' | 'invalidate';
+
+function sameInput(left: VersionedTarget | undefined, right: VersionedTarget): boolean {
+	return left?.uri === right.uri && left.version === right.version && left.inputKey === right.inputKey;
 }
 
 export type RequestResult<T> =
@@ -28,6 +35,7 @@ interface Pending<T extends VersionedTarget> {
 	readonly target: T;
 	readonly generation: number;
 	readonly requestedAt: number;
+	readonly trigger: Trigger;
 	readonly ready: boolean;
 	readonly handle?: unknown;
 }
@@ -43,12 +51,12 @@ export class LatestRequestCoordinator<T extends VersionedTarget, R> {
 	private pending: Pending<T> | undefined;
 	private active: Active<T> | undefined;
 	private disposed = false;
-	private readonly completedVersions = new Map<string, number>();
+	private readonly publishedInputs = new Map<string, string>();
 	private cancellationTotal = 0;
 
 	constructor(
 		private readonly startRequest: (target: T, signal: AbortSignal, waitMs: number) => Promise<RequestResult<R>>,
-		private readonly publish: (target: T, result: R) => void,
+		private readonly publish: (target: T, result: R, trigger: Trigger, requestedAt: number) => boolean,
 		private readonly failed: (target: T, reason: string) => void,
 		private readonly clock: CoordinatorClock = systemClock
 	) { }
@@ -57,29 +65,32 @@ export class LatestRequestCoordinator<T extends VersionedTarget, R> {
 		return this.cancellationTotal;
 	}
 
-	schedule(target: T, delayMs: number, force = false): void {
-		if (this.disposed || (!force && this.completedVersions.get(target.uri) === target.version)) {
+	schedule(target: T, delayMs: number, trigger: Trigger): void {
+		if (this.disposed) {
 			return;
 		}
-		if (!force && this.active?.target.uri === target.uri && this.active.target.version === target.version
-			&& !this.active.controller.signal.aborted) {
+		if (this.active && !this.active.controller.signal.aborted && sameInput(this.active.target, target)) {
 			return;
 		}
-		if (force) {
-			this.completedVersions.delete(target.uri);
+		const waiting = this.pending && sameInput(this.pending.target, target) ? this.pending : undefined;
+		if (waiting && (trigger !== 'save' || waiting.ready)) {
+			return;
 		}
 		this.cancelPending();
 		this.cancelActive();
-
+		if (this.publishedInputs.get(target.uri) === target.inputKey) {
+			return;
+		}
+		this.publishedInputs.delete(target.uri);
 		const generation = ++this.generation;
-		const requestedAt = this.clock.now();
+		const requestedAt = waiting?.requestedAt ?? this.clock.now();
 		const handle = this.clock.setTimeout(
-			() => this.markReady(generation), Math.max(0, delayMs));
-		this.pending = { target, generation, requestedAt, ready: false, handle };
+			() => this.markReady(generation), trigger === 'save' ? 0 : Math.max(0, delayMs));
+		this.pending = { target, generation, requestedAt, trigger, ready: false, handle };
 	}
 
 	cancelUri(uri: string): void {
-		this.completedVersions.delete(uri);
+		this.publishedInputs.delete(uri);
 		if (this.pending?.target.uri === uri) {
 			this.cancelPending();
 		}
@@ -96,7 +107,7 @@ export class LatestRequestCoordinator<T extends VersionedTarget, R> {
 		this.generation++;
 		this.cancelPending();
 		this.cancelActive();
-		this.completedVersions.clear();
+		this.publishedInputs.clear();
 	}
 
 	private cancelPending(): void {
@@ -131,14 +142,14 @@ export class LatestRequestCoordinator<T extends VersionedTarget, R> {
 		if (this.disposed || this.active || !this.pending?.ready) {
 			return;
 		}
-		const { target, generation, requestedAt } = this.pending;
+		const { target, generation, requestedAt, trigger } = this.pending;
 		this.pending = undefined;
 		const controller = new AbortController();
 		this.active = { target, generation, controller };
-		void this.runActive(target, generation, requestedAt, controller);
+		void this.runActive(target, generation, requestedAt, trigger, controller);
 	}
 
-	private async runActive(target: T, generation: number, requestedAt: number, controller: AbortController): Promise<void> {
+	private async runActive(target: T, generation: number, requestedAt: number, trigger: Trigger, controller: AbortController): Promise<void> {
 		let result: RequestResult<R>;
 		try {
 			result = await this.startRequest(
@@ -146,16 +157,21 @@ export class LatestRequestCoordinator<T extends VersionedTarget, R> {
 		} catch (error) {
 			result = { kind: 'failure', reason: error instanceof Error ? error.message : String(error) };
 		}
-		if (this.active?.generation === generation) {
-			this.active = undefined;
-		}
 		if (!this.disposed && !controller.signal.aborted && generation === this.generation) {
 			if (result.kind === 'failure') {
 				this.failed(target, result.reason);
 			} else {
-				this.completedVersions.set(target.uri, target.version);
-				this.publish(target, result.value);
+				try {
+					if (this.publish(target, result.value, trigger, requestedAt) && !controller.signal.aborted && generation === this.generation) {
+						this.publishedInputs.set(target.uri, target.inputKey);
+					}
+				} catch (error) {
+					this.failed(target, error instanceof Error ? error.message : String(error));
+				}
 			}
+		}
+		if (this.active?.generation === generation) {
+			this.active = undefined;
 		}
 		this.beginLatest();
 	}

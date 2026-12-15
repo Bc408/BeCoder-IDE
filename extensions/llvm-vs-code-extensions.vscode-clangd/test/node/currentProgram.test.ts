@@ -105,3 +105,39 @@ test('failed initialization retains its cause and unconfirmed process retirement
 	assert.ok(cleaned);
 	await assert.rejects(retireProgram(async () => {}, async () => { throw new Error('process still live'); }, async closed => { assert.strictEqual(closed, false); }, () => {}), /still live/);
 });
+
+test('only starts latest after confirmed retirement', async () => {
+	const retiring = barrier(), closed = barrier();
+	const starts: string[] = [];
+	let alive = 0, maxAlive = 0;
+	const service = new CurrentProgram<string, { stop(): Promise<void> }>(async key => {
+		starts.push(key);
+		maxAlive = Math.max(maxAlive, ++alive);
+		return { stop: async () => {
+			if (key === 'A') { retiring.resolve(); await closed.promise; }
+			alive--;
+		} };
+	});
+	service.select('A'); await service.ready();
+	service.select('B'); await retiring.promise;
+	service.select('C');
+	assert.deepStrictEqual(starts, ['A']);
+	assert.strictEqual(service.current, undefined);
+	closed.resolve(); await service.ready();
+	assert.deepStrictEqual(starts, ['A', 'C']);
+	assert.strictEqual(maxAlive, 1);
+	await service.dispose();
+	assert.strictEqual(alive, 0);
+});
+
+test('a failed retirement blocks later selections too', async () => {
+	const starts: string[] = [];
+	const service = new CurrentProgram<string, { stop(): Promise<void> }>(async key => {
+		starts.push(key);
+		return { stop: async () => { throw new Error('unconfirmed exit'); } };
+	});
+	service.select('A'); await service.ready();
+	service.select('B'); await assert.rejects(service.ready(), /unconfirmed exit/);
+	service.select('C'); await assert.rejects(service.ready(), /unconfirmed exit/);
+	assert.deepStrictEqual(starts, ['A']);
+});

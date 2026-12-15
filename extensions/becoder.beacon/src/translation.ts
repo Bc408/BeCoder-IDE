@@ -5,7 +5,7 @@
 
 import type { StatementTranslationPhase, StatementTranslationTicket, StatementVersion } from 'becoder-oj-connect';
 import type { Connection, TranslationConnection } from './connection';
-import { generateTranslationBatch, type TranslationRequestDiagnostic } from './provider';
+import type { generateTranslationBatch, TranslationRequestDiagnostic } from './modelProvider';
 import { applyStatementTranslation, estimateTranslationTokens, prepareStatementTranslation, translationBatches, translationPayload, validateTranslationPart, TranslationValidationError, type TranslationFailureDetail, type TranslationBatch, type TranslationPart, type TranslationRepair } from './translationContent';
 import { translationSystemPrompt } from './translationPrompts';
 import { translateMicrosoftStatement, type MicrosoftTranslationOptions } from './microsoftTranslation';
@@ -114,6 +114,8 @@ export async function translateStatement(ticket: StatementTranslationTicket, con
 	const diagnostic = (value: Omit<TranslationDiagnostic, 'elapsedMs'>) => { try { options.diagnostic?.({ ...value, elapsedMs: Math.round(performance.now() - started) }); } catch { /* Diagnostics cannot fail a translation. */ } };
 	let failureStage: TranslationDiagnostic['failureStage'] = 'prepare';
 	try {
+		const generate = options.generate ?? (await import('./modelProvider')).generateTranslationBatch;
+		requestSignal.throwIfAborted();
 		const prepared = prepareStatementTranslation(ticket.source, ticket.targetLanguage), batches = translationBatches(prepared, connection);
 		const verified = new Map<string, TranslationPart>(), repairs = new Map<string, TranslationRepair>();
 		const completed = () => batches.filter(batch => batch.parts.every(part => verified.has(part.id))).length;
@@ -136,7 +138,7 @@ export async function translateStatement(ticket: StatementTranslationTicket, con
 					let text: string | undefined;
 					try {
 						const payload = requestPayload(batch, ticket, connection, repairs.get(batch.id));
-						text = await (options.generate ?? generateTranslationBatch)({ ...connection, parameters: { ...connection.parameters, maxOutputTokens: batch.maxOutputTokens } }, translationSystemPrompt, payload, roundSignal, undefined, {
+						text = await generate({ ...connection, parameters: { ...connection.parameters, maxOutputTokens: batch.maxOutputTokens } }, translationSystemPrompt, payload, roundSignal, undefined, {
 							onActivity: () => { if (!receiving && !roundSignal.aborted) { receiving = true; progress(completed(), batches.length, 'receiving'); } },
 							diagnostic: request => diagnostic({ stage: 'request', batch: Number(batch.id), estimatedInputTokens: estimateTranslationTokens(translationSystemPrompt + payload), request })
 						});

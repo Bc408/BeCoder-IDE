@@ -13,7 +13,7 @@ await build({ ...shared, entryPoints: ['test/translationContent.test.ts'], outfi
 await build({ ...shared, entryPoints: ['test/translation.test.ts'], outfile: 'dist-test/translation.test.cjs', platform: 'node', format: 'cjs', target: 'node22', minify: false });
 await build({ ...shared, entryPoints: ['test/microsoftTranslation.test.ts'], outfile: 'dist-test/microsoftTranslation.test.cjs', platform: 'node', format: 'cjs', target: 'node22', minify: false });
 const host = await build({ ...shared, entryPoints: ['src/extension.ts'], outfile: 'dist/extension.cjs', platform: 'node', format: 'cjs', target: 'node22', external: ['vscode'] });
-const ui = await build({ ...shared, entryPoints: ['webview/App.tsx'], outfile: 'dist/beacon.js', platform: 'browser', format: 'iife', target: 'chrome142', plugins: [syntaxAssets], loader: { '.woff': 'file', '.woff2': 'file', '.ttf': 'file', '.svg': 'dataurl' }, assetNames: 'fonts/[name]-[hash]', define: { 'process.env.NODE_ENV': '"production"' } });
+const ui = await build({ ...shared, entryPoints: ['webview/main.tsx'], outfile: 'dist/beacon.js', platform: 'browser', format: 'iife', target: 'chrome142', plugins: [syntaxAssets], loader: { '.woff': 'file', '.woff2': 'file', '.ttf': 'file', '.svg': 'dataurl' }, assetNames: 'fonts/[name]-[hash]', define: { 'process.env.NODE_ENV': '"production"' } });
 const worker = await build({ ...shared, entryPoints: ['../becoder.shared/browser/content/syntax.worker.ts'], outfile: 'dist/syntax-worker.js', platform: 'browser', format: 'iife', target: 'chrome142', plugins: [syntaxAssets] });
 syntax.emit(path.join(root, 'dist'));
 fs.copyFileSync(path.join(root, '../becoder.shared/LICENSE'), path.join(root, 'dist/HoverLicense.txt'));
@@ -30,6 +30,13 @@ await build({ ...shared, entryPoints: ['test/models.test.ts'], outfile: 'dist-te
 await build({ ...shared, entryPoints: ['test/requestRecovery.test.ts'], outfile: 'dist-test/requestRecovery.test.cjs', platform: 'node', format: 'cjs', target: 'node22', minify: false });
 await build({ ...shared, entryPoints: ['test/web.test.ts'], outfile: 'dist-test/web.test.cjs', platform: 'node', format: 'cjs', target: 'node22', minify: false });
 await build({ ...shared, entryPoints: ['test/attachments.test.ts'], outfile: 'dist-test/attachments.test.cjs', platform: 'node', format: 'cjs', target: 'node22', minify: false, plugins: [{ name: 'test-vscode', setup(builder) { builder.onResolve({ filter: /^vscode$/ }, () => ({ path: path.join(root, 'test/vscodeMock.ts') })); } }] });
+await build({ ...shared, entryPoints: ['test/startup.test.ts'], outfile: 'dist-test/startup.test.cjs', platform: 'node', format: 'cjs', target: 'node22', minify: false, plugins: [{ name: 'test-vscode', setup(builder) {
+	builder.onResolve({ filter: /^vscode$/ }, () => ({ path: path.join(root, 'test/vscodeMock.ts') }));
+	// Observe execution, not mere inclusion, of lazy modules in the single CJS bundle.
+	builder.onLoad({ filter: /[\\/]src[\\/](?:chatRuntime|history|session|compaction|contextTools|provider)\.ts$/ }, ({ path: file }) => ({
+		contents: `import { loadedChatModules } from '../test/vscodeMock'; loadedChatModules.add(${JSON.stringify(path.basename(file))});\n${fs.readFileSync(file, 'utf8')}`, loader: 'ts'
+	}));
+} }] });
 await build({ ...shared, entryPoints: ['test/settings.test.ts'], outfile: 'dist-test/settings.test.cjs', platform: 'node', format: 'cjs', target: 'node22', minify: false, plugins: [{ name: 'test-vscode', setup(builder) { builder.onResolve({ filter: /^vscode$/ }, () => ({ path: path.join(root, 'test/vscodeMock.ts') })); } }] });
 
 await build({ ...shared, entryPoints: ['test/providerTests.test.ts'], outfile: 'dist-test/providerTests.test.cjs', platform: 'node', format: 'cjs', target: 'node22', minify: false });

@@ -59,11 +59,21 @@ function makePanel() {
 	const disposed = event<void>();
 	return { ...view, reveal() {}, dispose() { disposed.fire(); }, onDidDispose: disposed.listen };
 }
+export const loadedChatModules = new Set<string>();
 export function makeView() {
+	const disposed = event<void>();
+	const posted = event<Record<string, unknown>>();
 	const received = event<unknown>();
 	const dropped = event<{ uris: ReturnType<typeof Uri.file>[]; isExternal: boolean }>();
 	const messages: Record<string, unknown>[] = [];
-	return { visible: true, receive: received.fire, drop: (value: { uris: ReturnType<typeof Uri.file>[]; source: 'internal' | 'external' }) => dropped.fire({ uris: value.uris, isExternal: value.source !== 'internal' }), messages, onDidDispose: () => ({ dispose() {} }), webview: { html: '', options: {}, cspSource: 'self', asWebviewUri: (uri: unknown) => uri, postMessage: async (message: Record<string, unknown>) => { messages.push(structuredClone(message)); return true; }, onDidReceiveMessage: received.listen, onDidDropResources: dropped.listen } };
+	return { visible: true, dispose: () => disposed.fire(), receive: received.fire, drop: (value: { uris: ReturnType<typeof Uri.file>[]; source: 'internal' | 'external' }) => dropped.fire({ uris: value.uris, isExternal: value.source !== 'internal' }), messages, onDidDispose: disposed.listen,
+		untilMessage(type: string, accept: (message: Record<string, unknown>) => boolean = () => true) {
+			const existing = messages.find(message => message.type === type && accept(message));
+			if (existing) { return Promise.resolve(existing); }
+			return new Promise<Record<string, unknown>>(resolve => {
+				const listener = posted.listen(message => { if (message.type === type && accept(message)) { listener.dispose(); resolve(message); } });
+			});
+		}, webview: { html: '', options: {}, cspSource: 'self', asWebviewUri: (uri: unknown) => uri, postMessage: async (message: Record<string, unknown>) => { messages.push(structuredClone(message)); posted.fire(message); return true; }, onDidReceiveMessage: received.listen, onDidDropResources: dropped.listen } };
 }
 export function reset(directory: string) {
 	extensions.getExtension = () => undefined;

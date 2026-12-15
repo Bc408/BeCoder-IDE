@@ -9,10 +9,11 @@ import * as vscode from 'vscode';
 
 import { compilerSettings } from './compilerConfiguration';
 
-import { CompilerRun, CompilerRunner, DiagnosticTarget } from './compilerRunner';
+import { CompilerRun, CompilerRunner, DiagnosticTarget, diagnosticInputKey } from './compilerRunner';
 import { ParsedGccError, byteRangeToUtf16 } from './diagnosticModel';
+import { DependencyIndex, localIncludes } from './dependencyIndex';
 import { DiagnosticStore } from './diagnosticStore';
-import { LatestRequestCoordinator } from './latestCoordinator';
+import { LatestRequestCoordinator, Trigger, VersionedTarget } from './latestCoordinator';
 import { bundledCompiler } from './toolchain';
 import { notebookDiagnosticTarget, notebookTargetIsCurrent } from './notebookTargets';
 import type { NotebookLanguageDocumentApi } from '../../becoder.notebook/src/languageDocuments';
@@ -21,10 +22,10 @@ const openDelayMs = 1000;
 const editDelayMs = 800;
 const diagnosticSource = 'BeCoder GCC';
 const maximumToolchainRetryAttempts = 300;
-let configurationGeneration = 0;
+type ScheduledTarget = DiagnosticTarget & VersionedTarget;
 
 function eligibleTarget(document: vscode.TextDocument): DiagnosticTarget | undefined {
-	if (document.uri.scheme !== 'file' || document.isUntitled || !fs.existsSync(document.fileName)
+	if (document.isClosed || document.uri.scheme !== 'file' || document.isUntitled || !fs.existsSync(document.fileName)
 		|| !['c', 'cpp'].includes(document.languageId)) {
 		return undefined;
 	}
@@ -106,19 +107,27 @@ export function activate(context: vscode.ExtensionContext): void {
 	const collection = vscode.languages.createDiagnosticCollection(diagnosticSource);
 	const store = new DiagnosticStore<vscode.Diagnostic>();
 	const runner = new CompilerRunner(context);
+	let configurationGeneration = 0;
+	const dependencies = new DependencyIndex();
+	const watchDirectories = new Map<string, Set<string>>();
+	const watchers = new Map<string, vscode.FileSystemWatcher>();
+	const headerVersions = new Map<string, string>();
 	let notebookApi: NotebookLanguageDocumentApi | undefined;
 	let disposed = false;
 	let lastFailure = '';
 	let lastEligibleDocumentUri: string | undefined;
 	let toolchainRetryHandle: NodeJS.Timeout | undefined;
 	let toolchainRetryAttempts = 0;
-	const notebookTargets = new Map<string, DiagnosticTarget>();
-	const targetFor = (document: vscode.TextDocument): DiagnosticTarget | undefined => {
+	const notebookTargets = new Map<string, ScheduledTarget>();
+	const targetFor = (document: vscode.TextDocument): ScheduledTarget | undefined => {
 		try {
 			const source = notebookApi?.describe(document);
-			if (source) { return notebookDiagnosticTarget(source, compilerSettings(document.languageId as 'c' | 'cpp'), configurationGeneration, runner.fallbackDirectory); }
-			const target = eligibleTarget(document);
-			return target ? { ...target, configuration: compilerSettings(target.language), configurationGeneration } : undefined;
+			const target = source
+				? notebookDiagnosticTarget(source, compilerSettings(document.languageId as 'c' | 'cpp'), configurationGeneration, runner.fallbackDirectory)
+				: eligibleTarget(document);
+			if (!target) { return undefined; }
+			const configured = target.configuration ? target : { ...target, configuration: compilerSettings(target.language), configurationGeneration };
+			return { ...configured, inputKey: diagnosticInputKey(configured, document, dependencies.generation(configured.uri)) };
 		} catch (error) {
 			const reason = String(error);
 			if (reason !== lastFailure) { lastFailure = reason; output.warn(reason); }
@@ -155,19 +164,35 @@ export function activate(context: vscode.ExtensionContext): void {
 		}
 	};
 
-	const coordinator = new LatestRequestCoordinator<DiagnosticTarget, CompilerRun>(
-		(target, signal, waitMs) => runner.run(target, signal, waitMs),
-		(target, result) => {
+	const coordinator = new LatestRequestCoordinator<ScheduledTarget, CompilerRun>(
+		(target, signal, waitMs) => {
+			dependencies.begin(target.uri);
+			return runner.run(target, signal, waitMs);
+		},
+		(target, result, trigger, requestedAt) => {
 			const current = vscode.workspace.textDocuments.find(document => document.uri.toString() === target.uri);
-			if (!current || current.version !== target.version || current.languageId !== target.language || target.configurationGeneration !== configurationGeneration
-				|| (target.notebookInstance ? !notebookTargetIsCurrent(target, notebookApi?.describe(current)) : !eligibleTarget(current))) {
-				return;
+			if (!current || targetFor(current)?.inputKey !== target.inputKey) {
+				return false;
 			}
 			const publishStarted = Date.now();
+			const valid = dependencies.replace(target.uri, result.dependencies);
+			watchTarget(target, result.dependencies);
+			if (!valid) {
+				dependencies.invalidate(target.uri);
+				schedule(current, 0, 'invalidate');
+				return false;
+			}
+			// GCC reads headers from disk. Do not attach a stale on-disk result to a dirty buffer.
+			if (vscode.workspace.textDocuments.some(document => document.isDirty && document.uri.scheme === 'file'
+				&& dependencies.affected(document.fileName).includes(target.uri))) {
+				return false;
+			}
 			const grouped = new Map<string, vscode.Diagnostic[]>();
+			let complete = true;
 			for (const error of result.errors) {
 				const converted = toDiagnostic(error, target);
 				if (!converted) {
+					complete = false;
 					continue;
 				}
 				const key = converted.uri.toString();
@@ -179,15 +204,15 @@ export function activate(context: vscode.ExtensionContext): void {
 			lastFailure = '';
 			stopToolchainRetry();
 			const publishMs = Date.now() - publishStarted;
-			const totalEditToDiagnosticMs = result.metrics.debounceWaitMs + result.metrics.compilerSpawnMs
-				+ result.metrics.gccMs + result.metrics.parseMs + publishMs;
+			const totalEditToDiagnosticMs = Date.now() - requestedAt;
 			output.info(
-				`${path.basename(target.filePath)} v${target.version}: errors=${result.errors.length} ` +
-				`debounceWaitMs=${result.metrics.debounceWaitMs} compilerSpawnMs=${result.metrics.compilerSpawnMs} ` +
+				`${path.basename(target.filePath)} v${target.version}: errors=${result.errors.length} trigger=${trigger} ` +
+				`debounceWaitMs=${result.metrics.debounceWaitMs} mirrorMs=${result.metrics.mirrorMs} compilerSpawnMs=${result.metrics.compilerSpawnMs} ` +
 				`gccMs=${result.metrics.gccMs} parseMs=${result.metrics.parseMs} ` +
 				`publishMs=${publishMs} totalEditToDiagnosticMs=${totalEditToDiagnosticMs} ` +
 				`cancellations=${coordinator.cancellationCount}`
 			);
+			return complete && result.dependencies !== undefined;
 		},
 		(target, reason) => {
 			if (reason !== lastFailure) {
@@ -203,41 +228,114 @@ export function activate(context: vscode.ExtensionContext): void {
 	const removeOwner = (uri: vscode.Uri): void => {
 		const key = uri.toString();
 		notebookTargets.delete(key);
+		dependencies.remove(key);
+		if (watchDirectories.delete(key)) { updateWatchers(); }
 		coordinator.cancelUri(key);
 		refreshUris(store.remove(key));
 	};
 	const removeDiagnosticUri = (uri: vscode.Uri): void => {
 		refreshUris(store.removeUri(uri.toString()));
 	};
-	const schedule = (document: vscode.TextDocument, delayMs: number, force = false): void => {
+	const schedule = (document: vscode.TextDocument, delayMs: number, trigger: Trigger): void => {
 		const target = targetFor(document);
 		if (target) {
 			lastEligibleDocumentUri = target.uri;
 			if (target.notebookInstance) { notebookTargets.set(target.uri, target); }
-			coordinator.schedule(target, delayMs, force);
+			const hints = localIncludes(target.text, target.baseDirectory ?? path.dirname(target.filePath));
+			dependencies.track(target.uri, target.inputKey, hints);
+			watchTarget(target, undefined, hints);
+			coordinator.schedule(target, delayMs, trigger);
 		} else {
 			removeOwner(document.uri);
-			removeDiagnosticUri(document.uri);
+			if (trigger === 'edit' && document.isDirty) { removeDiagnosticUri(document.uri); }
 		}
 	};
-	const recentEligibleDocument = (excludedUris: ReadonlySet<string> = new Set()): vscode.TextDocument | undefined => {
+	const recentEligibleDocument = (): vscode.TextDocument | undefined => {
 		const notebookEditor = vscode.window.activeNotebookEditor;
 		const activeDocument = notebookEditor
 			? notebookEditor.selection.start < notebookEditor.notebook.cellCount ? notebookEditor.notebook.cellAt(notebookEditor.selection.start).document : undefined
 			: vscode.window.activeTextEditor?.document;
-		if (activeDocument && !excludedUris.has(activeDocument.uri.toString()) && targetFor(activeDocument)) {
+		if (activeDocument && targetFor(activeDocument)) {
 			return activeDocument;
 		}
 		return vscode.workspace.textDocuments.find(document =>
 			document.uri.toString() === lastEligibleDocumentUri
-			&& !excludedUris.has(document.uri.toString())
 			&& Boolean(targetFor(document)));
 	};
-	const scheduleRecentEligible = (excludedUris: ReadonlySet<string> = new Set()): void => {
-		const document = recentEligibleDocument(excludedUris);
+	const scheduleRecentEligible = (trigger: Trigger = 'focus'): void => {
+		const document = recentEligibleDocument();
 		if (document) {
-			schedule(document, 0, true);
+			schedule(document, 0, trigger);
 		}
+	};
+	const invalidate = (uri: vscode.Uri, created = false, dirty = false): void => {
+		if (disposed || uri.scheme !== 'file' || uri.fsPath.startsWith(runner.fallbackDirectory + path.sep)) { return; }
+		dependencies.changed(uri.fsPath);
+		const affected = dependencies.affected(uri.fsPath, created);
+		if (!affected.length) { return; }
+		// A save and its filesystem notification can arrive in either order. Only
+		// coalesce identical on-disk entities; a dirty edit invalidates immediately.
+		const key = uri.toString();
+		if (dirty) {
+			headerVersions.delete(key);
+		} else {
+			try {
+				const stat = fs.statSync(uri.fsPath, { bigint: true });
+				const version = [stat.dev, stat.ino, stat.birthtimeNs, stat.mtimeNs, stat.ctimeNs, stat.size].join(':');
+				if (headerVersions.get(key) === version) { return; }
+				if (headerVersions.size >= 1024) { headerVersions.clear(); }
+				headerVersions.set(key, version);
+			} catch {
+				headerVersions.delete(key);
+			}
+		}
+		for (const source of affected) {
+			dependencies.invalidate(source);
+			coordinator.cancelUri(source);
+			refreshUris(store.remove(source));
+		}
+		if (!dirty) {
+			const current = recentEligibleDocument();
+			if (current && affected.includes(current.uri.toString())) { schedule(current, 0, 'invalidate'); }
+		}
+	};
+	const deletedFile = (uri: vscode.Uri): void => {
+		headerVersions.delete(uri.toString());
+		removeOwner(uri);
+		removeDiagnosticUri(uri);
+		invalidate(uri);
+	};
+	const observe = (pattern: vscode.GlobPattern): vscode.FileSystemWatcher => {
+		const watcher = vscode.workspace.createFileSystemWatcher(pattern);
+		watcher.onDidChange(uri => invalidate(uri));
+		watcher.onDidCreate(uri => invalidate(uri, true));
+		watcher.onDidDelete(deletedFile);
+		return watcher;
+	};
+	// Relative non-recursive watchers also work for loose files outside an open folder.
+	const updateWatchers = (): void => {
+		const needed = new Set<string>();
+		for (const directories of watchDirectories.values()) {
+			for (const directory of directories) { needed.add(directory); }
+		}
+		for (const [directory, watcher] of watchers) {
+			if (!needed.has(directory)) { watcher.dispose(); watchers.delete(directory); }
+		}
+		for (const directory of needed) {
+			if (!watchers.has(directory)) { watchers.set(directory, observe(new vscode.RelativePattern(directory, '*'))); }
+		}
+	};
+	const watchTarget = (target: ScheduledTarget, headers?: readonly string[], hints = localIncludes(target.text, target.baseDirectory ?? path.dirname(target.filePath))): void => {
+		const directories = new Set<string>(headers === undefined ? watchDirectories.get(target.uri) : undefined);
+		const files = [...(headers ?? []), ...hints];
+		for (const directory of [target.baseDirectory ?? path.dirname(target.filePath), ...files.map(file => path.dirname(file))]) {
+			if (directories.size >= 1024) { break; }
+			if (directory !== runner.fallbackDirectory && !vscode.workspace.getWorkspaceFolder(vscode.Uri.file(directory))) {
+				directories.add(directory);
+			}
+		}
+		watchDirectories.set(target.uri, directories);
+		updateWatchers();
 	};
 	const scheduleToolchainRetry = (): void => {
 		if (toolchainRetryHandle || toolchainRetryAttempts >= maximumToolchainRetryAttempts) {
@@ -258,7 +356,7 @@ export function activate(context: vscode.ExtensionContext): void {
 			}
 			if (fs.existsSync(bundledCompiler(context, target.language))) {
 				stopToolchainRetry();
-				schedule(document, 0, true);
+				schedule(document, 0, 'invalidate');
 				return;
 			}
 			scheduleToolchainRetry();
@@ -268,38 +366,41 @@ export function activate(context: vscode.ExtensionContext): void {
 	context.subscriptions.push(
 		output,
 		collection,
+		observe('**/*'),
+		vscode.workspace.onDidChangeWorkspaceFolders(() => {
+			for (const document of vscode.workspace.textDocuments) { removeOwner(document.uri); }
+			scheduleRecentEligible('invalidate');
+		}),
+		vscode.workspace.onDidCreateFiles(event => event.files.forEach(uri => invalidate(uri, true))),
 		vscode.workspace.onDidChangeConfiguration(event => {
-			if (!event.affectsConfiguration('becoder.runner')) { return; }
+			if (!['cStandard', 'cppStandard', 'cFlags', 'cppFlags'].some(name => event.affectsConfiguration('becoder.runner.' + name))) { return; }
 			configurationGeneration++;
 			for (const document of vscode.workspace.textDocuments) { removeOwner(document.uri); }
-			scheduleRecentEligible();
+			scheduleRecentEligible('invalidate');
 		}),
-		vscode.workspace.onDidOpenTextDocument(document => schedule(document, openDelayMs)),
-		vscode.workspace.onDidChangeTextDocument(event => schedule(event.document, editDelayMs)),
+		vscode.workspace.onDidOpenTextDocument(document => schedule(document, openDelayMs, 'open')),
+		vscode.workspace.onDidChangeTextDocument(event => {
+			if (!event.contentChanges.length) { return; }
+			invalidate(event.document.uri, false, event.document.isDirty);
+			schedule(event.document, editDelayMs, 'edit');
+		}),
 		vscode.workspace.onDidSaveTextDocument(document => {
 			if (targetFor(document)) {
-				schedule(document, 0);
+				schedule(document, 0, 'save');
 			} else {
-				removeDiagnosticUri(document.uri);
-				scheduleRecentEligible();
+				invalidate(document.uri);
 			}
 		}),
-		vscode.workspace.onDidCloseTextDocument(document => removeOwner(document.uri)),
-		vscode.workspace.onDidDeleteFiles(event => {
-			const deleted = new Set(event.files.map(uri => uri.toString()));
-			event.files.forEach(uri => {
-				removeOwner(uri);
-				removeDiagnosticUri(uri);
-			});
-			scheduleRecentEligible(deleted);
+		vscode.workspace.onDidCloseTextDocument(document => {
+			removeOwner(document.uri);
+			if (document.isDirty) { invalidate(document.uri); }
 		}),
+		vscode.workspace.onDidDeleteFiles(event => event.files.forEach(deletedFile)),
 		vscode.workspace.onDidRenameFiles(event => {
-			const oldUris = new Set(event.files.map(file => file.oldUri.toString()));
-			event.files.forEach(file => {
-				removeOwner(file.oldUri);
-				removeDiagnosticUri(file.oldUri);
-			});
-			scheduleRecentEligible(oldUris);
+			for (const file of event.files) {
+				deletedFile(file.oldUri);
+				invalidate(file.newUri, true);
+			}
 		}),
 		vscode.window.onDidChangeActiveTextEditor(() => scheduleRecentEligible()),
 		vscode.window.onDidChangeActiveNotebookEditor(() => scheduleRecentEligible()),
@@ -310,6 +411,11 @@ export function activate(context: vscode.ExtensionContext): void {
 				stopToolchainRetry();
 				coordinator.dispose();
 				runner.dispose();
+				for (const watcher of watchers.values()) { watcher.dispose(); }
+				watchers.clear();
+				watchDirectories.clear();
+				headerVersions.clear();
+				notebookTargets.clear();
 				store.clear();
 			}
 		}

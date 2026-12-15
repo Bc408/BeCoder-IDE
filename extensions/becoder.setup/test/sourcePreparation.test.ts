@@ -56,7 +56,7 @@ function fixture(t: TestContext) {
 		}, exports);
 		return exports;
 	}
-	const request = { root, target: { directories: [] as string[], stem: 'main' }, signal: controller.signal, presentation: { kind: 'beside' as const }, assertCurrent() { controller.signal.throwIfAborted(); }, async assertAssociation(_uri: string) { } };
+	const request = { root, target: { directories: [] as string[], stem: 'main' }, signal: controller.signal, presentation: { kind: 'beside' as const }, assertCurrent() { controller.signal.throwIfAborted(); }, async assertAssociation(_uri: string, _phase: 'beforeCreate' | 'existing') { } };
 	const prepare = () => new (load('../src/sourcePreparation.js').SourcePreparation)().prepareSource(request);
 	return { root, request, prepare, values, reads, documents, editors, calls, controller, load, setLayout(value: () => Promise<void>) { layout = value; }, setInsert(value: () => Promise<boolean>) { insert = value; } };
 }
@@ -121,4 +121,48 @@ test('association is checked after await and the returned URI is the exact prepa
 	f.request.assertAssociation = async uri => { seen.push(uri); };
 	const result = await f.prepare(); assert.deepStrictEqual(result, { sourceUri: pathToFileURL(source).href, sourceCreated: false });
 	assert.deepStrictEqual(seen, [result.sourceUri]); assert.strictEqual(f.documents[0].text, 'keep');
+});
+
+test('orphaned metadata conflict stops before empty file creation', async t => {
+	const f = fixture(t), source = path.join(f.root, 'main.cpp');
+	f.request.assertAssociation = async uri => { assert.strictEqual(fileURLToPath(uri), source); throw new Error('conflict'); };
+	await assert.rejects(f.prepare(), /conflict/);
+	assert.strictEqual(fs.existsSync(source), false);
+	assert.deepStrictEqual(f.documents, []);
+});
+
+test('the exact path is checked before creation and rechecked after creation', async t => {
+	const f = fixture(t), seen: string[] = [];
+	f.request.assertAssociation = async (uri, phase) => {
+		seen.push(phase);
+		assert.strictEqual(fs.existsSync(fileURLToPath(uri)), phase === 'existing');
+	};
+	const result = await f.prepare();
+	assert.strictEqual(result.sourceCreated, true);
+	assert.deepStrictEqual(seen, ['beforeCreate', 'existing']);
+});
+
+test('a competing source during preflight wins without template initialization', async t => {
+	const f = fixture(t), other = path.join(f.root, 'main.cc');
+	f.values['becoder.templateEnabled'] = true; f.values['becoder.template'] = { body: 'template' };
+	f.request.assertAssociation = async (uri, phase) => {
+		if (phase === 'beforeCreate') { fs.writeFileSync(other, 'user code'); }
+		else { assert.strictEqual(fileURLToPath(uri), other); }
+	};
+	assert.deepStrictEqual(await f.prepare(), { sourceUri: pathToFileURL(other).href, sourceCreated: false });
+	assert.deepStrictEqual(f.calls, []); assert.deepStrictEqual(fs.readdirSync(f.root), ['main.cc']);
+	assert.strictEqual(f.documents[0].text, 'user code');
+});
+
+test('cancelled or ambiguous preflight never creates or opens a source', async t => {
+	for (const cancel of [true, false]) {
+		const f = fixture(t);
+		f.request.assertAssociation = async () => {
+			if (cancel) { f.controller.abort(); }
+			else { for (const suffix of ['c', 'cc']) { fs.writeFileSync(path.join(f.root, 'main.' + suffix), 'competing'); } }
+		};
+		await assert.rejects(f.prepare(), cancel ? /abort/i : /ambiguous/);
+		assert.strictEqual(fs.existsSync(path.join(f.root, 'main.cpp')), false);
+		assert.deepStrictEqual(f.documents, []);
+	}
 });

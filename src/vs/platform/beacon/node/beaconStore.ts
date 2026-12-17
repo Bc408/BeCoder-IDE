@@ -206,7 +206,7 @@ export class BeaconStore {
 		} finally { await release(); }
 	}
 
-	async deleteConversation(id: string): Promise<void> {
+	async deleteConversation(id: string, onlyEmptyDraft = false): Promise<void> {
 		checkBeaconIdentifier(id);
 		const release = await acquireBeaconLease(this.binding.identity, `write:${id}`);
 		try {
@@ -222,7 +222,14 @@ export class BeaconStore {
 			for (const name of ['conversation.json', 'code-snapshots.json', 'materials']) {
 				try { originals.set(name, await fs.lstat(path.join(directory, name), { bigint: true })); } catch (error) { if (!missing(error)) { throw error; } }
 			}
-			await verify(); await this.readConversation(id); await verify();
+			await verify();
+			const current = await this.readConversation(id);
+			await verify();
+			// A rejected fork can retire only its initial, unused record. Check under
+			// the same write lease that protects the subsequent removal.
+			if (onlyEmptyDraft && (current?.revision !== 1 || current.data.draftOnly !== true || current.data.draft !== undefined || current.data.messages.length || originals.size !== 1)) {
+				throw new Error('beacon-history-conflict');
+			}
 			for (const name of ['code-snapshots.json', 'materials', 'conversation.json']) {
 				const before = originals.get(name); if (!before) { continue; }
 				const recursive = name === 'materials';

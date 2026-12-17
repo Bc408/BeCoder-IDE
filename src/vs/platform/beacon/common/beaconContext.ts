@@ -45,10 +45,11 @@ export interface IBeaconContextService {
 	listHistory(windowId: number): Promise<IBeaconHistoryItem[]>;
 	openConversation(windowId: number, id: string, create?: boolean): Promise<IBeaconStoredConversation>;
 	saveConversation(windowId: number, data: IBeaconConversation, revision: number, expectedScope?: IBeaconContext): Promise<IBeaconStoredConversation>;
+	discardEmptyDraft(windowId: number, scope: IBeaconContext): Promise<void>;
 	consumeDraft(windowId: number, id: string, revision: number): Promise<void>;
 	renameConversation(windowId: number, id: string, title: string): Promise<void>;
 	deleteConversation(windowId: number, id: string): Promise<void>;
-	releaseConversation(windowId: number): Promise<void>;
+	releaseConversation(windowId: number, scope?: IBeaconContext): Promise<void>;
 }
 
 export function restoreBeaconWindowSelection(value: unknown): IBeaconWindowSelection | undefined {

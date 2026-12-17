@@ -31,8 +31,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	const connections = new Connections(context, publish, event => connectionLog.appendLine(JSON.stringify(event)));
 	const translationJobs = new Map<string, AbortController>();
 	let translationRetries: TranslationRetryGate | undefined;
-	let connectionLoad: Promise<void> | undefined;
 	let connectionsReady = false;
+	let settingsContext: typeof native.state | undefined;
+	let settingsContextRevision = 0;
 	let chat: ChatRuntime | undefined;
 	let chatLoad: Promise<ChatRuntime> | undefined;
 	let restoring: ChatRuntime | undefined;
@@ -40,27 +41,37 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	let readyView: vscode.WebviewView | undefined;
 	let closing: Promise<void> | undefined;
 
-	function ensureConnections(): Promise<void> {
-		return connectionLoad ??= connections.refresh().then(() => { connectionsReady = true; }, error => { connectionLoad = undefined; throw error; });
+	async function ensureConnections(): Promise<void> {
+		await connections.ensureLoaded();
+		connectionsReady = true;
+		publishSettings();
+	}
+	function settingsBusy(): boolean {
+		return !settingsContext || settingsContext.runtimeBusy || !!chat?.busy();
 	}
 	function publishSettings(): void {
 		if (!alive || !configurationPanel || !connectionsReady) { return; }
-		const busy = chat?.busy() ?? false;
-		const connection = connections.snapshot;
-		const stamp = `${JSON.stringify(connections.settings)}:${connection.revision}:${connection.loading}:${connection.error}:${busy}:${JSON.stringify(native.state)}`;
-		if (settingsStamp !== stamp) { settingsStamp = stamp; void configurationPanel.webview.postMessage({ type: 'settingsSnapshot', settings: connections.settings, context: native.state, busy }); }
+		const message = { type: 'settingsSnapshot', settings: connections.settings, context: settingsContext, busy: settingsBusy() };
+		const stamp = JSON.stringify(message);
+		if (settingsStamp !== stamp) { settingsStamp = stamp; void configurationPanel.webview.postMessage(message); }
 	}
 	function publish(): void {
 		if (!alive) { return; }
 		if (chat) { chat.publish(); } else { publishSettings(); }
 	}
+	async function refreshSettingsContext(): Promise<void> {
+		if (!alive || !configurationPanel) { return; }
+		const panel = configurationPanel, revision = ++settingsContextRevision;
+		settingsContext = undefined;
+		publishSettings();
+		// Keep model editing available, but never test a provider on an unknown runtime state.
+		const scope = await native.readScope().catch(() => undefined);
+		if (!alive || panel !== configurationPanel || revision !== settingsContextRevision) { return; }
+		settingsContext = scope;
+		publishSettings();
+	}
 	async function refreshContext(): Promise<void> {
-		if (!alive) { return; }
-		if (chat) { await chat.refreshContext(); }
-		else if (configurationPanel && !chatLoad) {
-			try { await native.refresh(); } catch { /* Connection settings remain usable without workspace context. */ }
-			publishSettings();
-		}
+		if (alive) { await Promise.all([refreshSettingsContext(), chat?.refreshContext()]); }
 	}
 
 	function loadState(): void {
@@ -152,7 +163,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		const command = message as SettingsCommand;
 		if (!command || typeof command !== 'object' || !Number.isSafeInteger(command.requestId)) { return; }
 		try {
-			if (command.type === 'testProvider' && (chat?.busy() || native.state.runtimeBusy)) { throw new Error('settings-pending'); }
+			if (command.type === 'testProvider' && settingsBusy()) { throw new Error('settings-pending'); }
 			await connections.apply(command);
 			if (!alive) { return; }
 			if (webview === view?.webview && ['saveKey', 'saveConnection', 'saveModel', 'confirmModels', 'removeModel', 'toggleProvider', 'selectModel'].includes(command.type)) { chat?.notice(chat.busy() ? vscode.l10n.t('Model settings changes will take effect in the next response.') : vscode.l10n.t('Model settings saved.')); }
@@ -165,8 +176,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			void webview?.postMessage({ type: 'settingsResult', requestId: command.requestId, ok: false, error: text });
 		}
 	}
-	async function openSettings(): Promise<void> {
-		if (configurationPanel) { configurationPanel.reveal(vscode.ViewColumn.Active); return; }
+	function loadSettings(): Promise<void> {
+		void refreshContext();
+		return ensureConnections();
+	}
+	function openSettings(): Promise<void> {
+		if (configurationPanel) { configurationPanel.reveal(vscode.ViewColumn.Active); return loadSettings(); }
 		const panel = vscode.window.createWebviewPanel('becoder.beacon.settings', vscode.l10n.t('Beacon Settings'), vscode.ViewColumn.Active, { enableScripts: true, retainContextWhenHidden: true });
 		configurationPanel = panel;
 		settingsStamp = '';
@@ -194,8 +209,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		const disposed = panel.onDidDispose(() => { connections.closeSettings(); received.dispose(); disposed.dispose(); if (configurationPanel === panel) { configurationPanel = undefined; } });
 		context.subscriptions.push(panel, received, disposed);
 		panel.webview.html = html(panel.webview, 'configuration');
-		await Promise.all([ensureConnections(), refreshContext()]);
-		publishSettings();
+		return loadSettings();
 	}
 
 	context.subscriptions.push(

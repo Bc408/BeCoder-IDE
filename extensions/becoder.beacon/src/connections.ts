@@ -62,7 +62,7 @@ export class Connections implements vscode.Disposable {
 	private discoveryJob: AbortController | undefined;
 	private keys: Partial<Record<ProviderId, string>> = {};
 	private revision = 0;
-	private refreshing = 0;
+	private refreshing: PromiseWithResolvers<void> | undefined;
 	private pending = false;
 	private refreshNeeded = false;
 	private error = '';
@@ -97,7 +97,7 @@ export class Connections implements vscode.Disposable {
 		});
 	}
 	get snapshot(): ConnectionState {
-		const stamp = `${this.revision}:${this.pending}:${this.refreshing}:${this.error}`;
+		const stamp = `${this.revision}:${this.pending}:${!!this.refreshing}:${this.error}`;
 		if (this.cached?.stamp === stamp) { return structuredClone(this.cached.snapshot); }
 		const selection = this.data.selection;
 		const provider = selection?.provider ?? 'deepseek';
@@ -131,17 +131,31 @@ export class Connections implements vscode.Disposable {
 		if (id && this.discovery?.id !== id) { return; }
 		this.discoveryJob?.abort(); this.discoveryJob = undefined; this.discovery = undefined;
 	}
-	async refresh(): Promise<void> {
+	ensureLoaded(): Promise<void> {
+		if (this.refreshing) { return this.refreshing.promise; }
+		if (this.disposed || this.pending || (this.revision && !this.error)) { return Promise.resolve(); }
+		return this.refresh();
+	}
+	refresh(): Promise<void> {
 		this.cancelDiscovery();
 		const generation = ++this.revision;
-		this.refreshing++; this.changed();
+		// Existing callers follow the newest configuration read even if an older one stalls.
+		const ready = Promise.withResolvers<void>();
+		this.refreshing?.resolve(ready.promise);
+		this.refreshing = ready;
+		this.changed();
+		void this.readConfiguration(generation).finally(() => {
+			if (this.refreshing === ready) { this.refreshing = undefined; this.changed(); }
+		}).then(ready.resolve, ready.reject);
+		return ready.promise;
+	}
+	private async readConfiguration(generation: number): Promise<void> {
 		try {
 			const data = parseConfiguration(vscode.workspace.getConfiguration('beacon').get('modelConfiguration'));
 			const keys = Object.fromEntries(await Promise.all((Object.keys(providers) as ProviderId[]).map(async id => [id, await this.context.secrets.get(secretName(id))])));
 			if (generation !== this.revision || this.disposed) { return; }
 			this.data = data; this.keys = keys; this.error = '';
 		} catch { if (generation === this.revision && !this.disposed) { this.error = vscode.l10n.t('Could not read Beacon model settings. Check the settings document and secret storage.'); } }
-		finally { this.refreshing--; this.changed(); }
 	}
 	private async persist(data: ModelConfiguration): Promise<void> {
 		this.tests.clear();

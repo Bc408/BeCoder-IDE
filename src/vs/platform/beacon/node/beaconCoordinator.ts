@@ -42,7 +42,7 @@ interface IWindowContext {
 	writes: number;
 	switching: boolean;
 	tail: Promise<unknown>;
-	active?: { id: string; identity: string; release: () => Promise<void> };
+	active?: { id: string; identity: string; created: boolean; release: () => Promise<void> };
 }
 
 /** Owns window state and leases; no model SDK or editor-folder dependency. */
@@ -511,7 +511,7 @@ export class BeaconCoordinator {
 				}
 				if (!record) { throw new Error('beacon-missing-conversation'); }
 				await this.release(context);
-				context.active = { id: conversationId, identity: store.binding.identity, release };
+				context.active = { id: conversationId, identity: store.binding.identity, created: create, release };
 				this.callbacks.changed(id);
 				return record;
 			} catch (error) { await release(); throw error; }
@@ -526,6 +526,17 @@ export class BeaconCoordinator {
 			const result = await store.saveConversation(data, revision, () => this.checkScope(context, expectedScope));
 			this.callbacks.changed(0);
 			return result;
+		});
+	}
+
+	/** Retire an unused target without dropping the response lock or acquiring a different conversation. */
+	async discardEmptyDraft(id: number, scope: IBeaconContext): Promise<void> {
+		await this.serial(id, true, async context => {
+			const { store, conversationId } = await this.ownedStore(context);
+			this.checkScope(context, scope);
+			if (!context.active?.created || scope.activeId !== conversationId) { throw new Error('beacon-conversation-owner'); }
+			try { await store.deleteConversation(conversationId, true); }
+			finally { await this.release(context); this.callbacks.changed(id); }
 		});
 	}
 
@@ -580,8 +591,11 @@ export class BeaconCoordinator {
 		context.active = undefined;
 	}
 
-	async releaseConversation(id: number): Promise<void> {
-		await this.serial(id, false, context => this.release(context));
+	async releaseConversation(id: number, scope?: IBeaconContext): Promise<void> {
+		await this.serial(id, false, context => {
+			if (scope) { this.checkScope(context, scope); }
+			return this.release(context);
+		});
 		this.callbacks.changed(id);
 	}
 
@@ -602,8 +616,8 @@ export class BeaconCoordinator {
 	async closeWindow(id: number, publish = false): Promise<void> {
 		const context = this.windows.get(id);
 		if (!context) { return; }
-		const view = context.store ? this.views.get(id)?.get(context.store.binding.identity) : undefined;
 		const store = publish && context.usable && context.selection.mode !== 'blackout' ? context.store : undefined;
+		const view = store && this.views.get(id)?.get(store.binding.identity);
 		// Reserve the publication order before any asynchronous resource retirement.
 		const previous = this.resumeTail;
 		let complete!: () => void;
@@ -616,13 +630,13 @@ export class BeaconCoordinator {
 			for (const [handle, owner] of this.notebookOwners) { if (owner.owner === context.resourceOwner) { this.notebookOwners.delete(handle); this.notebookScopes.delete(handle); } }
 			await context.tail;
 			await this.release(context);
-			if (publish) {
-				await previous;
-				this.views.delete(id);
-				if (store) {
-					await store.saveResume(view ?? { screen: 'home' });
-					await this.collectDrafts(store);
-				}
+			if (publish) { await previous; }
+			this.views.delete(id);
+			// Settings and context collection can bind a store without opening chat.
+			// Only a reported view (including an explicit empty home) replaces the resume target.
+			if (store && view) {
+				await store.saveResume(view);
+				await this.collectDrafts(store);
 			}
 		} finally { complete?.(); }
 	}

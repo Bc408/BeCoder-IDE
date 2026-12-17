@@ -71,6 +71,8 @@
 	"The .beaconWork location is not an ordinary usable directory. Existing files have not been replaced.": ".beaconWork 位置不是普通可用目录，未替换现有文件。",
 	"Save the current chat successfully before changing its context.": "请先成功保存当前聊天，再切换其上下文。",
 	"The saved chat changed. Your local messages are retained; reopen it after resolving the change.": "磁盘中的聊天已变化，已保留本窗口消息；处理冲突后再重新打开。",
+	"The question was not sent. Beacon could not finish cleaning up the new draft. Your original chat is still available.": "问题未发送。Beacon 未能完成新草稿的清理，原聊天仍可使用。",
+	"The Beacon workspace, mode or conversation changed. Check the current chat and try again.": "Beacon 工作区、模式或会话已更改，请确认当前聊天后重试。",
 	"Open or start a chat in the current Beacon workspace before asking.": "请先在当前 Beacon 工作区打开或新建聊天，再提问。",
 	"With a usable workspace, any mode is available; without one, only Blackout is available": "有可用工作区时自由选择模式；无可用工作区时只能用 Blackout",
 	"Another window is saving this workspace data. Try again shortly.": "另一个窗口正在保存此工作区的数据，请稍后重试。",

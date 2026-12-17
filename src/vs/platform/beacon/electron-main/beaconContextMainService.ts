@@ -103,8 +103,9 @@ export class BeaconContextMainService extends Disposable implements IBeaconConte
 	listHistory(windowId: number) { return this.coordinator.listHistory(windowId); }
 	openConversation(windowId: number, id: string, create?: boolean) { return this.coordinator.openConversation(windowId, id, create); }
 	saveConversation(windowId: number, data: IBeaconConversation, revision: number, expectedScope?: IBeaconContext) { return this.coordinator.saveConversation(windowId, data, revision, expectedScope); }
+	discardEmptyDraft(windowId: number, scope: IBeaconContext) { return this.coordinator.discardEmptyDraft(windowId, scope); }
 	consumeDraft(windowId: number, id: string, revision: number) { return this.coordinator.consumeDraft(windowId, id, revision); }
 	renameConversation(windowId: number, id: string, title: string) { return this.coordinator.renameConversation(windowId, id, title); }
 	deleteConversation(windowId: number, id: string) { return this.coordinator.deleteConversation(windowId, id); }
-	releaseConversation(windowId: number) { return this.coordinator.releaseConversation(windowId); }
+	releaseConversation(windowId: number, scope?: IBeaconContext) { return this.coordinator.releaseConversation(windowId, scope); }
 }

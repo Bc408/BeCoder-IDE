@@ -572,6 +572,48 @@ suite('Beacon window context and conversation ownership', () => {
 		} finally { await service.dispose(); }
 	}));
 
+	test('a staged draft may only be discarded by the window still holding its creation lease', async () => fixture(async root => {
+		const { service } = coordinator();
+		try {
+			await service.selectWorkspace(1, root);
+			await service.selectWorkspace(2, root);
+			const store = new BeaconStore(await prepareBeaconWorkspace(root, false));
+			service.setBusy(1, true);
+			await service.openConversation(1, 'first', true);
+			const first = await service.getContext(1);
+			await service.discardEmptyDraft(1, first);
+			assert.strictEqual(await store.readConversation('first'), undefined);
+			assert.strictEqual((await service.getContext(1)).activeId, undefined);
+			await service.openConversation(1, 'second', true);
+			const second = await service.getContext(1);
+			await assert.rejects(service.discardEmptyDraft(1, first), /beacon-context-changed/);
+			await assert.rejects(service.releaseConversation(1, first), /beacon-context-changed/);
+			assert.strictEqual((await service.getContext(1)).activeId, 'second');
+			await service.releaseConversation(1);
+			await service.openConversation(2, 'second');
+			await assert.rejects(service.discardEmptyDraft(1, second), /beacon-conversation-owner/);
+			await assert.rejects(service.discardEmptyDraft(2, await service.getContext(2)), /beacon-conversation-owner/);
+			assert.strictEqual((await service.getContext(2)).activeId, 'second');
+			assert.strictEqual((await store.readConversation('second'))?.revision, 1);
+		} finally { await service.dispose(); }
+	}));
+
+	test('discarding a staged draft cannot delete a newer revision or a promoted conversation', async () => fixture(async root => {
+		const { service } = coordinator();
+		try {
+			await service.selectWorkspace(1, root);
+			const store = new BeaconStore(await prepareBeaconWorkspace(root, false));
+			for (const id of ['edited', 'promoted']) {
+				const initial = await service.openConversation(1, id, true);
+				const scope = await service.getContext(1);
+				const data = id === 'edited' ? { ...initial.data, draft: { text: 'keep', attachments: [] } } : conversation(id);
+				const saved = await service.saveConversation(1, data, initial.revision);
+				await assert.rejects(service.discardEmptyDraft(1, scope), /beacon-history-conflict/);
+				assert.deepStrictEqual(await store.readConversation(id), saved);
+			}
+		} finally { await service.dispose(); }
+	}));
+
 	test('draft conversations stay out of history and promote using the same identity', async () => fixture(async root => {
 		const { service } = coordinator();
 		try {
@@ -599,6 +641,52 @@ suite('Beacon window context and conversation ownership', () => {
 			await service.deleteConversation(2, 'home');
 			await service.setView(1, { screen: 'conversation', id: 'detail', homeId: 'home' });
 			assert.deepEqual(await service.getResume(1), { screen: 'conversation', id: 'detail', homeId: undefined });
+		} finally { await service.dispose(); }
+	}));
+
+	for (const probe of ['getContext', 'captureCollectionScope'] as const) {
+		test(`context-only close after ${probe} preserves the resume target and its home draft`, () => fixture(async root => {
+			const { service } = coordinator();
+			try {
+				await service.selectWorkspace(1, root);
+				const draft = await service.openConversation(1, 'draft', true);
+				const saved = await service.saveConversation(1, { ...draft.data, draft: { text: 'pending', attachments: [{ contents: 'snapshot' }] } }, draft.revision);
+				const detail = await service.openConversation(1, 'detail', true);
+				await service.saveConversation(1, conversation('detail'), detail.revision);
+				const target = { screen: 'conversation' as const, id: 'detail', homeId: 'draft' };
+				await service.setView(1, target);
+				await service.closeWindow(1, true);
+
+				assert.ok(await service[probe](1));
+				await service.closeWindow(1, true);
+
+				const store = new BeaconStore(await prepareBeaconWorkspace(root, false));
+				assert.deepStrictEqual(await store.readResume(), target);
+				assert.deepStrictEqual(await store.readConversation('draft'), saved);
+				await service.setView(1, { screen: 'home' });
+				await service.closeWindow(1, true);
+				assert.deepStrictEqual(await store.readResume(), { screen: 'home' });
+				assert.strictEqual(await store.readConversation('draft'), undefined);
+			} finally { await service.dispose(); }
+		}));
+	}
+
+	test('an unbound or switched workspace never publishes an old view on close', () => fixture(async root => {
+		const other = path.join(root, 'other'); await fs.mkdir(other);
+		const { service } = coordinator();
+		try {
+			await service.selectWorkspace(1, root);
+			await service.setView(1, { screen: 'home' });
+			await service.selectWorkspace(1, other);
+			await service.closeWindow(1, true);
+			assert.strictEqual(await service.getResume(1), undefined);
+			await service.selectWorkspace(1, root);
+			assert.strictEqual(await service.getResume(1), undefined);
+			await service.setView(1, { screen: 'home' });
+			await service.clearWorkspace(1);
+			await service.closeWindow(1, true);
+			await service.selectWorkspace(1, root);
+			assert.strictEqual(await service.getResume(1), undefined);
 		} finally { await service.dispose(); }
 	}));
 
@@ -655,13 +743,15 @@ suite('Beacon window context and conversation ownership', () => {
 		} finally { unblock(); BeaconStore.prototype.saveResume = saveResume; await service.dispose(); }
 	}));
 
-	test('window closure releases conversation occupancy', async () => fixture(async root => {
+	test('window closure releases conversation occupancy and retires unpublished views', async () => fixture(async root => {
 		const { service } = coordinator();
 		try {
 			await service.selectWorkspace(1, root); await service.selectWorkspace(2, root);
 			await service.openConversation(1, 'one', true);
+			await service.setView(1, { screen: 'home', homeId: 'one' });
 			await service.closeWindow(1); await service.openConversation(2, 'one');
 			assert.equal((await service.getContext(2)).activeId, 'one');
+			assert.strictEqual(await service.getResume(1), undefined);
 		} finally { await service.dispose(); }
 	}));
 

@@ -63,10 +63,11 @@ CommandsRegistry.registerCommand(beaconContextCommand, (accessor, operation: unk
 		case 'history': return service.listHistory(windowId);
 		case 'open': if (typeof value?.id === 'string') { return service.openConversation(windowId, value.id, value.create === true); } break;
 		case 'save': if (value?.data && typeof value.revision === 'number') { return service.saveConversation(windowId, value.data, value.revision, value.scope); } break;
+		case 'discardEmptyDraft': if (value?.scope?.activeId) { return service.discardEmptyDraft(windowId, value.scope); } break;
 		case 'consumeDraft': if (typeof value?.id === 'string' && typeof value.revision === 'number') { return service.consumeDraft(windowId, value.id, value.revision); } break;
 		case 'rename': if (typeof value?.id === 'string' && typeof value.title === 'string') { return service.renameConversation(windowId, value.id, value.title); } break;
 		case 'delete': if (typeof value?.id === 'string') { return service.deleteConversation(windowId, value.id); } break;
-		case 'release': return service.releaseConversation(windowId);
+		case 'release': return service.releaseConversation(windowId, value?.scope);
 	}
 	throw new Error('beacon-invalid-command');
 });

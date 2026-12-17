@@ -99,9 +99,16 @@ export class BeaconContextClient {
 	async clearWorkspace(): Promise<IBeaconContext> { return this.accept(await this.call('clearWorkspace')); }
 	async removeRecentWorkspace(root: string): Promise<IBeaconContext> { return this.accept(await this.call('removeRecentWorkspace', { root })); }
 	async setMode(mode: BeaconMode, retainConversation = false): Promise<IBeaconContext> { return this.accept(await this.call('mode', { mode, retainConversation })); }
+	async discardEmptyDraft(scope: IBeaconContext): Promise<void> {
+		await this.refresh();
+		if (this.matches(scope)) {
+			try { await this.call('discardEmptyDraft', { scope }); }
+			finally { await this.refresh(); }
+		}
+	}
 	async consumeDraft(id: string, revision: number): Promise<void> { await this.call('consumeDraft', { id, revision }); }
 	async setBusy(busy: boolean): Promise<void> { await this.call('busy', { busy }); }
-	async release(): Promise<void> { await this.call('release'); await this.refresh(); }
+	async release(scope?: IBeaconContext): Promise<void> { await this.call('release', scope ? { scope } : undefined); await this.refresh(); }
 	async resume(): Promise<IBeaconResume | undefined> { return this.consumingWorkspace ? this.call('resume') : undefined; }
 	async setView(value: IBeaconResume): Promise<void> { if (this.consumingWorkspace) { await this.call('view', { view: value }); } }
 	captureScope(): IBeaconContext { return structuredClone(this.state); }
@@ -151,35 +158,48 @@ export class BeaconContextClient {
 
 	async bindHistory(open?: { id: string; create?: boolean }, draft?: { scope: IBeaconContext; acquired: boolean }): Promise<BeaconHistoryBinding> {
 		const { readHistory, readSerializedConversation } = await import('./history');
-		await this.refresh();
+		const previous = await this.refresh();
 		if (draft && (!this.matchesWorkspace(draft.scope) || !this.consumingWorkspace)) { throw new Error('beacon-conversation-owner'); }
 		if (!this.consumingWorkspace) { return { data: readHistory(undefined), save: async data => data }; }
 		// Read metadata before changing the active conversation: corrupt lists cannot silently close it.
-		const metadata = await this.metadata();
+		let data = await this.metadata();
 		let active: Conversation | undefined;
 		let revision = 0;
 		if (open) {
+			// Metadata may have yielded to a different owner. Never reacquire a lost lease.
+			await this.refresh();
+			if (!this.matches(previous)) { throw new Error('beacon-conversation-owner'); }
 			if (draft) {
-				// Metadata may have yielded to a different owner. Never reacquire a lost lease.
-				await this.refresh();
-				if (!this.matchesWorkspace(draft.scope) || (this.state.activeId !== open.id && (this.state.activeId || draft.acquired))) { throw new Error('beacon-conversation-owner'); }
+				if (this.state.activeId !== open.id && (this.state.activeId || draft.acquired)) { throw new Error('beacon-conversation-owner'); }
 				if (this.state.activeId === open.id) { open = { id: open.id }; }
 			}
 			const stored = await this.call<IBeaconStoredConversation>('open', open);
 			if (draft) { draft.acquired = true; }
-			active = readHistory({ version: 1, activeId: stored.data.id, conversations: [stored.data] }).conversations[0];
-			revision = stored.revision;
-			await this.refresh();
+			try {
+				active = readHistory({ version: 1, activeId: stored.data.id, conversations: [stored.data] }).conversations[0];
+				revision = stored.revision;
+				await this.refresh();
+				if (!this.matchesWorkspace(previous) || active.id !== open.id || this.state.activeId !== open.id) { throw new Error('beacon-conversation-owner'); }
+				data = await this.metadata(active);
+				await this.refresh();
+				if (!this.matchesWorkspace(previous) || this.state.activeId !== open.id) { throw new Error('beacon-conversation-owner'); }
+			} catch (error) {
+				// Opening an existing chat already transferred the native lease. Restore
+				// only that lease, leaving the previous binding and its revision intact.
+				if (!draft && !open.create && previous.activeId !== open.id) {
+					await this.refresh();
+					if (this.matchesWorkspace(previous) && this.state.activeId === open.id) {
+						if (previous.activeId) { await this.call('open', { id: previous.activeId }); }
+						else { await this.call('release', { scope: this.captureScope() }); }
+						await this.refresh();
+					}
+				}
+				throw error;
+			}
 		}
-		const root = this.state.root;
-		const slot = this.state.slot;
+		const { root, slot } = previous;
 		const id = active?.id;
 		let baseline = active ? JSON.stringify(active) : '';
-		const data = active ? await this.metadata(active) : metadata;
-		if (draft) {
-			await this.refresh();
-			if (!this.matchesWorkspace(draft.scope) || id !== open?.id || this.state.activeId !== id) { throw new Error('beacon-conversation-owner'); }
-		}
 		return { root, data, get revision() { return revision; }, save: async (value, expectedScope) => {
 			if (!id) { if (value.activeId || value.conversations.some(item => item.messages.length)) { throw new Error('beacon-conversation-owner'); } return value; }
 			const changed = value.conversations.find(item => item.id === id);

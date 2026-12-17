@@ -370,6 +370,9 @@ export function createGenerator(readConnection: () => PromiseLike<Connection>, f
 							protocol.result({ type: 'tool-result', toolCallId: part.toolCallId, toolName: part.toolName, output: modelFailureOutput(rejected.get(part.toolCallId) ?? sdkToolFailure(part.error)), providerOptions: part.providerMetadata }); yield checkpoint();
 							if (Object.hasOwn(tools, part.toolName)) { yield activityDelta(toolActivity(part.toolCallId, part.input, 'error', part.toolName, rejected.get(part.toolCallId)?.code === 'invalid_arguments' || InvalidToolInputError.isInstance(part.error) ? 'invalid-input' : 'unavailable')); }
 						}
+						// The SDK can end a timed-out stream with an abort event instead of
+						// throwing. Preserve the deadline reason even after partial output.
+						if (part.type === 'abort') { throw requestSignal.reason ?? new Error('incomplete-response'); }
 						if (part.type === 'error') { throw part.error; }
 						if (part.type === 'finish' && part.finishReason !== 'stop') { throw new Error('incomplete-response'); }
 					}

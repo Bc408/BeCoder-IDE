@@ -187,6 +187,42 @@ suite('Beacon request recovery', () => {
 		await session.send('question', createGenerator(async () => connection, async () => ++requests === 1 ? new Response(new ReadableStream({ start(controller) { controller.error(networkError()); } }), { headers: { 'Content-Type': 'text/event-stream' } }) : answer(), 'none', [], false, undefined, { wait }));
 		assert.equal(requests, 2); assert.equal(session.snapshot.messages[1].text, 'answer'); assert.equal(session.snapshot.error, '');
 	});
+	for (const interruptedBy of ['deadline', 'user'] as const) {
+		test(`an SDK stream aborted by the ${interruptedBy} keeps partial text and the completed tool without claiming success`, { timeout: 5000 }, async t => {
+			const deadline = new AbortController();
+			const timeout = AbortSignal.timeout.bind(AbortSignal);
+			t.mock.method(AbortSignal, 'timeout', (ms: number) => ms === 180000 ? deadline.signal : timeout(ms));
+			let requests = 0, reads = 0, interrupted = false;
+			const session = new ChatSession(snapshot => {
+				if (interrupted || !snapshot.messages[1]?.text) { return; }
+				interrupted = true;
+				if (interruptedBy === 'user') { session.stop(); }
+				else { deadline.abort(new DOMException('Request deadline elapsed', 'TimeoutError')); }
+			}, error => error instanceof RequestRecoveryError ? error.failure.kind : 'unexpected error');
+			const generate = createGenerator(async () => connection, async (_url, options) => {
+				if (++requests === 1) {
+					return new Response(chunk({ tool_calls: [{ index: 0, id: 'read-once', type: 'function', function: { name: 'inspectFile', arguments: '{"operation":"read","path":"main.cpp"}' } }] }) + chunk({}, 'tool_calls') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+				}
+				const signal = options!.signal!;
+				return new Response(new ReadableStream({ start(controller) {
+					signal.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+					controller.enqueue(new TextEncoder().encode(chunk({ content: 'partial' })));
+				} }), { headers: { 'Content-Type': 'text/event-stream' } });
+			}, 'workspace', [], false);
+			await session.send('question', generate, undefined, async input => { reads++; return { ok: true, path: input.path, contents: 'retained code', kind: 'text' }; });
+			const { messages, error, busy } = session.snapshot;
+			assert.equal(busy, false);
+			assert.equal(requests, 2);
+			assert.equal(reads, 1);
+			assert.equal(messages[1].text, 'partial');
+			assert.equal(messages[1].status, interruptedBy === 'user' ? 'stopped' : 'error');
+			assert.equal(error, interruptedBy === 'user' ? '' : 'timeout');
+			assert.deepStrictEqual(messages[1].failure, interruptedBy === 'user' ? undefined : { kind: 'timeout', retries: 0 });
+			const replay = session.effectiveContextUnits().flatMap(unit => unit.messages).filter(message => message.role === 'tool');
+			assert.equal(replay.length, 1);
+			assert.match(JSON.stringify(replay), /retained code/);
+		});
+	}
 	for (const completedTool of [false, true]) {
 		test(`an empty SDK response preserves reloadable history (${completedTool ? 'after a completed tool' : 'first step'})`, async () => {
 			let saved: HistoryData | undefined; let requests = 0; let reads = 0;

@@ -147,7 +147,13 @@ suite('Beacon conversation drafts', () => {
 	});
 	test('native metadata preserves an active draft omitted from the visible history', async () => {
 		const stored = conversation();
-		const client = new BeaconContextClient(async operation => operation === 'context' ? context : operation === 'history' ? [] : operation === 'open' ? { revision: 1, data: stored } : undefined);
+		const owner = { ...context };
+		const client = new BeaconContextClient(async operation => {
+			if (operation === 'context') { return owner; }
+			if (operation === 'history') { return []; }
+			if (operation === 'open') { owner.activeId = stored.id; return { revision: 1, data: stored }; }
+			throw new Error('unexpected-command');
+		});
 		const binding = await client.bindHistory({ id: stored.id });
 		assert.equal(binding.data.activeId, stored.id);
 		assert.deepEqual(binding.data.conversations, [stored]);

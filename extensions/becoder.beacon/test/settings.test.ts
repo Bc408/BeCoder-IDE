@@ -3,13 +3,14 @@
  *  Licensed under the MIT License. See LICENSE in this directory's extension root.
  *--------------------------------------------------------------------------------------------*/
 
-import { suite, test } from 'node:test';
+import { suite, test, type TestContext } from 'node:test';
 import * as assert from 'node:assert/strict';
 import type * as vscode from 'vscode';
 import { Connections, connectionError } from '../src/connections';
+import { activate, deactivate } from '../src/extension';
 import { RequestRecovery } from '../src/requestRecovery';
 import { isProvider, normalizeBaseURL, providers, requiresApiKey, secretName, type ProviderId } from '../src/connection';
-import { emptyConfiguration, replaceDiscoveredModels, parameterPolicy, modelParameterIssues, parseConfiguration, parseModel, validateModel, type SettingsCommand } from '../src/modelConfiguration';
+import { emptyConfiguration, replaceDiscoveredModels, parameterPolicy, modelParameterIssues, parseConfiguration, parseModel, validateModel, type SettingsCommand, type SettingsSnapshot } from '../src/modelConfiguration';
 import { translationModelSettings } from '../src/models';
 import * as mock from './vscodeMock';
 
@@ -21,6 +22,170 @@ async function fixture(run: (connections: Connections, context: ReturnType<typeo
 function apply(connections: Connections, command: Omit<SettingsCommand, 'revision' | 'requestId' | 'provider'> & { provider?: ProviderId }) {
 	return connections.apply({ provider: 'deepseek', revision: connections.settings.revision, requestId: 1, ...command });
 }
+
+suite('Beacon settings initialization', () => {
+	const execute = mock.commands.executeCommand;
+	const open = () => execute('becoder.beacon.settings');
+	const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+	const snapshot = () => mock.panels.at(-1)!.messages.findLast(message => message.type === 'settingsSnapshot');
+	const settings = () => snapshot()!.settings as SettingsSnapshot;
+	async function start(t: TestContext) {
+		const context = mock.reset('.');
+		t.after(async () => {
+			try { await deactivate(); } finally { for (const disposable of context.subscriptions) { disposable.dispose(); } }
+		});
+		await activate(context as unknown as vscode.ExtensionContext);
+		return context;
+	}
+	test('explicitly opening an existing or new panel retries failed reads without retrying successful reads', async t => {
+		const context = await start(t);
+		const read = context.secrets.get;
+		let attempts = 0;
+		context.secrets.get = async key => {
+			if (key === secretName('deepseek') && ++attempts < 3) { throw new Error('temporary failure'); }
+			return read(key);
+		};
+		await open();
+		const panel = mock.panels[0];
+		panel.receive({ type: 'ready' });
+		assert.ok(settings().error);
+		assert.equal(attempts, 1);
+		await open();
+		assert.equal(attempts, 2);
+		assert.ok(settings().error);
+		panel.dispose();
+		await open();
+		assert.equal(settings().error, '');
+		assert.equal(settings().keyConfigured.deepseek, true);
+		await open();
+		assert.equal(attempts, 3);
+	});
+	test('translation retries a failed read and cancellation leaves the shared settings refresh running', async t => {
+		const context = await start(t);
+		const read = context.secrets.get, held = Promise.withResolvers<void>();
+		const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected network'); });
+		let attempts = 0;
+		context.secrets.get = async key => {
+			if (key === secretName('deepseek')) {
+				if (++attempts === 1) { throw new Error('temporary failure'); }
+				await held.promise;
+			}
+			return read(key);
+		};
+		await open();
+		assert.ok(settings().error);
+		const id = '00000000-0000-4000-8000-000000000001';
+		const translation = execute('_becoder.beacon.translateProblem', { source: {}, targetLanguage: 'zh-CN' }, id);
+		try {
+			const attemptsBeforeOpen = attempts;
+			const opening = open();
+			await execute('_becoder.beacon.cancelProblemTranslation', id);
+			await assert.rejects(translation, { name: 'AbortError' });
+			assert.equal(attemptsBeforeOpen, 2);
+			assert.equal(settings().pending, true);
+			held.resolve(); await opening;
+			assert.equal(settings().error, '');
+			assert.equal(attempts, 2);
+			assert.equal(fetch.mock.callCount(), 0);
+		} finally { held.resolve(); }
+	});
+	test('a newer configuration change supersedes a slow retry and releases existing callers without stale rollback', async t => {
+		const context = await start(t);
+		const read = context.secrets.get, held = Promise.withResolvers<void>();
+		let attempts = 0;
+		context.secrets.get = async key => {
+			if (key === secretName('deepseek')) {
+				if (++attempts === 1) { throw new Error('temporary failure'); }
+				if (attempts === 2) { await held.promise; }
+			}
+			return read(key);
+		};
+		await open();
+		assert.ok(settings().error);
+		const retry = open();
+		try {
+			assert.equal(attempts, 2);
+			const updated = parseConfiguration(mock.values.get('modelConfiguration'));
+			updated.translationService = 'model';
+			await mock.workspace.getConfiguration().update('modelConfiguration', updated);
+			assert.equal(await Promise.race([retry.then(() => true), settle().then(() => false)]), true, 'retry follows the latest configuration read');
+			await open();
+			assert.equal(settings().pending, false);
+			assert.equal(settings().translationService, 'model');
+			assert.equal(attempts, 3);
+		} finally { held.resolve(); await retry; }
+		assert.equal(settings().translationService, 'model');
+	});
+	test('settings can load and save before workspace state arrives while provider tests stay disabled', async t => {
+		await start(t);
+		const held = Promise.withResolvers<void>();
+		const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected network'); });
+		mock.commandHandlers.set('_becoder.beacon.context', async () => { await held.promise; return mock.beaconContext; });
+		const opening = open();
+		const panel = mock.panels[0];
+		panel.receive({ type: 'ready' });
+		try {
+			assert.equal(await Promise.race([opening.then(() => true), settle().then(() => false)]), true, 'opening does not wait for workspace state');
+			assert.ok(snapshot(), 'settings must be published before the context reply');
+			assert.equal(snapshot()!.busy, true);
+			panel.receive({ type: 'testProvider', provider: 'deepseek', revision: settings().revision, requestId: 1 });
+			assert.equal((await panel.untilMessage('settingsResult')).ok, false);
+			assert.equal(fetch.mock.callCount(), 0);
+			panel.receive({ type: 'toggleProvider', provider: 'deepseek', revision: settings().revision, requestId: 2, enabled: false });
+			assert.equal((await panel.untilMessage('settingsResult', message => message.requestId === 2)).ok, true);
+			assert.equal(settings().providers.deepseek.enabled, false);
+			held.resolve(); await opening; await settle();
+			assert.equal(snapshot()!.busy, false);
+		} finally { held.resolve(); await opening; }
+	});
+	test('reopening settings after a run does not inherit a stale busy state from a failed chat refresh', async t => {
+		await start(t);
+		mock.beaconContext.runtimeBusy = true;
+		const view = mock.makeView();
+		mock.viewProviders.get('becoder.beacon.chat')!.resolveWebviewView(view); view.receive({ type: 'ready' });
+		await view.untilMessage('snapshot');
+		await open(); await settle();
+		assert.equal(snapshot()!.busy, true);
+		const id = '_becoder.beacon.context', original = mock.commandHandlers.get(id)!;
+		mock.beaconContext.runtimeBusy = false;
+		let reads = 0;
+		mock.commandHandlers.set(id, (action, input) => {
+			if (action === 'context' && ++reads === 2) { throw new Error('chat context unavailable'); }
+			return original(action, input);
+		});
+		await execute('_becoder.beacon.contextChanged');
+		mock.panels.at(-1)!.dispose();
+		await open(); await settle();
+		assert.equal((snapshot()!.context as { runtimeBusy: boolean }).runtimeBusy, false);
+		assert.equal(snapshot()!.busy, false);
+	});
+	test('failed and superseded workspace reads cannot enable provider tests', async t => {
+		await start(t);
+		const held = Promise.withResolvers<void>();
+		const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected network'); });
+		const id = '_becoder.beacon.context';
+		const original = mock.commandHandlers.get(id)!;
+		mock.commandHandlers.set(id, async () => { await held.promise; return mock.beaconContext; });
+		const opening = open();
+		mock.commandHandlers.set(id, async () => { throw new Error('unavailable'); });
+		await execute('_becoder.beacon.contextChanged');
+		held.resolve(); await opening; await settle();
+		assert.equal(snapshot()!.busy, true);
+		const panel = mock.panels[0];
+		panel.receive({ type: 'testProvider', provider: 'deepseek', revision: settings().revision, requestId: 1 });
+		assert.equal((await panel.untilMessage('settingsResult')).ok, false);
+		assert.equal(fetch.mock.callCount(), 0);
+		mock.commandHandlers.set(id, original);
+		mock.beaconContext.runtimeBusy = true;
+		await execute('_becoder.beacon.contextChanged');
+		panel.receive({ type: 'testProvider', provider: 'deepseek', revision: settings().revision, requestId: 2 });
+		assert.equal((await panel.untilMessage('settingsResult', message => message.requestId === 2)).ok, false);
+		assert.equal(fetch.mock.callCount(), 0);
+		mock.beaconContext.runtimeBusy = false;
+		await execute('_becoder.beacon.contextChanged');
+		assert.equal(snapshot()!.busy, false);
+	});
+});
 
 suite('Beacon settings', () => {
 	test('context summary failures are not all described as input capacity failures', () => {

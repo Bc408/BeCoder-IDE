@@ -53,6 +53,14 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 	// The displayed conversation keeps its owner until a send crosses storage classes.
 	let modeDraft: { text: string; attachments: Attachment[] } | undefined;
 	let modeHistory: HistoryItem[] | undefined;
+	// Only the lease from a completed handoff or a failed discard may be retried.
+	let retiredLease: ReturnType<typeof native.captureScope> | undefined;
+	async function releaseRetiredLease(): Promise<void> {
+		const scope = retiredLease;
+		if (!scope) { return; }
+		if (native.matchesWorkspace(scope) && native.state.activeId === scope.activeId) { await native.release(scope); }
+		if (retiredLease === scope) { retiredLease = undefined; }
+	}
 	let screen: 'home' | 'conversation' = 'home';
 	let generation = 0;
 	let inputRevision = 0;
@@ -69,9 +77,9 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 	const homes = new Map<string, { id?: string; hasDraft: boolean }>();
 	const temporaryDrafts = new Map<string, { text: string; attachments: Attachment[] }>();
 	let attachmentJob: AbortController | undefined;
-	let workspaceJob = false;
+	let workspaceJob: 'navigation' | 'permission' | undefined;
 	let workspaceSettled = Promise.resolve();
-	const busy = () => session.snapshot.busy || !!attachmentJob || workspaceJob;
+	const busy = () => session.snapshot.busy || !!attachmentJob || !!workspaceJob;
 	let nativeBusy: boolean | undefined = false;
 	let busyTail = Promise.resolve();
 	const syncBusy = () => {
@@ -88,54 +96,81 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 		if (screen === 'home') { homes.set(native.state.root!, { id: history.snapshot.activeId || undefined, hasDraft: !!(draft().text || attachments().length) }); }
 		await native.setView({ screen, id: screen === 'conversation' ? history.snapshot.activeId || undefined : undefined, homeId: home()?.id });
 	};
-	async function bindDraft(attempt = unsavedInput?.attempt ?? newDraft()): Promise<void> {
-		await replaceHistory(await native.bindHistory({ id: attempt.id, create: true }, attempt));
+	async function bindDraft(input = draft(), attempt = unsavedInput?.attempt ?? newDraft()): Promise<void> {
+		const key = viewKey();
+		try {
+			await replaceHistory(await native.bindHistory({ id: attempt.id, create: true }, attempt));
+		} catch (error) {
+			// An open can acquire the lease before reading the rest of the history fails.
+			// Keep the exact owner and accepted input, never an unverified selection.
+			if (!history.snapshot.activeId && key === viewKey() && (attempt.acquired || input.text || input.attachments.length)) {
+				unsavedInput = { key, attempt, text: input.text, attachments: input.attachments };
+			}
+			throw error;
+		}
 	}
-	async function writeDraft(text: string, items: Attachment[]): Promise<void> {
+	function storeDraft(text: string, items: Attachment[]): void {
 		if (modeDraft) { modeDraft = { text, attachments: items }; }
 		else if (temporary) { temporaryDrafts.set(native.state.root ?? '', { text, attachments: items }); }
 		else { history.setDraft(text, items); }
 		if (unsavedInput?.key === viewKey()) { unsavedInput = undefined; }
+	}
+	async function writeDraft(text: string, items: Attachment[]): Promise<void> {
+		storeDraft(text, items);
 		await recordView();
 	}
-	async function setDraft(text: string, items: Attachment[], attempt?: ReturnType<typeof newDraft>): Promise<void> {
-		if (!modeDraft && !temporary && !history.snapshot.activeId && (text.length || items.length || attempt?.acquired)) { await bindDraft(attempt); }
+	async function setDraft(text: string, items: Attachment[], attempt = unsavedInput?.attempt): Promise<void> {
+		if (!modeDraft && !temporary && !history.snapshot.activeId && (text.length || items.length || attempt?.acquired)) { await bindDraft({ text, attachments: items }, attempt); }
 		await writeDraft(text, items);
+	}
+	function forgetLostEmptyDraft(): void {
+		// A selection that never passed the final checks has no payload to save.
+		if (!unsavedInput || unsavedInput.text || unsavedInput.attachments.length) { return; }
+		const { attempt } = unsavedInput;
+		if (!native.matchesWorkspace(attempt.scope) || native.state.activeId !== attempt.id) { unsavedInput = undefined; }
 	}
 	async function retryInput(): Promise<void> {
 		if (!unsavedInput) { return; }
-		const { key, attempt, text, attachments } = unsavedInput;
 		await native.refresh();
+		forgetLostEmptyDraft();
+		if (!unsavedInput) { return; }
+		const { key, attempt, text, attachments } = unsavedInput;
 		if (key !== viewKey() || !native.matchesWorkspace(attempt.scope) || modeDraft || temporary || history.snapshot.activeId) { throw new Error('beacon-conversation-owner'); }
 		await setDraft(text, attachments, attempt);
 	}
+	const isInputView = (expected: string) => expected === viewKey() || (expected === acceptedInputView?.previous && viewKey() === acceptedInputView.current);
 	const updateDraft = (text: string, expected: string) => {
-		if (expected === acceptedInputView?.previous && viewKey() === acceptedInputView.current) { expected = acceptedInputView.current; }
-		if (text.length > 32000 || expected !== viewKey()) { return; }
+		if (workspaceJob === 'navigation' || text.length > 32000 || !isInputView(expected)) { return; }
 		inputRevision++;
 		draftTail = draftTail.then(async () => {
-			if (expected !== viewKey()) { return; }
-			const items = attachments();
-			const attempt = !temporary && !modeDraft && !history.snapshot.activeId ? unsavedInput?.attempt ?? newDraft() : undefined;
-			try { await setDraft(text, items, attempt); publish(); }
-			catch (error) {
-				if (attempt && !history.snapshot.activeId && expected === viewKey()) { unsavedInput = { key: expected, attempt, text, attachments: items }; }
-				attachmentNotice(error);
-			}
-		});
+			if (!isInputView(expected)) { return; }
+			await setDraft(text, attachments());
+			publish();
+		}).catch(attachmentNotice);
 	};
 	let permission = native.permission;
 	const readWebEnabled = () => vscode.workspace.getConfiguration('beacon').get<boolean>('webEnabled', true) !== false;
 	let webEnabled = readWebEnabled();
 	let requestNotice: { id: number; text: string } | undefined;
-	const canSend = () => !unsavedInput && (modeDraft ? !binding.root || binding.root === native.state.root : temporary ? !native.consumingWorkspace : !history.snapshot.activeId || (!!native.consumingWorkspace && binding.root === native.state.root && native.state.activeId === history.snapshot.activeId));
-	const request = async (beforeId = Infinity) => {
+	function canSend(): boolean {
+		if (connections.testing || unsavedInput) { return false; }
+		if (modeDraft) { return !binding.root || binding.root === native.state.root; }
+		if (temporary) { return !native.consumingWorkspace; }
+		const id = history.snapshot.activeId;
+		return !id || (native.consumingWorkspace && binding.root === native.state.root && native.state.activeId === id);
+	}
+	const request = async (beforeId = Infinity, responseHistory = history) => {
 		if (connections.testing) { throw new Error('settings-pending'); }
-		await native.refreshForRequest(); permission = native.permission;
-		if (!canSend()) { throw new Error('beacon-conversation-owner'); }
-		const roots = native.roots;
 		const scope = native.captureScope();
 		const requestHistory = history;
+		const verify = async () => {
+			await native.refreshForRequest();
+			permission = native.permission;
+			if (!native.matchesWorkspace(scope) || native.state.activeId !== scope.activeId || history !== requestHistory) { throw new Error('beacon-context-changed'); }
+			if (!canSend()) { throw new Error('beacon-conversation-owner'); }
+		};
+		await verify();
+		const roots = native.roots;
 		const internalRoots = await vscode.commands.executeCommand<readonly string[]>('_becoder.beacon.context', 'internalResourceRoots');
 		const protectedRoots = [context.globalStorageUri.fsPath, ...(Array.isArray(internalRoots) ? internalRoots.filter(root => typeof root === 'string') : [])];
 		const fileTools = createFileTools(permission, roots, { protectedRoots });
@@ -155,10 +190,10 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 		const generate = next.generate;
 		next.generate = (messages, signal, files, progress, generation) => generate(messages, signal, files, progress, generation ? {
 			...generation,
-			commitCompaction: (candidate, expected, abort) => requestHistory.commitCompaction(candidate, { ...expected, scope, persist: scope.mode !== 'blackout' }, abort)
+			commitCompaction: (candidate, expected, abort) => responseHistory.commitCompaction(candidate, { ...expected, scope, persist: scope.mode !== 'blackout' }, abort)
 		} : undefined);
 		if (!next.capabilities.vision && session.snapshot.messages.some(message => message.id < beforeId && (message.attachments?.some(item => item.kind === 'image') || message.toolResults?.some(item => item.output.kind === 'image')))) { throw new ModelCapabilityError('vision'); }
-		return next;
+		return { ...next, verify };
 	};
 	const publish = () => {
 		if (alive && restored) {
@@ -172,7 +207,7 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 				if (visible.attachments) { visible.attachments = visible.attachments.map(item => ({ ...item, contents: '' })); }
 				return visible;
 			});
-			const message = { type: 'snapshot', ...snapshot, saveFailed: snapshot.saveFailed || !!unsavedInput, modeTransitionPending: !!modeDraft, acceptedInputView: acceptedInputView?.current === viewKey() ? acceptedInputView : undefined, screen, history: native.consumingWorkspace ? modeDraft && temporary ? modeHistory ?? [] : snapshot.history : [], context: native.state, canSend: canSend(), temporary: !native.consumingWorkspace, viewKey: viewKey(), draftText: draft().text, homeHasDraft: home()?.hasDraft ?? false, busy: busy(), navigationBusy: workspaceJob, responseBusy: session.snapshot.busy, stopping: snapshot.stopping || attachmentJob?.signal.aborted, messages, attachments: attachments().map(item => ({ ...item, contents: '' })), configured: connections.configured, connection: connections.snapshot, permission, webEnabled, requestNotice };
+			const message = { type: 'snapshot', ...snapshot, saveFailed: snapshot.saveFailed || !!unsavedInput, modeTransitionPending: !!modeDraft, acceptedInputView: acceptedInputView?.current === viewKey() ? acceptedInputView : undefined, screen, history: native.consumingWorkspace ? modeDraft && temporary ? modeHistory ?? [] : snapshot.history : [], context: native.state, canSend: canSend(), temporary: !native.consumingWorkspace, viewKey: viewKey(), draftText: draft().text, homeHasDraft: home()?.hasDraft ?? false, busy: busy(), navigationBusy: !!workspaceJob, replacingDraft: workspaceJob === 'navigation', responseBusy: session.snapshot.busy, stopping: snapshot.stopping || attachmentJob?.signal.aborted, messages, attachments: attachments().map(item => ({ ...item, contents: '' })), configured: connections.configured, connection: connections.snapshot, permission, webEnabled, requestNotice };
 			void host.webview?.postMessage(message);
 			host.publishSettings();
 		}
@@ -248,7 +283,7 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 				}
 			}
 			modeHistory = modeDraft && temporary && native.consumingWorkspace ? (await native.metadata()).conversations.map(({ id, title, updatedAt, workspace }) => ({ id, title, updatedAt, workspace })) : undefined;
-		});
+		}, 'permission');
 	}
 	async function flushHistory(): Promise<void> {
 		await retryInput();
@@ -276,19 +311,20 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 			if (!history.snapshot.saveFailed) { interruptedDrafts.delete(key!); }
 		}
 	}
-	async function workspaceAction(action: () => Promise<void>): Promise<void> {
+	async function workspaceAction(action: () => Promise<void>, kind: 'navigation' | 'permission' = 'navigation'): Promise<void> {
 		if (!alive || busy()) { publish(); return; }
 		let settled!: () => void;
 		workspaceSettled = new Promise<void>(resolve => { settled = resolve; });
-		workspaceJob = true; publish();
+		workspaceJob = kind; publish();
 		try {
 			await draftTail; await flushHistory();
 			await native.refresh();
 			if (native.state.busy) { throw new Error('beacon-busy'); }
+			await releaseRetiredLease();
 			await recordView(); await action();
 		}
 		catch (error) { attachmentNotice(error); }
-		finally { workspaceJob = false; settled(); publish(); }
+		finally { workspaceJob = undefined; settled(); publish(); }
 	}
 	async function selectWorkspace(root: string): Promise<void> {
 		if (screen !== 'home') { throw new Error('beacon-workspace-home-only'); }
@@ -341,8 +377,9 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 		if (carried) {
 			await draftTail;
 			const current = structuredClone(draft()); modeDraft = undefined;
-			try { await setDraft(current.text, current.attachments); }
-			catch (error) { modeDraft = current; throw error; }
+			// The home now owns the input. A failed bind is retried by unsavedInput,
+			// and a failed view write leaves the bound draft intact.
+			await setDraft(current.text, current.attachments);
 		}
 		generation++; await recordView();
 	}
@@ -399,9 +436,9 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 		let completion: Promise<void> | undefined;
 		try {
 			const next = await request(kind === 'edit' ? id + 1 : kind === 'regenerate' ? id : Infinity);
-			await native.refreshForRequest();
+			await next.verify();
 			controller.signal.throwIfAborted();
-			if (kind === 'edit' && (sentViewKey !== viewKey() || editingSession !== session)) { return; }
+			if (sentViewKey !== viewKey() || editingSession !== session) { return; }
 			completion = kind === 'edit' && typeof text === 'string' ? session.edit(id, text, next.generate, next.source, next.files) : kind === 'regenerate' ? session.regenerate(id, next.generate, next.source, next.files) : session.resume(id, next.generate, next.source, next.files);
 			// edit() admits and replaces the user message synchronously, before its response awaits.
 			if (kind === 'edit' && typeof text === 'string' && session.snapshot.busy && session.snapshot.messages.some(message => message.id === id && message.role === 'user' && message.text === text.trim())) {
@@ -422,6 +459,7 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 					refreshPending = false;
 					await native.refresh();
 					if (!alive) { return; }
+					forgetLostEmptyDraft();
 					permission = native.permission;
 					if ((!modeDraft || !native.state.usable) && !temporary && !native.consumingWorkspace && !busy()) { await returnHome(); }
 					else if (!modeDraft && temporary && native.consumingWorkspace && !busy()) { await replaceHistory(await native.bindHistory()); await restoreWorkspace(false); }
@@ -448,6 +486,7 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 			'beacon-invalid-assets': vscode.l10n.t('The .beaconWork location is not an ordinary usable directory. Existing files have not been replaced.'),
 			'beacon-unsaved-history': vscode.l10n.t('Save the current chat successfully before changing its context.'),
 			'beacon-history-conflict': vscode.l10n.t('The saved chat changed. Your local messages are retained; reopen it after resolving the change.'),
+			'beacon-context-changed': vscode.l10n.t('The Beacon workspace, mode or conversation changed. Check the current chat and try again.'),
 			'beacon-conversation-owner': vscode.l10n.t('Open or start a chat in the current Beacon workspace before asking.'),
 			'beacon-mode-unavailable': vscode.l10n.t('With a usable workspace, any mode is available; without one, only Blackout is available'),
 			'beacon-write-busy': vscode.l10n.t('Another window is saving this workspace data. Try again shortly.')
@@ -538,106 +577,104 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 		const controller = new AbortController();
 		attachmentJob = controller; publish();
 		let completion: Promise<void> | undefined;
-		let rollback: (() => Promise<void>) | undefined;
+		let creating: ReturnType<typeof newDraft> | undefined;
+		let fork: { binding: BeaconHistoryBinding; history: ChatHistory } | undefined;
 		let consumedSource: { id: string; binding: BeaconHistoryBinding } | undefined;
 		let transition: 'temporary' | 'persistent' | undefined;
-		let consumeTemporary = false;
+		let sourceHistory: ChatHistory | undefined;
 		try {
 			const preparing = draftTail.then(async () => {
+				controller.signal.throwIfAborted();
+				if (unsavedInput || sentViewKey !== viewKey()) { return; }
 				if (!modeDraft && native.consumingWorkspace && !history.snapshot.activeId) {
-					await replaceHistory(await native.bindHistory({ id: randomUUID(), create: true }));
+					await bindDraft({ text, attachments: attachments() });
 				}
 			});
-			draftTail = preparing.catch(attachmentNotice);
+			draftTail = preparing.catch(() => {});
 			await preparing;
 			const refs = attachments();
+			if (unsavedInput || sentViewKey !== viewKey() || (!text.trim() && !refs.length)) { return; }
 			if (!validAttachments(refs)) { throw new AttachmentError('read'); }
 			const activeId = history.snapshot.activeId;
 			let next = await request();
 			if (refs.some(item => item.kind === 'image') && !next.capabilities.vision) { throw new ModelCapabilityError('vision'); }
 			const captured = structuredClone(refs);
 			controller.signal.throwIfAborted();
-			if (captured.some(item => item.kind === 'image') && !next.capabilities.vision) { throw new ModelCapabilityError('vision'); }
 			await draftTail;
-			await native.refreshForRequest();
+			await next.verify();
+			controller.signal.throwIfAborted();
 			if (modeDraft) {
-				const sourceBinding = binding; const sourceData = history.checkpoint; const sourceTemporary = temporary;
-				const sourceScreen = screen; const pending = structuredClone(draft());
-				const inherited = session.snapshot.messages;
+				// Until admission only an empty native draft may exist. Keep the source
+				// session live and avoid publishing a view or saving inherited messages.
 				let target: BeaconHistoryBinding;
-				let targetId: string | undefined;
-				// Roll back the staged identity if admission or preparation fails. The source
-				// remains untouched until the new user message has actually been accepted.
-				rollback = async () => {
-					await draftTail;
-					modeDraft = structuredClone(draft());
-					await history.dispose();
-					if (targetId) {
-						await native.setBusy(false); nativeBusy = undefined;
-						await native.remove(targetId); await native.release();
-					}
-					binding = sourceBinding;
-					history = new ChatHistory(sourceData, binding.save, schedule, describeError, () => native.roots);
-					session = history.session; temporary = sourceTemporary; screen = sourceScreen;
-				};
 				if (native.consumingWorkspace) {
-					await native.release();
-					targetId = randomUUID();
-					target = await native.bindHistory({ id: targetId, create: true });
-				} else { target = { data: { version: 1, activeId: randomUUID(), conversations: [] }, save: async data => data }; }
+					await releaseRetiredLease();
+					creating = newDraft();
+					target = await native.bindHistory({ id: creating.id, create: true }, creating);
+				} else {
+					target = { data: { version: 1, activeId: randomUUID(), conversations: [] }, save: async data => data };
+				}
 				const id = target.data.activeId;
-				const conversation: Conversation = { id, title: history.currentConversation?.title ?? '', updatedAt: Date.now(), messages: inherited, error: '', workspace: native.roots, draftOnly: inherited.length === 0, draft: pending };
+				const inherited = session.snapshot.messages;
+				const conversation: Conversation = { id, title: history.currentConversation?.title ?? '', updatedAt: Date.now(), messages: inherited, error: '', workspace: native.roots, draftOnly: inherited.length === 0 };
 				target.data = { ...target.data, conversations: [...target.data.conversations.filter(item => item.id !== id), conversation] };
-				await replaceHistory(target);
-				await draftTail;
-				const latestDraft = structuredClone(draft()); modeDraft = undefined;
-				await setDraft(latestDraft.text, latestDraft.attachments);
-				if (inherited.length) { transition = temporary ? 'temporary' : 'persistent'; }
-				consumeTemporary = sourceTemporary;
-				if (!sourceTemporary && sourceData.activeId) { consumedSource = { id: sourceData.activeId, binding: sourceBinding }; }
-				next = await request();
+				fork = { binding: target, history: new ChatHistory(target.data, target.save, schedule, describeError, () => native.roots) };
+				if (inherited.length) { transition = temporary ? 'persistent' : 'temporary'; }
+				next = await request(Infinity, fork.history);
 			}
 			await draftTail;
-			const previousDraftText = draft().text;
-			const previousInputRevision = inputRevision;
-			const remainingText = previousDraftText === text && inputRevision === sentInputRevision ? '' : previousDraftText;
+			// Autosave may run during either IPC call. Keep the complete input until
+			// admission, then consume only the submitted revision and attachments.
+			await recordView();
+			await next.verify();
+			controller.signal.throwIfAborted();
+			const current = draft();
+			const remainingText = current.text === text && inputRevision === sentInputRevision ? '' : current.text;
 			const sentAttachments = new Set(captured.map(item => item.id));
-			const remainingAttachments = attachments().filter(item => !sentAttachments.has(item.id));
-			try {
-				await setDraft(remainingText, remainingAttachments);
-				// Draft persistence can yield after the first admission check.
-				await native.refreshForRequest();
-				controller.signal.throwIfAborted();
-			} catch (error) {
-				{
-					const restored = draftTail.then(async () => {
-						const current = draft(); const currentIds = new Set(current.attachments.map(item => item.id));
-						await setDraft(inputRevision === previousInputRevision && current.text === remainingText ? previousDraftText : current.text, [...captured.filter(item => !currentIds.has(item.id)), ...current.attachments]);
-					});
-					draftTail = restored.catch(attachmentNotice); await restored;
+			const remainingAttachments = current.attachments.filter(item => !sentAttachments.has(item.id));
+			if (fork) {
+				sourceHistory = history;
+				if (!temporary && activeId) {
+					consumedSource = { id: activeId, binding };
+					retiredLease = { ...native.captureScope(), activeId };
 				}
-				throw error;
+				binding = fork.binding; history = fork.history; session = history.session;
+				temporary = !native.consumingWorkspace; modeDraft = undefined;
 			}
+			storeDraft(remainingText, remainingAttachments);
 			screen = 'conversation';
 			generation++; acceptedInputView = { previous: sentViewKey, current: viewKey(), editRevision };
 			completion = session.send(text, next.generate, next.source, next.files, captured, transition);
 
-			rollback = undefined;
+			fork = undefined; creating = undefined;
 			void host.webview?.postMessage({ type: 'sendAccepted', text, editRevision, activeId, conversationId: history.snapshot.activeId, viewKey: sentViewKey, conversationViewKey: viewKey() });
 			if (home()?.id === activeId || consumedSource?.id === home()?.id) { homes.delete(native.state.root!); }
-			if (consumeTemporary) { temporaryDrafts.delete(native.state.root ?? ''); }
+			if (sourceHistory) {
+				if (!temporary) { temporaryDrafts.delete(native.state.root ?? ''); }
+				await sourceHistory.dispose();
+			}
 			if (consumedSource) {
 				try { await native.consumeDraft(consumedSource.id, consumedSource.binding.revision!); }
 				catch { requestNotice = { id: Date.now(), text: vscode.l10n.t('The new conversation accepted your question, but the original draft could not be cleared. It is still saved in the original conversation.') }; }
 			}
 			await recordView();
 		} catch (error) {
-			if (rollback) { try { await rollback(); } catch (restoreError) { attachmentNotice(restoreError); } }
+			// A staged history never accepted input. Disposing its session directly
+			// avoids ChatHistory.dispose(), which flushes even an untouched history.
+			fork?.history.session.dispose();
 			if (!controller.signal.aborted) { attachmentNotice(error); }
+			if (creating?.acquired) {
+				const scope = { ...creating.scope, activeId: creating.id };
+				try { await native.discardEmptyDraft(scope); }
+				catch {
+					retiredLease = scope;
+					requestNotice = { id: Date.now(), text: vscode.l10n.t('The question was not sent. Beacon could not finish cleaning up the new draft. Your original chat is still available.') };
+				}
+			}
 		}
 		finally { attachmentJob = undefined; publish(); }
 		await completion;
-		if (consumedSource && temporary) { await native.release(); }
+		if (consumedSource && temporary) { await releaseRetiredLease(); }
 		publish();
 	}
 	async function setWebEnabled(value: boolean): Promise<void> {

@@ -102,6 +102,16 @@ export function reset(directory: string) {
 			}
 			case 'select': if (beaconContext.busy) { throw new Error('beacon-busy'); } { const mode = beaconContext.root ? beaconContext.mode : 'spot'; beaconContext = { ...beaconContext, root: input.root, usable: true, workspaceState: mode === 'blackout' ? 'blackout' : 'ready', mode, activeId: undefined, epoch: beaconContext.epoch + 1, recent: [input.root, ...beaconContext.recent.filter(value => value !== input.root)] }; } return structuredClone(beaconContext);
 			case 'mode': if (!beaconContext.usable && input.mode !== 'blackout') { throw new Error('beacon-mode-unavailable'); } beaconContext.mode = input.mode; beaconContext.workspaceState = !beaconContext.root ? 'none' : !beaconContext.usable ? 'unavailable' : input.mode === 'blackout' ? 'blackout' : 'ready'; beaconContext.epoch++; if (input.mode === 'blackout' && !input.retainConversation) { delete beaconContext.activeId; } return structuredClone(beaconContext);
+			case 'discardEmptyDraft': {
+				const scope = (argument as { scope: IBeaconContext }).scope;
+				if (!scope.activeId || scope.activeId !== beaconContext.activeId || scope.root !== beaconContext.root || scope.epoch !== beaconContext.epoch) { throw new Error('beacon-context-changed'); }
+				const stored = beaconConversations.get(key(scope.activeId));
+				try {
+					if (stored?.revision !== 1 || stored.data.draftOnly !== true || stored.data.messages.length || stored.data.draft) { throw new Error('beacon-history-conflict'); }
+					beaconConversations.delete(key(scope.activeId));
+				} finally { delete beaconContext.activeId; }
+				return;
+			}
 			case 'consumeDraft': {
 				const stored = beaconConversations.get(key(input.id));
 				if (beaconContext.activeId !== input.id || !stored || stored.revision !== input.revision) { throw new Error('beacon-history-conflict'); }

@@ -27,7 +27,7 @@ declare const acquireVsCodeApi: () => { postMessage(message: unknown): void };
 const api = acquireVsCodeApi();
 const zh = document.documentElement.lang.startsWith('zh');
 const t = (en: string, cn: string) => zh ? cn : en;
-type State = Snapshot & { navigationBusy?: boolean; modeTransitionPending?: boolean; responseBusy?: boolean; context?: IBeaconContext; screen: 'home' | 'conversation'; canSend: boolean; temporary: boolean; viewKey: string; draftText?: string; homeHasDraft?: boolean; attachments: Attachment[]; connection: ConnectionState; configured: boolean; activeId: string; history: HistoryItem[]; saveFailed: boolean; historyUnreadable: boolean; permission: FilePermission; webEnabled: boolean; requestNotice?: { id: number; text: string } };
+type State = Snapshot & { navigationBusy?: boolean; replacingDraft?: boolean; modeTransitionPending?: boolean; responseBusy?: boolean; context?: IBeaconContext; screen: 'home' | 'conversation'; canSend: boolean; temporary: boolean; viewKey: string; draftText?: string; homeHasDraft?: boolean; attachments: Attachment[]; connection: ConnectionState; configured: boolean; activeId: string; history: HistoryItem[]; saveFailed: boolean; historyUnreadable: boolean; permission: FilePermission; webEnabled: boolean; requestNotice?: { id: number; text: string } };
 // Calendar-day comparison avoids daylight-saving transitions changing the date label.
 const formatTime = (value: number, now: number) => {
 	const date = new Date(value);
@@ -190,7 +190,8 @@ export function App() {
 		return () => clearTimeout(timer);
 	}, [copied]);
 	const busy = !!(state.busy || pending || pasting || state.context?.busy || state.context?.runtimeBusy);
-	const requestBlocked = busy || !!state.context?.collectionPending;
+	const requestBlocked = busy || !state.canSend || !!state.context?.collectionPending;
+	const navigate = (message: unknown) => { setPending('navigation'); api.postMessage(message); };
 	// Reuse the existing lock; only navigation-only presentation stays quiet.
 	const taskBusy = (state.busy && !state.navigationBusy) || pending === 'response' || pasting || state.responseBusy || state.context?.busy || state.context?.runtimeBusy;
 	const navigationOnly = (pending === 'navigation' || state.navigationBusy) && !taskBusy;
@@ -233,7 +234,7 @@ export function App() {
 	const renderHistory = (items: HistoryItem[]) => items.map(item => <div className={`history-row ${item.id === state.activeId ? 'active' : ''} ${item.id === confirmDelete ? 'confirming' : ''}`} key={item.id}
 		onMouseLeave={() => { if (confirmDelete === item.id) { setConfirmDelete(undefined); } }}
 		onBlur={() => { if (confirmDelete === item.id) { setConfirmDelete(undefined); } }}>
-		<button className="history-open" disabled={busy} aria-current={item.id === state.activeId ? 'true' : undefined} onClick={() => { setPending('navigation'); api.postMessage({ type: 'openHistory', conversationId: item.id }); }} data-becoder-tooltip={[item.title, ...(item.workspace ?? []).map(root => root.path)].join('\n')}><span>{item.title}</span><time dateTime={new Date(item.updatedAt).toISOString()}>{formatTime(item.updatedAt, now)}</time></button>
+		<button className="history-open" disabled={busy} aria-current={item.id === state.activeId ? 'true' : undefined} onClick={() => navigate({ type: 'openHistory', conversationId: item.id })} data-becoder-tooltip={[item.title, ...(item.workspace ?? []).map(root => root.path)].join('\n')}><span>{item.title}</span><time dateTime={new Date(item.updatedAt).toISOString()}>{formatTime(item.updatedAt, now)}</time></button>
 		<div className="history-actions"><button className="history-rename" disabled={busy} onClick={() => api.postMessage({ type: 'renameHistory', conversationId: item.id })} data-becoder-tooltip={t('Rename chat', '重命名聊天')} aria-label={t('Rename chat', '重命名聊天')}><Icon name="edit" /></button><button className={`history-delete ${item.id === confirmDelete ? 'delete-confirm' : ''}`} disabled={busy} onClick={() => { if (item.id === confirmDelete) { setConfirmDelete(undefined); api.postMessage({ type: 'deleteHistory', conversationId: item.id }); } else { setConfirmDelete(item.id); } }} data-becoder-tooltip={item.id === confirmDelete ? t('Confirm delete', '确认删除') : t('Delete chat', '删除聊天')} aria-label={item.id === confirmDelete ? t('Confirm delete', '确认删除') : t('Delete chat', '删除聊天')}>{item.id === confirmDelete ? t('Confirm', '确认') : <Icon name="trash" />}</button></div>
 	</div>);
 	if (!ready) {
@@ -247,12 +248,12 @@ export function App() {
 	}
 	return <main data-navigation-lock={navigationOnly && ready && !state.historyUnreadable && !state.saveFailed || undefined} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); api.postMessage({ type: 'unsupportedDrop' }); }}>
 		<header className={`workspace-header ${home ? 'home-header' : ''}`}><div className="conversation-heading">
-			{hasConversation && <button className="conversation-back" disabled={busy} onClick={() => { api.postMessage({ type: 'back' }); }} data-becoder-tooltip={t('Back', '返回')} aria-label={t('Back', '返回')}><Icon name="back" /></button>}
+			{hasConversation && <button className="conversation-back" disabled={busy} onClick={() => navigate({ type: 'back' })} data-becoder-tooltip={t('Back', '返回')} aria-label={t('Back', '返回')}><Icon name="back" /></button>}
 			<span className={`conversation-title ${home ? 'chats-title' : ''}`}>{home ? t('Chats', '聊天') : state.history.find(item => item.id === state.activeId)?.title || t('Chat', '聊天')}</span>
 		</div><div className="header-actions">
-			{home && <Workspace context={state.context} busy={busy || state.saveFailed} post={message => api.postMessage(message)} />}
+			{home && <Workspace context={state.context} busy={busy || state.saveFailed} post={navigate} />}
 			<button onClick={() => api.postMessage({ type: 'settings' })} data-becoder-tooltip={t('Connection settings', '连接设置')} aria-label={t('Connection settings', '连接设置')}><Icon name="settings" /></button>
-			<button disabled={busy || !ready || state.historyUnreadable} onClick={() => { api.postMessage({ type: 'newChat' }); setCopied(undefined); }} data-becoder-tooltip={(hasConversation && state.homeHasDraft ? t('Unsent draft', '已有未发送草稿') : t('New chat', '新聊天'))} aria-label={(hasConversation && state.homeHasDraft ? t('Unsent draft', '已有未发送草稿') : t('New chat', '新聊天'))}><Icon name={hasConversation && state.homeHasDraft ? 'file' : 'new'} /></button>
+			<button disabled={busy || !ready || state.historyUnreadable} onClick={() => { navigate({ type: 'newChat' }); setCopied(undefined); }} data-becoder-tooltip={(hasConversation && state.homeHasDraft ? t('Unsent draft', '已有未发送草稿') : t('New chat', '新聊天'))} aria-label={(hasConversation && state.homeHasDraft ? t('Unsent draft', '已有未发送草稿') : t('New chat', '新聊天'))}><Icon name={hasConversation && state.homeHasDraft ? 'file' : 'new'} /></button>
 		</div></header>
 		<Notifications notices={notices} latest={state.requestNotice} dismiss={dismissNotice} />
 		{state.historyUnreadable && <div className="history-notice" role="alert">{t('Chat history could not be read. Your saved data has been preserved. Reload the window to try again.', '无法读取聊天记录，已保留原有数据。请重新加载窗口后再试。')}</div>}
@@ -297,7 +298,7 @@ export function App() {
 			<form ref={composer} className="composer" onSubmit={event => { event.preventDefault(); send(); }}>
 				{!!state.attachments.length && <div className="attachments draft-attachments">{state.attachments.map(item => <AttachmentCard key={item.id} item={item} busy={busy} preview={(item, url) => openAttachment(state.attachments, item, url)} remove={() => api.postMessage({ type: 'removeAttachment', id: item.id })} />)}</div>}
 				{blocked && <div className="attachment-warning" role="status">{blocked}</div>}
-				<textarea ref={input} value={draft} maxLength={32000} rows={1} aria-label={t('Message Beacon', '向 Beacon 提问')} placeholder={t('Ask Beacon…', '向 Beacon 提问…')} onPaste={pasteImages} onChange={event => { draftEditRevision.current++; draftRef.current = event.target.value; draftPending.current = true; setDraft(event.target.value); api.postMessage({ type: 'draft', text: event.target.value, viewKey: activeRef.current }); }} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} onKeyDown={event => {
+				<textarea ref={input} value={draft} readOnly={pending === 'navigation' || state.replacingDraft} maxLength={32000} rows={1} aria-label={t('Message Beacon', '向 Beacon 提问')} placeholder={t('Ask Beacon…', '向 Beacon 提问…')} onPaste={pasteImages} onChange={event => { draftEditRevision.current++; draftRef.current = event.target.value; draftPending.current = true; setDraft(event.target.value); api.postMessage({ type: 'draft', text: event.target.value, viewKey: activeRef.current }); }} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} onKeyDown={event => {
 					if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !composing.current && event.keyCode !== 229) { event.preventDefault(); send(); }
 				}} />
 				<div className="composer-toolbar">

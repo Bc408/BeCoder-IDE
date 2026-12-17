@@ -401,7 +401,7 @@ suite('Beacon attachments', () => {
 			view.receive({ type: 'draft', text: 'unsent question', viewKey: snapshot().viewKey }); await until(() => snapshot().draftText === 'unsent question');
 			view.receive({ type: 'settings' }); const panel = mock.panels.at(-1)!; panel.receive({ type: 'ready' });
 			const settings = () => (panel.messages.filter(message => message.type === 'settingsSnapshot').at(-1) as { settings: { revision: number; providerTest?: { id: string; running: boolean; models: { status: string }[] } } }).settings;
-			await until(() => !!settings());
+			await panel.untilMessage('settingsSnapshot', message => message.busy === false && !!message.context);
 			panel.receive({ type: 'testProvider', provider: 'deepseek', revision: settings().revision, requestId: 91 }); await until(() => calls === 1);
 			view.receive({ type: 'send', text: 'unsent question' }); await until(() => !snapshot().busy);
 			assert.equal(snapshot().messages.length, 0); assert.equal(snapshot().draftText, 'unsent question');
@@ -416,6 +416,39 @@ suite('Beacon attachments', () => {
 		} finally { await deactivate(); for (const item of context.subscriptions) { item.dispose(); } globalThis.fetch = originalFetch; }
 	}));
 
+	test('a settings test cannot admit a send that outlives it while the first draft is opening', async t => fixture(async directory => {
+		const context = mock.reset(directory), view = mock.makeView();
+		const probe = Promise.withResolvers<void>(), opening = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+		const native = mock.commandHandlers.get('_becoder.beacon.context')!;
+		const fetch = t.mock.method(globalThis, 'fetch', async () => { await probe.promise; return response('OK'); });
+		const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { configured: boolean; canSend: boolean; viewKey: string; draftText: string };
+		try {
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view); await until(() => snapshot()?.configured);
+			view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy);
+			view.receive({ type: 'settings' }); const panel = mock.panels.at(-1)!; panel.receive({ type: 'ready' });
+			const ready = await panel.untilMessage('settingsSnapshot', message => message.busy === false && !!message.context);
+			panel.receive({ type: 'testProvider', provider: 'deepseek', revision: (ready.settings as { revision: number }).revision, requestId: 91 });
+			await until(() => fetch.mock.callCount() === 1);
+			mock.commandHandlers.set('_becoder.beacon.context', async (operation, input) => {
+				if (operation === 'open') { opening.resolve(); await release.promise; }
+				return native(operation, input);
+			});
+			const { viewKey, canSend } = snapshot();
+			view.receive({ type: 'draft', text: 'still unsent', viewKey }); await opening.promise;
+			view.receive({ type: 'send', text: 'still unsent', viewKey });
+			probe.resolve();
+			await panel.untilMessage('settingsSnapshot', message => (message.settings as { providerTest?: { running: boolean } }).providerTest?.running === false);
+			const calls = fetch.mock.callCount();
+			release.resolve(); await until(() => !snapshot().busy && !!mock.beaconContext.activeId);
+			assert.equal(fetch.mock.callCount(), calls, 'Completing the probes must never replay the blocked send');
+			assert.equal(canSend, false); assert.equal(snapshot().canSend, true);
+			assert.equal(snapshot().draftText, 'still unsent');
+			assert.equal(view.messages.some(message => message.type === 'sendAccepted'), false);
+			view.receive({ type: 'send', text: 'still unsent', viewKey });
+			await until(() => !snapshot().busy && snapshot().messages.length === 2);
+			assert.equal(fetch.mock.callCount(), calls + 1);
+		} finally { probe.resolve(); release.resolve(); mock.commandHandlers.set('_becoder.beacon.context', native); await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
+	}));
 	test('typing during mode IPC and a failed return preserve the latest pending input', async () => fixture(async directory => {
 		const context = mock.reset(directory); const view = mock.makeView(); const originalFetch = globalThis.fetch;
 		globalThis.fetch = async () => response();
@@ -443,6 +476,48 @@ suite('Beacon attachments', () => {
 			assert.equal(snapshot().screen, 'conversation'); assert.equal(snapshot().activeId, sourceId); assert.equal(snapshot().draftText, 'typed during switch');
 		} finally { finish?.(); mock.commandHandlers.set('_becoder.beacon.context', originalTransport); await deactivate(); for (const item of context.subscriptions) { item.dispose(); } globalThis.fetch = originalFetch; }
 	}));
+	for (const failure of ['history', 'view'] as const) {
+		for (const edit of [false, true]) {
+			test('returning from Blackout retries the same home draft after failed ' + failure + ', edit=' + edit, async t => fixture(async directory => {
+				const context = mock.reset(directory), view = mock.makeView();
+				const fetch = t.mock.method(globalThis, 'fetch', async () => response());
+				const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { configured: boolean; viewKey: string; draftText: string; screen: string; modeTransitionPending: boolean; saveFailed: boolean };
+				const navigate = async (message: unknown) => { view.receive(message); await until(() => snapshot().busy); await until(() => !snapshot().busy); };
+				const native = mock.commandHandlers.get('_becoder.beacon.context')!;
+				try {
+					await activate(context as unknown as vscode.ExtensionContext); await openChat(view); await until(() => snapshot()?.configured);
+					await navigate({ type: 'selectWorkspace', root: directory });
+					await navigate({ type: 'setPermission', permission: 'none' });
+					await navigate({ type: 'send', text: 'in memory only' });
+					view.receive({ type: 'draft', text: 'carried', viewKey: snapshot().viewKey }); await until(() => snapshot().draftText === 'carried');
+					await navigate({ type: 'setPermission', permission: 'workspace' });
+					let failed = false;
+					mock.commandHandlers.set('_becoder.beacon.context', (operation, input) => {
+						if (operation === failure && !failed && mock.beaconContext.activeId) { failed = true; throw new Error('transient storage failure'); }
+						return native(operation, input);
+					});
+					await navigate({ type: 'back' });
+					assert.ok(failed);
+					const id = mock.beaconContext.activeId;
+					assert.ok(id); assert.equal(snapshot().screen, 'home');
+					assert.equal(snapshot().draftText, 'carried');
+					if (edit) {
+						view.receive({ type: 'draft', text: 'later', viewKey: snapshot().viewKey });
+						await until(() => snapshot().draftText === 'later');
+					}
+					await mock.commands.executeCommand('_becoder.beacon.flush');
+					assert.equal(mock.beaconContext.activeId, id);
+					assert.equal(mock.beaconConversations.size, 1);
+					const data = mock.beaconConversations.get(directory + ':' + id)?.data;
+					assert.equal(data?.draft?.text, edit ? 'later' : 'carried');
+					assert.deepStrictEqual(data?.messages, []);
+					assert.equal(mock.beaconResumes.get(directory)?.homeId, id);
+					assert.equal(snapshot().modeTransitionPending, false);
+					assert.equal(fetch.mock.callCount(), 1);
+				} finally { mock.commandHandlers.set('_becoder.beacon.context', native); await deactivate()?.catch(() => undefined); for (const item of context.subscriptions) { item.dispose(); } }
+			}));
+		}
+	}
 	test('opening history after a mode switch saves the pending home draft separately', async () => fixture(async directory => {
 		const context = mock.reset(directory); const view = mock.makeView(); const originalFetch = globalThis.fetch;
 		globalThis.fetch = async () => response();
@@ -563,6 +638,62 @@ suite('Beacon attachments', () => {
 			} finally { await deactivate(); for (const item of context.subscriptions) { item.dispose(); } globalThis.fetch = originalFetch; }
 		}
 	}));
+	for (const action of ['send', 'edit', 'regenerate'] as const) {
+		test('change of scope during ' + action + ' preparation preserves the unsent input and original messages', async t => fixture(async directory => {
+			const context = mock.reset(directory), view = mock.makeView();
+			const fetch = t.mock.method(globalThis, 'fetch', async () => response());
+			const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { configured: boolean; viewKey: string; draftText: string; attachments: Attachment[] };
+			const native = mock.commandHandlers.get('_becoder.beacon.context')!;
+			try {
+				await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
+				await until(() => snapshot()?.configured);
+				view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy);
+				view.receive({ type: 'send', text: 'original' }); await until(() => snapshot().messages.at(-1)?.status === 'complete' && !snapshot().busy);
+				const file = path.join(directory, 'main.cpp'); await fs.writeFile(file, 'int main() {}');
+				view.drop({ uris: [mock.Uri.file(file)], source: 'external' }); await until(() => snapshot().attachments.length === 1 && !snapshot().busy);
+				const { viewKey, messages, attachments } = snapshot();
+				view.receive({ type: 'draft', text: 'unsent', viewKey }); await until(() => snapshot().draftText === 'unsent');
+				let changed = false;
+				mock.commandHandlers.set('_becoder.beacon.context', (operation, input) => {
+					if (!changed && operation === (action === 'send' ? 'view' : 'internalResourceRoots')) { changed = true; mock.beaconContext.epoch++; }
+					return native(operation, input);
+				});
+				view.receive({ type: action, text: 'unsent', id: messages[action === 'edit' ? 0 : 1].id, viewKey });
+				await until(() => changed && !snapshot().busy);
+				assert.equal(fetch.mock.callCount(), 1);
+				assert.deepStrictEqual(snapshot().messages, messages);
+				assert.deepStrictEqual(snapshot().attachments, attachments);
+				assert.equal(snapshot().draftText, 'unsent');
+				assert.equal(view.messages.filter(message => message.type === 'sendAccepted' || message.type === 'editAccepted').length, 1);
+				await mock.commands.executeCommand('_becoder.beacon.flush');
+				assert.equal(fetch.mock.callCount(), 1);
+				view.receive({ type: 'send', text: 'unsent', viewKey });
+				await until(() => snapshot().messages.length === 4 && !snapshot().busy);
+				assert.equal(fetch.mock.callCount(), 2);
+			} finally { mock.commandHandlers.set('_becoder.beacon.context', native); await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
+		}));
+	}
+	test('removing the last attachment just before an empty send cannot acknowledge a phantom question', async t => fixture(async directory => {
+		const context = mock.reset(directory), view = mock.makeView();
+		const fetch = t.mock.method(globalThis, 'fetch', async () => response());
+		const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { configured: boolean; viewKey: string; screen: string; attachments: Attachment[] };
+		try {
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
+			await until(() => snapshot()?.configured);
+			view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy);
+			const file = path.join(directory, 'main.cpp'); await fs.writeFile(file, 'int main() {}');
+			view.drop({ uris: [mock.Uri.file(file)], source: 'external' }); await until(() => snapshot().attachments.length === 1 && !snapshot().busy);
+			const { viewKey, attachments } = snapshot();
+			view.receive({ type: 'removeAttachment', id: attachments[0].id });
+			view.receive({ type: 'send', text: '', viewKey });
+			await until(() => !snapshot().attachments.length && !snapshot().busy);
+			assert.equal(fetch.mock.callCount(), 0);
+			assert.equal(view.messages.some(message => message.type === 'sendAccepted'), false);
+			assert.equal(snapshot().viewKey, viewKey);
+			assert.equal(snapshot().screen, 'home');
+			assert.equal(snapshot().messages.length, 0);
+		} finally { await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
+	}));
 	test('actual host acknowledges an edit only after admission and never after pending or stale rejection', async () => fixture(async directory => {
 		for (const persistent of [false, true]) {
 			const context = mock.reset(directory); const view = mock.makeView(); const originalFetch = globalThis.fetch;
@@ -635,6 +766,42 @@ suite('Beacon attachments', () => {
 			} finally { globalThis.fetch = originalFetch; await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
 		}));
 	}
+	test('autosave during admission cannot erase a question or attachment before acceptance', async t => fixture(async directory => {
+		const context = mock.reset(directory), view = mock.makeView();
+		const native = mock.commandHandlers.get('_becoder.beacon.context')!;
+		const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+		const fetch = t.mock.method(globalThis, 'fetch', async () => response());
+		const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { configured: boolean; viewKey: string; draftText: string; attachments: Attachment[] };
+		try {
+			await activate(context as unknown as vscode.ExtensionContext); await openChat(view); await until(() => snapshot()?.configured);
+			view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy);
+			const file = path.join(directory, 'main.cpp'); await fs.writeFile(file, 'int main() {}');
+			view.drop({ uris: [mock.Uri.file(file)], source: 'external' }); await until(() => snapshot().attachments.length === 1 && !snapshot().busy);
+			const { viewKey } = snapshot();
+			view.receive({ type: 'draft', text: 'question', viewKey }); await until(() => snapshot().draftText === 'question');
+			await mock.commands.executeCommand('_becoder.beacon.flush');
+			const persisted = () => [...mock.beaconConversations.values()][0].data.draft;
+			const before = structuredClone(persisted());
+			let waiting = false;
+			mock.commandHandlers.set('_becoder.beacon.context', async (action, input) => {
+				if (!waiting && action === 'view') { waiting = true; entered.resolve(); await release.promise; }
+				return native(action, input);
+			});
+			view.receive({ type: 'send', text: 'question', viewKey }); await entered.promise;
+			view.receive({ type: 'saveHistory' });
+			// This edit runs behind the save, so observing it proves the save has settled.
+			view.receive({ type: 'draft', text: 'newer input', viewKey });
+			await until(() => snapshot().draftText === 'newer input');
+			assert.deepStrictEqual(persisted(), before);
+			assert.equal(snapshot().attachments.length, 1);
+			assert.equal(fetch.mock.callCount(), 0);
+			release.resolve(); await until(() => !snapshot().busy);
+			assert.equal(fetch.mock.callCount(), 1);
+			assert.equal(snapshot().draftText, 'newer input');
+			assert.equal(snapshot().attachments.length, 0);
+			assert.equal(snapshot().messages[0].attachments?.length, 1);
+		} finally { release.resolve(); mock.commandHandlers.set('_becoder.beacon.context', native); await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
+	}));
 	test('accepted question is acknowledged before slow or failed conversation view persistence', async () => fixture(async directory => {
 		const context = mock.reset(directory); const view = mock.makeView(); const originalFetch = globalThis.fetch;
 		let requests = 0; globalThis.fetch = async () => { requests++; return response(); };
@@ -693,6 +860,12 @@ suite('Beacon attachments', () => {
 			view.receive({ type: 'send', text: 'explicit followup', viewKey: snapshot().viewKey });
 			await until(() => snapshot().messages.length === 6 && snapshot().messages.at(-1)?.status === 'complete' && !snapshot().busy);
 			assert.equal(requests, 3);
+			view.receive({ type: 'setPermission', permission: 'workspace' }); await until(() => snapshot().busy); await until(() => !snapshot().busy);
+			view.receive({ type: 'send', text: 'save this branch', viewKey: snapshot().viewKey });
+			await until(() => !snapshot().busy);
+			assert.equal(requests, 4);
+			assert.equal(snapshot().messages.length, 8);
+			assert.equal(snapshot().messages[6].transition, 'persistent');
 		} finally { mock.commandHandlers.set('_becoder.beacon.context', native); globalThis.fetch = originalFetch; await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
 	}));
 	for (const blocker of ['runtimeBusy', 'collectionPending'] as const) {
@@ -724,6 +897,65 @@ suite('Beacon attachments', () => {
 		} finally { globalThis.fetch = originalFetch; await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
 	}));
 	}
+	}
+	for (const failure of ['preparation', 'cleanup', 'cleanup transport', 'creation', 'lost lease'] as const) {
+		test('Blackout content stays in memory when switching to persistent storage fails during ' + failure, async t => fixture(async directory => {
+			const context = mock.reset(directory), view = mock.makeView();
+			const fetch = t.mock.method(globalThis, 'fetch', async () => response());
+			const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { configured: boolean; viewKey: string; draftText: string; activeId: string; modeTransitionPending: boolean };
+			const navigate = async (message: unknown) => { view.receive(message); await until(() => snapshot().busy); await until(() => !snapshot().busy); };
+			const native = mock.commandHandlers.get('_becoder.beacon.context')!;
+			try {
+				await activate(context as unknown as vscode.ExtensionContext); await openChat(view); await until(() => snapshot()?.configured);
+				await navigate({ type: 'selectWorkspace', root: directory });
+				await navigate({ type: 'setPermission', permission: 'none' });
+				await navigate({ type: 'send', text: 'temporary source' });
+				const { activeId, messages, viewKey } = snapshot();
+				view.receive({ type: 'draft', text: 'unsent question', viewKey }); await until(() => snapshot().draftText === 'unsent question');
+				await navigate({ type: 'setPermission', permission: 'workspace' });
+				let rejected = false, deletes = 0;
+				const writes: unknown[] = [];
+				mock.commandHandlers.set('_becoder.beacon.context', (operation, input) => {
+					if (operation === 'save' || operation === 'view') { writes.push(input); }
+					if (operation === 'open' && failure === 'creation') { rejected = true; throw new Error('beacon-conversation-exists'); }
+					if (operation === 'internalResourceRoots' && mock.beaconContext.activeId) {
+						rejected = true;
+						if (failure === 'lost lease') { mock.beaconContext.activeId = 'other'; }
+						throw new Error('beacon-workspace-unavailable');
+					}
+					if (operation === 'delete' || operation === 'discardEmptyDraft') {
+						deletes++;
+						assert.equal(operation, 'discardEmptyDraft');
+						if (failure === 'cleanup transport') { throw new Error('IPC unavailable'); }
+						if (failure === 'cleanup') {
+							delete mock.beaconContext.activeId;
+							throw new Error('beacon-write-busy');
+						}
+					}
+					return native(operation, input);
+				});
+				await navigate({ type: 'send', text: 'unsent question', viewKey });
+				assert.ok(rejected);
+				assert.deepStrictEqual(writes, [], 'An unaccepted fork must publish neither the temporary body nor a resume pointer');
+				assert.equal(deletes, failure === 'creation' || failure === 'lost lease' ? 0 : 1);
+				assert.equal(fetch.mock.callCount(), 1);
+				assert.equal(snapshot().activeId, activeId);
+				assert.deepStrictEqual(snapshot().messages, messages);
+				assert.equal(snapshot().draftText, 'unsent question');
+				assert.equal(snapshot().modeTransitionPending, true);
+				assert.equal(view.messages.filter(message => message.type === 'sendAccepted').length, 1);
+				if (failure === 'lost lease') { assert.equal(mock.beaconContext.activeId, 'other'); return; }
+				if (failure !== 'cleanup transport') { assert.equal(mock.beaconContext.activeId, undefined); }
+				for (const stored of mock.beaconConversations.values()) {
+					assert.equal(stored.data.draftOnly, true); assert.deepStrictEqual(stored.data.messages, []); assert.equal(stored.data.draft, undefined);
+				}
+				mock.commandHandlers.set('_becoder.beacon.context', native);
+				await navigate({ type: 'send', text: 'unsent question', viewKey });
+				assert.equal(fetch.mock.callCount(), 2);
+				assert.equal(snapshot().messages.length, 4);
+				assert.equal(snapshot().messages[2].transition, 'persistent');
+			} finally { mock.commandHandlers.set('_becoder.beacon.context', native); await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
+		}));
 	}
 	for (const target of ['none', 'workspace'] as const) {
 		test('a rejected mode fork keeps the source page, input and attachment for ' + target, async () => fixture(async directory => {

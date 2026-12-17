@@ -272,6 +272,148 @@ test('a first draft that cannot open storage vetoes closing until it can be save
 	} finally { mock.commandHandlers.set(contextId, native); await stop(); }
 });
 
+test('sending during a failed first draft open cannot strand the draft behind a second lease', async t => {
+	const { native, start, stop } = setup();
+	const entered = gate(), held = gate();
+	const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected network'); });
+	const attempts: string[] = [];
+	await start();
+	try {
+		const view = open(); const { viewKey } = await view.untilMessage('snapshot', message => !!message.configured);
+		mock.commandHandlers.set(contextId, async (action, input) => {
+			if (action === 'open') {
+				attempts.push((input as { id: string }).id);
+				if (attempts.length === 1) { entered.resolve(); await held.promise; throw new Error('storage unavailable'); }
+			}
+			return native(action, input);
+		});
+		view.receive({ type: 'draft', text: 'keep this', viewKey }); await entered.promise;
+		view.receive({ type: 'send', text: 'keep this', viewKey });
+		await view.untilMessage('snapshot', message => !!message.busy); held.resolve();
+		const failed = await view.untilMessage('snapshot', message => !!message.saveFailed && !message.busy);
+		assert.equal(failed.draftText, 'keep this');
+		assert.equal(attempts.length, 1);
+		assert.equal(mock.beaconConversations.size, 0);
+		await execute('_becoder.beacon.flush');
+		assert.deepStrictEqual(attempts, [attempts[0], attempts[0]]);
+		assert.equal([...mock.beaconConversations.values()][0].data.draft?.text, 'keep this');
+		assert.equal(view.messages.some(message => message.type === 'sendAccepted'), false);
+		assert.equal(fetch.mock.callCount(), 0);
+	} finally { held.resolve(); mock.commandHandlers.set(contextId, native); await stop().catch(() => undefined); }
+});
+
+test('a late message from the outgoing composer cannot bind a draft to an opening history item', async () => {
+	const { native, start, stop } = setup();
+	const entered = gate(), held = gate();
+	const stored = { id: 'detail', title: 'Stored', updatedAt: 1, workspace: [], error: '', messages: [{ id: 1, role: 'user', text: 'saved', activities: [], status: 'complete' }] };
+	mock.beaconConversations.set(mock.beaconContext.root + ':detail', { revision: 1, data: structuredClone(stored) });
+	await start();
+	try {
+		const view = open(); const { viewKey } = await view.untilMessage('snapshot');
+		mock.commandHandlers.set(contextId, async (action, input) => {
+			const result = await native(action, input);
+			if (action === 'open' && mock.beaconContext.activeId === 'detail') { entered.resolve(); await held.promise; }
+			return result;
+		});
+		view.receive({ type: 'openHistory', conversationId: 'detail' }); await entered.promise;
+		view.receive({ type: 'draft', text: 'stale home input', viewKey });
+		await new Promise<void>(resolve => setImmediate(resolve)); held.resolve();
+		const opened = await view.untilMessage('snapshot', message => message.screen === 'conversation' && !message.busy);
+		await execute('_becoder.beacon.flush');
+		assert.equal(opened.saveFailed, false); assert.equal(opened.canSend, true);
+		assert.equal(opened.draftText, '');
+		assert.deepStrictEqual([...mock.beaconConversations.values()][0].data, stored);
+		assert.equal(mock.beaconConversations.size, 1);
+	} finally { held.resolve(); mock.commandHandlers.set(contextId, native); await stop().catch(() => undefined); }
+});
+
+for (const home of ['empty', 'draft'] as const) {
+	test('failed history open restores the ' + home + ' home before the next edit', async () => {
+		const { native, start, stop } = setup();
+		const detail = { id: 'detail', title: 'Stored', updatedAt: 1, workspace: [], error: '', messages: [{ id: 1, role: 'user', text: 'saved original', activities: [], status: 'complete' }] };
+		mock.beaconConversations.set(mock.beaconContext.root + ':detail', { revision: 1, data: structuredClone(detail) });
+		await start();
+		try {
+			const view = open(); const { viewKey } = await view.untilMessage('snapshot');
+			if (home === 'draft') {
+				view.receive({ type: 'draft', text: 'original draft', viewKey });
+				await execute('_becoder.beacon.flush');
+			}
+			const homeId = mock.beaconContext.activeId;
+			let failed = false;
+			mock.commandHandlers.set(contextId, (action, input) => {
+				if (!failed && action === 'history' && mock.beaconContext.activeId === 'detail') { failed = true; throw new Error('history unavailable'); }
+				return native(action, input);
+			});
+			view.receive({ type: 'openHistory', conversationId: 'detail' });
+			await view.untilMessage('snapshot', message => failed && !message.busy);
+			assert.equal(mock.beaconContext.activeId, homeId);
+			view.receive({ type: 'draft', text: 'later edit', viewKey });
+			await execute('_becoder.beacon.flush');
+			const key = mock.beaconContext.root + ':' + (homeId ?? mock.beaconContext.activeId);
+			assert.equal(mock.beaconConversations.get(key)?.data.draft?.text, 'later edit');
+			assert.deepStrictEqual(mock.beaconConversations.get(mock.beaconContext.root + ':detail')?.data, detail);
+			view.receive({ type: 'openHistory', conversationId: 'detail' });
+			await view.untilMessage('snapshot', message => message.screen === 'conversation' && !message.busy);
+			assert.equal(mock.beaconContext.activeId, 'detail');
+		} finally { mock.commandHandlers.set(contextId, native); await stop().catch(() => undefined); }
+	});
+}
+
+test('an unaccepted selection cannot strand an empty draft after the workspace becomes unavailable', async () => {
+	const { native, start, stop } = setup();
+	mock.window.activeTextEditor = { document: { uri: mock.Uri.file('selected.cpp'), isClosed: false, getText: () => 'stale' }, selection: { isEmpty: false } };
+	await start();
+	try {
+		const view = open(); await view.untilMessage('snapshot');
+		mock.commandHandlers.set(contextId, async (action, input) => {
+			const result = await native(action, input);
+			if (action === 'open') {
+				Object.assign(mock.beaconContext, { activeId: undefined, usable: false, mode: 'blackout', workspaceState: 'unavailable' });
+				mock.beaconContext.epoch++;
+			}
+			return result;
+		});
+		await execute('becoder.beacon.askSelection');
+		mock.commandHandlers.set(contextId, native);
+		await execute('_becoder.beacon.contextChanged');
+		Object.assign(mock.beaconContext, { usable: true, mode: 'spot', workspaceState: 'ready' });
+		mock.beaconContext.epoch++;
+		await execute('_becoder.beacon.contextChanged');
+		await execute('_becoder.beacon.flush');
+		const latest = view.messages.filter(message => message.type === 'snapshot').at(-1)!;
+		assert.equal(latest.saveFailed, false); assert.equal(latest.canSend, true);
+		view.receive({ type: 'draft', text: 'new input', viewKey: latest.viewKey });
+		await execute('_becoder.beacon.flush');
+		const key = mock.beaconContext.root + ':' + mock.beaconContext.activeId;
+		assert.deepStrictEqual(mock.beaconConversations.get(key)?.data.draft, { text: 'new input', attachments: [] });
+	} finally { mock.commandHandlers.set(contextId, native); await stop().catch(() => undefined); }
+});
+
+test('a failed first selection keeps its lease available for typing without replaying the selection', async () => {
+	const { native, start, stop } = setup();
+	mock.window.activeTextEditor = { document: { uri: mock.Uri.file('selected.cpp'), isClosed: false, getText: () => 'stale' }, selection: { isEmpty: false } };
+	await start();
+	try {
+		const view = open(); const { viewKey } = await view.untilMessage('snapshot');
+		mock.commandHandlers.set(contextId, (action, input) => {
+			if (action === 'history' && mock.beaconContext.activeId) { throw new Error('history unavailable'); }
+			return native(action, input);
+		});
+		await execute('becoder.beacon.askSelection');
+		const id = mock.beaconContext.activeId;
+		assert.ok(id);
+		mock.window.activeTextEditor = undefined;
+		mock.commandHandlers.set(contextId, native);
+		view.receive({ type: 'draft', text: 'later text', viewKey });
+		await execute('_becoder.beacon.flush');
+		assert.equal(mock.beaconContext.activeId, id);
+		assert.equal(mock.beaconConversations.size, 1);
+		assert.deepStrictEqual([...mock.beaconConversations.values()][0].data.draft, { text: 'later text', attachments: [] });
+		assert.equal(mock.commandCalls.some(call => call.id === 'becoder.beacon.chat.focus'), false);
+	} finally { mock.commandHandlers.set(contextId, native); await stop().catch(() => undefined); }
+});
+
 test('disposing the only view while restoring does not record a placeholder or keep a lease', async () => {
 	const { native, start, stop } = setup();
 	const held = gate(), reading = gate();

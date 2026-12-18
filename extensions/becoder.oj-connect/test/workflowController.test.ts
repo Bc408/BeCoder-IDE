@@ -16,34 +16,31 @@ import { OperationError } from '../src/operationError';
 
 const snapshot = { uri: 'file:///C:/cpp/luogu/P1001.cpp', fileName: 'P1001.cpp', version: 3, family: 'cpp' as const, source: 'first\r\n稿\r\n' };
 
-for (const callback of ['onRecord', 'onEvaluationEnd'] as const) {
-	for (const synchronous of [false, true]) {
-		test('observation callbacks may throw or reject without controlling delivery: ' + callback + ', synchronous=' + synchronous, async () => {
-			const f = fixture(); let calls = 0;
-			f.host[callback] = () => { calls++; if (synchronous) { throw new Error('observation failed'); } return Promise.reject(new Error('observation failed')); };
-			const prepare = f.luogu.prepare;
-			f.luogu.prepare = async (...args) => {
-				const session = await prepare(...args);
-				return { ...session, send: async (input, progress, signal) => {
-					progress({ phase: 'confirming', message: '', evaluation: { problem: args[0], phase: 'judging', attemptId: 'observation', codeLength: '1 B' } });
-					const result = await session.send(input, progress, signal);
-					if (result.kind !== 'record') { throw new Error('expected record'); }
-					return { ...result, observed: { attemptId: 'observation', snapshot: { ref: result.record, phase: 'finished', rawStatus: 'AC', sourceVerification: 'matched' } } };
-				} };
-			};
-			assert.strictEqual((await f.controller.submit(snapshot))?.kind, 'record');
-			await new Promise(resolve => setImmediate(resolve));
-			assert.strictEqual(calls, 1); assert.strictEqual(f.released(), 1); assert.strictEqual(f.records.length, 1);
-		});
-	}
+for (const synchronous of [false, true]) {
+	test('observation callbacks may throw or reject without controlling delivery: onRecord, synchronous=' + synchronous, async () => {
+		const f = fixture(); let calls = 0;
+		f.host.onRecord = () => { calls++; if (synchronous) { throw new Error('observation failed'); } return Promise.reject(new Error('observation failed')); };
+		const prepare = f.luogu.prepare;
+		f.luogu.prepare = async (...args) => {
+			const session = await prepare(...args);
+			return { ...session, send: async (input, progress, signal) => {
+				progress({ phase: 'confirming', message: '', evaluation: { problem: args[0], phase: 'judging', attemptId: 'observation', codeLength: '1 B' } });
+				const result = await session.send(input, progress, signal);
+				if (result.kind !== 'record') { throw new Error('expected record'); }
+				return { ...result, observed: { attemptId: 'observation', snapshot: { ref: result.record, phase: 'finished', rawStatus: 'AC', sourceVerification: 'matched' } } };
+			} };
+		};
+		assert.strictEqual((await f.controller.submit(snapshot))?.kind, 'record');
+		await new Promise(resolve => setImmediate(resolve));
+		assert.strictEqual(calls, 1); assert.strictEqual(f.released(), 1); assert.strictEqual(f.records.length, 1);
+	});
 }
 
 for (const completion of ['cancelled', 'unconfirmed', 'send-error'] as const) {
-	test('pending evaluation end cannot delay resource cleanup: ' + completion, async () => {
-		const f = fixture(), publication = Promise.withResolvers<void>(), sending = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
+	test('a failing progress display cannot prevent resource cleanup: ' + completion, async () => {
+		const f = fixture(), sending = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
 		let settled = false, observed = 0;
-		f.host.onEvaluationEnd = () => publication.promise;
-		f.host.onEvaluation = () => { observed++; };
+		f.host.beginEvaluation = () => { observed++; throw new Error('preview failed'); };
 		f.host.runWithProgress = (_name, operation) => operation(() => { throw new Error('display failed'); });
 		const prepare = f.luogu.prepare;
 		f.luogu.prepare = async (...args) => {
@@ -63,7 +60,7 @@ for (const completion of ['cancelled', 'unconfirmed', 'send-error'] as const) {
 			sending.resolve(); await new Promise(resolve => setImmediate(resolve));
 			assert.strictEqual(settled, true); assert.strictEqual(observed, 1); assert.strictEqual(f.released(), 1);
 			assert.strictEqual(f.cancelled(), completion === 'cancelled' ? 1 : 0);
-		} finally { publication.resolve(); sending.resolve(); await checked; }
+		} finally { sending.resolve(); await checked; }
 	});
 }
 function fixture() {
@@ -176,6 +173,23 @@ test('Lanqiao opens its pending view only after preparation and upgrades only af
 	assert.deepStrictEqual(events, ['sending', 'judging', 'record', 'released']);
 	assert.deepStrictEqual(f.records, [record]);
 });
+
+for (const kind of ['record', 'unconfirmed'] as const) {
+	test('a different problem cannot take over a preview or register a pending ' + kind, async () => {
+		const f = fixture(), other = luoguProblem('P1002')!, finished: unknown[] = [];
+		const prepare = f.luogu.prepare;
+		f.host.beginEvaluation = () => ({ update() { }, finish(outcome) { finished.push(outcome); return false; } });
+		f.luogu.prepare = async (...args) => ({ ...await prepare(...args), send: async (_input, progress) => {
+			progress({ phase: 'sending', message: '' });
+			return kind === 'record' ? { kind, record: { problem: other, id: '22', url: 'https://www.luogu.com.cn/record/22' } }
+				: { kind, problem: other, attemptId: 'other', message: 'pending' };
+		} });
+		await assert.rejects(f.controller.submit(snapshot), (error: unknown) => error instanceof OperationError && error.delivery === 'unconfirmed');
+		assert.deepStrictEqual(finished, [undefined], 'stop the preview without handing it the unrelated receipt');
+		assert.deepStrictEqual(f.records, []);
+		assert.strictEqual(f.released(), 1);
+	});
+}
 
 test('a closed submission preview suppresses reopening on a late formal receipt', async () => {
 	const f = fixture(), problem = { site: 'lanqiao' as const, nativeId: '254', url: 'https://www.lanqiao.cn/problems/254/learning/' };
@@ -323,12 +337,13 @@ test('a native receipt and its fallback result panel keep the same observation a
 	assert.deepStrictEqual(opened[0][5], { ref: opened[0][0], phase: 'finished', rawStatus: 'WA', sourceVerification: 'mismatch' }, 'the fallback panel receives the verified first snapshot');
 });
 
-test('native evaluation evidence is independent of a closed preview and keeps the acquisition scope', async () => {
+test('native progress is displayed but never published as a verdict', async () => {
 	const f = fixture(), problem = { site: 'lanqiao' as const, nativeId: '254', url: 'https://www.lanqiao.cn/problems/254/learning/' };
 	const scope = { slot: 'chosen', root: 'C:/cpp', workspaceIdentity: 'root-one', rootSelectionEpoch: 1 };
 	const evidence: unknown[][] = [];
-	Object.assign(f.host, { onEvaluation: (...args: unknown[]) => evidence.push(args) });
-	f.host.beginEvaluation = () => ({ update() { throw new Error('preview closed'); }, finish: () => false });
+	f.host.onRecord = (...args) => { evidence.push(args); };
+	const phases: string[] = [];
+	f.host.beginEvaluation = first => { phases.push(first.phase); return { update(next) { phases.push(next.phase); }, finish: () => false }; };
 	const evaluation = { problem, phase: 'judging' as const, codeLength: '1 B', attemptId: 'native-attempt' };
 	const adapter: OjAdapter = { ...f.luogu, site: 'lanqiao', prepare: async () => ({ languages: [{ id: 'cpp', label: 'C++17', family: 'cpp' }], hasDraft: false,
 		send: async (_input, progress) => {
@@ -338,8 +353,9 @@ test('native evaluation evidence is independent of a closed preview and keeps th
 		}, cancel: async () => { }, dispose: async () => { }
 	}) };
 	Object.assign(f.host, { adapters: [adapter] });
-	await Reflect.apply(f.controller.submit, f.controller, [{ ...snapshot, uri: 'file:///C:/cpp/lanqiao/254.cpp' }, problem, scope]);
-	assert.deepStrictEqual(evidence, [['native-attempt', evaluation, 'file:///C:/cpp/lanqiao/254.cpp', scope]]);
+	await f.controller.submit({ ...snapshot, uri: 'file:///C:/cpp/lanqiao/254.cpp' }, problem, scope);
+	assert.deepStrictEqual(phases, ['sending', 'judging']);
+	assert.deepStrictEqual(evidence, []);
 });
 
 test('AtCoder compiler choices persist across controllers and an expired choice asks again', async () => {
@@ -360,7 +376,7 @@ test('AtCoder compiler choices persist across controllers and an expired choice 
 
 test('the statement language selector and keyboard submission use the same preference', async () => {
 	const f = fixture();
-	f.controller.selectLanguage('luogu', 'cpp', '28:o2');
+	await f.controller.selectLanguage('luogu', 'cpp', '28:o2');
 	await f.controller.submit(snapshot);
 	assert.strictEqual(f.selected(), 0);
 	assert.strictEqual(f.sent[0].languageId, '28:o2');

@@ -59,7 +59,7 @@ const server = createServer(async (req, res) => {
 			res.end(await readFile(path.resolve('resources', req.url.slice(1))));
 		} else if (req.url === '/') {
 			res.setHeader('Content-Type', 'text/html; charset=utf-8');
-			res.end(`<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-fixture' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src https:; connect-src 'self'; worker-src blob:;"><link rel="stylesheet" href="/katex.min.css"><link rel="stylesheet" href="/webview.css"></head><body><main id="app"></main><script nonce="fixture">window.__OJ_STATE__=${JSON.stringify(bootstrapState ?? state).replace(/</g, '\\u003c')};window.__hostState__=${JSON.stringify(state).replace(/</g, '\\u003c')};window.__messages=[];window.__defaultLinkOpens=[];${linkBridge}window.acquireVsCodeApi=()=>({postMessage:m=>{window.__messages.push(m);if(m.action==='ready'){window.__readyRequested=true;if(!${deferReady})window.dispatchEvent(new MessageEvent('message',{data:{type:'state',state:window.__hostState__}}));return;}if(m.uuid && m.data.action==='renderContent'){window.__renderContent(m.data.content,m.data.format).then(data=>window.dispatchEvent(new MessageEvent('message',{data:{uuid:m.uuid,data}})));return;}if(m.uuid){if(m.data.action==='selectLanguage')window.__OJ_STATE__.languageId=m.data.languageId;setTimeout(()=>{window.dispatchEvent(new MessageEvent('message',{data:{type:'state',state:window.__OJ_STATE__}}));window.dispatchEvent(new MessageEvent('message',{data:{uuid:m.uuid}}));},0);}}});</script><script nonce="fixture" src="/webview.js"></script></body></html>`);
+			res.end(`<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-fixture' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src https:; connect-src 'self'; worker-src blob:;"><link rel="stylesheet" href="/katex.min.css"><link rel="stylesheet" href="/webview.css"></head><body><main id="app"></main><script nonce="fixture">window.__OJ_STATE__=${JSON.stringify(bootstrapState ?? state).replace(/</g, '\\u003c')};window.__hostState__=${JSON.stringify(state).replace(/</g, '\\u003c')};window.__messages=[];window.__defaultLinkOpens=[];${linkBridge}window.acquireVsCodeApi=()=>({postMessage:m=>{window.__messages.push(m);if(m.action==='ready'){window.__readyRequested=true;if(!${deferReady})window.dispatchEvent(new MessageEvent('message',{data:{type:'state',state:window.__hostState__}}));return;}if(m.uuid && m.data.action==='renderContent'){window.__renderContent(m.data.content,m.data.format).then(data=>window.dispatchEvent(new MessageEvent('message',{data:{uuid:m.uuid,data}})));return;}if(m.uuid){if(m.data.action==='selectLanguage'){if(window.__holdCompiler){window.__heldCompiler=m;return;}window.__OJ_STATE__.languageId=m.data.languageId;}setTimeout(()=>{window.dispatchEvent(new MessageEvent('message',{data:{type:'state',state:window.__OJ_STATE__}}));window.dispatchEvent(new MessageEvent('message',{data:{uuid:m.uuid}}));},0);}}});</script><script nonce="fixture" src="/webview.js"></script></body></html>`);
 		} else {
 			const filename = req.url.slice(1);
 			if (!/^(webview\.(js|css)|syntax-worker\.js|onig\.wasm|grammars\/[a-f0-9]+\.json|katex\.min\.css|fonts\/[a-zA-Z0-9_.-]+)$/.test(filename)) { res.writeHead(404).end(); return; }
@@ -267,11 +267,11 @@ try {
 				assert.doesNotMatch(detailText, /test\s*\d|pretest|1\s*\/\s*21|42|points/i, 'no testcase or score details in visible, hover or accessible verdict');
 				assert.equal(await page.locator('.record-verdict .spinner').count(), state.tracking ? 1 : 0);
 			}
-			state.tracking = false; state.canRetry = true; state.message = 'Continue querying; no code will be resent.';
+			state.tracking = false; state.message = 'Continue querying; no code will be resent.';
 			await updateAcmState(); await page.locator('.notice').waitFor();
 			assert.equal(await page.getByRole('button', { name: localLabels.continueQuery }).count(), 0);
 			assert.equal(await page.locator('.spinner').count(), 0);
-			state.message = undefined; state.canRetry = false; state.snapshot.phase = 'finished'; state.snapshot.rawStatus = 'AC';
+			state.message = undefined; state.snapshot.phase = 'finished'; state.snapshot.rawStatus = 'AC';
 			await updateAcmState(); await page.waitForFunction(() => document.querySelector('.record-verdict')?.textContent === 'Accepted');
 			await page.setViewportSize({ width: 520, height: 650 });
 			await page.addStyleTag({ content: 'body { background:#252931;--vscode-editor-background:#252931;--vscode-editor-foreground:#bbb;--vscode-foreground:#bbb;--vscode-font-size:14px;--vscode-font-family:Segoe UI,sans-serif;--vscode-textLink-foreground:#4daafc; }' });
@@ -348,13 +348,13 @@ try {
 			cfRecord,
 			{ problem: { site: 'nowcoder', nativeId: 'problem/18204', url: 'https://ac.nowcoder.com/acm/problem/18204' }, id: '55', url: 'https://ac.nowcoder.com/acm/contest/view-submission?submissionId=55' }
 		]) {
-			state = { kind: 'record', labels: text, sourceName: 'solution.cpp', record, tracking: false, canRetry: true, message: 'Read failed' };
+			state = { kind: 'record', labels: text, sourceName: 'solution.cpp', record, tracking: false, message: 'Read failed' };
 			await page.goto(url); await page.locator('.record-verdict').waitFor();
 			assert.equal(await page.locator('.record-verdict').textContent(), text.resultUnavailable, 'a stopped initial read never claims it is still running');
 			assert.equal(await page.locator('.spinner').count(), 0);
 			assert.equal(await page.getByRole('button', { name: text.continueQuery, exact: true }).count(), 0);
 			await page.screenshot({ path: path.join(output, record.problem.site + '-stopped-initial-' + (text === labels ? 'zh' : 'en') + '.png'), fullPage: true });
-			state = { ...state, tracking: true, canRetry: false, message: undefined };
+			state = { ...state, tracking: true, message: undefined };
 			await page.goto(url); await page.locator('.record-verdict .spinner').waitFor();
 			assert.equal(await page.locator('.record-verdict').textContent(), text.tracking);
 			state = { ...state, tracking: false, snapshot: { ref: record, phase: 'finished', rawStatus: 'CE', compileSucceeded: false, sourceVerification: 'unavailable' } };
@@ -730,9 +730,23 @@ try {
 			await page.getByRole('combobox', { name: pageLabels.submissionLanguage, exact: true }).locator('option[value=""]').waitFor({ state: 'attached' });
 			assert.equal(await page.getByRole('combobox', { name: pageLabels.submissionLanguage, exact: true }).inputValue(), '', 'an unavailable explicit preference is represented by an empty selection');
 		}
-		await page.getByRole('combobox', { name: pageLabels.submissionLanguage, exact: true }).selectOption('two');
-		assert.deepEqual(await page.evaluate(() => window.__messages.at(-1).data), { action: 'selectLanguage', languageId: 'two' });
-		await page.getByRole('button', { name: pageLabels.submit + ' ' + state.sourceName, exact: true }).click();
+		const compilerControl = page.getByRole('combobox', { name: pageLabels.submissionLanguage, exact: true });
+		const submitControl = page.getByRole('button', { name: pageLabels.submit + ' ' + state.sourceName, exact: true });
+		await page.evaluate(() => { window.__holdCompiler = true; });
+		await compilerControl.selectOption('two');
+		assert.deepEqual(await page.evaluate(() => window.__heldCompiler.data), { action: 'selectLanguage', languageId: 'two' });
+		assert.ok(await compilerControl.isDisabled());
+		assert.ok(await submitControl.isDisabled(), 'a pending compiler choice cannot dispatch the previous language');
+		await page.evaluate(() => {
+			window.__holdCompiler = false;
+			const { data, uuid } = window.__heldCompiler;
+			window.__OJ_STATE__ = { ...window.__OJ_STATE__, languageId: data.languageId };
+			window.dispatchEvent(new MessageEvent('message', { data: { type: 'state', state: window.__OJ_STATE__ } }));
+			window.dispatchEvent(new MessageEvent('message', { data: { uuid } }));
+		});
+		await page.waitForFunction(() => document.querySelector('.submissionControls select:enabled')?.value === 'two');
+		assert.equal(await page.evaluate(() => window.__messages.at(-1).data.action), 'selectLanguage', 'saving does not send code');
+		await submitControl.click();
 		assert.deepEqual(await page.evaluate(() => window.__messages.at(-1).data), { action: 'submit' });
 		for (const dark of [true, false]) {
 			await page.evaluate(dark => { document.body.dataset.vscodeThemeKind = dark ? 'vscode-dark' : 'vscode-light'; }, dark);
@@ -870,7 +884,7 @@ try {
 		assert.equal(await page.evaluate(() => window.__copied), state.snapshot.compileMessage, 'compiler output copy preserves whitespace');
 		assert.equal(await compiler.getByRole('alert').count(), 0);
 		await page.screenshot({ path: path.join(output, `${site}-record.png`), fullPage: true });
-		state = { ...state, message: 'Connection stopped', canRetry: true };
+		state = { ...state, message: 'Connection stopped' };
 		await page.goto(url); await page.locator('.notice').waitFor();
 		assert.equal(await page.getByRole('button', { name: '继续查询', exact: true }).count(), 0);
 		if (site === 'luogu') {
@@ -885,7 +899,7 @@ try {
 			}
 		}
 		if (site === 'atcoder') {
-			state = { ...state, message: undefined, canRetry: false, snapshot: { ref: record, phase: 'finished', rawStatus: 'CE', compileSucceeded: false, compileMessage: './Main.cpp:4: error: cin was not declared\n  ^~~\n', sourceVerification: 'unavailable' } };
+			state = { ...state, message: undefined, snapshot: { ref: record, phase: 'finished', rawStatus: 'CE', compileSucceeded: false, compileMessage: './Main.cpp:4: error: cin was not declared\n  ^~~\n', sourceVerification: 'unavailable' } };
 			await page.goto(url); await page.locator('pre').waitFor();
 			assert.equal(await page.locator('.record-verdict').getAttribute('title'), 'Compile Error');
 			assert.equal(await page.locator('.spinner').count(), 0);
@@ -1124,7 +1138,7 @@ try {
 		assert.equal(await page.getByRole('button', { name: labels.continueQuery, exact: true }).count(), 0);
 		assert.equal(await page.locator('.spinner').count(), 0);
 	} finally { chooseQuery?.(undefined); explicitPanel.dispose(); state = retainedState; }
-	state.canRetry = true; state.message = translations['Could not update this record: {0} Use the notification to continue querying; no code will be resent.'].replace('{0}', '网络暂时不可用。');
+	state.message = translations['Could not update this record: {0} Use the notification to continue querying; no code will be resent.'].replace('{0}', '网络暂时不可用。');
 	await updateLanqiao(); await page.locator('.notice').waitFor();
 	assert.equal(await page.locator('.record-verdict').textContent(), 'Accepted');
 	assert.equal(await page.locator('.testcase').count(), 2, 'a failed refresh retains the verified point cards');
@@ -1145,13 +1159,13 @@ try {
 			const columns = await page.locator('.record-info > div > :last-child').evaluateAll(elements => elements.map(element => element.getBoundingClientRect().x));
 			assert.ok(columns.every(value => value === columns[0]), 'metadata values retain a common left edge');
 			assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'narrow metadata and long IDs do not overflow horizontally');
-			state.tracking = false; state.canRetry = true; state.message = 'Official result temporarily unavailable. Continue querying; no code will be resent.';
+			state.tracking = false; state.message = 'Official result temporarily unavailable. Continue querying; no code will be resent.';
 			await updateLanqiao(); await page.locator('.notice').waitFor();
 			assert.equal(await page.getByRole('button', { name: localLabels.continueQuery }).count(), 0);
 			assert.equal(await page.locator('.testcase').count(), 1, 'failed result reads retain the known report');
 			assert.equal(await page.locator('.spinner').count(), 0, 'stopped reads do not leave a busy indicator running');
 			await page.screenshot({ path: path.join(output, `lanqiao-result-read-stopped-${locale}-${width}.png`), fullPage: true });
-			state.message = undefined; state.canRetry = false;
+			state.message = undefined;
 			state.snapshot = { ref: lanqiaoRecord, phase: 'finished', rawStatus: 'WA', sourceVerification: 'matched', language: 'Official C++', codeLength: '180 B', groups: [{ name: 'Test Cases', rows: [['1', 'WA', '3 ms', '2 kb']] }] };
 			await updateLanqiao(); await page.waitForFunction(() => document.querySelector('.record-verdict')?.textContent === 'Wrong Answer');
 			assert.ok((await page.locator('.record-info').textContent()).includes('180B'), 'official size takes precedence over submitted metadata');

@@ -9,7 +9,7 @@ import type { OjAdapter } from '../adapters/adapter';
 import type { LoginSummary, SiteId } from '../domain';
 import { openAccount, loginRows, loginPresentation, sites, type LoginRow } from './loginModel';
 import { loginContent } from './loginContent';
-import { userError } from '../messages';
+import { siteNames, userError } from '../messages';
 
 export class LoginView implements vscode.WebviewViewProvider, vscode.Disposable {
 	private rows: LoginRow[];
@@ -30,7 +30,7 @@ export class LoginView implements vscode.WebviewViewProvider, vscode.Disposable 
 		this.view = view;
 		const resources = vscode.Uri.joinPath(this.context.extensionUri, 'resources');
 		view.webview.options = { enableScripts: true, localResourceRoots: [resources] };
-		const names = { luogu: vscode.l10n.t('Luogu'), atcoder: 'AtCoder', codeforces: 'Codeforces', nowcoder: vscode.l10n.t('Nowcoder'), lanqiao: vscode.l10n.t('Lanqiao') };
+		const names = siteNames();
 		const icons = Object.fromEntries(sites.map(site => [site, view.webview.asWebviewUri(vscode.Uri.joinPath(resources, site + (site === 'luogu' || site === 'codeforces' ? '.svg' : '.png'))).toString()])) as Record<SiteId, string>;
 		view.webview.html = loginContent(this.rows, names, this.states, icons, view.webview.cspSource, randomBytes(20).toString('hex'), { enabled: this.acmMode(), label: vscode.l10n.t('ACM Mode') }, { enabled: this.groupByContest(), label: vscode.l10n.t('Create Subfolders for Contests') }, { enabled: this.statementOnLeft(), label: vscode.l10n.t('Show Statement on the Left') }, this.checks, this.confirmation);
 		this.subscriptions.push(view.webview.onDidReceiveMessage((message: unknown) => {

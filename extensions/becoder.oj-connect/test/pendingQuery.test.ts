@@ -70,7 +70,7 @@ test('snapshot failure releases its registered collection without escaping accep
 	assert.deepStrictEqual(f.collectionEvents.map(event => event.operation), ['begin', 'end']);
 });
 
-async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeaconCollectionScope; scopeError?: boolean; importRoot?: string; confirmedSend?: boolean; failCapture?: boolean; captureError?: string; endError?: string; sourceUri?: string; sourcePath?: string; workspaceRoot?: string; directories?: Partial<SiteDirectories>; outside?: boolean; statementPublication?: ReturnType<typeof deferred<void>>; statementError?: string; publication?: ReturnType<typeof deferred<void>>; verification?: RecordSnapshot['sourceVerification']; association?: string; hasDraft?: boolean; recordState?: 'invalid' | 'unreadable' | 'local'; associationPending?: ReturnType<typeof deferred<{ url: string } | undefined>> } = {}) {
+async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeaconCollectionScope; scopeError?: boolean; importRoot?: string; confirmedSend?: boolean; release?: ReturnType<typeof deferred<void>>; failCapture?: boolean; captureError?: string; endError?: string; sourceUri?: string; sourcePath?: string; workspaceRoot?: string; directories?: Partial<SiteDirectories>; outside?: boolean; statementPublication?: ReturnType<typeof deferred<void>>; statementError?: string; publication?: ReturnType<typeof deferred<void>>; verification?: RecordSnapshot['sourceVerification']; association?: string; hasDraft?: boolean; recordState?: 'invalid' | 'unreadable' | 'local'; associationPending?: ReturnType<typeof deferred<{ url: string } | undefined>> } = {}) {
 	const Module = require('module'), original = Module._load;
 	const commands = new Map<string, (...args: any[]) => Promise<any>>();
 	let problemActions!: ProblemActions;
@@ -174,6 +174,7 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 				if (id === '_becoder.cph.importSamplesForSource') { presentationOrder.push('cph'); if (blockedSamples) { throw new Error('unsaved-samples'); } imports.push(args[0]); return true; }
 				if (id.endsWith('.prepare')) { prepared.push(args[0] as ProblemRef); return { handle: 'prepared', languages: [{ id: lanqiao ? 'cpp' : '27', family: 'cpp', label: lanqiao ? 'C++（g++17）' : 'C++' }], hasDraft: !!options.hasDraft }; }
 				if (id.endsWith('.send')) { sentInputs.push(args[1]); attempts++; if (options.confirmedSend) { previews.at(-1)!.closed = true; return record('a'.repeat(24)); } return { kind: 'unconfirmed', problem: prepared.at(-1) ?? problem, attemptId: 'attempt-' + attempts, message: 'Connection lost' }; }
+				if (id.endsWith('.release')) { await options.release?.promise; return; }
 				if (id.endsWith('.reconcile')) { const result = deferred<SubmissionOutcome>(); queries.push({ attemptId: String(args[0]), result }); return result.promise; }
 				if (id.endsWith('.readProblem')) { readTargets.push(args[0]); const result = deferred<ProblemDocument>(); reads.push(result); return result.promise; }
 				if (id.endsWith('.loginSummary')) { return { site: id.includes('.luogu.') ? 'luogu' : 'atcoder', state: 'unknown' }; }
@@ -258,7 +259,7 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 		translate: (source: StatementRead, signal: AbortSignal) => problemActions.translateStatement!(source, 'zh-CN', signal, () => { }),
 		retryTranslation: (source: StatementRead, signal: AbortSignal) => (problemActions.retryTranslation as (ref: ProblemRef, target: 'zh-CN', signal: AbortSignal) => Promise<void>)(source.ref, 'zh-CN', signal),
 		translationJobs, translationRetries,
-		submitProblem: (document: ProblemDocument) => problemActions.submit(source as unknown as Parameters<ProblemActions['submit']>[0], document),
+		submitProblem: (document: ProblemDocument) => problemActions.submit(async () => source as unknown as import('vscode').TextDocument, document),
 		importBrowser: (document: ProblemDocument, presentation?: unknown) => commands.get('_becoder.ojConnect.importFromBrowser')!(document, undefined, undefined, undefined, presentation),
 		removeSource: () => { missingSource = true; },
 		failRecordOpen: () => { failRecordOpen = true; },
@@ -554,6 +555,7 @@ test('an explicit query retains its side preference while reconciling a closed p
 	const submitting = f.submit(); await f.settle(); f.notices[0].resolve(undefined); await submitting;
 	f.previews[0].closed = true;
 	const querying = f.query(); await f.settle();
+	assert.deepStrictEqual(f.layouts, [], 'a closed preview must not refocus the editor before a receipt exists');
 	f.setStatementOnLeft(true);
 	f.queries[0].result.resolve(f.record('6aff1ff717e87398a15a4abf')); await querying;
 	assert.deepStrictEqual(f.recordPresentations, [{ statementOnLeft: false }], 'changing the setting while waiting applies only to the next explicit action');
@@ -1008,6 +1010,43 @@ test('closing an existing problem while its association loads prevents a late re
 	assert.deepStrictEqual(f.shown.map(value => value.title), ['initial', 'new request']);
 });
 
+test('a receipt confirmed during session release cannot become pending again', async t => {
+	const release = deferred<void>();
+	const f = await fixture(t, false, { release });
+	const submitting = f.submit(); await f.settle();
+	try {
+		const query = f.query(); await f.settle();
+		assert.strictEqual(f.queries.length, 1);
+		f.queries[0].result.resolve(f.record('44')); await query;
+		assert.deepStrictEqual(f.previews[0].adopted, [f.record('44').record]);
+	} finally { release.resolve(); await f.settle(); f.notices[0]?.resolve(undefined); await submitting; }
+	assert.deepStrictEqual(f.notices.map(item => item.message), []);
+	await f.query();
+	assert.strictEqual(f.queries.length, 1);
+	assert.strictEqual(f.sentInputs.length, 1);
+});
+
+for (const result of ['failed', 'unconfirmed'] as const) {
+	test('a query that remains ' + result + ' during session release owns the only recovery notification', async t => {
+		const release = deferred<void>();
+		const f = await fixture(t, false, { release });
+		const submitting = f.submit(); await f.settle();
+		try {
+			const query = f.query(); await f.settle();
+			const first = f.queries[0];
+			if (result === 'failed') { first.result.reject(new Error('offline')); }
+			else { first.result.resolve({ kind: 'unconfirmed', problem: f.prepared[0], attemptId: first.attemptId, message: 'pending' }); }
+			await query;
+		} finally { release.resolve(); await submitting; }
+		assert.deepStrictEqual(f.notices.map(item => item.actions), [['Continue Querying']]);
+		f.notices[0].resolve('Continue Querying'); await f.settle();
+		assert.deepStrictEqual(f.queries.map(item => item.attemptId), ['attempt-1', 'attempt-1']);
+		f.queries[1].result.resolve(f.record('44')); await f.settle();
+		assert.deepStrictEqual(f.previews[0].adopted, [f.record('44').record]);
+		assert.strictEqual(f.sentInputs.length, 1);
+	});
+}
+
 test('an old receipt query cannot clear a newer pending attempt', async t => {
 	const f = await fixture(t);
 	const first = f.submit(); await f.settle(); f.notices[0].resolve(undefined); await first;
@@ -1026,12 +1065,62 @@ test('each receipt notification queries its own attempt', async t => {
 	const f = await fixture(t);
 	const first = f.submit(); await f.settle();
 	const second = f.submit(); await f.settle();
+	assert.notStrictEqual(f.notices[0].message, f.notices[1].message, 'the host merges identical notifications even when callbacks differ');
+	assert.match(f.notices[0].message, /P1001/);
+	assert.doesNotMatch(f.notices[0].message, /attempt-1|C:/);
 	f.notices[0].resolve('Continue Querying'); await f.settle();
 	assert.strictEqual(f.queries[0].attemptId, 'attempt-1');
 	f.queries[0].result.resolve(f.record('11')); await first;
 	f.notices[1].resolve('Continue Querying'); await f.settle();
 	assert.strictEqual(f.queries[1].attemptId, 'attempt-2');
 	f.queries[1].result.resolve(f.record('22')); await second;
+});
+
+test('a same-problem observation for another attempt cannot adopt the panel or publish a verdict', async t => {
+	const f = await fixture(t, true, { scope: { slot: 'chosen', root: 'C:/practice', workspaceIdentity: 'root', rootSelectionEpoch: 1 } });
+	await f.submit();
+	const querying = f.query(); await f.settle();
+	const other = f.record('b'.repeat(24));
+	f.queries[0].result.resolve({ ...other, observed: { ...other.observed!, attemptId: 'other-attempt' } });
+	await querying;
+	assert.strictEqual(f.previews[0].adopted.length, 0);
+	assert.strictEqual(f.captures.length, 0);
+	assert.match(f.notices.at(-1)!.message, /could not be confirmed/);
+	const retry = f.query(); await f.settle();
+	f.queries[1].result.resolve(f.record('a'.repeat(24))); await retry;
+	assert.strictEqual(f.previews[0].adopted.length, 1);
+	assert.strictEqual(f.sentInputs.length, 1);
+});
+
+test('a permanently unavailable receipt ends only its own query and retires its previous notification', async t => {
+	const f = await fixture(t);
+	await f.submit();
+	const querying = f.query(); await f.settle();
+	await f.submit();
+	f.queries[0].result.reject(new Error('luogu-attempt-unavailable')); await querying;
+	assert.match(f.warnings.at(-1)!, /submission history/i);
+	assert.doesNotMatch(f.warnings.at(-1)!, /no code was submitted|continue querying/i);
+	f.notices[0].resolve('Continue Querying'); await f.settle();
+	const latest = f.query(); await f.settle();
+	assert.deepStrictEqual(f.queries.map(query => query.attemptId), ['attempt-1', 'attempt-2']);
+	f.queries[1].result.resolve(f.record('22')); await latest;
+	await f.query(); assert.strictEqual(f.queries.length, 2);
+	assert.strictEqual(f.sentInputs.length, 2);
+});
+
+test('signing in keeps a manual continuation for the same receipt and never auto-queries', async t => {
+	const f = await fixture(t);
+	await f.submit(); f.notices[0].resolve('Continue Querying'); await f.settle();
+	f.queries[0].result.reject(new Error('luogu-login-required')); await f.settle();
+	assert.deepStrictEqual(f.notices[1].actions, ['Sign In', 'Continue Querying']);
+	f.notices[1].resolve('Sign In'); await f.settle();
+	assert.strictEqual(f.queries.length, 1);
+	assert.deepStrictEqual(f.notices[2].actions, ['Continue Querying']);
+	f.notices[2].resolve('Continue Querying'); await f.settle();
+	assert.deepStrictEqual(f.queries.map(query => query.attemptId), ['attempt-1', 'attempt-1']);
+	f.queries[1].result.resolve(f.record('11')); await f.settle();
+	assert.deepStrictEqual(f.previews[0].adopted, [f.record('11').record]);
+	assert.strictEqual(f.sentInputs.length, 1);
 });
 
 test('overlapping queries for one closed preview share a single reconciliation and record open', async t => {

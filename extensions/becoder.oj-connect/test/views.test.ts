@@ -44,7 +44,7 @@ for (const family of ['cpp', 'c'] as const) {
 			const panels = new ProblemPanel({}, {
 				preferredLanguage: () => undefined, resolveSource: async () => { lookups.push(false); return fresh; },
 				loadLanguages: () => new Promise(resolve => { catalogue = resolve; }),
-				submit: async (document: unknown) => { submitted.push(document); }, importCph: async () => { imported.push(fresh.uri.toString()); }
+				submit: async (resolve: () => Promise<unknown>) => { submitted.push(await resolve()); }, importCph: async () => { imported.push(fresh.uri.toString()); }
 			});
 			await panels.open({ ref: { site: 'atcoder', nativeId: 'abc086/abc086_a', url: 'https://atcoder.jp/contests/abc086/tasks/abc086_a' }, title: 'Product', bodies: [], samples: [], limits: [], interactive: false }, source.uri.toString(), source);
 			source.isClosed = true;
@@ -257,7 +257,7 @@ test('record tracking ends independently of its capture finish', async () => {
 		const ref: RecordRef = { problem: { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' }, id: '11', url: 'https://www.luogu.com.cn/record/11' };
 		const snapshot: RecordSnapshot = { ref, phase: 'finished', rawStatus: 'AC', sourceVerification: 'matched' };
 		const panels = new RecordPanel({}, [{ site: 'luogu', readRecord: async () => ++reads === 1 ? snapshot : reading.promise }], async () => undefined, async () => undefined, undefined,
-			() => ({ accept() { }, finish: () => { finishes++; return finishes === 1 ? saving.promise : Promise.reject(new Error('finish failed')); } }));
+			() => ({ accept() { throw new Error('capture failed'); }, finish: () => { finishes++; return finishes === 1 ? saving.promise : Promise.reject(new Error('finish failed')); } }));
 		await panels.open(ref); await new Promise(resolve => setImmediate(resolve));
 		const capture = captures[0];
 		assert.strictEqual(capture.state.tracking, false);
@@ -302,11 +302,9 @@ test('Luogu stopped results retain their snapshot, offer a manual query, and ign
 			assert.strictEqual(reads, 1);
 			assert.deepStrictEqual(capture.state.snapshot, snapshot);
 			assert.strictEqual(capture.state.tracking, false);
-			assert.strictEqual(capture.state.canRetry, true);
 			assert.match(capture.state.message!, rawStatus === 'N/A' ? /hidden/ : /unrecognized/);
 			const continuing = capture.action({ action: 'continueQuery' });
 			assert.strictEqual(capture.state.tracking, true);
-			assert.strictEqual(capture.state.canRetry, false);
 			resolve({ ...snapshot, phase: 'finished', rawStatus: 'AC' }); await continuing;
 			assert.strictEqual(capture.state.snapshot!.rawStatus, 'AC');
 			assert.strictEqual(reads, 2);
@@ -341,13 +339,14 @@ test('webview state cannot terminate its script and actions cannot inject a sour
 
 test('pending Lanqiao views upgrade in place, keep retries GET-only, and ignore closed or settled updates', async t => {
 	const Module = require('module'), original = Module._load;
+	const updates: Partial<PanelState>[] = [];
 	const captures: { state: PanelState; action: (value: PanelAction) => Promise<void>; close(): void }[] = [];
 	const modulePath = require.resolve('../src/views/recordPanel'); delete require.cache[modulePath];
 	Module._load = function (id: string, ...args: unknown[]) {
 		if (id === 'vscode') { return { window: { showWarningMessage: async () => undefined }, Uri: URI, l10n: { t: (value: string) => value } }; }
 		if (id === './webview') { return { labels: () => ({}), Panel: class {
 			constructor(_context: unknown, readonly state: PanelState, action: (value: PanelAction) => Promise<void>, private close: () => void) { captures.push({ state, action, close }); }
-			update(value: Partial<PanelState>) { Object.assign(this.state, value); } reveal() { } dispose() { this.close(); }
+			update(value: Partial<PanelState>) { updates.push(value); Object.assign(this.state, value); } reveal() { } dispose() { this.close(); }
 		} }; }
 		return original.call(this, id, ...args);
 	};
@@ -368,8 +367,10 @@ test('pending Lanqiao views upgrade in place, keep retries GET-only, and ignore 
 		assert.strictEqual(captures[0].state.record, undefined); assert.strictEqual(captures[0].state.snapshot, undefined);
 		assert.strictEqual(captures[0].state.message, undefined, 'normal verification stays in the verdict row');
 		const report = { ...initial, phase: 'confirming' as const, language: 'C++（g++17）', groups: [{ name: 'Test Cases', rows: [['1', 'AC', '0 ms', '0 kb']] }] };
-		first.update(report);
+		first.update(report); updates.length = 0;
 		assert.strictEqual(first.finish({ kind: 'record', record, observed: { attemptId: 'confirmed-attempt', snapshot: result } }), false, 'the preview owns presentation and suppresses later generic reopening'); await panels.open(record);
+		assert.strictEqual(updates.length, 1, 'record identity, verified verdict and stopped spinner arrive in one update');
+		assert.strictEqual(updates[0].tracking, false);
 		const adoptedSubmission = captures[0].state.submission;
 		assert.deepStrictEqual(adoptedSubmission, report, 'formal identity adoption cannot clear known report data while the result read is pending');
 		assert.strictEqual((captures[0].state as PanelState).record?.id, record.id);
@@ -378,7 +379,9 @@ test('pending Lanqiao views upgrade in place, keep retries GET-only, and ignore 
 		assert.deepStrictEqual(facts, [], 'displaying the already observed snapshot cannot publish it twice');
 		first.update({ ...initial, phase: 'sending', attemptId: 'stale-progress' });
 		const refresh = captures[0].action({ action: 'continueQuery' });
+		updates.length = 0;
 		resolveFirst(result); await refresh;
+		assert.strictEqual(updates.length, 1, 'a final read does not resend its full result to stop the spinner');
 		await new Promise(resolve => setImmediate(resolve));
 		assert.strictEqual(captureAttempts[0], 'confirmed-attempt', 'the adopted page shares the native observation identity for mismatch notifications');
 		assert.strictEqual(captures.length, 1, 'formal confirmation reuses the same page');
@@ -392,7 +395,7 @@ test('pending Lanqiao views upgrade in place, keep retries GET-only, and ignore 
 		assert.strictEqual(closed.state.record, undefined); assert.strictEqual(closed.state.submission?.phase, 'preparing');
 		const third = panels.beginEvaluation(initial, ''), pending = captures.at(-1)!;
 		third.finish({ kind: 'unconfirmed', problem, attemptId: 'attempt', message: 'pending' });
-		assert.strictEqual(pending.state.tracking, false); assert.strictEqual(pending.state.canRetry, true);
+		assert.strictEqual(pending.state.tracking, false);
 		await pending.action({ action: 'continueQuery' }); await new Promise(resolve => setImmediate(resolve));
 		assert.strictEqual(queries, 1); assert.strictEqual(pending.state.snapshot?.rawStatus, 'AC');
 		assert.strictEqual(captureAttempts.at(-1), 'attempt', 'continued receipt queries retain the unconfirmed attempt even without a progress milestone');
@@ -402,7 +405,7 @@ test('pending Lanqiao views upgrade in place, keep retries GET-only, and ignore 
 		fourth.finish({ kind: 'record', record }); await new Promise(resolve => setImmediate(resolve));
 		assert.deepStrictEqual(stopped.state.submission, report, 'a failed first result read cannot remove an already visible report');
 		assert.strictEqual(stopped.state.snapshot, undefined);
-		assert.strictEqual(stopped.state.tracking, false); assert.strictEqual(stopped.state.canRetry, true);
+		assert.strictEqual(stopped.state.tracking, false);
 		assert.match(stopped.state.message!, /notification to continue querying; no code will be resent/);
 		unavailable.dispose();
 		const seeded = new RecordPanel({}, [{ site: 'lanqiao', readRecord: async () => { throw new Error('lanqiao-request-failed'); } }], async () => { }, async () => { });
@@ -412,7 +415,6 @@ test('pending Lanqiao views upgrade in place, keep retries GET-only, and ignore 
 		assert.deepStrictEqual(ready.state.snapshot, result);
 		await ready.action({ action: 'continueQuery' });
 		assert.deepStrictEqual(ready.state.snapshot, result, 'a failed explicit refresh keeps the verified result');
-		assert.strictEqual(ready.state.canRetry, true);
 		assert.match(ready.state.message!, /Could not update/);
 		const layout = Promise.withResolvers<undefined>(), oldRead = Promise.withResolvers<RecordSnapshot>();
 		const refreshing = new RecordPanel({}, [{ site: 'lanqiao', readRecord: () => oldRead.promise }], async () => { }, async () => { }, undefined, undefined, () => layout.promise);
@@ -810,7 +812,7 @@ test('reopening a statement replaces content and action data while retaining sou
 			preferredLanguage: () => undefined, selectLanguage: async () => { if (deferSetting) { await new Promise<void>(resolve => { finishSetting = resolve; }); } },
 			resolveSource: async () => source,
 			loadLanguages: (_problem: unknown, signal: AbortSignal) => new Promise(resolve => reads.push({ signal, resolve })),
-			submit: async (source: unknown, problem: unknown) => { actions.push({ source, problem }); },
+			submit: async (resolve: () => Promise<unknown>, problem: unknown) => { actions.push({ source: await resolve(), problem }); },
 			importCph: async (problem: unknown) => { actions.push({ source, problem }); }
 		}, preferences);
 		const ref = { site: 'atcoder', nativeId: 'abc086/abc086_a', url: 'https://atcoder.jp/contests/abc086/tasks/abc086_a' };
@@ -888,7 +890,6 @@ test('record read failures keep the original ID and direct recovery to querying 
 		await panels.open(ref); await new Promise(resolve => setImmediate(resolve));
 		const capture = captures[0];
 		assert.strictEqual(capture.state.tracking, false);
-		assert.strictEqual(capture.state.canRetry, true);
 		assert.strictEqual(capture.state.snapshot, undefined);
 		assert.match(capture.state.message!, /Sign in to Codeforces/);
 		assert.match(capture.state.message!, /notification to continue querying/);
@@ -934,7 +935,11 @@ test('open statement panels and the first submission picker keep the language di
 	Module._load = function (id: string, ...args: unknown[]) { return id === 'vscode' ? mock : original.call(this, id, ...args); };
 	try {
 		const { ProblemPanel } = require('../src/views/problemPanel');
-		const panels = new ProblemPanel({ extensionUri: 'extension' }, { preferredLanguage: () => preferred, selectLanguage: (_site: string, _family: string, id: string) => { preferred = id; } });
+		const panels = new ProblemPanel({ extensionUri: 'extension' }, {
+			preferredLanguage: () => preferred, selectLanguage: (_site: string, _family: string, id: string) => { preferred = id; panels.refreshPreferences(); },
+			resolveSource: async () => ({ uri: URI.file(path.join(root, 'a.cpp')), languageId: 'cpp' }),
+			submit: async (resolve: () => Promise<unknown>) => { await resolve(); }
+		});
 		try {
 			const options = [{ id: '20', label: 'C++20', family: 'cpp' }, { id: '23', label: 'C++23', family: 'cpp' }];
 			const ref = { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' };
@@ -943,8 +948,15 @@ test('open statement panels and the first submission picker keep the language di
 				const uri = URI.file(file).toString(), source = { uri: URI.file(file), languageId: 'cpp', isClosed: false };
 				await panels.open({ ref: { ...ref, nativeId, url: 'https://www.luogu.com.cn/problem/' + nativeId }, title: 'A+B', languages: options, bodies: [], samples: [], limits: [], interactive: false }, uri, source);
 			}
+			receives[0]({ action: 'submit' }); await new Promise(resolve => setImmediate(resolve));
+			panels.updateLanguages(ref, structuredClone(options));
+			panels.refreshPreferences();
+			assert.deepStrictEqual(posted.map(messages => messages.length), [0, 0], 'unchanged submission controls do not retransmit either full statement');
+			panels.updateLanguages(ref, [{ ...options[0], label: 'Updated C++20' }, options[1]]);
+			assert.strictEqual(posted[0].length, 1, 'a real compiler change updates its statement once');
 			receives[0]({ action: 'selectLanguage', languageId: '23' }); await new Promise(resolve => setImmediate(resolve));
 			assert.strictEqual(preferred, '23'); assert.strictEqual(posted[1].at(-1)!.state.languageId, '23');
+			assert.deepStrictEqual(posted.map(messages => messages.length), [2, 1], 'the settings event already updated each panel once');
 			// Live options supplied after login replace an initially anonymous statement's options.
 			await panels.updateLanguage(ref, [{ id: '26', label: 'C++26', family: 'cpp' }], '26');
 			assert.strictEqual(posted[0].at(-1)!.state.languages.length, 1);

@@ -4,9 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { fileURLToPath } from 'url';
-import { type ISourceSnapshot, type ProblemRef, type LanguageOption, type SubmissionProgress, type SubmissionEvaluation, type SubmissionOutcome, type RecordRef, type RecordSnapshot, validateProblemRef, validateRecordRef, validateOutcome } from './domain';
+import { type ISourceSnapshot, type ProblemRef, type LanguageOption, type SubmissionProgress, type SubmissionEvaluation, type SubmissionOutcome, type RecordRef, type RecordSnapshot, validateProblemRef, validateOutcome } from './domain';
 import type { OjAdapter, SubmissionSession } from './adapters/adapter';
-import { resolveProblem } from './problemResolver';
+import { resolveProblem, sameProblem } from './problemResolver';
 import type { SiteDirectories, SiteId } from './settings';
 import { OperationError } from './operationError';
 import { defaultLanguage, type OjPreferences } from './preferences';
@@ -26,23 +26,32 @@ export interface SubmissionHost {
 	openRecord(record: RecordRef, sourceUri: string, scope?: IBeaconCollectionScope, attemptId?: string, presentation?: ImportPresentation, initial?: RecordSnapshot): Promise<void>;
 	/** Returning false from finish means the preview owns presentation; do not reopen it later. */
 	beginEvaluation?(value: SubmissionEvaluation, sourceUri: string, scope?: IBeaconCollectionScope, presentation?: ImportPresentation): { update(value: SubmissionEvaluation): void; finish(outcome?: SubmissionOutcome): boolean | void };
-	onEvaluation?(attemptId: string, evaluation: SubmissionEvaluation, sourceUri: string, scope: IBeaconCollectionScope | undefined): void;
 	onRecord?(record: RecordSnapshot, sourceUri: string, scope: IBeaconCollectionScope | undefined, attemptId: string): void | PromiseLike<void>;
-	onEvaluationEnd?(attemptId: string): void | PromiseLike<void>;
 }
 interface Request { controller: AbortController; session?: SubmissionSession; cancellation?: Promise<void>; cleanup?: Promise<void> }
 
 function observe(operation: () => void | PromiseLike<void>): void {
 	try { void Promise.resolve(operation()).catch(() => undefined); }
-	catch { /* Fact storage and its cleanup do not control delivery or presentation. */ }
+	catch { /* Fact storage does not control delivery or presentation. */ }
 }
 
 export class SubmissionController {
 	private active: Request | undefined;
+	private readonly compilerWrites = new Map<string, { id: string; done: Promise<void> }>();
 	private disposed = false;
 	constructor(private readonly host: SubmissionHost, private readonly preferences: OjPreferences) { }
 	preferredLanguage(site: SiteId, family: 'c' | 'cpp'): string | undefined { return this.preferences.language(site, family); }
-	async selectLanguage(site: SiteId, family: 'c' | 'cpp', languageId: string): Promise<void> { await this.preferences.selectLanguage(site, family, languageId); }
+	async selectLanguage(site: SiteId, family: 'c' | 'cpp', languageId: string): Promise<void> {
+		const key = site + '.' + family;
+		const writing = this.compilerWrites.get(key);
+		if (writing?.id === languageId) { return writing.done; }
+		if (writing) { throw new Error('Still saving the compiler selection. Try again when it finishes.'); }
+		const done = this.preferences.selectLanguage(site, family, languageId)
+			.catch(() => { throw new Error('oj-connect-compiler-save-failed'); })
+			.finally(() => this.compilerWrites.delete(key));
+		this.compilerWrites.set(key, { id: languageId, done });
+		return done;
+	}
 	assertAvailable(): void {
 		if (this.disposed) { throw new OperationError('prepare', 'not-sent', 'OJ Connect is stopped.'); }
 		if (this.active) { throw new OperationError('prepare', 'not-sent', 'A submission is already in progress.'); }
@@ -57,7 +66,6 @@ export class SubmissionController {
 		const signal = request.controller.signal;
 		let evaluation: ReturnType<NonNullable<SubmissionHost['beginEvaluation']>> | undefined;
 		let sendStarted = false;
-		const attempts = new Set<string>();
 		this.active = request;
 		try {
 			const resolution = explicitProblem ? { kind: 'problem' as const, problem: validateProblemRef(explicitProblem) } : resolveProblem(filePath, this.host.directories(), this.host.adapters, this.host.workspaceRoot?.(filePath));
@@ -67,17 +75,23 @@ export class SubmissionController {
 			if (!problem) { return undefined; }
 			validateProblemRef(problem);
 			onProblemResolved?.(problem);
+			const compilerKey = problem.site + '.' + snapshot.family;
+			const checkCompiler = () => {
+				if (this.compilerWrites.has(compilerKey)) { throw new OperationError('prepare', 'not-sent', 'Still saving the compiler selection. Try again when it finishes.'); }
+				return this.preferredLanguage(problem.site, snapshot.family);
+			};
+			checkCompiler();
 			const adapter = this.host.adapters.find(candidate => candidate.site === problem.site);
 			if (!adapter) { throw new OperationError('prepare', 'not-sent', 'This site is not available: ' + problem.site); }
 			return await this.host.runWithProgress(snapshot.fileName, async progress => {
-				request.session = await adapter.prepare(problem, snapshot.uri, progress, signal);
+				request.session = await adapter.prepare(problem, snapshot.uri, signal);
 				signal.throwIfAborted();
 				const session = request.session;
+				const saved = checkCompiler();
 				this.host.onLanguages?.(problem, session.languages);
 				signal.throwIfAborted();
 				const options = session.languages.filter(option => option.family === snapshot.family);
 				if (!options.length) { throw new OperationError('prepare', 'not-sent', 'No matching language is currently available.'); }
-				const saved = this.preferredLanguage(adapter.site, snapshot.family);
 				let languageId = resolveCompiler(adapter.site, snapshot.family, saved, options);
 				if (saved === undefined && !this.preferences.hasLanguagePreference(adapter.site, snapshot.family)) { languageId = defaultLanguage(options, snapshot.family, adapter.site)?.id; }
 				if (!options.some(option => option.id === languageId)) { languageId = await this.host.chooseLanguage(options, snapshot.fileName, adapter.site, problem); }
@@ -87,38 +101,39 @@ export class SubmissionController {
 				const replaceDraft = session.hasDraft ? await this.host.confirmDraft(snapshot.fileName) : false;
 				signal.throwIfAborted();
 				if (session.hasDraft && !replaceDraft) { return undefined; }
-				if (this.preferredLanguage(adapter.site, snapshot.family) !== languageId) { await this.selectLanguage(adapter.site, snapshot.family, languageId); }
+				const current = this.preferredLanguage(adapter.site, snapshot.family);
+				if (current !== saved && current !== languageId) { throw new OperationError('prepare', 'not-sent', 'The compiler selection changed. Check the compiler and submit again.'); }
+				// A live catalogue can already be saving the same verified numeric ID.
+				if (current !== languageId || this.compilerWrites.has(compilerKey)) { await this.selectLanguage(adapter.site, snapshot.family, languageId); }
+				const selected = checkCompiler();
 				signal.throwIfAborted();
 				// Preparation, language selection and draft confirmation may all outlive a source association.
 				if (verifyBeforeSend) { await verifyBeforeSend(problem); signal.throwIfAborted(); }
+				if (checkCompiler() !== selected) { throw new OperationError('prepare', 'not-sent', 'The compiler selection changed. Check the compiler and submit again.'); }
 				let outcome: SubmissionOutcome;
 				let revealRecord = true;
 				try {
 					sendStarted = true;
 					outcome = await session.send({ snapshot, languageId, replaceDraft }, value => {
-						try { progress(value); } catch { /* Display updates cannot interrupt fact observation. */ }
+						try { progress(value); } catch { /* Display updates cannot interrupt delivery. */ }
 						const next: SubmissionEvaluation | undefined = value.evaluation ?? (value.phase === 'sending' || value.phase === 'confirming' ? {
-							problem, phase: value.phase, language: options.find(option => option.id === languageId)!.label, codeLength: new TextEncoder().encode(snapshot.source).length + ' B'
+							problem, phase: value.phase, language: options.find(option => option.id === languageId)!.label, codeLength: Buffer.byteLength(snapshot.source) + ' B'
 						} : undefined);
 						if (signal.aborted || this.disposed || !next || next.problem.url !== problem.url || next.problem.site !== problem.site || next.problem.nativeId !== problem.nativeId) { return; }
-						if (next.attemptId && next.phase !== 'preparing') {
-							attempts.add(next.attemptId);
-							try { this.host.onEvaluation?.(next.attemptId, next, snapshot.uri, scope); } catch { /* Fact observation does not control delivery or presentation. */ }
-						}
 						try {
 							if (evaluation) { evaluation.update(next); }
 							else { evaluation = this.host.beginEvaluation?.(next, snapshot.uri, scope, presentation); }
 						} catch { /* A preview failure cannot interrupt an already dispatched submission. */ }
 					}, signal);
 					outcome = validateOutcome(outcome);
+					// A valid receipt for a different problem must never reach the preview or pending-query owner.
+					const target = outcome.kind === 'record' ? outcome.record.problem : outcome.kind === 'unconfirmed' ? outcome.problem : undefined;
+					if (target && (!sameProblem(target, problem) || target.url !== problem.url)) {
+						throw new OperationError('confirm', 'unconfirmed', outcome.kind === 'record' ? 'The returned record belongs to a different problem.' : 'The submission receipt could not be confirmed.');
+					}
 					if (outcome.kind === 'record' && outcome.observed) {
-						try {
-							const record = validateRecordRef(outcome.record);
-							if (record.problem.url === problem.url && record.problem.nativeId === problem.nativeId && outcome.observed.snapshot.ref.url === record.url) {
-								const observed = outcome.observed;
-								observe(() => this.host.onRecord?.(observed.snapshot, snapshot.uri, scope, observed.attemptId));
-							}
-						} catch { /* Already acquired facts are independent of preview ownership and storage failures. */ }
+						const observed = outcome.observed;
+						observe(() => this.host.onRecord?.(observed.snapshot, snapshot.uri, scope, observed.attemptId));
 					}
 					try { revealRecord = evaluation?.finish(outcome) !== false; } catch { /* The formal receipt remains authoritative if its preview closed. */ }
 					evaluation = undefined;
@@ -137,17 +152,14 @@ export class SubmissionController {
 				if (this.disposed) { return undefined; }
 				if (outcome.kind === 'not-sent') { signal.throwIfAborted(); }
 				if (outcome.kind === 'record') {
-					const record = validateRecordRef(outcome.record);
-					if (record.problem.url !== problem.url || record.problem.nativeId !== problem.nativeId) { throw new OperationError('confirm', 'unconfirmed', 'The returned record belongs to a different problem.'); }
+					const record = outcome.record;
 					// A confirmed receipt no longer needs the sending page or submission lock.
 					await this.releaseSession(request);
 					if (this.active === request) { this.active = undefined; }
 					if (this.disposed || !revealRecord) { return outcome; }
 					try { await this.host.openRecord(record, snapshot.uri, scope, outcome.observed?.attemptId, presentation, outcome.observed?.snapshot); }
 					catch (error) { throw new OperationError('track', 'record', error instanceof Error ? error.message : String(error), record); }
-				} else if (outcome.kind === 'unconfirmed') {
-					if (validateProblemRef(outcome.problem).url !== problem.url || !outcome.attemptId) { throw new OperationError('confirm', 'unconfirmed', 'The submission receipt could not be confirmed.'); }
-				} else if (outcome.kind !== 'not-sent' && outcome.kind !== 'rejected') { throw new OperationError('confirm', 'unconfirmed', 'The submission receipt could not be confirmed.'); }
+				}
 				return outcome;
 			});
 		} catch (error) {
@@ -156,7 +168,6 @@ export class SubmissionController {
 			if (!sendStarted && !(error instanceof OperationError)) { throw new OperationError('prepare', 'not-sent', error instanceof Error ? error.message : String(error)); }
 			throw error;
 		} finally {
-			for (const attemptId of attempts) { observe(() => this.host.onEvaluationEnd?.(attemptId)); }
 			try { evaluation?.finish(); } catch { /* Cleanup must still release the one-use sending session. */ }
 			try {
 				if (request.session) {

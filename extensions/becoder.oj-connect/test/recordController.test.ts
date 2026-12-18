@@ -77,6 +77,17 @@ test('AtCoder stops local tracking after two minutes and continues querying the 
 	assert.deepStrictEqual(updates, ['WJ', 'WJ', 'WJ', 'AC']);
 });
 
+test('closing a result synchronously inside the adapter read does not wait for a late response', async () => {
+	const owner = new AbortController(), reading = Promise.withResolvers<RecordSnapshot>();
+	let settled = false;
+	const controller = new RecordController(async () => { owner.abort(); return reading.promise; });
+	const tracking = controller.track(ref, () => assert.fail('closed result updated'), owner.signal).then(() => { settled = true; });
+	try {
+		await new Promise(resolve => setImmediate(resolve));
+		assert.strictEqual(settled, true);
+	} finally { reading.resolve({ ref, phase: 'finished', rawStatus: 'AC', sourceVerification: 'matched' }); await tracking; }
+});
+
 test('closing an AtCoder result during a pending read ignores the late result', async () => {
 	const record: RecordRef = { problem: { site: 'atcoder', nativeId: 'abc086/abc086_a', url: 'https://atcoder.jp/contests/abc086/tasks/abc086_a' }, id: '55', url: 'https://atcoder.jp/contests/abc086/submissions/55' };
 	let finish!: (value: RecordSnapshot) => void;

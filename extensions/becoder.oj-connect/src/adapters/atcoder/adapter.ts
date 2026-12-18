@@ -51,7 +51,7 @@ export class AtCoderAdapter implements OjAdapter {
 		} finally { signal.removeEventListener('abort', cancel); await cancellation; }
 	}
 	async reconcile(attemptId: string, signal: AbortSignal): Promise<SubmissionOutcome> { signal.throwIfAborted(); return this.host.reconcile(attemptId); }
-	async prepare(problem: ProblemRef, sourceUri: string, _progress: Parameters<OjAdapter['prepare']>[2], signal: AbortSignal): Promise<SubmissionSession> {
+	async prepare(problem: ProblemRef, sourceUri: string, signal: AbortSignal): Promise<SubmissionSession> {
 		this.problem(problem);
 		return prepareSubmissionSession(signal, {
 			acquire: () => this.host.openTask(problem.url, sourceUri),

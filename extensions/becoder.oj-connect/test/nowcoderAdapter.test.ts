@@ -46,7 +46,7 @@ test('Nowcoder session sends its exact snapshot through an opaque lease and rele
 		loginSummary: async () => ({ site: 'nowcoder', state: 'unknown' }), reconcile: async () => { throw new Error('unused'); }
 	};
 	const adapter = new NowcoderAdapter(host), signal = new AbortController().signal;
-	const session = await adapter.prepare(problem, 'file:///18204.cpp', () => undefined, signal);
+	const session = await adapter.prepare(problem, 'file:///18204.cpp', signal);
 	const input = { snapshot: { uri: 'file:///18204.cpp', fileName: '18204.cpp', family: 'cpp' as const, version: 1, source: 'chosen source\n' }, languageId: '2', replaceDraft: false };
 	assert.strictEqual((await session.send(input, () => undefined, signal)).kind, 'record');
 	await assert.rejects(session.send(input, () => undefined, signal), /consumed/);
@@ -72,7 +72,7 @@ function lifecycleFixture() {
 for (const operation of ['cancel', 'dispose'] as const) {
 	test('repeated cancellation and disposal share the pending promise: ' + operation, async () => {
 		const f = lifecycleFixture(), gate = Promise.withResolvers<void>();
-		const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, () => undefined, new AbortController().signal);
+		const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, new AbortController().signal);
 		const method = operation === 'cancel' ? 'cancel' : 'release';
 		let calls = 0, settled = false;
 		f.host[method] = () => { calls++; return gate.promise; };
@@ -88,7 +88,7 @@ for (const operation of ['cancel', 'dispose'] as const) {
 	for (const synchronous of [false, true]) {
 		test('failed cleanup remains one waitable result: ' + operation + ', synchronous=' + synchronous, async () => {
 			const f = lifecycleFixture(), failure = new Error('cleanup failed');
-			const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, () => undefined, new AbortController().signal);
+			const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, new AbortController().signal);
 			const method = operation === 'cancel' ? 'cancel' : 'release';
 			let calls = 0, first: Promise<void> | undefined;
 			f.host[method] = () => { calls++; if (synchronous) { throw failure; } return Promise.reject(failure); };
@@ -109,7 +109,7 @@ for (const operation of ['cancel', 'dispose'] as const) {
 for (const action of ['abort', 'cancel', 'dispose'] as const) {
 	test('initial progress cancellation prevents native dispatch: ' + action, async () => {
 		const f = lifecycleFixture(), controller = new AbortController();
-		const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, () => undefined, controller.signal);
+		const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, controller.signal);
 		let cleanup: Promise<void> | undefined;
 		try {
 			await assert.rejects(session.send(f.input, () => {
@@ -123,7 +123,7 @@ for (const action of ['abort', 'cancel', 'dispose'] as const) {
 
 test('progress errors cannot lose an official receipt', async () => {
 	const f = lifecycleFixture(), signal = new AbortController().signal;
-	const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, () => undefined, signal);
+	const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, signal);
 	try {
 		assert.deepStrictEqual(await session.send(f.input, () => { throw new Error('display failed'); }, signal), f.outcome);
 		assert.strictEqual(f.calls.sends, 1);
@@ -132,7 +132,7 @@ test('progress errors cannot lose an official receipt', async () => {
 
 test('reentrant progress cannot duplicate delivery', async () => {
 	const f = lifecycleFixture(), signal = new AbortController().signal;
-	const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, () => undefined, signal);
+	const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, signal);
 	let reentrant: Promise<unknown> | undefined;
 	try {
 		assert.deepStrictEqual(await session.send(f.input, () => {
@@ -147,11 +147,11 @@ test('reentrant progress cannot duplicate delivery', async () => {
 test('late preparation retains its release boundary and pre-aborted preparation acquires nothing', async () => {
 	const f = lifecycleFixture(), controller = new AbortController();
 	controller.abort();
-	await assert.rejects(f.adapter.prepare(f.problem, f.input.snapshot.uri, () => undefined, controller.signal), error => error === controller.signal.reason);
+	await assert.rejects(f.adapter.prepare(f.problem, f.input.snapshot.uri, controller.signal), error => error === controller.signal.reason);
 	assert.strictEqual(f.calls.acquires, 0);
 	const gate = Promise.withResolvers<typeof f.prepared>(), next = new AbortController();
 	f.host.prepare = () => gate.promise;
-	const preparing = f.adapter.prepare(f.problem, f.input.snapshot.uri, () => undefined, next.signal);
+	const preparing = f.adapter.prepare(f.problem, f.input.snapshot.uri, next.signal);
 	const rejected = assert.rejects(preparing, error => error === next.signal.reason);
 	try { next.abort(); } finally { gate.resolve(f.prepared); await rejected; }
 	assert.strictEqual(f.calls.releases, 1);

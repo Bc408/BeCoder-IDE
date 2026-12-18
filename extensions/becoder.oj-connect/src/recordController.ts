@@ -17,6 +17,9 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 interface TrackingOptions { intervalMs?: number; timeoutMs?: number; now?: () => number; sleep?: (ms: number, signal: AbortSignal) => Promise<void> }
 
 export class RecordController {
+	static isTerminal(snapshot: RecordSnapshot): boolean {
+		return snapshot.phase === 'finished' || (snapshot.ref.problem.site === 'luogu' && snapshot.phase === 'unknown');
+	}
 	constructor(private readonly read: (record: RecordRef, signal: AbortSignal) => Promise<RecordSnapshot>, private readonly options: TrackingOptions = {}) { }
 	async track(input: RecordRef, onUpdate: (value: RecordSnapshot) => void, signal: AbortSignal): Promise<void> {
 		const ref = validateRecordRef(input);
@@ -32,12 +35,16 @@ export class RecordController {
 				let abort!: () => void;
 				let value: RecordSnapshot;
 				try {
-					value = await Promise.race([this.read(ref, combined), new Promise<never>((_resolve, reject) => { abort = () => reject(combined.reason); combined.addEventListener('abort', abort, { once: true }); })]);
+					const cancelled = new Promise<never>((_resolve, reject) => {
+						abort = () => reject(combined.reason);
+						combined.addEventListener('abort', abort, { once: true });
+					});
+					value = await Promise.race([cancelled, this.read(ref, combined)]);
 				} finally { combined.removeEventListener('abort', abort); }
 				combined.throwIfAborted();
 				const snapshot = validateRecordForRef(ref, value);
 				onUpdate(snapshot);
-				if (snapshot.phase === 'finished' || (ref.problem.site === 'luogu' && snapshot.phase === 'unknown')) { return; }
+				if (RecordController.isTerminal(snapshot)) { return; }
 				await (this.options.sleep ?? pause)(this.options.intervalMs ?? (ref.problem.site === 'atcoder' ? snapshot.pollAfterMs : undefined) ?? 2000, combined);
 			}
 			combined.throwIfAborted();

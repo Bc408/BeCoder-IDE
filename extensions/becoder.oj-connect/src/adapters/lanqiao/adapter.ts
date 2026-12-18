@@ -3,7 +3,7 @@
  *  Licensed under the GPL-3.0-or-later license. See LICENSE in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { ProblemRef, ProblemDocument, ProblemReadOptions, RecordRef, RecordSnapshot, LoginSummary, SubmissionOutcome, ILanqiaoPrepared, ILanqiaoSourcePayload, ILanqiaoProgress } from 'becoder-oj-connect';
+import type { ProblemRef, ProblemDocument, ProblemReadOptions, RecordRef, RecordSnapshot, LoginSummary, SubmissionOutcome, SubmissionEvaluation, ILanqiaoPrepared, ILanqiaoSourcePayload, ILanqiaoProgress } from 'becoder-oj-connect';
 import type { OjAdapter, SubmissionSession } from '../adapter';
 import { prepareSubmissionSession } from '../submissionSession';
 import { lanqiaoProblem } from './task';
@@ -32,7 +32,7 @@ export class LanqiaoAdapter implements OjAdapter {
 		if (value.ref.url !== problem.url) { throw new Error('lanqiao-problem-mismatch'); } return value;
 	}
 	async loginSummary(signal: AbortSignal): Promise<LoginSummary> { signal.throwIfAborted(); const value = await this.host.loginSummary(signal); signal.throwIfAborted(); return value; }
-	async prepare(problem: ProblemRef, sourceUri: string, _progress: Parameters<OjAdapter['prepare']>[2], signal: AbortSignal): Promise<SubmissionSession> {
+	async prepare(problem: ProblemRef, sourceUri: string, signal: AbortSignal): Promise<SubmissionSession> {
 		this.problem(problem);
 		let stopProgress: (() => void) | undefined;
 		return prepareSubmissionSession(signal, {
@@ -42,24 +42,27 @@ export class LanqiaoAdapter implements OjAdapter {
 			release: prepared => { stopProgress?.(); return this.host.release(prepared.handle); },
 			inspect: async prepared => {
 				const languages = validateLanguageCatalogue({ languages: prepared.languages }, 'lanqiao').languages;
-				const evaluation = (input: Parameters<SubmissionSession['send']>[0]) => ({ problem, language: languages.find(option => option.id === input.languageId)!.label, codeLength: new TextEncoder().encode(input.snapshot.source).length + ' B' });
+				let details: Pick<SubmissionEvaluation, 'problem' | 'language' | 'codeLength'>;
+				const evaluation = (input: Parameters<SubmissionSession['send']>[0]) => details ??= {
+					problem, language: languages.find(option => option.id === input.languageId)!.label, codeLength: Buffer.byteLength(input.snapshot.source) + ' B'
+				};
 				const host = this.host;
 				return {
 					languages, hasDraft: false,
 					sendingProgress: input => ({ phase: 'sending', message: 'Submitting to Lanqiao.', evaluation: { ...evaluation(input), phase: 'sending' } }),
 					async send(input, progress, signal) {
-						const details = evaluation(input);
+						const submitted = evaluation(input);
 						const reportProgress = (value: ILanqiaoProgress) => {
-							progress({ phase: value.phase === 'sending' ? 'sending' : 'confirming', message: value.phase === 'sending' ? 'Submitting to Lanqiao.' : 'Waiting for the Lanqiao result.', evaluation: { ...details, ...value } });
+							progress({ phase: value.phase === 'sending' ? 'sending' : 'confirming', message: value.phase === 'sending' ? 'Submitting to Lanqiao.' : 'Waiting for the Lanqiao result.', evaluation: { ...submitted, ...value } });
 						};
 						let running = true, timer: ReturnType<typeof setTimeout> | undefined, previous = '';
 						stopProgress = () => { running = false; clearTimeout(timer); };
 						const readProgress = async () => {
 							try {
 								const value = await host.readProgress(prepared.handle);
-								if (running && !signal.aborted && value && JSON.stringify(value) !== previous) {
-									previous = JSON.stringify(value);
-									reportProgress(value);
+								if (running && !signal.aborted && value) {
+									const current = JSON.stringify(value);
+									if (current !== previous) { previous = current; reportProgress(value); }
 								}
 							} catch { /* Display updates cannot change submission delivery or its receipt. */ }
 							if (running && !signal.aborted) { timer = setTimeout(() => { void readProgress(); }, 250); }

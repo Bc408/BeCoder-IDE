@@ -5,6 +5,11 @@
 
 import * as vscode from 'vscode';
 import { OperationError } from './operationError';
+export function siteNames() {
+	return { luogu: vscode.l10n.t('Luogu'), atcoder: 'AtCoder', codeforces: 'Codeforces', nowcoder: vscode.l10n.t('Nowcoder'), lanqiao: vscode.l10n.t('Lanqiao') };
+}
+
+const verificationCancelled = 'Verification cancelled. No submission was accepted.';
 function errorCode(error: unknown): string {
 	// CPH rechecks the exact record while an import awaits confirmation. Never display raw error text.
 	if (error instanceof Error) {
@@ -21,6 +26,18 @@ function errorCode(error: unknown): string {
 export function userError(error: unknown): string {
 	const message = errorCode(error);
 	if (message === 'A submission is already in progress.') { return vscode.l10n.t('A submission is already in progress.'); }
+	if (message === 'Select a nonempty C/C++ source document.') { return vscode.l10n.t('Select a nonempty C/C++ source document.'); }
+	if (message === 'No matching language is currently available.') { return vscode.l10n.t('No matching language is currently available.'); }
+	if (message === verificationCancelled) { return vscode.l10n.t('Verification cancelled. No submission was accepted.'); }
+	if (message === 'oj-connect-compiler-save-failed') { return vscode.l10n.t('Could not save the compiler selection. Check your settings and select a compiler again.'); }
+	if (message === 'Still saving the compiler selection. Try again when it finishes.') { return vscode.l10n.t('Still saving the compiler selection. Try again when it finishes.'); }
+	if (message === 'The compiler selection changed. Check the compiler and submit again.') { return vscode.l10n.t('The compiler selection changed. Check the compiler and submit again.'); }
+	if (message === 'oj-connect-attempt-unavailable') { return vscode.l10n.t('This attempt can no longer be verified. Check your submission history on the official site before submitting again.'); }
+	if (message === 'The selected language is no longer available.') { return vscode.l10n.t('The selected language is no longer available.'); }
+	if (message === 'The returned record belongs to a different problem.') { return vscode.l10n.t('The returned record belongs to a different problem.'); }
+	if (message === 'oj-connect-invalid-receipt' || message === 'The submission receipt could not be confirmed.') { return vscode.l10n.t('The submission receipt could not be confirmed.'); }
+	if (message === 'Result tracking timed out. Continue querying the existing record.') { return vscode.l10n.t('Result tracking timed out. Continue querying the existing record.'); }
+	if (message === 'oj-connect-invalid-record-receipt') { return vscode.l10n.t('The record identity changed during tracking.'); }
 	if (message === 'OJ Connect is stopped.') { return vscode.l10n.t('OJ Connect is stopped.'); }
 	if (message === 'oj-connect-single-folder-required') { return vscode.l10n.t('Open a single local folder before using Get Problem or statement source actions.'); }
 	if (message === 'oj-connect-source-missing') { return vscode.l10n.t('No matching C/C++ source was found in the current problem directory. Click "Get Problem" on the official problem page, or check the problem directory and filename.'); }
@@ -102,14 +119,16 @@ export function userError(error: unknown): string {
 	return vscode.l10n.t('The website operation stopped. Continue the appropriate action or try again later.');
 }
 
-export async function notifyError(error: unknown, options: { level?: 'error' | 'warning' | 'information'; notSent?: boolean; query?: () => Promise<void>; openBrowser?: () => Promise<void>; current?: () => boolean } = {}): Promise<void> {
+export async function notifyError(error: unknown, options: { level?: 'error' | 'warning' | 'information'; notSent?: boolean; queryLabel?: string; query?: () => Promise<void>; openBrowser?: () => Promise<void>; current?: () => boolean } = {}): Promise<void> {
 	const code = errorCode(error);
 	const login = /^(luogu|atcoder|codeforces|nowcoder|lanqiao)-login-required$/.exec(code)?.[1];
 	const verification = /^(luogu|atcoder|codeforces|nowcoder)-browser-verification-required$/.exec(code)?.[1];
 	const signIn = vscode.l10n.t('Sign In'), browser = vscode.l10n.t('Open in Integrated Browser'), query = vscode.l10n.t('Continue Querying');
 	const actions = [...(login ? [signIn] : verification || options.openBrowser ? [browser] : []), ...(options.query ? [query] : [])];
-	const notSent = options.notSent || error instanceof OperationError && error.delivery === 'not-sent';
-	const message = notSent ? vscode.l10n.t('No code was submitted: {0}', userError(error)) : vscode.l10n.t('OJ Connect: {0}', userError(error));
+	const notSent = code !== verificationCancelled && (options.notSent || error instanceof OperationError && error.delivery === 'not-sent');
+	// The workbench merges notifications with identical text and actions, even for different attempts.
+	const describe = (text: string) => vscode.l10n.t('OJ Connect: {0}', options.queryLabel ? options.queryLabel + ' · ' + text : text);
+	const message = notSent ? vscode.l10n.t('No code was submitted: {0}', userError(error)) : describe(userError(error));
 	const level = login || verification ? 'warning' : options.level ?? 'error';
 	const choice = await (level === 'warning' ? vscode.window.showWarningMessage(message, ...actions) : level === 'information' ? vscode.window.showInformationMessage(message, ...actions) : vscode.window.showErrorMessage(message, ...actions));
 	if (options.current && !options.current()) { return; }
@@ -119,6 +138,12 @@ export async function notifyError(error: unknown, options: { level?: 'error' | '
 		else if (verification && choice === browser) {
 			const urls: Record<string, string> = { luogu: 'https://www.luogu.com.cn/', atcoder: 'https://atcoder.jp/', codeforces: 'https://codeforces.com/', nowcoder: 'https://ac.nowcoder.com/' };
 			await vscode.commands.executeCommand('workbench.action.browser.open', { url: urls[verification], openToSide: true });
-		} else if (options.query && choice === query) { await options.query(); }
-	} catch (next) { await notifyError(next, { ...options, level: 'error', notSent: false }); }
+		} else if (options.query && choice === query) { await options.query(); return; }
+		else { return; }
+		// Opening the login or verification page consumes the original notification, not the attempt.
+		if (options.query && (!options.current || options.current())) {
+			const reminder = describe(vscode.l10n.t('After signing in or completing verification, continue querying here. No code will be resent.'));
+			if (await vscode.window.showWarningMessage(reminder, query) === query && (!options.current || options.current())) { await options.query(); }
+		}
+	} catch (next) { if (!options.current || options.current()) { await notifyError(next, { ...options, level: 'error', notSent: false }); } }
 }

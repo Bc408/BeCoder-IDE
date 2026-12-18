@@ -20,7 +20,7 @@ test('native receipt observations survive transport and adapter validation witho
 		assert.fail('unexpected query: ' + command);
 	});
 	const adapter = new LanqiaoAdapter(host), signal = new AbortController().signal;
-	const session = await adapter.prepare(problem, 'file:///lanqiao/254.cpp', () => { }, signal);
+	const session = await adapter.prepare(problem, 'file:///lanqiao/254.cpp', signal);
 	const outcome = await session.send({ snapshot: { uri: 'file:///lanqiao/254.cpp', family: 'cpp', fileName: '254.cpp', version: 1, source: 'int main(){}' }, languageId: 'cpp', replaceDraft: false }, () => { }, signal);
 	assert.deepStrictEqual(Reflect.get(outcome, 'observed'), observed);
 	assert.deepStrictEqual(Reflect.get(await adapter.reconcile('native-attempt', signal), 'observed'), observed);
@@ -43,7 +43,7 @@ test('Lanqiao adapter carries source family and a fixed unsaved snapshot through
 	assert.strictEqual(adapter.fileName(problem), '254.cpp');
 	assert.strictEqual((await adapter.readProblem(problem, signal, { family: 'c' })).title, 'A+B');
 	assert.deepStrictEqual(reads, ['c']);
-	const session = await adapter.prepare(problem, 'file:///lanqiao/254.c', () => { }, signal);
+	const session = await adapter.prepare(problem, 'file:///lanqiao/254.c', signal);
 	const snapshot = { uri: 'file:///lanqiao/254.c', family: 'c' as const, fileName: '254.c', version: 7, source: '  int main() {}\n' };
 	await session.send({ snapshot, languageId: 'c', replaceDraft: false }, () => { }, signal);
 	await assert.rejects(session.send({ snapshot, languageId: 'c', replaceDraft: false }, () => { }, signal));
@@ -66,7 +66,7 @@ test('Lanqiao progress is delivered while send is pending and late local reads c
 		reconcile: async attemptId => ({ kind: 'unconfirmed', attemptId, problem, message: 'pending' })
 	};
 	const adapter = new LanqiaoAdapter(host), signal = new AbortController().signal;
-	const session = await adapter.prepare(problem, 'file:///lanqiao/254.cpp', () => { }, signal);
+	const session = await adapter.prepare(problem, 'file:///lanqiao/254.cpp', signal);
 	const updates: string[] = [];
 	let delivered!: () => void;
 	const confirming = new Promise<void>(resolve => { delivered = resolve; });
@@ -111,7 +111,7 @@ function lifecycleFixture() {
 for (const operation of ['cancel', 'dispose'] as const) {
 	test('repeated cancellation and disposal share the pending promise: ' + operation, async () => {
 		const f = lifecycleFixture(), gate = Promise.withResolvers<void>();
-		const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, () => undefined, new AbortController().signal);
+		const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, new AbortController().signal);
 		const method = operation === 'cancel' ? 'cancel' : 'release';
 		let calls = 0, settled = false;
 		f.host[method] = () => { calls++; return gate.promise; };
@@ -127,7 +127,7 @@ for (const operation of ['cancel', 'dispose'] as const) {
 	for (const synchronous of [false, true]) {
 		test('failed cleanup remains one waitable result: ' + operation + ', synchronous=' + synchronous, async () => {
 			const f = lifecycleFixture(), failure = new Error('cleanup failed');
-			const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, () => undefined, new AbortController().signal);
+			const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, new AbortController().signal);
 			const method = operation === 'cancel' ? 'cancel' : 'release';
 			let calls = 0, first: Promise<void> | undefined;
 			f.host[method] = () => { calls++; if (synchronous) { throw failure; } return Promise.reject(failure); };
@@ -148,7 +148,7 @@ for (const operation of ['cancel', 'dispose'] as const) {
 for (const action of ['abort', 'cancel', 'dispose'] as const) {
 	test('initial progress cancellation prevents native dispatch: ' + action, async () => {
 		const f = lifecycleFixture(), controller = new AbortController();
-		const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, () => undefined, controller.signal);
+		const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, controller.signal);
 		let cleanup: Promise<void> | undefined;
 		try {
 			await assert.rejects(session.send(f.input, () => {
@@ -162,7 +162,7 @@ for (const action of ['abort', 'cancel', 'dispose'] as const) {
 
 test('progress errors cannot lose an official receipt', async () => {
 	const f = lifecycleFixture(), signal = new AbortController().signal;
-	const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, () => undefined, signal);
+	const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, signal);
 	try {
 		assert.deepStrictEqual(await session.send(f.input, () => { throw new Error('display failed'); }, signal), f.outcome);
 		assert.strictEqual(f.calls.sends, 1);
@@ -171,7 +171,7 @@ test('progress errors cannot lose an official receipt', async () => {
 
 test('reentrant progress cannot duplicate delivery', async () => {
 	const f = lifecycleFixture(), signal = new AbortController().signal;
-	const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, () => undefined, signal);
+	const session = await f.adapter.prepare(f.problem, f.input.snapshot.uri, signal);
 	let reentrant: Promise<unknown> | undefined;
 	try {
 		assert.deepStrictEqual(await session.send(f.input, () => {
@@ -186,11 +186,11 @@ test('reentrant progress cannot duplicate delivery', async () => {
 test('late preparation retains its release boundary and pre-aborted preparation acquires nothing', async () => {
 	const f = lifecycleFixture(), controller = new AbortController();
 	controller.abort();
-	await assert.rejects(f.adapter.prepare(f.problem, f.input.snapshot.uri, () => undefined, controller.signal), error => error === controller.signal.reason);
+	await assert.rejects(f.adapter.prepare(f.problem, f.input.snapshot.uri, controller.signal), error => error === controller.signal.reason);
 	assert.strictEqual(f.calls.acquires, 0);
 	const gate = Promise.withResolvers<typeof f.prepared>(), next = new AbortController();
 	f.host.prepare = () => gate.promise;
-	const preparing = f.adapter.prepare(f.problem, f.input.snapshot.uri, () => undefined, next.signal);
+	const preparing = f.adapter.prepare(f.problem, f.input.snapshot.uri, next.signal);
 	const rejected = assert.rejects(preparing, error => error === next.signal.reason);
 	try { next.abort(); } finally { gate.resolve(f.prepared); await rejected; }
 	assert.strictEqual(f.calls.releases, 1);

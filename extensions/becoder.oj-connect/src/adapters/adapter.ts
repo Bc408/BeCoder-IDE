@@ -19,7 +19,7 @@ export interface OjAdapter {
 	fileName(problem: ProblemRef): string;
 	readProblem(problem: ProblemRef, signal: AbortSignal, options?: ProblemReadOptions): Promise<ProblemDocument>;
 	loginSummary(signal: AbortSignal): Promise<LoginSummary>;
-	prepare(problem: ProblemRef, sourceUri: string, progress: (value: SubmissionProgress) => void, signal: AbortSignal): Promise<SubmissionSession>;
+	prepare(problem: ProblemRef, sourceUri: string, signal: AbortSignal): Promise<SubmissionSession>;
 	readRecord(record: RecordRef, signal: AbortSignal): Promise<RecordSnapshot>;
 	reconcile(attemptId: string, signal: AbortSignal): Promise<SubmissionOutcome>;
 }

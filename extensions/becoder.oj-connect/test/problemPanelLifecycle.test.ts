@@ -124,7 +124,7 @@ for (const requestedAction of ['submit', 'importCph'] as const) {
 					preferredLanguage: () => undefined,
 					loadLanguages: () => read.promise,
 					resolveSource: async () => { reached.resolve(); await gate.promise; return source; },
-					submit: async () => { calls++; },
+					submit: async (resolve: () => Promise<unknown>) => { if (await resolve()) { calls++; } },
 					importCph: async (_problem: unknown, current: () => void) => {
 						reached.resolve(); await gate.promise;
 						try { current(); } catch { return; }

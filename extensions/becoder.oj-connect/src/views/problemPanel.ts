@@ -18,7 +18,7 @@ export interface ProblemActions {
 	preferredLanguage(site: SiteId, family: 'c' | 'cpp'): string | undefined;
 	selectLanguage(site: SiteId, family: 'c' | 'cpp', languageId: string): void | Promise<void>;
 	resolveSource(document: ProblemDocument, assertCurrent: () => void): Promise<vscode.TextDocument>;
-	submit(source: vscode.TextDocument, document: ProblemDocument): Promise<void>;
+	submit(resolveSource: () => Promise<vscode.TextDocument | undefined>, document: ProblemDocument): Promise<void>;
 	importCph(document: ProblemDocument, assertCurrent: () => void): Promise<SourceLayout | void>;
 	openLink(url: string): Promise<void>;
 	loadLanguages?(problem: ProblemRef, signal: AbortSignal): Promise<LanguageCatalogue>;
@@ -34,6 +34,10 @@ interface ProblemPanelEntry {
 	translation?: AbortController;
 	localeSelection?: object;
 }
+function sameLanguages(current: readonly LanguageOption[] | undefined, next: readonly LanguageOption[]): boolean {
+	return current?.length === next.length && current.every((item, index) => item.id === next[index].id && item.family === next[index].family && item.label === next[index].label);
+}
+
 export class ProblemPanel implements vscode.Disposable {
 	private readonly panels = new Map<string, ProblemPanelEntry>();
 	private disposed = false;
@@ -138,10 +142,18 @@ export class ProblemPanel implements vscode.Disposable {
 				case 'cancelTranslation': this.panels.get(key)?.translation?.abort(); panel.update({ translation: undefined }); break;
 				case 'selectLanguage': await this.updateLanguage(document.ref, panel.state.languages ?? [], value.languageId); break;
 				case 'submit': {
-					const currentSource = await this.actions.resolveSource(document, () => { if (!isCurrent()) { throw new DOMException('Import cancelled.', 'AbortError'); } });
-					if (!isCurrent()) { break; }
-					this.setSource(key, currentSource);
-					await this.actions.submit(currentSource, document);
+					await this.actions.submit(async () => {
+						let source: vscode.TextDocument;
+						try {
+							source = await this.actions.resolveSource(document, () => { if (!isCurrent()) { throw new DOMException('Submission cancelled.', 'AbortError'); } });
+						} catch (error) {
+							if (!isCurrent() && error instanceof DOMException && error.name === 'AbortError') { return undefined; }
+							throw error;
+						}
+						if (!isCurrent()) { return undefined; }
+						this.setSource(key, source);
+						return source;
+					}, document);
 					break;
 				}
 				case 'importCph': {
@@ -162,12 +174,15 @@ export class ProblemPanel implements vscode.Disposable {
 	private setSource(key: string, source: vscode.TextDocument): void {
 		const entry = this.panels.get(key);
 		if (!entry) { return; }
-		entry.family = source.languageId === 'c' ? 'c' : 'cpp';
-		entry.panel.update({ sourceName: path.basename(source.uri.fsPath) });
+		const family = source.languageId === 'c' ? 'c' : 'cpp';
+		const sourceName = path.basename(source.uri.fsPath);
+		if (entry.family === family && entry.panel.state.sourceName === sourceName) { return; }
+		entry.family = family;
 		const document = entry.panel.state.problem!;
 		const catalogue = entry.panel.state.usingCompilerCatalogue;
 		const languages = (catalogue ? compilerCatalogue(document.ref.site) : document.languages ?? []).filter(option => option.family === entry.family);
-		entry.panel.update({ languages, languageId: this.catalogueSelection(document.ref, entry.family, languages, !!catalogue) });
+		const languageId = this.catalogueSelection(document.ref, entry.family, languages, !!catalogue);
+		entry.panel.update({ sourceName, languages, languageId });
 	}
 	private statementLocale(document: ProblemDocument, current?: string): string | undefined {
 		const available = document.bodies.map(body => body.locale);
@@ -218,6 +233,9 @@ export class ProblemPanel implements vscode.Disposable {
 			this.cancelLanguageRead(entry);
 			const options = languages.filter(option => option.family === family);
 			const languageId = this.catalogueSelection(problem, family, options, false);
+			const state = panel.state;
+			if (!state.languagesLoading && !state.usingCompilerCatalogue && !state.problem?.languageError && state.languageId === languageId
+				&& sameLanguages(state.problem?.languages, languages) && sameLanguages(state.languages, options)) { continue; }
 			panel.update({ problem: { ...panel.state.problem, languages, languageError: undefined }, languages: options, languageId, languagesLoading: false, usingCompilerCatalogue: false });
 		}
 	}
@@ -231,6 +249,7 @@ export class ProblemPanel implements vscode.Disposable {
 			if (this.panels.get(current.key) !== current.entry || panel.state.problem !== current.document || panel.state.languages !== current.languages) { continue; }
 			if (panel.state.problem?.ref.site !== problem.site || family !== selected.family) { continue; }
 			const options = panel.state.problem.ref.url === problem.url ? languages : panel.state.languages ?? [];
+			if (panel.state.languageId === languageId && sameLanguages(panel.state.languages, options)) { continue; }
 			if (options.some(option => option.id === languageId)) { panel.update({ languages: options, languageId }); }
 		}
 	}
@@ -239,7 +258,8 @@ export class ProblemPanel implements vscode.Disposable {
 			const problem = panel.state.problem!;
 			const saved = this.actions.preferredLanguage(problem.ref.site, family);
 			const languageId = panel.state.languages?.find(option => option.id === saved)?.id ?? (saved === undefined && !this.preferences?.hasLanguagePreference(problem.ref.site, family) ? defaultLanguage(panel.state.languages ?? [], family, problem.ref.site)?.id : undefined);
-			panel.update({ languageId, ...(statementLanguageChanged && problem.ref.site === 'atcoder' ? { locale: this.preferences?.statementLocale(problem.bodies.map(body => body.locale)) } : {}) });
+			const locale = statementLanguageChanged && problem.ref.site === 'atcoder' ? this.preferences?.statementLocale(problem.bodies.map(body => body.locale)) : panel.state.locale;
+			if (languageId !== panel.state.languageId || locale !== panel.state.locale) { panel.update({ languageId, locale }); }
 		}
 	}
 	dispose(): void { this.disposed = true; for (const value of this.panels.values()) { value.panel.dispose(); } this.panels.clear(); }

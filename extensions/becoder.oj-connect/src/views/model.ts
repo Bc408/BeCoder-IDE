@@ -18,7 +18,6 @@ export interface PanelState {
 	translation?: { target: 'zh-CN' | 'en'; completed: number; total: number; phase?: StatementTranslationPhase };
 	message?: string;
 	tracking?: boolean;
-	canRetry?: boolean;
 	languages?: readonly LanguageOption[];
 	languagesLoading?: boolean;
 	usingCompilerCatalogue?: boolean;

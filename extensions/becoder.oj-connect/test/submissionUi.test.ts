@@ -5,9 +5,12 @@
 
 import assert from 'assert';
 import { test, type TestContext } from 'node:test';
+import type { ProblemActions } from '../src/views/problemPanel';
+import type { PanelAction } from '../src/views/model';
 import type { SubmissionOutcome } from '../src/domain';
 
 async function submissionFixture(t: TestContext, options: {
+	lookup?: () => Promise<void>;
 	association?: () => Promise<{ url: string } | undefined>;
 	scope?: () => Promise<undefined>;
 	send?: () => Promise<SubmissionOutcome>;
@@ -20,6 +23,7 @@ async function submissionFixture(t: TestContext, options: {
 	for (const [key] of cached) { delete require.cache[key]; }
 	const commands = new Map<string, () => Promise<void>>(), sent: string[] = [], notices: string[] = [];
 	let associationReads = 0, scopeReads = 0;
+	let actions!: ProblemActions, receive!: (action: PanelAction) => Promise<void>, closeStatement!: () => void;
 	const disposable = () => ({ dispose() { } });
 	const source = { uri: { scheme: 'file', fsPath: 'C:/practice/luogu/P1001.cpp', toString: () => 'file:///C:/practice/luogu/P1001.cpp' }, languageId: 'cpp', version: 1, getText: () => 'int main() {}' };
 	const record = { problem: { site: 'luogu' as const, nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' }, id: '123', url: 'https://www.luogu.com.cn/record/123' };
@@ -30,7 +34,8 @@ async function submissionFixture(t: TestContext, options: {
 			const association = await options.association?.();
 			return association ? { kind: 'valid', url: association.url, local: false, revision: 'original' } : { kind: 'missing' };
 		} }) }) },
-		Uri: { file: (fsPath: string) => ({ scheme: 'file', fsPath, toString: () => 'file:///' + fsPath }) },
+		env: { language: 'en' },
+		Uri: { parse: (value: string) => ({ fsPath: source.uri.fsPath, toString: () => value }), file: (fsPath: string) => ({ scheme: 'file', fsPath, toString: () => 'file:///' + fsPath }) },
 		ConfigurationTarget: { Global: 1 },
 		l10n: { t: (value: string, ...args: string[]) => value.replace('{0}', args[0]) },
 		commands: {
@@ -53,7 +58,12 @@ async function submissionFixture(t: TestContext, options: {
 	Module._load = function (id: string, ...args: unknown[]) {
 		if (id === 'vscode') { return mock; }
 		if (id === './views/recordPanel') { return { RecordPanel: class { async open() { await options.openRecord?.(); } dispose() { } } }; }
-		if (id === './views/problemPanel') { return { ProblemPanel: class { updateLanguages() { } async updateLanguage() { } dispose() { } } }; }
+		if (id === './views/problemPanel') { return { ProblemPanel: class { constructor(_context: unknown, owner: ProblemActions) { actions = owner; } updateLanguages() { } async updateLanguage() { } dispose() { } } }; }
+		if (id === './webview') { return { labels: () => ({}), Panel: class {
+			constructor(_context: unknown, readonly state: object, action: typeof receive, onClose: () => void) { receive = action; closeStatement = onClose; }
+			update(value: object) { Object.assign(this.state, value); }
+			dispose() { }
+		} }; }
 		if (id === './views/loginView') { return { LoginView: class { async refresh() { } dispose() { } } }; }
 		return original.call(this, id, ...args);
 	};
@@ -65,8 +75,57 @@ async function submissionFixture(t: TestContext, options: {
 		for (const [key, value] of cached) { require.cache[key] = value; }
 	});
 	await extension.activate({ subscriptions, globalState: { get: () => undefined, update: async () => { } } });
-	return { sent, notices, record, submit: () => commands.get('becoder.ojConnect.submit')!(), associationReads: () => associationReads, scopeReads: () => scopeReads, settle: () => new Promise<void>(resolve => setImmediate(resolve)) };
+	const { ProblemPanel } = require('../src/views/problemPanel');
+	const panels = new ProblemPanel({}, { ...actions, preparePresentation: undefined, resolveSource: async (_document: unknown, assertCurrent: () => void) => { await options.lookup?.(); assertCurrent(); return source; } });
+	subscriptions.push(panels);
+	await panels.open({ ref: record.problem, title: 'P1001', bodies: [], samples: [], limits: [], interactive: false }, source.uri.toString(), source);
+	return { sent, notices, record, closeStatement, click: () => receive({ action: 'submit' }), submit: () => commands.get('becoder.ojConnect.submit')!(), associationReads: () => associationReads, scopeReads: () => scopeReads, settle: () => new Promise<void>(resolve => setImmediate(resolve)) };
 }
+
+test('statement lookup owns the submission before a shortcut or another click can overtake it', async t => {
+	const lookup = Promise.withResolvers<void>();
+	let reads = 0;
+	const f = await submissionFixture(t, { lookup: async () => { if (++reads === 1) { await lookup.promise; } } });
+	const first = f.click(); await f.settle();
+	try {
+		await f.submit();
+		assert.deepStrictEqual(f.sent, []);
+		await assert.rejects(f.click(), /already in progress/);
+		assert.strictEqual(reads, 1);
+		assert.strictEqual(f.associationReads(), 0);
+	} finally { lookup.resolve(); await first; }
+	assert.deepStrictEqual(f.sent, ['P1001.cpp']);
+});
+
+test('a statement click during shortcut delivery cannot wait for a lookup and send later', async t => {
+	const sending = Promise.withResolvers<SubmissionOutcome>();
+	let lookups = 0;
+	const f = await submissionFixture(t, { lookup: async () => { lookups++; }, send: () => sending.promise });
+	const first = f.submit(); await f.settle();
+	try { await assert.rejects(f.click(), /already in progress/); }
+	finally { sending.resolve({ kind: 'record', record: f.record }); await first; }
+	assert.strictEqual(lookups, 0);
+	assert.deepStrictEqual(f.sent, ['P1001.cpp']);
+});
+
+test('closing a statement during source lookup cancels quietly and releases the next submission', async t => {
+	const lookup = Promise.withResolvers<void>();
+	const f = await submissionFixture(t, { lookup: () => lookup.promise });
+	const first = f.click(); await f.settle();
+	f.closeStatement(); lookup.resolve();
+	await first;
+	assert.deepStrictEqual(f.sent, []);
+	assert.strictEqual(f.associationReads(), 0);
+	await f.submit();
+	assert.deepStrictEqual(f.sent, ['P1001.cpp']);
+});
+
+test('a failed statement lookup releases preparation for the next explicit action', async t => {
+	const f = await submissionFixture(t, { lookup: async () => { throw new Error('oj-connect-source-missing'); } });
+	await assert.rejects(f.click(), /source-missing/);
+	await f.submit();
+	assert.deepStrictEqual(f.sent, ['P1001.cpp']);
+});
 
 for (const waiting of ['association', 'scope', 'verification', 'sending'] as const) {
 	test('overlapping shortcut during ' + waiting + ' is rejected immediately and cannot send later', async t => {
@@ -119,18 +178,18 @@ test('an association failure releases preparation ownership for a new shortcut',
 	assert.deepStrictEqual(f.sent, ['P1001.cpp']);
 });
 
-test('a pending receipt notification does not hold the submission lock', async t => {
+test('a pending receipt notification leaves statement controls and the submission lock available', async t => {
 	const notice = Promise.withResolvers<string | undefined>();
 	const f = await submissionFixture(t, {
 		send: async () => ({ kind: 'unconfirmed', problem: f.record.problem, attemptId: 'attempt-' + f.sent.length, message: 'pending' }),
 		notice: () => notice.promise
 	});
 	let firstSettled = false;
-	const first = f.submit().then(() => { firstSettled = true; }); await f.settle();
+	const first = f.click().then(() => { firstSettled = true; }); await f.settle();
 	const second = f.submit(); await f.settle();
 	const sentWhileNoticeOpen = [...f.sent], firstWaiting = !firstSettled;
 	notice.resolve(undefined); await Promise.all([first, second]);
-	assert.strictEqual(firstWaiting, true);
+	assert.strictEqual(firstWaiting, false, 'the statement action must respond before the notification is dismissed');
 	assert.deepStrictEqual(sentWhileNoticeOpen, ['P1001.cpp', 'P1001.cpp']);
 	assert.strictEqual(f.notices.length, 2, 'each unresolved sent attempt keeps its own notification');
 });

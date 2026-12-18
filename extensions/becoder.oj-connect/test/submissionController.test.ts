@@ -12,47 +12,36 @@ import { OjPreferences } from '../src/preferences';
 
 const snapshot = { uri: 'file:///C:/c++/atcoder/abc086_a.cpp', fileName: 'abc086_a.cpp', version: 7, family: 'cpp' as const, source: 'first\r\n稿\r\n' };
 
-for (const callback of ['onRecord', 'onEvaluationEnd'] as const) {
-	test('pending observation cannot delay receipt cleanup or a new submission: ' + callback, async () => {
-		const f = fixture(), publication = Promise.withResolvers<void>(), secondSend = Promise.withResolvers<void>();
-		let observations = 0, finishes = 0, settled = false;
-		f.host[callback] = () => { observations++; return publication.promise; };
-		f.host.beginEvaluation = () => ({ update() { }, finish() { finishes++; } });
-		const send = f.bridge.sendAndConfirm;
-		f.bridge.sendAndConfirm = async (...args) => {
-			const outcome = await send(...args);
-			if (outcome.kind !== 'record') { throw new Error('expected record'); }
-			return { ...outcome, observed: { attemptId: 'observation', snapshot: { ref: outcome.record, phase: 'finished', rawStatus: 'AC', sourceVerification: 'matched' } } };
-		};
-		f.host.runWithProgress = async (_name, operation) => operation(() => undefined);
-		{
-			const adapters = f.host.adapters, prepare = adapters[0].prepare.bind(adapters[0]);
-			adapters[0].prepare = async (...args) => {
-				const session = await prepare(...args), send = session.send;
-				return { ...session, send: (input, progress, signal) => {
-					progress({ phase: 'confirming', message: '', evaluation: { problem: args[0], phase: 'judging', attemptId: 'observation', codeLength: '1 B' } });
-					return send(input, progress, signal);
-				} };
-			};
-		}
-		const first = f.controller.submit(snapshot).then(value => { settled = true; return value; });
-		let next: ReturnType<typeof f.controller.submit> | undefined;
-		try {
-			await new Promise(resolve => setImmediate(resolve));
-			assert.strictEqual(observations, 1);
-			assert.strictEqual(settled, true);
-			assert.strictEqual(f.releases(), 1);
-			assert.strictEqual(f.reveals(), 1);
-			assert.strictEqual(finishes, 1);
-			const immediate = f.bridge.sendAndConfirm;
-			f.bridge.sendAndConfirm = async (...args) => { await secondSend.promise; return immediate(...args); };
-			next = f.controller.submit(snapshot); void next.catch(() => undefined);
-			await new Promise(resolve => setImmediate(resolve));
-			publication.resolve(); await first;
-			await assert.rejects(f.controller.submit(snapshot), /already in progress/);
-		} finally { publication.resolve(); secondSend.resolve(); await first; await next; }
-	});
-}
+test('pending observation cannot delay receipt cleanup or a new submission', async () => {
+	const f = fixture(), publication = Promise.withResolvers<void>(), secondSend = Promise.withResolvers<void>();
+	let observations = 0, finishes = 0, settled = false;
+	f.host.onRecord = () => { observations++; return publication.promise; };
+	f.host.beginEvaluation = () => ({ update() { }, finish() { finishes++; } });
+	const send = f.bridge.sendAndConfirm;
+	f.bridge.sendAndConfirm = async (...args) => {
+		const outcome = await send(...args);
+		if (outcome.kind !== 'record') { throw new Error('expected record'); }
+		return { ...outcome, observed: { attemptId: 'observation', snapshot: { ref: outcome.record, phase: 'finished', rawStatus: 'AC', sourceVerification: 'matched' } } };
+	};
+	f.host.runWithProgress = async (_name, operation) => operation(() => undefined);
+	const first = f.controller.submit(snapshot).then(value => { settled = true; return value; });
+	let next: ReturnType<typeof f.controller.submit> | undefined;
+	try {
+		await new Promise(resolve => setImmediate(resolve));
+		assert.strictEqual(observations, 1);
+		assert.strictEqual(settled, true);
+		assert.strictEqual(f.releases(), 1);
+		assert.strictEqual(f.reveals(), 1);
+		assert.strictEqual(finishes, 1);
+		const immediate = f.bridge.sendAndConfirm;
+		f.bridge.sendAndConfirm = async (...args) => { await secondSend.promise; return immediate(...args); };
+		next = f.controller.submit(snapshot); void next.catch(() => undefined);
+		await new Promise(resolve => setImmediate(resolve));
+		publication.resolve(); await first;
+		await assert.rejects(f.controller.submit(snapshot), /already in progress/);
+	} finally { publication.resolve(); secondSend.resolve(); await first; await next; }
+});
+
 function fixture() {
 	const sent: IAtCoderSourcePayload[] = [];
 	let releases = 0, reveals = 0, cancels = 0;
@@ -86,6 +75,55 @@ test('a first submission uses the same upward compiler default as the statement 
 	await f.controller.selectLanguage('atcoder', 'cpp', '6017');
 	await f.controller.submit(snapshot);
 	assert.strictEqual(f.sent[1].languageId, '6017', 'an explicit older standard must not be replaced');
+});
+
+test('a compiler write blocks only matching submissions and never replays them', async () => {
+	const f = fixture(), saving = Promise.withResolvers<void>();
+	const values = new Map<string, unknown>([['atcoder.cppCompiler', '23']]);
+	const preferences = new OjPreferences({
+		get: <T>(key: string) => values.get(key) as T | undefined,
+		update: async (key, value) => { if (key === 'atcoder.cppCompiler') { await saving.promise; } values.set(key, value); }
+	});
+	const controller = new SubmissionController(f.host, preferences);
+	let prepared = 0;
+	f.bridge.inspectTask = async () => { prepared++; return { languages: [{ id: '23', label: 'C++23' }, { id: '20', label: 'C++20' }], hasDraft: false }; };
+	const selection = controller.selectLanguage('atcoder', 'cpp', '20');
+	try {
+		await assert.rejects(controller.submit(snapshot), /saving.*compiler/i);
+		assert.strictEqual(prepared, 0);
+		await controller.selectLanguage('atcoder', 'c', '17');
+		await assert.rejects(controller.selectLanguage('atcoder', 'cpp', '23'), /saving.*compiler/i);
+	} finally { saving.resolve(); await selection; }
+	assert.strictEqual(f.sent.length, 0);
+	await controller.submit(snapshot);
+	assert.deepStrictEqual(f.sent.map(value => value.languageId), ['20']);
+});
+
+test('failed compiler writes release the selection and never send or expose settings errors', async () => {
+	const f = fixture();
+	let saved: unknown, fail = true;
+	const preferences = new OjPreferences({
+		get: <T>() => saved as T | undefined,
+		update: async (_key, value) => { if (fail) { throw new Error('private settings path'); } saved = value; }
+	});
+	const controller = new SubmissionController(f.host, preferences);
+	await assert.rejects(controller.submit(snapshot), { message: 'oj-connect-compiler-save-failed', delivery: 'not-sent' });
+	assert.strictEqual(f.sent.length, 0);
+	fail = false;
+	await controller.selectLanguage('atcoder', 'cpp', '6017');
+	await controller.submit(snapshot);
+	assert.strictEqual(f.sent.length, 1);
+});
+
+test('changing compilers during source revalidation cannot dispatch the old selection', async () => {
+	const f = fixture();
+	f.bridge.inspectTask = async () => ({ languages: [{ id: '23', label: 'C++23' }, { id: '20', label: 'C++20' }], hasDraft: false });
+	await f.controller.selectLanguage('atcoder', 'cpp', '23');
+	await assert.rejects(f.controller.submit(snapshot, undefined, undefined, undefined, undefined, () => f.controller.selectLanguage('atcoder', 'cpp', '20')), /compiler.*changed/i);
+	assert.strictEqual(f.sent.length, 0);
+	assert.strictEqual(f.releases(), 1);
+	await f.controller.submit(snapshot);
+	assert.deepStrictEqual(f.sent.map(value => value.languageId), ['20']);
 });
 
 test('snapshot is fixed before asynchronous language choice and normalized without saving', async () => {

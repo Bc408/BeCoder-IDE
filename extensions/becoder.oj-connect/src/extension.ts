@@ -7,7 +7,7 @@ import { fileURLToPath } from 'url';
 import * as path from 'path';
 import { randomUUID, createHash } from 'crypto';
 import * as vscode from 'vscode';
-import type { IBeaconAcquisition, IBeaconCollectionScope, IBeaconOjCapture } from 'becoder-beacon';
+import type { IBeaconAcquisition, IBeaconCollectionScope } from 'becoder-beacon';
 import { toBeaconProblemRecord, toBeaconVerdictRecord } from './beaconRecords';
 import { resolveBeaconProblemId } from './browserProblem';
 import { StatementCacheClient } from './statementCache';
@@ -31,7 +31,7 @@ import { LuoguCaptcha } from './views/luoguCaptcha';
 import { cphSamples } from './cphHost';
 import { companionContestTitle, problemImportTarget } from './importTarget';
 import { OperationError } from './operationError';
-import { notifyError, userError } from './messages';
+import { notifyError, siteNames, userError } from './messages';
 import { OjPreferences } from './preferences';
 import { readPresentation, type ImportPresentation, type SourceLayout } from './presentation';
 import { validateLanguageCatalogue, validateProblemRef, validateOutcome, type LanguageCatalogue, type ProblemRef, type ProblemDocument, type RecordRef, type RecordSnapshot, type SubmissionOutcome, type ISourceSnapshot } from './domain';
@@ -145,22 +145,20 @@ export async function activate(context: vscode.ExtensionContext) {
 			tail = tail.then(operation).then(() => undefined).catch(error => { if (!failed) { failed = true; reportCollectionFailure('verdict', error); } });
 		};
 		return {
-			accept: (input: IBeaconOjCapture) => {
-				if (!Object.hasOwn(input, 'record')) { return; }
-				const observed = input as Extract<IBeaconOjCapture, { record: RecordSnapshot }>;
-				if (observed.record.sourceVerification === 'mismatch') {
-					const ref = observed.record.ref;
-					const key = JSON.stringify([observed.attemptId ?? observationId, ref.problem.site, ref.problem.nativeId, ref.id, ref.url]);
+			accept: (record: RecordSnapshot) => {
+				if (record.sourceVerification === 'mismatch') {
+					const ref = record.ref;
+					const key = JSON.stringify([observationId, ref.problem.site, ref.problem.nativeId, ref.id, ref.url]);
 					if (!mismatchNotices.has(key)) {
 						mismatchNotices.add(key);
 						void vscode.window.showWarningMessage(vscode.l10n.t('Source mismatch: the record source differs from the submitted source. This verdict was not saved to Beacon.'));
 					}
 					return;
 				}
-				if (!scope || failed || observed.record.phase !== 'finished') { return; }
+				if (!scope || failed || record.phase !== 'finished') { return; }
 				const started = beginCollection(scope, sourceUri);
 				let snapshot: RecordSnapshot | undefined, snapshotFailure: { error: unknown } | undefined;
-				try { snapshot = structuredClone(observed.record); } catch (error) { snapshotFailure = { error }; }
+				try { snapshot = structuredClone(record); } catch (error) { snapshotFailure = { error }; }
 				enqueue(() => completeCollection(started, async () => {
 					if (failed) { return; }
 					if (snapshotFailure) { throw snapshotFailure.error; }
@@ -174,16 +172,11 @@ export async function activate(context: vscode.ExtensionContext) {
 			finish: async () => { await tail; }
 		};
 	};
-	const finishCapture = (capture: { finish(): Promise<void> } | undefined): void => {
-		try { void capture?.finish().catch(error => reportCollectionFailure('verdict', error)); }
-		catch (error) { reportCollectionFailure('verdict', error); }
-	};
 	const publishObservedRecord = (record: RecordSnapshot, sourceUri: string, scope: IBeaconCollectionScope | undefined, attemptId: string): void => {
 		const capture = createOjCapture(sourceUri, scope, attemptId);
-		capture.accept({ record, sourceUri, attemptId });
-		finishCapture(capture);
+		capture.accept(record);
+		void capture.finish().catch(error => reportCollectionFailure('verdict', error));
 	};
-	const evaluationCaptures = new Map<string, ReturnType<typeof createOjCapture>>();
 	const captcha = new LuoguCaptcha(async requestId => vscode.commands.executeCommand<string>('_becoder.ojConnect.luogu.getCaptcha', requestId));
 	context.subscriptions.push(captcha,
 		vscode.commands.registerCommand('_becoder.ojConnect.luogu.askCaptcha', (image: string, requestId: string) => captcha.ask(image, requestId)),
@@ -260,13 +253,33 @@ export async function activate(context: vscode.ExtensionContext) {
 	const openInBrowser = async (url: string) => { await vscode.commands.executeCommand('workbench.action.browser.open', { url, openToSide: true }); };
 	const login = new LoginView(context, adapters, execute, openInBrowser, site => problems?.refreshLanguages(site));
 	context.subscriptions.push(login, vscode.window.registerWebviewViewProvider('becoder.ojConnect.accounts', login));
-	const records = new RecordPanel(context, adapters, openInBrowser, async record => { await execute('_becoder.ojConnect.releaseRecord', record); }, (outcome, sourceUri, onRecord, isOpen, scope, onPresentation) => {
-		const value: Pending = { outcome, sourceUri, onRecord, isOpen, scope, onPresentation }; pending = value;
+	type Pending = {
+		outcome: Extract<SubmissionOutcome, { kind: 'unconfirmed' }>;
+		sourceUri: string;
+		scope?: IBeaconCollectionScope;
+		label: string;
+		queries: number;
+		query?: Promise<void>;
+		record?: RecordRef;
+		initial?: RecordSnapshot;
+		resolved?: boolean;
+		onRecord?: (record: RecordRef, initial?: RecordSnapshot) => void;
+		isOpen?: () => boolean;
+		onPresentation?: (layout: SourceLayout) => void;
+		onUnavailable?: (message: string) => void;
+	};
+	let pending: Pending | undefined, attemptNumber = 0;
+	const newPending = (outcome: Pending['outcome'], sourceUri: string, scope?: IBeaconCollectionScope): Pending => ({
+		outcome, sourceUri, scope, queries: 0, label: siteNames()[outcome.problem.site] + ' ' + outcome.problem.nativeId + ' · ' + vscode.l10n.t('Attempt {0}', ++attemptNumber)
+	});
+	// A preview can resolve its receipt while the sending session is still being released.
+	const previewAttempts = new WeakMap<Pending['outcome'], Pending>();
+	const records = new RecordPanel(context, adapters, openInBrowser, async record => { await execute('_becoder.ojConnect.releaseRecord', record); }, (outcome, sourceUri, onRecord, isOpen, scope, onPresentation, onUnavailable) => {
+		const value: Pending = { ...newPending(outcome, sourceUri, scope), onRecord, isOpen, onPresentation, onUnavailable };
+		previewAttempts.set(outcome, value);
+		pending = value;
 		return () => continueQuery(value, true);
-	}, (_ref, sourceUri, scope, attemptId) => {
-		const capture = createOjCapture(sourceUri, scope, attemptId);
-		return { accept: record => capture.accept({ record, sourceUri: sourceUri || undefined, attemptId }), finish: capture.finish };
-	}, (sourceUri, value) => prepareLayout(sourceUri, presentation(value)));
+	}, (_ref, sourceUri, scope, attemptId) => createOjCapture(sourceUri, scope, attemptId), (sourceUri, value) => prepareLayout(sourceUri, presentation(value)));
 	const presentation = (input?: unknown): ImportPresentation => {
 		const value = readPresentation(input);
 		return { ...value, statementOnLeft: value.statementOnLeft ?? vscode.workspace.getConfiguration('becoder.ojConnect').get<boolean>('statementOnLeft', false) === true };
@@ -309,20 +322,21 @@ export async function activate(context: vscode.ExtensionContext) {
 				return await operation(value => { status.tooltip = value.phase === 'sending' || value.phase === 'interaction' ? vscode.l10n.t('Submitting code.') : value.evaluation ? vscode.l10n.t('Reading the current submission result…') : value.message; });
 			} finally { status.dispose(); }
 		}, openRecord, beginEvaluation: (value, sourceUri, scope, layout) => records.beginEvaluation(value, sourceUri, scope, layout),
-		onRecord: publishObservedRecord,
-		onEvaluation: (attemptId, evaluation, sourceUri, scope) => {
-			let capture = evaluationCaptures.get(attemptId);
-			if (!capture) { capture = createOjCapture(sourceUri, scope, attemptId); evaluationCaptures.set(attemptId, capture); }
-			capture.accept({ attemptId, evaluation, sourceUri });
-		},
-		onEvaluationEnd: attemptId => { const capture = evaluationCaptures.get(attemptId); evaluationCaptures.delete(attemptId); finishCapture(capture); }
+		onRecord: publishObservedRecord
 	}, preferences);
 	const snapshot = (document: vscode.TextDocument): ISourceSnapshot => {
 		if (!vscode.workspace.isTrusted || document.uri.scheme !== 'file' || !['c', 'cpp'].includes(document.languageId)) { throw new Error(vscode.l10n.t('Focus a C/C++ source in a trusted local workspace.')); }
 		return { uri: document.uri.toString(), fileName: path.basename(document.uri.fsPath), version: document.version, family: document.languageId as 'c' | 'cpp', source: document.getText() };
 	};
-	type Pending = { outcome: Extract<SubmissionOutcome, { kind: 'unconfirmed' }>; sourceUri: string; scope?: IBeaconCollectionScope; query?: Promise<void>; record?: RecordRef; initial?: RecordSnapshot; resolved?: boolean; onRecord?: (record: RecordRef, initial?: RecordSnapshot) => void; isOpen?: () => boolean; onPresentation?: (layout: SourceLayout) => void };
-	let pending: Pending | undefined;
+
+	const finishQuery = (value: Pending) => {
+		value.resolved = true;
+		if (pending === value) { pending = undefined; }
+	};
+	const queryNotice = (value: Pending, error: unknown = 'oj-connect-receipt-unconfirmed') => {
+		const generation = value.queries;
+		void notifyError(error, { level: 'warning', queryLabel: value.label, query: () => continueQuery(value), current: () => !value.resolved && value.queries === generation });
+	};
 	const continueQuery = async (value = pending, presentationOwned = false): Promise<void> => {
 		if (!value || value.resolved) { return; }
 		if (value.query) { return value.query; }
@@ -330,46 +344,58 @@ export async function activate(context: vscode.ExtensionContext) {
 		// A fresh explicit query after closure keeps the original command's open-record behavior.
 		const onRecord = value.isOpen?.() ? value.onRecord : undefined;
 		const display = presentation();
+		// Once a query starts it owns recovery notices, even if it finishes before session release.
+		value.queries++;
 		value.query = (async () => {
 			try {
-				if (!presentationOwned) {
+				if (onRecord && !presentationOwned) {
 					const layout = await prepareLayout(value.sourceUri, display).catch(() => undefined);
 					if (layout && value.isOpen?.()) { value.onPresentation?.(layout); }
 				}
 				const adapter = adapters.find(item => item.site === value.outcome.problem.site)!;
 				const outcome = validateOutcome(value.record ? { kind: 'record', record: value.record } : await adapter.reconcile(value.outcome.attemptId, new AbortController().signal));
 				if (outcome.kind === 'record') {
-					if (outcome.record.problem.url !== value.outcome.problem.url || outcome.record.problem.site !== value.outcome.problem.site || outcome.record.problem.nativeId !== value.outcome.problem.nativeId) { throw new Error('oj-connect-invalid-receipt'); }
+					if (!sameProblem(outcome.record.problem, value.outcome.problem) || outcome.record.problem.url !== value.outcome.problem.url
+						|| outcome.observed && outcome.observed.attemptId !== value.outcome.attemptId) { throw new Error('oj-connect-invalid-receipt'); }
 					value.record = outcome.record;
 					value.initial = outcome.observed?.snapshot ?? value.initial;
 					if (outcome.observed) { try { publishObservedRecord(outcome.observed.snapshot, value.sourceUri, value.scope, outcome.observed.attemptId); } catch { /* Storage cannot undo a confirmed query. */ } }
 					if (onRecord) { onRecord(outcome.record, value.initial); }
 					else { await openRecord(outcome.record, value.sourceUri, value.scope, value.outcome.attemptId, display, value.initial); }
-					value.resolved = true;
-					if (pending === value) { pending = undefined; }
-				} else { void notifyError('oj-connect-receipt-unconfirmed', { level: 'warning', query: () => continueQuery(value), current: () => !value.resolved }); }
+					finishQuery(value);
+				} else { queryNotice(value); }
 			} catch (error) {
-				void notifyError(error, { level: 'warning', query: () => continueQuery(value), current: () => !value.resolved });
-			} finally { value.query = undefined; }
+				const site = value.outcome.problem.site;
+				if (!value.record && error instanceof Error && [site + '-attempt-unavailable', site + '-attempt-unowned', site + '-invalid-attempt'].includes(error.message)) {
+					finishQuery(value);
+					value.onUnavailable?.(userError('oj-connect-attempt-unavailable'));
+					void notifyError('oj-connect-attempt-unavailable', { level: 'warning', queryLabel: value.label });
+				} else { queryNotice(value, error); }
+			}
 		})();
-		return value.query;
+		try { await value.query; }
+		finally { value.query = undefined; }
 	};
 	let preparingSubmission = false;
-	const submitDocument = async (document: vscode.TextDocument, problem?: ProblemRef) => {
+	const submitDocument = async (source: vscode.TextDocument | (() => Promise<vscode.TextDocument | undefined>), problem?: ProblemRef) => {
 		if (preparingSubmission) { throw new OperationError('prepare', 'not-sent', 'A submission is already in progress.'); }
-		controller!.assertAvailable();
-		const input = snapshot(document), value = presentation();
-		const root = workspaceRoot(document.uri.fsPath);
-		const assertWorkspace = () => {
-			if (!vscode.workspace.isTrusted || workspaceRoot(document.uri.fsPath) !== root) {
-				throw associationError('submit', vscode.l10n.t('The selected workspace changed.'));
-			}
-		};
-		let site: SiteId | undefined;
-		let scope: IBeaconCollectionScope | undefined;
+		const owner = controller!;
+		owner.assertAvailable();
+		const value = presentation();
+		let input: ISourceSnapshot, site: SiteId | undefined, scope: IBeaconCollectionScope | undefined;
 		let submission: ReturnType<SubmissionController['submit']>;
+		// Claim the window before statement lookup. Shortcuts snapshot synchronously at invocation.
 		preparingSubmission = true;
 		try {
+			const document = typeof source === 'function' ? await source() : source;
+			if (!document || owner !== controller) { return; }
+			input = snapshot(document);
+			const root = workspaceRoot(document.uri.fsPath);
+			const assertWorkspace = () => {
+				if (!vscode.workspace.isTrusted || workspaceRoot(document.uri.fsPath) !== root) {
+					throw associationError('submit', vscode.l10n.t('The selected workspace changed.'));
+				}
+			};
 			const resolution = resolveProblem(document.uri.fsPath, directories(), adapters, root);
 			const association = await checkAssociation(input.uri, 'existing', 'submit', problem, resolution);
 			problem ??= association.problem;
@@ -377,7 +403,7 @@ export async function activate(context: vscode.ExtensionContext) {
 			site = problem?.site ?? (resolution.kind === 'problem' ? resolution.problem.site : resolution.site);
 			// The controller takes ownership synchronously; layout and notification waits remain independent.
 			assertWorkspace();
-			submission = controller!.submit(input, problem, scope, value, resolved => { site = resolved.site; }, async resolved => {
+			submission = owner.submit(input, problem, scope, value, resolved => { site = resolved.site; }, async resolved => {
 				assertWorkspace();
 				await checkAssociation(input.uri, 'existing', 'submit', resolved, resolution);
 				assertWorkspace();
@@ -387,12 +413,14 @@ export async function activate(context: vscode.ExtensionContext) {
 		try { outcome = await submission; }
 		finally { if (site) { void login.refresh({ sites: [site] }); } }
 		if (outcome?.kind === 'not-sent') {
-			await notifyError(outcome.reason, { level: 'information', notSent: true });
+			void notifyError(outcome.reason, { level: 'information', notSent: true });
 		}
-		else if (outcome?.kind === 'rejected') { await notifyError(outcome.reason, { level: 'warning' }); }
+		else if (outcome?.kind === 'rejected') { void notifyError(outcome.reason, { level: 'warning' }); }
 		else if (outcome?.kind === 'unconfirmed') {
-			const value: Pending = pending?.outcome.attemptId === outcome.attemptId && pending.outcome.problem.url === outcome.problem.url ? pending : { outcome, sourceUri: input.uri, scope }; pending = value;
-			await notifyError('oj-connect-receipt-unconfirmed', { level: 'warning', query: () => continueQuery(value), current: () => !value.resolved });
+			const value = previewAttempts.get(outcome) ?? newPending(outcome, input.uri, scope);
+			if (value.queries) { return; }
+			pending = value;
+			queryNotice(value);
 		}
 	};
 	const problems = new ProblemPanel(context, {
@@ -423,7 +451,7 @@ export async function activate(context: vscode.ExtensionContext) {
 			if (source.isClosed) { throw new Error('oj-connect-source-missing'); }
 			return source;
 		},
-		submit: async (source, document) => submitDocument(source, document.ref),
+		submit: (resolveSource, document) => submitDocument(resolveSource, document.ref),
 		importCph: async (document, assertCurrent) => {
 			const cph = await cphApi(); assertCurrent(); cph.assertImportAvailable();
 			const value = presentation(), settings = importSettings();

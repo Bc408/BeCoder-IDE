@@ -20,25 +20,25 @@ import { SubmitIcon } from './presentation';
 
 // Upstream SubmissionControls: keep its single pending submission and filename + language controls.
 export default function SubmissionControls({ state }: { state: PanelState }) {
-	const [submitting, setSubmitting] = useState(false);
+	const [busy, setBusy] = useState(false);
 	const languages = state.languages ?? [];
 	const placeholder = languages.length ? state.labels.chooseLanguage : state.languagesLoading ? state.labels.languagesLoading : state.problem?.languageError === 'login-required' ? state.labels.languagesLoginRequired : state.labels.languagesUnavailable;
 	const compilerTitle = (languages.find(language => language.id === state.languageId)?.label ?? placeholder) + (state.usingCompilerCatalogue ? ' · ' + state.labels.compilerCatalogue : '');
-	const submitCurrentDocument = async () => {
-		if (submitting) { return; }
-		setSubmitting(true);
-		try { await send({ action: 'submit' }); }
+	const run = async (action: { action: 'submit' } | { action: 'selectLanguage'; languageId: string }) => {
+		if (busy) { return; }
+		setBusy(true);
+		try { await send(action); }
 		catch { /* The owning host displays the operation error. */ }
-		finally { setSubmitting(false); }
+		finally { setBusy(false); }
 	};
 	return <div className={'submissionControls'}>
-		<VSCodeButton onClick={submitCurrentDocument} appearance={'primary'} disabled={submitting} className={'problem-action'} aria-label={state.sourceName ? state.labels.submit + ' ' + state.sourceName : state.labels.submitCode} title={state.sourceName ? state.labels.submit + ' ' + state.sourceName : state.labels.submitCode}>
+		<VSCodeButton onClick={() => void run({ action: 'submit' })} appearance={'primary'} disabled={busy} className={'problem-action'} aria-label={state.sourceName ? state.labels.submit + ' ' + state.sourceName : state.labels.submitCode} title={state.sourceName ? state.labels.submit + ' ' + state.sourceName : state.labels.submitCode}>
 			<SubmitIcon />
 		</VSCodeButton>
 		<VSCodeDropdown ariaLabelledby={state.labels.submissionLanguage} value={state.languageId ?? ''}
 			title={compilerTitle}
-			disabled={submitting || languages.length === 0}
-			onChange={event => { void send({ action: 'selectLanguage', languageId: event.target.value }).catch(() => undefined); }}>
+			disabled={busy || languages.length === 0}
+			onChange={event => void run({ action: 'selectLanguage', languageId: event.target.value })}>
 			{!state.languageId && <VSCodeOption value={''}>{placeholder}</VSCodeOption>}
 			{languages.map(language => <VSCodeOption value={language.id} key={language.id}>{language.label}</VSCodeOption>)}
 		</VSCodeDropdown>

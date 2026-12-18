@@ -23,6 +23,19 @@ test('notifications retain confirmed delivery and site-specific preparation guid
 	};
 	try {
 		const { notifyError, userError } = require('../src/messages');
+		for (const cause of ['Select a nonempty C/C++ source document.', 'No matching language is currently available.', 'The selected language is no longer available.', 'Result tracking timed out. Continue querying the existing record.']) {
+			const error = cause.startsWith('Result') ? new OperationError('track', 'record', cause) : new OperationError('prepare', 'not-sent', cause);
+			localized = false;
+			assert.strictEqual(userError(error), cause);
+			localized = true;
+			assert.strictEqual(userError(error), bundle[cause]);
+		}
+		const cancelled = 'Verification cancelled. No submission was accepted.';
+		await notifyError(cancelled, { notSent: true, level: 'information' });
+		assert.strictEqual(notices.at(-1)!.message, 'OJ Connect：已取消验证，网站未受理提交。');
+		localized = false;
+		assert.strictEqual(userError('oj-connect-invalid-receipt'), 'The submission receipt could not be confirmed.');
+		assert.strictEqual(userError('oj-connect-invalid-record-receipt'), 'The record identity changed during tracking.');
 		const invalid = 'Invalid problem URL.';
 		assert.strictEqual(userError(new Error(translate(invalid))), invalid);
 		localized = true;

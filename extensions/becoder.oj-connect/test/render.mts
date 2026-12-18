@@ -979,13 +979,43 @@ try {
 	await page.screenshot({ path: path.join(output, 'nowcoder-record.png'), fullPage: true });
 	const lanqiaoProblem = { site: 'lanqiao', nativeId: '254', url: 'https://www.lanqiao.cn/problems/254/learning/' };
 	const lanqiaoRecord = { problem: lanqiaoProblem, id: '6aff1ff717e87398a15a4abf', url: 'https://www.lanqiao.cn/problems/254/submissions/6aff1ff717e87398a15a4abf/' };
+	// Exercise the native section models as well as switching the surrounding labels.
+	for (const site of ['luogu', 'codeforces', 'atcoder', 'nowcoder']) {
+		const html = site === 'nowcoder' || site === 'atcoder';
+		const bodies = ['zh-CN', 'en'].map(locale => {
+			const chinese = locale === 'zh-CN', heading = chinese ? '题目描述' : 'Problem Statement', notes = chinese ? '说明' : 'Notes';
+			return { locale, origin: chinese === (site === 'luogu' || site === 'nowcoder') ? 'site' : 'translation', sections: [
+				html ? { format: 'html', content: `<h2>${heading}</h2><p>${locale}</p>` } : { heading, format: 'markdown', content: locale },
+				{ format: 'markdown', kind: 'sample-explanation', sampleIndex: 0, content: locale },
+				{ format: 'markdown', kind: 'notes', heading: notes, content: locale }
+			] };
+		});
+		state = { kind: 'problem', labels, locale: 'zh-CN', problem: { ref: { site, nativeId: '229', url: 'https://example.com/229' }, title: '229', interactive: false, limits: [], bodies, samples: [{ input: '1\n', output: '2\n' }] } };
+		await page.goto(url);
+		for (const locale of ['zh-CN', 'en', 'zh-CN']) {
+			state.locale = locale; await updateAcmState();
+			await page.waitForFunction(value => {
+				const articles = [...document.querySelectorAll('.problemContent article')];
+				return articles.length === 3 && articles.every(article => article.querySelector('p')?.textContent === value);
+			}, locale);
+			assert.deepEqual(await page.locator('.problemContent h2').allTextContents(), locale === 'en' ? ['Problem Statement', 'Samples', 'Notes'] : ['题目描述', labels.samples, '说明'], `${site} keeps section order and levels in ${locale}`);
+			assert.equal(await page.locator('.sample-explanation h3').count(), 1);
+		}
+	}
 	// Synthetic statement shaped like the owner's229 screenshot, not a captured website response.
 	const layoutStatement = '迷宫与陷阱\n\n### 题目描述\n\n题目描述\n\n在 $N \\times N$ 的迷宫中寻找出口。\n\n参见[输入](#输入描述)与[定义][format]。\n\n#### 子问题\n\n保留子标题。\n\n### 输入描述\n\n输入描述\n\n两个整数 $N,K$。\n\n### 输出描述\n\n输出描述\n\n输出最少步数。\n\n[format]: https://www.lanqiao.cn/problems/229/learning/\n';
+	const layoutTranslation = 'The maze and its traps\n\n### Title description\n\nProblem description\n\nFind the exit of an $N \\times N$ maze.\n\nSee [format](#输入描述) and [details][format].\n\n#### Subproblem\n\nKeep this subheading.\n\n### Input format\n\nInput description\n\nTwo integers $N,K$.\n\n### Output description\n\nOutput format\n\nPrint the minimum number of steps.\n\n[format]: https://www.lanqiao.cn/problems/229/learning/\n';
 	for (const width of [320, 520, 700]) {
 		await page.setViewportSize({ width, height: 760 });
 		const typography = [];
 		for (const site of ['luogu', 'lanqiao']) {
 			state = { kind: 'problem', labels, sourceName: '229.cpp', languageId: 'cpp', languages: [{ id: 'cpp', family: 'cpp', label: 'C++（g++17）' }], problem: { ref: site === 'lanqiao' ? { ...lanqiaoProblem, nativeId: '229', url: 'https://www.lanqiao.cn/problems/229/learning/' } : { site: 'luogu', nativeId: 'B2001', url: 'https://www.luogu.com.cn/problem/B2001' }, title: '迷宫与陷阱', interactive: false, limits: [], bodies: [{ locale: 'zh-CN', sections: site === 'lanqiao' ? [{ format: 'markdown', content: layoutStatement }] : [{ heading: '题目描述', format: 'markdown', content: '在 $N \\times N$ 的迷宫中寻找出口。' }] }], samples: [{ input: ' 1 2\n\n', output: '3\n' }] } };
+			if (site === 'lanqiao') {
+				state.problem.bodies.push({ locale: 'en', origin: 'translation', title: 'Mazes and traps', sections: [{ format: 'markdown', content: layoutTranslation }] });
+				state.problem.limits = [{ label: 'Time Limit', value: '1.00s' }, { label: 'Memory Limit', value: '256MB' }];
+				state.problem.difficulty = { label: '中 LV.8', color: '#faac2b' };
+				state.problem.tags = [{ label: '动态规划 DP' }];
+			}
 			await page.goto(url); await page.locator('.katex').first().waitFor();
 			await page.addStyleTag({ content: 'body { --vscode-font-size:16px;--vscode-font-family:Segoe UI,sans-serif;--vscode-editor-background:#252931;--vscode-editor-foreground:#bbb;--vscode-button-background:#4b83ff;--vscode-button-foreground:white; }' });
 			const description = page.locator('.problemContent h2').filter({ hasText: /^题目描述$/ });
@@ -1009,6 +1039,40 @@ try {
 				assert.ok(await page.locator('.katex').count() > 0);
 				await page.evaluate(() => window.scrollTo(0, 0));
 				await page.screenshot({ path: path.join(output, `lanqiao-statement-layout-${width}.png`), fullPage: true });
+				state.locale = 'en'; await updateAcmState();
+				await page.getByText('Print the minimum number of steps.', { exact: true }).waitFor();
+				assert.deepEqual(await page.locator('.problemContent h2').allTextContents(), ['Problem Statement', 'Input', 'Output', 'Samples']);
+				assert.equal(await page.locator('.problemContent h2 .heading-anchor').count(), 0);
+				assert.equal(await page.locator('.problemContent h4 .heading-anchor').count(), 1);
+				assert.equal(await page.locator('.problemContent p').filter({ hasText: /^(The maze and its traps|Problem description|Input description|Output format)$/ }).count(), 0);
+				assert.equal(await page.locator('h1').textContent(), '229 Mazes and traps');
+				assert.equal(await page.locator('.problem-action-retranslate').count(), 1);
+				assert.equal(await page.locator('.sample-grid pre code').first().textContent(), ' 1 2\n\n');
+				assert.ok(await page.locator('.katex').count() > 0);
+				await page.getByRole('link', { name: 'format', exact: true }).click();
+				assert.equal(await page.evaluate(() => document.getElementById(window.__scrolledTarget)?.textContent), 'Input');
+				await page.evaluate(() => window.scrollTo(0, 0));
+				assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `English statement fits at ${width}px`);
+				await page.screenshot({ path: path.join(output, `lanqiao-statement-layout-en-${width}.png`), fullPage: true });
+				if (width === 520) {
+					await page.addStyleTag({ content: 'body { --vscode-font-size:13px; }' });
+					const actionRows = await page.locator('header .statement-language, header .problem-action, header .submissionControls').evaluateAll(nodes => nodes.map(node => node.offsetTop));
+					assert.equal(new Set(actionRows).size, 1, `translated actions stay together: ${actionRows}`);
+					assert.ok(await page.locator('.submissionControls select').evaluate(select => select.offsetWidth >= 100), 'the compiler label has room for its dropdown arrow');
+					assert.ok(await page.locator('header h1').evaluate(node => node.offsetHeight <= parseFloat(getComputedStyle(node).lineHeight) + 1), 'translated title fits above the actions');
+					await page.screenshot({ path: path.join(output, 'lanqiao-229-en.png'), fullPage: true });
+				}
+				const englishHeight = await page.locator('header').evaluate(node => node.offsetHeight);
+				state.locale = 'zh-CN'; await updateAcmState();
+				await page.getByText('输出最少步数。', { exact: true }).waitFor();
+				assert.deepEqual(await page.locator('.problemContent h2').allTextContents(), ['题目描述', '输入描述', '输出描述', labels.samples]);
+				if (width === 520) {
+					assert.equal(await page.locator('header').evaluate(node => node.offsetHeight), englishHeight, 'switching languages keeps the header height');
+					await page.screenshot({ path: path.join(output, 'lanqiao-229-zh.png'), fullPage: true });
+					state.locale = 'en'; await page.goto(url);
+					await page.getByText('Print the minimum number of steps.', { exact: true }).waitFor();
+					assert.deepEqual(await page.locator('.problemContent h2').allTextContents(), ['Problem Statement', 'Input', 'Output', 'Samples'], 'cold opening a saved translation uses the same hierarchy');
+				}
 			}
 			assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 		}

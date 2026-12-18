@@ -85,6 +85,31 @@
 	}
 }
 
+/* Keep the title, translated controls and the two metadata columns together in a narrow pane. */
+@media screen and (min-width: 481px) and (max-width: 640px) {
+	body:has(> #app.oj-problem) { padding-inline: 12px; }
+	#app.oj-problem {
+		> header > :first-child > :nth-child(2) {
+			gap: 4px;
+		}
+		> header > .problem-limits {
+			margin-inline: 6px 0;
+			font-size: max(12px, 0.92em);
+			> div { padding-inline: 4px; }
+			.problem-tag-list { right: -14px; }
+		}
+		.statement-language, .submissionControls select {
+			padding-inline: 4px 0;
+			font-size: max(12px, 0.92em);
+		}
+		.submissionControls {
+			flex-basis: 132px;
+			min-width: 132px;
+			select { padding-inline-end: 6px; }
+		}
+	}
+}
+
 .problem-action.vscode-button {
 	flex: 0 0 auto;
 	width: 28px;

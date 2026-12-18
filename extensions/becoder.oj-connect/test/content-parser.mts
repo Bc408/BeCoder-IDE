@@ -72,6 +72,31 @@ assert.equal(elements(layout, 'h2')[1].properties.id, elements(layoutOriginal, '
 assert.equal(elements(layout, 'a').find(node => text(node) === '引用')?.properties.href, 'https://www.lanqiao.cn/problems/229/learning/');
 assert.equal(JSON.stringify(layoutOriginal), beforeLayout, 'normalization cannot mutate a shared cached render tree');
 
+// A translated title, body title and repeated labels can each be worded differently.
+const pairedSource = renderer.renderMarkdownTree('迷宫与陷阱\n\n### 题目描述\n\n题目描述\n\n查看[格式](#输入描述)。\n\n#### 子问题\n\n### 输入描述\n\n输入描述\n\n保留。\n\n### 输出描述\n\n`答案`');
+const translatedSource = renderer.renderMarkdownTree('The maze and its traps\n\n### Title description\n\nDescription of the problem\n\nSee [format](#输入描述) and [input](#input-format).\n\n#### Subproblem\n\n### Input format\n\nInput description\n\nKeep this.\n\n### Output description\n\n`答案`');
+const beforeTranslation = JSON.stringify([pairedSource, translatedSource]);
+const translatedLayout = lanqiaoStatement(translatedSource, 'Mazes and traps', { tree: pairedSource, title: '迷宫与陷阱' });
+assert.deepEqual(elements(translatedLayout, 'h2').map(text), ['Problem Statement', 'Input', 'Output']);
+assert.deepEqual(elements(translatedLayout, 'p').map(text), ['See format and input.', 'Keep this.', '答案']);
+assert.equal(elements(translatedLayout, 'h2').some(node => elements(node, 'a').length), false);
+assert.equal(elements(translatedLayout, 'h4').length, 1);
+assert.equal(elements(translatedLayout, 'code').length, 1);
+for (const link of elements(translatedLayout, 'a').filter(node => ['format', 'input'].includes(text(node)))) {
+	assert.equal(decodeURIComponent(link.properties.href as string), '#' + elements(translatedLayout, 'h2')[1].properties.id, 'source and translated fragments both resolve');
+}
+assert.equal(JSON.stringify([pairedSource, translatedSource]), beforeTranslation, 'neither cached tree is changed');
+const partialTranslation = renderer.renderMarkdownTree('Keep this title\n\n### Title description\n\nKeep this paragraph.');
+assert.deepEqual(lanqiaoStatement(partialTranslation, 'Mazes and traps', { tree: pairedSource, title: '迷宫与陷阱' }), partialTranslation, 'never project omissions across unlike block structures');
+const richTranslation = renderer.renderMarkdownTree('`Keep`\n\n### Description\n\n[Keep](https://example.com/)');
+const shortSource = renderer.renderMarkdownTree('迷宫与陷阱\n\n### 问题描述\n\n问题描述');
+const retained = lanqiaoStatement(richTranslation, 'Maze', { tree: shortSource, title: '迷宫与陷阱' });
+assert.equal(elements(retained, 'code').length, 1);
+assert.equal(elements(retained, 'a').filter(node => text(node) === 'Keep').length, 1);
+const standaloneEnglish = lanqiaoStatement(renderer.renderMarkdownTree('Maze\n\n### Problem Statement\n\n### Input\n\n### Output'), 'Maze');
+assert.deepEqual(elements(standaloneEnglish, 'h2').map(text), ['Problem Statement', 'Input', 'Output']);
+assert.equal(elements(standaloneEnglish, 'p').length, 0);
+
 const richTitle = renderer.renderMarkdownTree('# 迷宫与陷阱\n\n### 题目描述\n\n正文。\n\n### 输入描述\n\n输入。');
 assert.equal(elements(lanqiaoStatement(richTitle, '迷宫与陷阱'), 'h1').length, 0, 'an unreferenced duplicate Markdown title is also omitted');
 const protectedSource = '### 题目描述\n\n题目描述\n这两行是同一段正文。\n\n- 项目\n  ### 输入描述\n\n> ### 输出描述\n\n<div>\n\n### 输入描述\n\n</div>\n\n:::warning[提示]{open}\n### 输出描述\n:::\n\n````cpp\n### 输入描述\n```\n题目描述\n````\n\n    ### 输出描述\n\n$$\nx = \\text{输入描述}\n$$\n';

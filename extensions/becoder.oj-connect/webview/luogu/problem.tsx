@@ -41,8 +41,10 @@ const statementLabels = {
 	en: localizeLabels(message => message)
 };
 
-function Content({ section, url, scope, labels, lanqiao = false, problemTitle }: { section: Section; url: string; scope: string; labels: Record<string, string>; lanqiao?: boolean; problemTitle?: string }) {
+function Content({ section, url, scope, labels, lanqiao = false, problemTitle, originalContent, originalTitle }: { section: Section; url: string; scope: string; labels: Record<string, string>; lanqiao?: boolean; problemTitle?: string; originalContent?: string; originalTitle?: string }) {
 	const root = useRef<HTMLElement>(null);
+	// Reuse the displayed source on language changes; a saved translation can also open first.
+	const sourceTree = useRef<{ content: string; tree: Root }>();
 	useEffect(() => {
 		let disposed = false, cleanup: (() => void) | undefined, syntax: { dispose(): void } | undefined;
 		const article = root.current!;
@@ -53,9 +55,18 @@ function Content({ section, url, scope, labels, lanqiao = false, problemTitle }:
 		pending.textContent = labels.rendering;
 		article.append(pending);
 		const render = async () => {
-			const tree = await send<Root>({ action: 'renderContent', content: section.content, format: section.format });
+			const cached = sourceTree.current;
+			const [tree, original] = await Promise.all([
+				send<Root>({ action: 'renderContent', content: section.content, format: section.format }),
+				!originalContent ? undefined : cached?.content === originalContent ? cached.tree : send<Root>({ action: 'renderContent', content: originalContent, format: 'markdown' }).catch(() => undefined)
+			]);
 			if (disposed) { return; }
-			article.replaceChildren(contentFragment(lanqiao && section.format === 'markdown' ? lanqiaoStatement(tree, problemTitle) : tree, section.format === 'html' ? scope : undefined));
+			let rendered = tree;
+			if (lanqiao && section.format === 'markdown') {
+				sourceTree.current = originalContent && original ? { content: originalContent, tree: original } : { content: section.content, tree };
+				rendered = lanqiaoStatement(tree, problemTitle, original && { tree: original, title: originalTitle });
+			}
+			article.replaceChildren(contentFragment(rendered, section.format === 'html' ? scope : undefined));
 			syntax = highlightCodeBlocks(article);
 			article.setAttribute('aria-busy', 'false');
 			cleanup = installCodeCopyButtons(article, labels);
@@ -70,7 +81,7 @@ function Content({ section, url, scope, labels, lanqiao = false, problemTitle }:
 			}
 		});
 		return () => { disposed = true; syntax?.dispose(); cleanup?.(); };
-	}, [section.format, section.content, url, scope, lanqiao, problemTitle, labels.rendering, labels.renderFailed, labels.copy, labels.copied, labels.copyFailed]);
+	}, [section.format, section.content, url, scope, lanqiao, problemTitle, originalContent, originalTitle, labels.rendering, labels.renderFailed, labels.copy, labels.copied, labels.copyFailed]);
 	return <article className={'luogu-markdown'} ref={root} />;
 }
 
@@ -86,10 +97,18 @@ export default function Problem({ state: inputState }: { state: PanelState }) {
 	const translation = state.translation;
 	const progressLabels = translation ? statementLabels[translation.target] : state.labels;
 	const translationPhase = translation?.phase && progressLabels[{ waiting: 'translationWaiting', receiving: 'translationReceiving', validating: 'translationValidating', saving: 'translationSaving', retry: 'translationRetry' }[translation.phase]];
-	const content = (notes: boolean) => problemContent?.sections.filter(section => section.kind !== 'sample-explanation' && (section.kind === 'notes') === notes).map((section, index) => <div key={index}>
-		{section.heading && <h2>{section.heading}</h2>}
-		<Content section={section} url={data.ref.url} scope={scope} labels={state.labels} lanqiao={data.ref.site === 'lanqiao'} problemTitle={!notes && index === 0 ? data.title : undefined} />
-	</div>);
+	const lanqiao = data.ref.site === 'lanqiao';
+	const source = lanqiao && problemContent?.origin === 'translation' ? data.bodies.find(body => body.locale === 'zh-CN' && body.origin !== 'translation') : undefined;
+	const content = (notes: boolean) => problemContent?.sections.map((section, index) => {
+		if (section.kind === 'sample-explanation' || (section.kind === 'notes') !== notes) { return null; }
+		const original = source?.sections[index];
+		return <div key={index}>
+			{section.heading && <h2>{section.heading}</h2>}
+			<Content section={section} url={data.ref.url} scope={scope} labels={state.labels} lanqiao={lanqiao}
+				problemTitle={!notes && index === 0 ? title : undefined} originalTitle={!notes && index === 0 ? source?.title ?? data.title : undefined}
+				originalContent={original?.format === 'markdown' && section.format === 'markdown' && original.kind === section.kind ? original.content : undefined} />
+		</div>;
+	});
 	return <>
 		<header>
 			<div>

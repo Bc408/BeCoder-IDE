@@ -77,7 +77,7 @@ OJ Connect 是随 BeCoder 分发的统一内置扩展，面向洛谷、AtCoder�
 
 浏览器“获取题目”和各“导入 CPH”入口共用 BeCoder IDE 的源码准备与原生 snippet 模板；新建统一为 `.cpp`，只有本次实际新建且未被编辑的文件初始化模板。模板默认关闭，个人设置为唯一入口，已有源码和未保存稿保持。
 
-题面固定文案跟随当前题面的显示语言。语言栏按原文、译文和未翻译状态固定使用 `zh-CN`、`zh-CN(译文)`、`zh-CN(未翻译)`、`en`、`en(not translated yet)`、`en(translated)`，不随 BeCoder 界面语言改写；不是同时展示全部六项。登录摘要优先显示官网可核对的用户名，牛客不再仅显示数字 ID。
+题面固定文案、难度和标签跟随当前正文语言，难度和标签按本地竞赛术语表显示，未收录的名称保留原文。翻译进度区（包括重试和取消）使用本次翻译的目标语言。语言栏按原文、译文和未翻译状态固定使用 `zh-CN`、`zh-CN(译文)`、`zh-CN(未翻译)`、`en`、`en(not translated yet)`、`en(translated)`，不随 BeCoder 界面语言改写；不是同时展示全部六项。登录摘要优先显示官网可核对的用户名，牛客不再仅显示数字 ID。
 
 Beacon 只消费用户业务形成的读题与最终评测事实；题面由 `fetchProblem` 按需读取，不重放拿题、导入或提交。正常所选 Beacon 根决定采集资格，Blackout 不停止有效根的软件采集。详见 [Beacon 架构](../beacon/architecture.md)与[实现状态](../beacon/implementation-status.md)。
 

@@ -23,7 +23,7 @@ import { INotificationService } from '../../../../../platform/notification/commo
 import { BrowserViewCommandId, IBrowserViewService, ipcBrowserViewChannelName } from '../../../../../platform/browserView/common/browserView.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IBrowserViewModel, IBrowserViewWorkbenchService } from '../../common/browserView.js';
-import { BrowserEditor, BrowserEditorContribution, BROWSER_EDITOR_ACTIVE, BrowserActionCategory, BrowserActionGroup } from '../browserEditor.js';
+import { BrowserEditor, BrowserEditorContribution, BROWSER_EDITOR_ACTIVE, BrowserActionCategory } from '../browserEditor.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import type { IBeaconCollectionScope } from '../../../../../platform/beacon/common/beaconContextTypes.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -215,7 +215,7 @@ export class BrowserProblemContribution extends BrowserEditorContribution {
 
 BrowserEditor.registerContribution(BrowserProblemContribution);
 
-MenuRegistry.appendMenuItem(MenuId.BrowserActionsToolbar, { submenu: browserProblemMenu, title: localize2('browser.problem.actions', 'Problem Actions'), icon: ojIcon, isSplitButton: true, when: BROWSER_EDITOR_ACTIVE, group: BrowserActionGroup.Tools, order: 1 });
+MenuRegistry.appendMenuItem(MenuId.BrowserActionsToolbar, { submenu: browserProblemMenu, title: localize2('browser.problem.actions', 'Problem Actions'), icon: ojIcon, isSplitButton: true, when: BROWSER_EDITOR_ACTIVE, group: 'navigation', order: 1 });
 
 class GetProblemAction extends Action2 {
 	constructor() {

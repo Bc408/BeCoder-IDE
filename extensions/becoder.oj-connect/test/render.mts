@@ -101,6 +101,11 @@ try {
 	for (const hostLabels of [labels, englishLabels]) {
 		for (const problem of acmProblems) {
 			state = { kind: 'problem', labels: hostLabels, sourceName: 'solution.cpp', locale: 'en', languages: [], problem: { ref: problem, title: 'Language fixture', bodies: ['en', 'zh-CN'].map(locale => ({ locale, origin: locale === 'zh-CN' ? 'translation' : undefined, sections: [{ format: 'markdown', content: 'Statement code:\n\n```cpp\nint main() {}\n```' }] })), limits: [{ label: 'Time Limit', value: '1 s' }], samples: [{ input: ' 1 2\n', output: '3\n' }], interactive: false } };
+			if (problem.site === 'luogu' || problem.site === 'lanqiao') {
+				state.problem.limits = [{ label: 'Time Limit', value: '1.00s' }, { label: 'Memory Limit', value: '256MB' }];
+				state.problem.difficulty = { label: problem.site === 'luogu' ? '入门' : '中 LV.8', color: '#faac2b' };
+				state.problem.tags = [{ label: '动态规划 DP' }, { label: 'Simulation' }, { label: '基础' }, { label: 'C++' }, { label: 'Unknown Tag: id 999' }];
+			}
 			await page.setViewportSize({ width: 900, height: 820 }); await page.goto(url);
 			await page.locator('.sample-grid pre button').first().waitFor();
 			await page.locator('article pre button').waitFor();
@@ -110,12 +115,19 @@ try {
 			assert.equal(await page.locator('.problem-limit > div').first().textContent(), 'Time Limit');
 			assert.equal(await page.locator('.problem-action-cph').getAttribute('title'), 'Send to CPH');
 			await page.evaluate(() => { window.__samplePre = document.querySelector('.sample-grid pre'); });
-			for (const [locale, expected] of [['zh-CN', { samples: '输入输出样例', input: '输入#1', output: '输出#1', copy: '复制', failed: '复制失败，请选择文本后手动复制。', limit: '时间限制', importCph: '传送至 CPH', retry: '重试失败片段' }], ['en', { samples: 'Samples', input: 'Input#1', output: 'Output#1', copy: 'Copy', failed: 'Copy failed. Select the text and copy it manually.', limit: 'Time Limit', importCph: 'Send to CPH', retry: 'Retry failed parts' }]]) {
+			for (const [locale, expected] of [['zh-CN', { samples: '输入输出样例', input: '输入#1', output: '输出#1', copy: '复制', failed: '复制失败，请选择文本后手动复制。', limit: '时间限制', importCph: '传送至 CPH', retry: 'Retry failed parts' }], ['en', { samples: 'Samples', input: 'Input#1', output: 'Output#1', copy: 'Copy', failed: 'Copy failed. Select the text and copy it manually.', limit: 'Time Limit', importCph: 'Send to CPH', retry: '重试失败片段' }]]) {
 				state.locale = locale; await updateAcmState();
 				await page.waitForFunction(text => document.querySelector('.problemContent h2')?.textContent === text, expected.samples);
 				assert.deepEqual(await page.locator('.sample-grid h3').allTextContents(), [expected.input, expected.output]);
 				assert.deepEqual(await page.locator('.statement-language option').allTextContents(), ['zh-CN(译文)', 'en']);
 				assert.equal(await page.locator('.problem-limit > div').first().textContent(), expected.limit);
+				if (state.problem.difficulty) {
+					const english = locale === 'en';
+					assert.deepEqual(await page.locator('.problem-limits > div > div:first-child').allTextContents(), english ? ['Time Limit', 'Memory Limit', 'Problem Difficulty', 'Problem Tags'] : ['时间限制', '内存限制', '题目难度', '题目标签']);
+					assert.deepEqual(await page.locator('.problem-limit > div:last-child').allTextContents(), ['1.00s', '256MB']);
+					assert.equal(await page.locator('.problem-difficulty .tag').textContent(), english ? (problem.site === 'luogu' ? 'Beginner' : 'Medium LV.8') : state.problem.difficulty.label);
+					assert.deepEqual(await page.locator('.problem-tag-list .tag').allTextContents(), english ? ['Dynamic Programming (DP)', 'Simulation', 'Basics', 'C++', 'Unknown Tag: id 999'] : ['动态规划 DP', '模拟', '基础', 'C++', '未知标签：ID 999']);
+				}
 				assert.equal(await page.locator('.problem-action-cph').getAttribute('title'), expected.importCph);
 				assert.ok(await page.evaluate(() => window.__samplePre === document.querySelector('.sample-grid pre')), 'language updates preserve mounted sample content');
 				assert.equal(await page.locator('.sample-grid pre button').first().getAttribute('title'), expected.copy, 'mounted copy controls update immediately');
@@ -151,30 +163,31 @@ try {
 			assert.deepStrictEqual(await page.evaluate(() => window.__messages.filter(value => value.data?.action === 'selectLocale').map(value => value.data)), [{ action: 'selectLocale', locale: target }]);
 			state.translation = { target, completed: 1, total: 2 }; await updateAcmState();
 			await page.locator('.statement-translation-progress .spinner').waitFor();
+			assert.equal(await page.locator('.statement-translation-copy strong').textContent(), target === 'en' ? 'Translating to English…' : '正在翻译为中文…');
+			assert.equal(await page.locator('.statement-translation-progress').getAttribute('lang'), target);
+			assert.equal(await page.locator('.problem-action-cph').getAttribute('title'), sourceLabels.importCph, 'only progress adopts the pending language');
 			assert.equal(await page.locator('.statement-translation-progress .spinner').count(), 1, 'translation activity has a visible compact indicator');
 			for (const [phase, label] of [['waiting', 'translationWaiting'], ['receiving', 'translationReceiving'], ['validating', 'translationValidating'], ['saving', 'translationSaving']]) {
 				state.translation.phase = phase; await updateAcmState();
-				await page.getByRole('status').filter({ hasText: sourceLabels[label] }).waitFor();
+				await page.getByRole('status').filter({ hasText: targetLabels[label] }).waitFor();
 			}
 			state.translation.phase = 'retry'; await updateAcmState();
-			await page.getByRole('button', { name: sourceLabels.retryTranslation, exact: true }).waitFor();
+			await page.getByRole('button', { name: targetLabels.retryTranslation, exact: true }).waitFor();
 			assert.equal(await page.locator('.statement-translation-progress .spinner').count(), 0, 'waiting for a user decision is not generation activity');
 			assert.equal(state.locale, sourceLocale, 'failed partial output does not replace the original');
-			await page.getByRole('button', { name: sourceLabels.retryTranslation, exact: true }).click();
+			await page.getByRole('button', { name: targetLabels.retryTranslation, exact: true }).click();
 			assert.deepEqual(await page.evaluate(() => window.__messages.at(-1).data), { action: 'retryTranslation' });
-			if (sourceLocale === 'en') {
-				for (const theme of ['light', 'dark']) {
-					await page.evaluate(theme => { document.body.className = 'vscode-' + theme; document.documentElement.style.setProperty('--vscode-foreground', theme === 'light' ? '#24292e' : '#d4d5d8'); document.documentElement.style.setProperty('--vscode-editor-foreground', theme === 'light' ? '#24292e' : '#d4d5d8'); document.documentElement.style.setProperty('--vscode-editor-background', theme === 'light' ? '#fff' : '#282c34'); }, theme);
-					await page.setViewportSize({ width: 360, height: 820 });
-					assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Translation progress fits a narrow view');
-					const progressTitle = await page.locator('.statement-translation-copy > strong').boundingBox();
-					assert.ok(progressTitle && progressTitle.height <= 19, 'Translation target stays on one line at narrow widths');
-					await page.screenshot({ path: path.join(output, `translation-retry-${localLabels === labels ? 'zh' : 'en'}-${theme}-360.png`), fullPage: true });
-				}
+			for (const theme of ['light', 'dark']) {
+				await page.evaluate(theme => { document.body.className = 'vscode-' + theme; document.documentElement.style.setProperty('--vscode-foreground', theme === 'light' ? '#24292e' : '#d4d5d8'); document.documentElement.style.setProperty('--vscode-editor-foreground', theme === 'light' ? '#24292e' : '#d4d5d8'); document.documentElement.style.setProperty('--vscode-editor-background', theme === 'light' ? '#fff' : '#282c34'); }, theme);
+				await page.setViewportSize({ width: 360, height: 820 });
+				assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Translation progress fits a narrow view');
+				const progressTitle = await page.locator('.statement-translation-copy > strong').boundingBox();
+				assert.ok(progressTitle && progressTitle.height <= 19, 'Translation target stays on one line at narrow widths');
+				await page.screenshot({ path: path.join(output, `translation-retry-${localLabels === labels ? 'zh' : 'en'}-${target}-${theme}-360.png`), fullPage: true });
 			}
-			await page.getByRole('button', { name: sourceLabels.cancelTranslation, exact: true }).waitFor();
+			await page.getByRole('button', { name: targetLabels.cancelTranslation, exact: true }).waitFor();
 			assert.ok((await page.locator('.luogu-markdown').first().textContent()).includes('Original statement'));
-			await page.getByRole('button', { name: sourceLabels.cancelTranslation, exact: true }).click();
+			await page.getByRole('button', { name: targetLabels.cancelTranslation, exact: true }).click();
 			assert.deepStrictEqual(await page.evaluate(() => window.__messages.at(-1).data), { action: 'cancelTranslation' });
 			state.translation = undefined; state.locale = target;
 			state.problem.bodies.push({ locale: target, origin: 'translation', title: 'Translated title', sections: [{ format: 'markdown', content: 'Translated statement $a+b$.' }] });
@@ -541,7 +554,7 @@ try {
 		const ref = { site, nativeId: site === 'luogu' ? 'B2005' : site === 'atcoder' ? 'abc484/abc484_c' : site === 'codeforces' ? '2121/H' : 'problem/18204', url: site === 'codeforces' ? 'https://codeforces.com/contest/2121/problem/H' : 'https://example.org/problem' };
 		state = { kind: 'problem', labels, sourceName: 'solution.cpp', languages: [{ id: 'cpp', label: 'C++23 (GCC 15.2.0) (O2)', family: 'cpp' }], languageId: 'cpp', problem: { ref, title: site === 'luogu' ? '入门测试题目' : 'A+B Problem', limits: [{ label: 'Time Limit', value: '1.00s' }, { label: 'Memory Limit', value: '128.00MiB' }], bodies: [{ locale: 'en', sections: [{ heading: '题目描述', format: 'markdown', content: '求两个整数的和。' }] }], samples: [] } };
 		if (site === 'atcoder') { state.problem.title = 'Move One Card'; state.problem.bodies.push({ locale: 'zh-CN', sections: [] }); }
-		if (site === 'luogu') { Object.assign(state.problem, { title: '字符三角形', difficulty: { label: '入门', color: '#FE4C61' }, tags: [{ label: '模拟', color: '#3498db' }] }); }
+		if (site === 'luogu') { Object.assign(state.problem, { title: 'Character Triangle', difficulty: { label: '提高+/省选-', color: '#3498DB' }, tags: [{ label: '模拟', color: '#3498db' }] }); }
 		if (site === 'codeforces') { Object.assign(state.problem, { title: 'Ice Baby', limits: [{ label: 'Time Limit', value: '2.00s' }, { label: 'Memory Limit', value: '512.00MiB' }] }); }
 		for (const width of [320, 420, 480, 481, 532, 640, 700, 1000]) {
 			await page.setViewportSize({ width, height: 700 }); await page.goto(url);
@@ -551,6 +564,11 @@ try {
 			if (site === 'codeforces') {
 				assert.equal(await page.locator('h1').textContent(), 'H Ice Baby');
 				assert.deepEqual(await page.locator('.problem-limit').allTextContents(), ['Time Limit2.00s', 'Memory Limit512.00MiB']);
+			}
+			if (site === 'luogu' && width > 480) {
+				assert.equal(await page.locator('.problem-difficulty .tag').textContent(), 'Advanced+ / Provincial-');
+				const controls = await page.locator('.submissionControls').boundingBox(), limits = await page.locator('.problem-limits').boundingBox();
+				assert.ok(controls.x + controls.width <= limits.x, 'long difficulty does not overlap submission controls at ' + width);
 			}
 			await page.screenshot({ path: path.join(output, `${site}-compact-header-${width}.png`) });
 			const titleGap = await page.locator('header').evaluate(element => {

@@ -21,6 +21,7 @@ import chineseLabels from '../../l10n/bundle.l10n.zh-cn.json';
 import type { Section } from '../../src/domain';
 import { contentFragment, highlightCodeBlocks } from '../content';
 import { lanqiaoStatement } from '../lanqiaoStatement';
+import { difficultyLabel, tagLabel } from '../problemMetadata';
 import type { Root } from 'hast';
 import send from '../request';
 import CopyablePre from './copyablePre';
@@ -35,6 +36,10 @@ const statementStatus = {
 };
 
 const translations: Readonly<Record<string, string>> = chineseLabels;
+const statementLabels = {
+	'zh-CN': localizeLabels(message => translations[message] ?? message),
+	en: localizeLabels(message => message)
+};
 
 function Content({ section, url, scope, labels, lanqiao = false, problemTitle }: { section: Section; url: string; scope: string; labels: Record<string, string>; lanqiao?: boolean; problemTitle?: string }) {
 	const root = useRef<HTMLElement>(null);
@@ -75,10 +80,12 @@ export default function Problem({ state: inputState }: { state: PanelState }) {
 	const choosedLanguage = inputState.locale ?? data.bodies[0]?.locale;
 	const problemContent = data.bodies.find(body => body.locale === choosedLanguage) ?? data.bodies[0];
 	const scope = useId() + (problemContent?.locale ?? '');
-	const state = { ...inputState, labels: localizeLabels(message => problemContent?.locale === 'zh-CN' ? translations[message] ?? message : message) };
+	const locale = problemContent?.locale === 'zh-CN' ? 'zh-CN' : 'en';
+	const state = { ...inputState, labels: statementLabels[locale] };
 	const title = problemContent?.title ?? data.title;
 	const translation = state.translation;
-	const translationPhase = translation?.phase && state.labels[{ waiting: 'translationWaiting', receiving: 'translationReceiving', validating: 'translationValidating', saving: 'translationSaving', retry: 'translationRetry' }[translation.phase]];
+	const progressLabels = translation ? statementLabels[translation.target] : state.labels;
+	const translationPhase = translation?.phase && progressLabels[{ waiting: 'translationWaiting', receiving: 'translationReceiving', validating: 'translationValidating', saving: 'translationSaving', retry: 'translationRetry' }[translation.phase]];
 	const content = (notes: boolean) => problemContent?.sections.filter(section => section.kind !== 'sample-explanation' && (section.kind === 'notes') === notes).map((section, index) => <div key={index}>
 		{section.heading && <h2>{section.heading}</h2>}
 		<Content section={section} url={data.ref.url} scope={scope} labels={state.labels} lanqiao={data.ref.site === 'lanqiao'} problemTitle={!notes && index === 0 ? data.title : undefined} />
@@ -104,22 +111,22 @@ export default function Problem({ state: inputState }: { state: PanelState }) {
 			</div>
 			<div className={'problem-limits'}>
 				{data.limits.map(limit => <div className={'problem-limit'} key={limit.label}><div>{state.labels[limit.label] ?? limit.label}</div><div>{data.ref.site === 'lanqiao' ? resourceText(limit.value, limit.label === 'Time Limit') : limit.value}</div></div>)}
-				{!state.acmMode && data.difficulty && <div className={'problem-difficulty'}><div>{state.labels.difficulty}</div><div><Tag {...data.difficulty} /></div></div>}
+				{!state.acmMode && data.difficulty && <div className={'problem-difficulty'}><div>{state.labels.difficulty}</div><div><Tag label={difficultyLabel(data.difficulty.label, locale)} color={data.difficulty.color} /></div></div>}
 				{!state.acmMode && !!data.tags?.length && <div className={'problem-tags haveTag'} tabIndex={0} aria-label={state.labels.tags}>
 					<div>{state.labels.tags}</div>
 					<div>
 						<svg aria-hidden={'true'} viewBox={'0 0 16 16'}><path d={'m3 6 5 5 5-5'} /></svg>
 					</div>
-					<div><div className={'problem-tag-list'}>{data.tags.map((tag, index) => <Tag key={index} {...tag} />)}</div></div>
+					<div><div className={'problem-tag-list'}>{data.tags.map((tag, index) => <Tag key={index} label={tagLabel(tag.label, locale)} color={tag.color} />)}</div></div>
 				</div>}
 				{data.interactive && <div><div>{state.labels.interactive}</div></div>}
 			</div>
 		</header>
-		{translation && <div className={'statement-translation-progress'} role={'status'} aria-live={'polite'} aria-atomic={'true'}>
+		{translation && <div className={'statement-translation-progress'} lang={translation.target} role={'status'} aria-live={'polite'} aria-atomic={'true'}>
 			<span className={'statement-translation-indicator'} aria-hidden={'true'}>{translation.phase !== 'retry' && <Spinner label={''} size={16} />}</span>
-			<div className={'statement-translation-copy'}><strong>{translation.target === 'zh-CN' ? state.labels.translatingChinese : state.labels.translatingEnglish}</strong><span>{translationPhase}{translation.total > 1 && <span className={'statement-translation-count'}>{translation.completed}/{translation.total}</span>}</span></div>
-			<div className={'statement-translation-actions'}>{translation.phase === 'retry' && <VSCodeButton appearance={'primary'} onClick={() => { void send({ action: 'retryTranslation' }).catch(() => undefined); }}>{state.labels.retryTranslation}</VSCodeButton>}
-				<VSCodeButton appearance={'secondary'} onClick={() => { void send({ action: 'cancelTranslation' }); }}>{state.labels.cancelTranslation}</VSCodeButton></div>
+			<div className={'statement-translation-copy'}><strong>{translation.target === 'zh-CN' ? progressLabels.translatingChinese : progressLabels.translatingEnglish}</strong><span>{translationPhase}{translation.total > 1 && <span className={'statement-translation-count'}>{translation.completed}/{translation.total}</span>}</span></div>
+			<div className={'statement-translation-actions'}>{translation.phase === 'retry' && <VSCodeButton appearance={'primary'} onClick={() => { void send({ action: 'retryTranslation' }).catch(() => undefined); }}>{progressLabels.retryTranslation}</VSCodeButton>}
+				<VSCodeButton appearance={'secondary'} onClick={() => { void send({ action: 'cancelTranslation' }); }}>{progressLabels.cancelTranslation}</VSCodeButton></div>
 		</div>}
 		<div className={'problemContent'}>
 			{content(false)}

@@ -82,7 +82,8 @@
 		padding: 6px 8px 3px 8px;
 		background-color: var(--vscode-editor-background);
 		flex-shrink: 0;
-		gap: 8px;
+		/* Tighten the gaps in narrow panes without shrinking the toolbar hit targets. */
+		gap: clamp(4px, 10% - 20px, 8px);
 	}
 
 	.browser-nav-toolbar,
@@ -106,6 +107,7 @@
 		align-items: stretch;
 		box-sizing: border-box;
 		min-width: 0;
+		overflow: clip;
 		background-color: var(--vscode-input-background);
 		border: 1px solid var(--vscode-input-border);
 		border-radius: var(--vscode-cornerRadius-medium);
@@ -943,10 +945,10 @@
 
 	.browser-url-display {
 		flex: 1;
-		min-width: 60px;
+		min-width: 0;
 		display: block;
 		box-sizing: border-box;
-		padding: 4px 6px;
+		padding: 4px min(6px, 10%);
 		font-size: 13px;
 		line-height: normal;
 		color: var(--vscode-input-foreground);

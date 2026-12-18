@@ -16,7 +16,8 @@
 			display: flex;
 			flex: 1;
 			flex-direction: column;
-			min-width: 0;
+			/* Keep room for .submissionControls when a translated difficulty wraps. */
+			min-width: min(100%, 140px);
 			> :nth-child(1) {
 				min-width: 0;
 			}
@@ -39,7 +40,6 @@
 		}
 		> :nth-child(2) {
 			display: grid;
-			flex: 0 0 auto;
 			grid-template-columns: repeat(2, auto);
 			grid-template-rows: repeat(2, min-content);
 			font-family: -apple-system, BlinkMacSystemFont, 'San Francisco',

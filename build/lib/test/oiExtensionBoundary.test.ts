@@ -137,7 +137,7 @@ suite('OI extension boundary', () => {
 		const commands = fs.readFileSync(path.join(repositoryRoot, 'src/vs/platform/browserView/common/browserView.ts'), 'utf8');
 		assert.doesNotMatch(commands, /ShowHistory|\.showHistory/);
 		const navigation = fs.readFileSync(path.join(repositoryRoot, 'src/vs/workbench/contrib/browserView/electron-browser/features/browserNavigationFeatures.ts'), 'utf8');
-		assert.doesNotMatch(navigation, /minItems:\s*1|History is the first action/);
+		assert.doesNotMatch(navigation, /ShowHistory|\.showHistory|History is the first action/);
 		const quickAccess = fs.readFileSync(path.join(repositoryRoot, 'src/vs/workbench/contrib/search/browser/anythingQuickAccess.ts'), 'utf8');
 		assert.ok(quickAccess.includes('this.historyService.getHistory()'));
 	});

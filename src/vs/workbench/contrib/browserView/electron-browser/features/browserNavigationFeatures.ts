@@ -122,6 +122,8 @@ class BrowserNavigationBar extends Disposable {
 				responsiveBehavior: {
 					enabled: true,
 					kind: 'last',
+					// Keep the leading Get Problem split button before reserving the preferred URL width.
+					minItems: 1,
 
 					// The URL bar is the flexible element, so the actions toolbar's own
 					// element width does not reflect the room it could occupy.

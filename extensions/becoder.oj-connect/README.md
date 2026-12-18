@@ -84,11 +84,11 @@ CF 官网完整表单明确报告重复源码时，提示该题已提交过完�
 
 AtCoder 题面首次默认英文，主动选择的中／英偏好跨题、跨重启保留，缺失时仅对本题回退。五站分别按 C／C++ 保存本站编译器标识，互不覆盖；同一站点的题面和快捷键使用同一选择。无偏好时，洛谷、AtCoder、CF 和牛客统一从当前目录选择默认项：以 C++20／C17 为基准，优先 GNU/GCC、O2 和 msys2，组合偏好不能满足时向更高标准查找；同等条件选择较近的标准及较新的编译器版本。蓝桥保留本站 C++17／唯一 C 选项例外。除该例外外，明确低于基准的选项不自动选择；未标明标准的官网选项仅作最后候选，保持原名，不根据编译器版本猜测标准。已有有效偏好优先，失效或格式错误的偏好保持未选择，要求明确更换。看题时的默认选择不写入设置，用户选择或实际提交时才保存；实时目录不固定版本或语言 ID；内置采证目录用于未登录预选，不承诺当前仍可提交。输入格式保留数学排版；样例输入／输出采用双栏，对应说明置于该组下方。
 
-五站题面中的固定文案跟随当前实际显示的题面语言，包括样例、限制、复制、编译器提示和翻译操作；翻译未完成或失败时，继续跟随仍在显示的正文。评测详情、侧栏及软件通知继续跟随软件语言。题面统一使用“时间限制”“内存限制”“题目难度”“题目标签”及其对应英文，限制值沿用洛谷的简洁单位格式（如 `2.00s`、`256.00MiB`），有语言区别时仅采用 C/C++；无法确认的值省略。难度和标签保留站点特色，缺失不显示。CPH 和提交按钮仅显示图标，悬停和无障碍名称保留动作说明。
+五站题面中的样例、限制、复制和编译器提示跟随当前实际显示的正文语言。翻译进度区（包括阶段、重试和取消）从开始翻译时就使用目标语言，完成前正文保持原语言。评测详情、侧栏及软件通知继续跟随软件语言。题面统一使用“时间限制”“内存限制”“题目难度”“题目标签”及其对应英文，限制值沿用洛谷的简洁单位格式（如 `2.00s`、`256.00MiB`），有语言区别时仅采用 C/C++；无法确认的值省略。难度和标签按正文语言使用本地竞赛术语表显示，保留站点等级、配色与未收录的原始名称，缺失不显示。CPH 和提交按钮仅显示图标，悬停和无障碍名称保留动作说明。
 
-Fixed copy inside all five sites' problem pages follows the displayed statement language, including samples, limits, copy controls, compiler hints and translation actions. Pending or failed translations keep the visible body's language. Submission details, the sidebar and application notifications continue to follow the application language.
+Samples, limits, copy controls and compiler hints follow the displayed statement language. Difficulty and tags use a local bilingual glossary, preserving site levels, colors and unrecognized names. Progress, retry and cancel use the target language as soon as translation starts. The original text stays visible until the translation is ready. Submission details, the sidebar and application notifications continue to follow the application language.
 
-内置浏览器的 OJ Connect 分体按钮固定执行**获取题目**（英文界面为 **Get Problem**）：按当前题页在工作区的站点子目录创建／打开 `.cpp`，同时打开共同题面，不自动初始化 CPH。右侧菜单保留**获取题目**和**导入 CPH**（英文界面为 **Import to CPH**）两项；主按钮不支持当前页面时置灰，箭头仍可展开。Import to CPH 继续使用 Competitive Companion 解析页面；已接入站点支持题目采用相同站点目录和 adapter 文件名，其他题源保留 CPH 默认行为。
+内置浏览器缩窄时优先保留 OJ Connect 分体按钮。主按钮固定执行**获取题目**（英文界面为 **Get Problem**）：按当前题页在工作区的站点子目录创建／打开 `.cpp`，同时打开共同题面，不自动初始化 CPH。右侧菜单保留**获取题目**和**导入 CPH**（英文界面为 **Import to CPH**）两项；主按钮不支持当前页面时置灰，箭头仍可展开。Import to CPH 继续使用 Competitive Companion 解析页面；已接入站点支持题目采用相同站点目录和 adapter 文件名，其他题源保留 CPH 默认行为。
 
 题面上的 CPH 图标将结构化样例导入本次按规则找到的源码，缺失源码则使用与 Get Problem 相同的共享模板创建规范 `.cpp` 后导入。已有源码和未保存稿保留。替换已有样例仍需确认。缺失限制会在 CPH 明示使用本地默认限制，不伪造网站数据。
 

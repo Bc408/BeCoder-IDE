@@ -4,15 +4,23 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { getWindow } from '../../../../../base/browser/dom.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { MenuId, MenuRegistry, isIMenuItem, isISubmenuItem, MenuItemAction, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { IMenuService, MenuId, MenuRegistry, isIMenuItem, isISubmenuItem, MenuItemAction, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { MenuService } from '../../../../../platform/actions/common/menuService.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { BrowserViewCommandId } from '../../../../../platform/browserView/common/browserView.js';
 import { ContextKeyExpression } from '../../../../../platform/contextkey/common/contextkey.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
+import { IPreferencesService } from '../../../../services/preferences/common/preferences.js';
+import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { BrowserActionGroup } from '../../electron-browser/browserEditor.js';
+import { BrowserNavigationFeatures } from '../../electron-browser/features/browserNavigationFeatures.js';
 import { browserProblemMenu, BrowserProblemContribution } from '../../electron-browser/features/browserProblemFeature.js';
+import '../../electron-browser/features/browserTabManagementFeatures.js';
 
 const taskUrl = 'https://atcoder.jp/contests/abc086/tasks/abc086_a';
 const beginCommand = (kind: 'get' | 'cph') => kind === 'get' ? '_becoder.ojConnect.beginBrowserGet' : '_becoder.cph.beginBrowserImport';
@@ -24,7 +32,7 @@ function fixture(store: Pick<DisposableStore, 'add'>, sharedCommands?: Construct
 	const invalidated = store.add(new Emitter<{ windowId: number; requestId: string }>());
 	const context = new MockContextKeyService();
 	context.createKey('activeEditor', 'workbench.editor.browser');
-	context.contextMatchesRules = (rule: ContextKeyExpression) => rule.evaluate({ getValue: key => context.getContextKeyValue(key) });
+	context.contextMatchesRules = (rule: ContextKeyExpression | undefined) => !rule || rule.evaluate({ getValue: key => context.getContextKeyValue(key) });
 	const model = { id: 'browser-fixture', url: taskUrl, loading: false, storageScope: 'global', onWillNavigate: navigating.event, onDidNavigate: navigated.event, onDidChangeLoadingState: loading.event, onDidClose: closed.event, onWillDispose: disposed.event };
 	const input = { model, isDisposed: () => false, onWillDispose: Event.None };
 	const editor = { model: model as typeof model | undefined, onDidChangeModel: attached.event, group: { id: 1 }, input };
@@ -289,6 +297,58 @@ suite('Browser problem actions', () => {
 			assert.deepStrictEqual(f.commands[1]?.args[2], { scope: undefined, trigger: 'get-problem' });
 		});
 	}
+
+	test('narrowing a browser pane keeps Get Problem and the split menu inline, ahead of optional tools', async () => {
+		const f = fixture(store);
+		await f.settled();
+		const services = workbenchInstantiationService({ contextKeyService: () => f.context }, store);
+		const invoked: string[] = [];
+		services.stub(ICommandService, { executeCommand: async (id: string) => { invoked.push(id); return undefined; } });
+		services.stub(IPreferencesService, {});
+		services.stub(IMenuService, store.add(services.createInstance(MenuService)));
+		store.add(MenuRegistry.appendMenuItem(MenuId.BrowserActionsToolbar, { group: BrowserActionGroup.Zoom, command: { id: 'test.browser.extra', title: 'Extra' } }));
+		const feature = store.add(services.createInstance(BrowserNavigationFeatures, { onDidChangeModel: Event.None } as never));
+		const host = document.createElement('div');
+		host.className = 'monaco-workbench';
+		const root = host.appendChild(document.createElement('div'));
+		root.className = 'browser-root';
+		root.appendChild(feature.widgets[0].element);
+		document.body.appendChild(host);
+		store.add({ dispose: () => host.remove() });
+		const address = root.querySelector<HTMLElement>('.browser-url-container')!;
+		const display = address.querySelector<HTMLElement>('.browser-url-display')!;
+		display.textContent = taskUrl;
+		const toolbar = root.querySelector<HTMLElement>('.browser-actions-toolbar')!;
+		for (const width of [800, 360, 240, 220, 800]) {
+			await new Promise<void>(resolve => getWindow(root).requestAnimationFrame(() => {
+				root.style.width = width + 'px';
+				const observer = new ResizeObserver(() => { observer.disconnect(); resolve(); });
+				observer.observe(feature.widgets[0].element);
+			}));
+			const get = toolbar.querySelector<HTMLElement>(`[data-command-id="${BrowserViewCommandId.GetProblem}"] .action-label`);
+			const arrow = toolbar.querySelector<HTMLElement>('.dropdown-action-container .action-label');
+			assert.ok(get && arrow, 'both halves of the split action stay inline at ' + width);
+			assert.ok(get.offsetWidth > 0 && arrow.offsetWidth > 0 && arrow.getBoundingClientRect().right <= root.getBoundingClientRect().right);
+			assert.strictEqual(!!toolbar.querySelector('[data-command-id="test.browser.extra"]'), width === 800);
+			const urlBounds = address.getBoundingClientRect();
+			assert.ok(display.getBoundingClientRect().right <= urlBounds.right, 'URL text fits its field at ' + width);
+			assert.ok(urlBounds.right < get.getBoundingClientRect().left, 'URL keeps clear of Get Problem at ' + width);
+			if (width === 220) {
+				for (const button of [get, arrow]) {
+					const rect = button.getBoundingClientRect();
+					const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+					assert.ok(button.contains(hit), 'both halves of the split action are clickable');
+				}
+				get.click();
+			}
+			if (width === 800) {
+				assert.strictEqual(display.textContent, taskUrl);
+				assert.strictEqual(display.scrollWidth, display.clientWidth);
+			}
+		}
+		assert.deepStrictEqual(invoked, [BrowserViewCommandId.GetProblem]);
+	});
+
 	test('fixed split menu retains disabled Get and independent CPH action', async () => {
 		const f = fixture(store); await f.settled();
 		const item = MenuRegistry.getMenuItems(MenuId.BrowserActionsToolbar).find(item => isISubmenuItem(item) && item.submenu === browserProblemMenu)!;

@@ -522,6 +522,21 @@ async function checkConversationLayout(page) {
 		assert.ok(Math.abs(await anchor.evaluate(element => element.getBoundingClientRect().top) - top) < 5, 'A reader stays on the same paragraph at ' + width);
 		assert.ok(await bottomGap() > 400);
 	}
+	// A new snapshot can change an old row without changing its id or text.
+	const prior = page.locator('.message.assistant').nth(12);
+	const previousCode = await prior.locator('.code-block').elementHandle();
+	const updated = messages.map(message => message.id === 26 ? { ...message, durationMs: 42000, reasoning: '更正后的推导 $a+b$。' } : message);
+	await open('first', updated);
+	await prior.getByText('用时 42s', { exact: true }).waitFor({ state: 'attached' });
+	await prior.locator('.reasoning-details summary').click();
+	await prior.locator('.reasoning-content .katex').waitFor();
+	assert.equal(await prior.locator('.reasoning-content .katex annotation').textContent(), 'a+b');
+	await page.locator('footer textarea').fill('保留输入草稿');
+	await open('first', updated);
+	await frame();
+	assert.ok(await previousCode.evaluate(element => element.isConnected), 'Updating a row and typing keep existing code controls mounted');
+	assert.equal(await prior.locator('.reasoning-details[open]').count(), 1, 'Draft edits and repeated snapshots preserve expanded reasoning');
+	await prior.locator('.reasoning-details summary').click();
 	await page.locator('.message.user').last().getByRole('button', { name: '编辑消息' }).click();
 	const edit = page.locator('.message-edit textarea');
 	await frame();
@@ -1475,6 +1490,10 @@ async function renderExistingUI(context) {
 		return { height: time.height, fits: time.right <= copy.left && copy.right <= edit.left, left: time.left };
 	});
 	assert.ok(actionLayout.height < 24 && actionLayout.fits && actionLayout.left >= 0, 'Short bubbles keep the full timestamp and actions on one line');
+	assert.ok(await page.locator('.user-actions time').evaluate(element => {
+		const rect = element.getBoundingClientRect();
+		return element.contains(document.elementFromPoint(rect.left + 2, rect.top + rect.height / 2));
+	}), 'The part of a timestamp outside a short bubble remains visible and hit-testable');
 	const bubble = await page.locator('.user-content').boundingBox();
 	const copyMessage = page.getByRole('button', { name: '复制消息', exact: true });
 	const copyBounds = await copyMessage.boundingBox();

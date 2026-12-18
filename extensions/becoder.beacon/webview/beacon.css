@@ -236,6 +236,19 @@ main[data-navigation-lock] .send:disabled:not([data-unavailable]):hover { filter
 .conversation-content { flex: none; }
 /* Let the scrollport anchor the paragraph being read as older replies reflow. */
 .message.assistant:not(:last-child) { content-visibility: auto; contain-intrinsic-block-size: auto 16em; }
+.message.user:not(.editing) {
+	content-visibility: auto;
+	contain-intrinsic-size: auto 24em auto 6em;
+	/* Short bubbles have a wider timestamp and action strip below them. */
+	overflow-clip-margin: 16em;
+}
+/* A single reply can span many screens. Let Chromium skip distant blocks
+   without removing selectable text, code controls or the live response tail. */
+.message.assistant .markdown > :is(p, .code-block, blockquote, ul, ol):nth-last-child(n+4) {
+	content-visibility: auto;
+	contain-intrinsic-block-size: auto 5em;
+	overflow-clip-margin: 1em;
+}
 .markdown li > p { margin-bottom: 6px; }
 .markdown li + li { margin-top: 4px; }
 .markdown del { color: var(--vscode-descriptionForeground); }

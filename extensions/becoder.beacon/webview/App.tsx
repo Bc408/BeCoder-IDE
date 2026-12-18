@@ -3,8 +3,8 @@
  *  Licensed under the MIT License. See LICENSE in this directory's extension root.
  *--------------------------------------------------------------------------------------------*/
 
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent } from 'react';
-import type { Snapshot } from '../src/session';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from 'react';
+import type { Message, Snapshot } from '../src/session';
 import type { HistoryItem } from '../src/history';
 import { Conversation, MessageResponse } from './elements';
 import { Icon } from './Icon';
@@ -28,17 +28,23 @@ const api = acquireVsCodeApi();
 const zh = document.documentElement.lang.startsWith('zh');
 const t = (en: string, cn: string) => zh ? cn : en;
 type State = Snapshot & { navigationBusy?: boolean; replacingDraft?: boolean; modeTransitionPending?: boolean; responseBusy?: boolean; context?: IBeaconContext; screen: 'home' | 'conversation'; canSend: boolean; temporary: boolean; viewKey: string; draftText?: string; homeHasDraft?: boolean; attachments: Attachment[]; connection: ConnectionState; configured: boolean; activeId: string; history: HistoryItem[]; saveFailed: boolean; historyUnreadable: boolean; permission: FilePermission; webEnabled: boolean; requestNotice?: { id: number; text: string } };
+// Reuse formatters across messages, history rows and minute ticks.
+const locale = zh ? 'zh-CN' : 'en';
+const clock = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hour12: false });
+const weekday = new Intl.DateTimeFormat(locale, { weekday: 'long' });
+const monthDay = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' });
+const fullDate = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric' });
+
 // Calendar-day comparison avoids daylight-saving transitions changing the date label.
 const formatTime = (date: Date, now: number) => {
 	const today = new Date(now);
-	const locale = zh ? 'zh-CN' : 'en';
-	const time = date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false });
+	const time = clock.format(date);
 	const day = (date: Date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
 	const distance = (day(today) - day(date)) / 86400000;
 	if (distance === 0) { return time; }
 	if (distance === 1) { return t('Yesterday', '昨天') + ' ' + time; }
-	if (distance > 1 && distance <= 7) { return date.toLocaleDateString(locale, { weekday: 'long' }) + ' ' + time; }
-	return date.toLocaleDateString(locale, { year: date.getFullYear() === today.getFullYear() ? undefined : 'numeric', month: 'short', day: 'numeric' }) + ' ' + time;
+	if (distance > 1 && distance <= 7) { return weekday.format(date) + ' ' + time; }
+	return (date.getFullYear() === today.getFullYear() ? monthDay : fullDate).format(date) + ' ' + time;
 };
 
 // Streaming snapshots replace message objects, but not their timestamps.
@@ -66,6 +72,49 @@ function AttachmentCard({ item, remove, busy, preview }: { item: Attachment; rem
 		{remove && <button className="attachment-remove" type="button" disabled={busy} onClick={remove} aria-label={t('Remove attachment', '移除附件') + ' ' + item.name}><Icon name="close" /></button>}
 	</div>;
 }
+
+// Host snapshots cross a structured-clone boundary. Pass flat message fields to
+// memo and share the common empty list; real tool, source and attachment updates
+// must still invalidate the row, even if its id and text have not changed.
+const noActivities: Message['activities'] = [];
+
+interface MessageRowProps extends Message {
+	now: number;
+	copied: boolean;
+	disabled: boolean;
+	defer: boolean;
+	retry?: Snapshot['retry'];
+	error?: string;
+	editor?: ReactNode;
+	onCopy: (id: number) => void;
+	onEdit: (message: Message) => void;
+	onRegenerate: (id: number) => void;
+	openAttachment: (items: Attachment[], item: Attachment, url?: string) => void;
+}
+
+const MessageRow = memo(function MessageRow({ now, copied, disabled, defer, retry, error, editor, onCopy, onEdit, onRegenerate, openAttachment, ...message }: MessageRowProps) {
+	return <>
+		{message.transition && <div className="conversation-transition" role="separator"><span>{message.transition === 'temporary' ? t('Context inherited. Starting a temporary conversation.', '已继承上文，开始临时对话') : t('Context inherited. Creating a persistent conversation.', '已继承上文，建立持久化对话')}</span></div>}
+		<article className={`message ${message.role} ${editor ? 'editing' : ''}`}>
+			{message.role === 'user' ? <>
+				{!!message.attachments?.length && <div className="attachments message-attachments">{message.attachments.map(item => <AttachmentCard key={item.id} item={item} preview={(item, url) => openAttachment(message.attachments!, item, url)} />)}</div>}
+				{editor ?? <div className="user-content">{message.text}</div>}
+				{!editor && <div className="message-actions user-actions">{message.createdAt !== undefined && <Timestamp value={message.createdAt} now={now} />}<button onClick={() => onCopy(message.id)} data-becoder-tooltip={copied ? t('Copied', '已复制') : t('Copy message', '复制消息')} aria-label={copied ? t('Copied', '已复制') : t('Copy message', '复制消息')}><Icon name={copied ? 'check' : 'copy'} /></button><button disabled={disabled} onClick={() => onEdit(message)} data-becoder-tooltip={t('Edit message', '编辑消息')} aria-label={t('Edit message', '编辑消息')}><Icon name="edit" /></button></div>}
+			</> : <>
+				<ResponseActivity message={message} retry={retry} />
+				{message.text && <MessageResponse streaming={message.status === 'streaming'} defer={defer}>{message.text}</MessageResponse>}
+				{!!message.sources?.length && <details className="web-sources"><summary><Icon name="globe" />{t('Sources', '来源')} · {message.sources.length}<Icon name="chevron" /></summary><ul>{message.sources.map(source => <li key={source.id}><a href={source.url} data-becoder-tooltip={source.url}>{source.title}<span>{new URL(source.url).hostname}</span></a><small>{source.kind === 'search' ? t('Search excerpt', '搜索摘要') : t('Page excerpt', '网页节选')}{source.truncated ? t(' · truncated', ' · 已截断') : ''}</small></li>)}</ul></details>}
+				{message.status === 'stopped' && <div className="message-status">{t('Paused', '已暂停')}</div>}
+				{error && <div className={message.failure ? 'connection-notice' : 'error'} role="alert">{message.failure && <Icon name="info" />}{error}</div>}
+				{message.status !== 'streaming' && <div className="message-actions assistant-actions">
+					{message.text && <button onClick={() => onCopy(message.id)} data-becoder-tooltip={copied ? t('Copied', '已复制') : t('Copy response', '复制回复')} aria-label={copied ? t('Copied', '已复制') : t('Copy response', '复制回复')}><Icon name={copied ? 'check' : 'copy'} /></button>}
+					<button disabled={disabled} onClick={() => onRegenerate(message.id)} data-becoder-tooltip={t('Regenerate response', '重新回答')} aria-label={t('Regenerate response', '重新回答')}><Icon name="retry" /></button>
+					{message.createdAt !== undefined && <Timestamp value={message.createdAt} now={now} />}
+				</div>}
+			</>}
+		</article>
+	</>;
+});
 
 export function App() {
 	const [state, setState] = useState<State>({ screen: 'home', canSend: false, temporary: true, viewKey: '', attachments: [], messages: [], busy: false, error: '', configured: false, connection: { provider: 'deepseek', baseURL: providers.deepseek.baseURL, model: providers.deepseek.model, parameters: {}, keyConfigured: false, loading: true, error: '' }, activeId: '', history: [], saveFailed: false, historyUnreadable: false, permission: 'none', webEnabled: true });
@@ -95,12 +144,12 @@ export function App() {
 	const composing = useRef(false);
 	useEffect(() => { setPreview(undefined); pasteJob.current?.abort(); }, [state.viewKey]);
 	useEffect(() => () => pasteJob.current?.abort(), []);
-	const openAttachment = (items: Attachment[], item: Attachment, url?: string) => {
+	const openAttachment = useCallback((items: Attachment[], item: Attachment, url?: string) => {
 		if (item.kind === 'image') {
 			const images = items.filter(item => item.kind === 'image');
 			setPreview({ items: images, index: images.findIndex(image => image.id === item.id), url });
 		} else { api.postMessage({ type: 'openAttachment', id: item.id }); }
-	};
+	}, []);
 	useEffect(() => {
 		const listener = (event: MessageEvent) => {
 			if (event.data?.type === 'editAccepted') {
@@ -202,6 +251,36 @@ export function App() {
 	// A settled message plus its actions and gap takes at least 48px. Give
 	// the latest viewport priority over older Markdown, math and syntax work.
 	const firstEager = state.messages.length - Math.ceil(window.innerHeight / 48) - 1;
+	const copy = useCallback((id: number) => {
+		api.postMessage({ type: 'copy', id });
+		setCopied(id);
+	}, []);
+	const edit = useCallback((message: Message) => {
+		editingRef.current = message.id;
+		editingRevision.current++;
+		submittedEdit.current = undefined;
+		setEditing(message.id);
+		setEditingDraft(message.text);
+	}, []);
+	const regenerate = useCallback((id: number) => {
+		setPending('response');
+		api.postMessage({ type: 'regenerate', id, viewKey: activeRef.current });
+	}, []);
+	// Draft typing, notification dismissal and previews do not change the transcript.
+	const rows = useMemo(() => state.messages.map((message, index) => <MessageRow key={`${state.activeId}:${message.id}`}
+		{...message} activities={message.activities?.length ? message.activities : noActivities}
+		now={now} copied={copied === message.id} defer={index < firstEager}
+		disabled={!!state.modeTransitionPending || (message.role === 'user' ? busy : requestBlocked || !state.configured || state.historyUnreadable)}
+		retry={message.status === 'streaming' ? state.retry : undefined}
+		error={message.status === 'error' && index === state.messages.length - 1 ? state.error : undefined}
+		onCopy={copy} onEdit={edit} onRegenerate={regenerate} openAttachment={openAttachment}
+		editor={editing === message.id ? <form className="message-edit" onSubmit={event => { event.preventDefault(); const text = editingDraft.trim(); if ((!text && !message.attachments?.length) || requestBlocked) { return; } const submitted = { id: message.id, viewKey: activeRef.current, editRevision: editingRevision.current }; submittedEdit.current = submitted; setPending('response'); api.postMessage({ type: 'edit', text, ...submitted }); }}>
+			<textarea ref={editInput} rows={1} maxLength={32000} value={editingDraft} aria-label={t('Edit message', '编辑消息')} onChange={event => { editingRevision.current++; setEditingDraft(event.target.value); }} onKeyDown={event => {
+				if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !composing.current && event.keyCode !== 229) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); }
+			}} />
+			<div><button type="button" onClick={() => { editingRef.current = undefined; submittedEdit.current = undefined; editingRevision.current++; setEditing(undefined); }}>{t('Cancel', '取消')}</button><button className="edit-submit" type="submit" disabled={(!editingDraft.trim() && !message.attachments?.length) || requestBlocked}>{t('Send', '发送')}</button></div>
+		</form> : undefined} />),
+	[state, now, copied, firstEager, busy, requestBlocked, copy, edit, regenerate, openAttachment, editing, editingDraft]);
 	const visibleHistory = state.context?.workspaceState === 'ready' ? state.history : [];
 	const failedReply = state.messages.at(-1)?.status === 'error';
 	const temporaryFailure = !!state.messages.at(-1)?.failure;
@@ -240,33 +319,7 @@ export function App() {
 		<Conversation hidden={home && visibleHistory.length > 0} conversationId={state.activeId} label={t('Back to bottom', '回到底部')} streaming={!!state.responseBusy}>
 			<div className="conversation-content">
 				{home && <div className="welcome"><div className="welcome-mark" aria-hidden="true" style={{ maskImage: `url(${JSON.stringify(beaconIcon)})` }} /><p>{welcome}</p></div>}
-				{state.messages.map((message, index) => <Fragment key={`${state.activeId}:${message.id}`}>
-					{message.transition && <div className="conversation-transition" role="separator"><span>{message.transition === 'temporary' ? t('Context inherited. Starting a temporary conversation.', '已继承上文，开始临时对话') : t('Context inherited. Creating a persistent conversation.', '已继承上文，建立持久化对话')}</span></div>}
-					<article className={`message ${message.role} ${editing === message.id ? 'editing' : ''}`}>
-					{message.role === 'user' ? <>
-						{!!message.attachments?.length && <div className="attachments message-attachments">{message.attachments.map(item => <AttachmentCard key={item.id} item={item} preview={(item, url) => openAttachment(message.attachments!, item, url)} />)}</div>}
-						{editing === message.id ? <form className="message-edit" onSubmit={event => { event.preventDefault(); const text = editingDraft.trim(); if ((!text && !message.attachments?.length) || requestBlocked) { return; } const submitted = { id: message.id, viewKey: activeRef.current, editRevision: editingRevision.current }; submittedEdit.current = submitted; setPending('response'); api.postMessage({ type: 'edit', text, ...submitted }); }}>
-							<textarea ref={editInput} rows={1} maxLength={32000} value={editingDraft} aria-label={t('Edit message', '编辑消息')} onChange={event => { editingRevision.current++; setEditingDraft(event.target.value); }} onKeyDown={event => {
-								if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !composing.current && event.keyCode !== 229) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); }
-							}} />
-							<div><button type="button" onClick={() => { editingRef.current = undefined; submittedEdit.current = undefined; editingRevision.current++; setEditing(undefined); }}>{t('Cancel', '取消')}</button><button className="edit-submit" type="submit" disabled={(!editingDraft.trim() && !message.attachments?.length) || requestBlocked}>{t('Send', '发送')}</button></div>
-						</form> : <div className="user-content">{message.text}</div>}
-						{editing !== message.id && <div className="message-actions user-actions">{message.createdAt !== undefined && <Timestamp value={message.createdAt} now={now} />}<button onClick={() => { api.postMessage({ type: 'copy', id: message.id }); setCopied(message.id); }} data-becoder-tooltip={copied === message.id ? t('Copied', '已复制') : t('Copy message', '复制消息')} aria-label={copied === message.id ? t('Copied', '已复制') : t('Copy message', '复制消息')}><Icon name={copied === message.id ? 'check' : 'copy'} /></button><button disabled={busy || state.modeTransitionPending} onClick={() => { editingRef.current = message.id; editingRevision.current++; submittedEdit.current = undefined; setEditing(message.id); setEditingDraft(message.text); }} data-becoder-tooltip={t('Edit message', '编辑消息')} aria-label={t('Edit message', '编辑消息')}><Icon name="edit" /></button></div>}
-					</> : <>
-						<ResponseActivity message={message} retry={message.status === 'streaming' ? state.retry : undefined} />
-						{message.text && <MessageResponse streaming={message.status === 'streaming'} defer={index < firstEager}>{message.text}</MessageResponse>}
-						{!!message.sources?.length && <details className="web-sources"><summary><Icon name="globe" />{t('Sources', '来源')} · {message.sources.length}<Icon name="chevron" /></summary><ul>{message.sources.map(source => <li key={source.id}><a href={source.url} data-becoder-tooltip={source.url}>{source.title}<span>{new URL(source.url).hostname}</span></a><small>{source.kind === 'search' ? t('Search excerpt', '搜索摘要') : t('Page excerpt', '网页节选')}{source.truncated ? t(' · truncated', ' · 已截断') : ''}</small></li>)}</ul></details>}
-						{message.status === 'stopped' && <div className="message-status">{t('Paused', '已暂停')}</div>}
-						{message.status === 'error' && message.id === state.messages.at(-1)?.id && <>
-							{state.error && <div className={temporaryFailure ? 'connection-notice' : 'error'} role="alert">{temporaryFailure && <Icon name="info" />}{state.error}</div>}
-						</>}
-						{message.status !== 'streaming' && <div className="message-actions assistant-actions">
-							{message.text && <button onClick={() => { api.postMessage({ type: 'copy', id: message.id }); setCopied(message.id); }} data-becoder-tooltip={copied === message.id ? t('Copied', '已复制') : t('Copy response', '复制回复')} aria-label={copied === message.id ? t('Copied', '已复制') : t('Copy response', '复制回复')}><Icon name={copied === message.id ? 'check' : 'copy'} /></button>}
-							<button disabled={requestBlocked || state.modeTransitionPending || !state.configured || state.historyUnreadable} onClick={() => { setPending('response'); api.postMessage({ type: 'regenerate', id: message.id, viewKey: activeRef.current }); }} data-becoder-tooltip={t('Regenerate response', '重新回答')} aria-label={t('Regenerate response', '重新回答')}><Icon name="retry" /></button>
-							{message.createdAt !== undefined && <Timestamp value={message.createdAt} now={now} />}
-						</div>}
-					</>}
-				</article></Fragment>)}
+				{rows}
 			</div>
 		</Conversation>
 		<footer>

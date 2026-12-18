@@ -302,6 +302,27 @@ test('sending during a failed first draft open cannot strand the draft behind a 
 	} finally { held.resolve(); mock.commandHandlers.set(contextId, native); await stop().catch(() => undefined); }
 });
 
+test('typing in an open conversation does not reread the view for each edit and flush still confirms ownership', async () => {
+	const { start, stop } = setup();
+	const key = mock.beaconContext.root + ':detail';
+	const stored = { id: 'detail', title: 'Stored', updatedAt: 1, workspace: [], error: '', messages: [{ id: 1, role: 'user', text: 'saved', activities: [], status: 'complete' }] };
+	mock.beaconConversations.set(key, { revision: 1, data: stored });
+	await start();
+	try {
+		const view = open(); await view.untilMessage('snapshot');
+		view.receive({ type: 'openHistory', conversationId: 'detail' });
+		const { viewKey } = await view.untilMessage('snapshot', message => message.screen === 'conversation' && !message.busy);
+		const writes = () => mock.commandCalls.filter(call => call.id === contextId && call.args[0] === 'view').length;
+		const before = writes();
+		for (const text of ['f', 'fo', 'foo']) { view.receive({ type: 'draft', text, viewKey }); }
+		await view.untilMessage('snapshot', message => message.draftText === 'foo');
+		assert.equal(writes(), before);
+		await execute('_becoder.beacon.flush');
+		assert.ok(writes() > before);
+		assert.equal(mock.beaconConversations.get(key)?.data.draft?.text, 'foo');
+	} finally { await stop(); }
+});
+
 test('a late message from the outgoing composer cannot bind a draft to an opening history item', async () => {
 	const { native, start, stop } = setup();
 	const entered = gate(), held = gate();

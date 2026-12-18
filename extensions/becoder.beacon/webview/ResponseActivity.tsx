@@ -21,6 +21,7 @@ export function formatDuration(milliseconds: number): string {
 export function ResponseActivity({ message, retry }: { message: Message; retry?: Snapshot['retry'] }) {
 	const running = message.status === 'streaming';
 	const [now, setNow] = useState(Date.now);
+	const [expanded, setExpanded] = useState(false);
 	const zh = document.documentElement.lang.startsWith('zh');
 	useEffect(() => {
 		if (!running) { return; }
@@ -36,9 +37,9 @@ export function ResponseActivity({ message, retry }: { message: Message; retry?:
 	if (running && message.text && !message.reasoning && !message.activities.length && !retry) { return null; }
 	if (!running && !message.reasoning && !message.activities.length && duration === undefined) { return null; }
 	return <div className="thought">
-		{message.reasoning ? <details className="reasoning-details">
+		{message.reasoning ? <details className="reasoning-details" onToggle={event => setExpanded(event.currentTarget.open)}>
 			<summary data-becoder-tooltip={zh ? '展开或折叠思考内容' : 'Expand or collapse reasoning'}><span className={running ? 'running-text' : undefined} role={running ? 'status' : undefined}>{label}</span><Icon name="chevron" /></summary>
-			<div className="reasoning-content"><MessageResponse streaming={running}>{message.reasoning}</MessageResponse></div>
+			{expanded && <div className="reasoning-content"><MessageResponse streaming={running}>{message.reasoning}</MessageResponse></div>}
 		</details> : <div className="thought-label"><span className={running ? 'running-text' : undefined} role={running ? 'status' : undefined}>{label}</span></div>}
 		{message.activities.map(activity => <div className="thought-activity" data-status={activity.status} key={activity.id}>
 			<Icon name={activity.type.startsWith('web-') ? 'globe' : 'file'} />

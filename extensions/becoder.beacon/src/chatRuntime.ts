@@ -79,12 +79,12 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 	let attachmentJob: AbortController | undefined;
 	let workspaceJob: 'navigation' | 'permission' | undefined;
 	let workspaceSettled = Promise.resolve();
-	const busy = () => session.snapshot.busy || !!attachmentJob || !!workspaceJob;
+	const busy = () => session.busy || !!attachmentJob || !!workspaceJob;
 	let nativeBusy: boolean | undefined = false;
 	let busyTail = Promise.resolve();
 	const syncBusy = () => {
 		// Draft debounce does not disable the composer; navigation explicitly flushes it.
-		const value = session.snapshot.busy || !!attachmentJob;
+		const value = session.busy || !!attachmentJob;
 		if (value !== nativeBusy) { nativeBusy = value; busyTail = busyTail.then(() => native.setBusy(value)).catch(() => { nativeBusy = undefined; }); }
 	};
 	const viewKey = () => `${native.state.slot}:${native.state.root ?? ''}:${screen}:${generation}`;
@@ -93,8 +93,11 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 	const home = () => homes.get(native.state.root ?? '');
 	const recordView = async () => {
 		if (!native.consumingWorkspace || modeDraft) { return; }
-		if (screen === 'home') { homes.set(native.state.root!, { id: history.snapshot.activeId || undefined, hasDraft: !!(draft().text || attachments().length) }); }
-		await native.setView({ screen, id: screen === 'conversation' ? history.snapshot.activeId || undefined : undefined, homeId: home()?.id });
+		if (screen === 'home') {
+			const input = draft();
+			homes.set(native.state.root!, { id: history.activeId || undefined, hasDraft: !!(input.text || input.attachments.length) });
+		}
+		await native.setView({ screen, id: screen === 'conversation' ? history.activeId || undefined : undefined, homeId: home()?.id });
 	};
 	async function bindDraft(input = draft(), attempt = unsavedInput?.attempt ?? newDraft()): Promise<void> {
 		const key = viewKey();
@@ -103,7 +106,7 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 		} catch (error) {
 			// An open can acquire the lease before reading the rest of the history fails.
 			// Keep the exact owner and accepted input, never an unverified selection.
-			if (!history.snapshot.activeId && key === viewKey() && (attempt.acquired || input.text || input.attachments.length)) {
+			if (!history.activeId && key === viewKey() && (attempt.acquired || input.text || input.attachments.length)) {
 				unsavedInput = { key, attempt, text: input.text, attachments: input.attachments };
 			}
 			throw error;
@@ -120,7 +123,7 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 		await recordView();
 	}
 	async function setDraft(text: string, items: Attachment[], attempt = unsavedInput?.attempt): Promise<void> {
-		if (!modeDraft && !temporary && !history.snapshot.activeId && (text.length || items.length || attempt?.acquired)) { await bindDraft({ text, attachments: items }, attempt); }
+		if (!modeDraft && !temporary && !history.activeId && (text.length || items.length || attempt?.acquired)) { await bindDraft({ text, attachments: items }, attempt); }
 		await writeDraft(text, items);
 	}
 	function forgetLostEmptyDraft(): void {
@@ -135,7 +138,7 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 		forgetLostEmptyDraft();
 		if (!unsavedInput) { return; }
 		const { key, attempt, text, attachments } = unsavedInput;
-		if (key !== viewKey() || !native.matchesWorkspace(attempt.scope) || modeDraft || temporary || history.snapshot.activeId) { throw new Error('beacon-conversation-owner'); }
+		if (key !== viewKey() || !native.matchesWorkspace(attempt.scope) || modeDraft || temporary || history.activeId) { throw new Error('beacon-conversation-owner'); }
 		await setDraft(text, attachments, attempt);
 	}
 	const isInputView = (expected: string) => expected === viewKey() || (expected === acceptedInputView?.previous && viewKey() === acceptedInputView.current);
@@ -144,7 +147,13 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 		inputRevision++;
 		draftTail = draftTail.then(async () => {
 			if (!isInputView(expected)) { return; }
-			await setDraft(text, attachments());
+			if (!modeDraft && !temporary && history.activeId && !unsavedInput) {
+				history.setDraft(text);
+				// The open detail and its home id did not change. setDraft scheduled a
+				// snapshot. Navigation, send and shutdown still confirm the view.
+				if (screen === 'conversation') { return; }
+				await recordView();
+			} else { await setDraft(text, attachments()); }
 			publish();
 		}).catch(attachmentNotice);
 	};
@@ -156,7 +165,7 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 		if (connections.testing || unsavedInput) { return false; }
 		if (modeDraft) { return !binding.root || binding.root === native.state.root; }
 		if (temporary) { return !native.consumingWorkspace; }
-		const id = history.snapshot.activeId;
+		const id = history.activeId;
 		return !id || (native.consumingWorkspace && binding.root === native.state.root && native.state.activeId === id);
 	}
 	const request = async (beforeId = Infinity, responseHistory = history) => {
@@ -192,25 +201,31 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 			...generation,
 			commitCompaction: (candidate, expected, abort) => responseHistory.commitCompaction(candidate, { ...expected, scope, persist: scope.mode !== 'blackout' }, abort)
 		} : undefined);
-		if (!next.capabilities.vision && session.snapshot.messages.some(message => message.id < beforeId && (message.attachments?.some(item => item.kind === 'image') || message.toolResults?.some(item => item.output.kind === 'image')))) { throw new ModelCapabilityError('vision'); }
+		if (!next.capabilities.vision && session.hasImagesBefore(beforeId)) { throw new ModelCapabilityError('vision'); }
 		return { ...next, verify };
 	};
 	const publish = () => {
-		if (alive && restored) {
-			syncBusy();
-			const snapshot = history.snapshot;
-			const messages = snapshot.messages.map(message => {
-				const visible = { ...message };
-				delete visible.toolResults;
-				delete visible.protocol;
-				if (visible.sources) { visible.sources = visible.sources.map(source => ({ ...source, text: '' })); }
-				if (visible.attachments) { visible.attachments = visible.attachments.map(item => ({ ...item, contents: '' })); }
-				return visible;
+		if (!alive || !restored) { return; }
+		if (timer) { clearTimeout(timer); timer = undefined; }
+		syncBusy();
+		const view = host.webview;
+		if (view) {
+			const snapshot = history.viewSnapshot;
+			const input = draft();
+			const key = viewKey();
+			void view.postMessage({
+				type: 'snapshot', ...snapshot, saveFailed: snapshot.saveFailed || !!unsavedInput,
+				modeTransitionPending: !!modeDraft, acceptedInputView: acceptedInputView?.current === key ? acceptedInputView : undefined,
+				screen, history: native.consumingWorkspace ? modeDraft && temporary ? modeHistory ?? [] : snapshot.history : [],
+				context: native.state, canSend: canSend(), temporary: !native.consumingWorkspace, viewKey: key,
+				draftText: input.text, homeHasDraft: home()?.hasDraft ?? false,
+				busy: busy(), navigationBusy: !!workspaceJob, replacingDraft: workspaceJob === 'navigation',
+				responseBusy: snapshot.busy, stopping: snapshot.stopping || attachmentJob?.signal.aborted,
+				attachments: input.attachments.map(item => ({ ...item, contents: '' })),
+				configured: connections.configured, connection: connections.snapshot, permission, webEnabled, requestNotice
 			});
-			const message = { type: 'snapshot', ...snapshot, saveFailed: snapshot.saveFailed || !!unsavedInput, modeTransitionPending: !!modeDraft, acceptedInputView: acceptedInputView?.current === viewKey() ? acceptedInputView : undefined, screen, history: native.consumingWorkspace ? modeDraft && temporary ? modeHistory ?? [] : snapshot.history : [], context: native.state, canSend: canSend(), temporary: !native.consumingWorkspace, viewKey: viewKey(), draftText: draft().text, homeHasDraft: home()?.hasDraft ?? false, busy: busy(), navigationBusy: !!workspaceJob, replacingDraft: workspaceJob === 'navigation', responseBusy: session.snapshot.busy, stopping: snapshot.stopping || attachmentJob?.signal.aborted, messages, attachments: attachments().map(item => ({ ...item, contents: '' })), configured: connections.configured, connection: connections.snapshot, permission, webEnabled, requestNotice };
-			void host.webview?.postMessage(message);
-			host.publishSettings();
 		}
+		host.publishSettings();
 	};
 	function schedule(): void {
 		// Capture native busy before a workspace command can overtake this scheduled UI update.
@@ -235,7 +250,8 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 				else { draftTail = draftTail.then(async () => { await setDraft(draft().text, attachments().filter(item => item.id !== value.id)); publish(); }).catch(attachmentNotice); }
 			} break;
 			case 'previewAttachment': {
-				const item = [...attachments(), ...session.snapshot.messages.flatMap(message => message.attachments ?? [])].find(item => item.id === value.id && item.kind === 'image');
+				if (typeof value.id !== 'string') { break; }
+				const item = attachments().find(item => item.id === value.id && item.kind === 'image') ?? session.findAttachment(value.id, 'image');
 				if (item) { void host.webview?.postMessage({ type: 'attachmentPreview', id: item.id, url: `data:${item.mediaType};base64,${item.contents}` }); }
 				break;
 			}
@@ -262,8 +278,8 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 			case 'saveHistory': draftTail = draftTail.then(flushHistory).catch(attachmentNotice); break;
 			case 'selectModel': void host.changeSettings(message, host.webview); break;
 			case 'copy': {
-				const item = session.snapshot.messages.find(item => item.id === value.id);
-				if (item) { void vscode.env.clipboard.writeText(item.text); }
+				const text = typeof value.id === 'number' ? session.messageText(value.id) : undefined;
+				if (text !== undefined) { void vscode.env.clipboard.writeText(text); }
 				break;
 			}
 		} } catch (error) { attachmentNotice(error); }
@@ -293,8 +309,8 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 	}
 	async function replaceHistory(next: BeaconHistoryBinding): Promise<void> {
 		await history.dispose();
-		const interrupted = history.currentConversation;
-		if (binding.root && interrupted && history.snapshot.saveFailed) {
+		const interrupted = binding.root && history.saveFailed ? history.currentConversation : undefined;
+		if (interrupted) {
 			interruptedDrafts.set(`${binding.root}:${interrupted.id}`, { conversation: interrupted, revision: binding.revision });
 			attachmentNotice(new Error('beacon-unsaved-history'));
 		}
@@ -308,7 +324,7 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 		permission = native.permission;
 		if (canRecover) {
 			const pending = history.draft; history.setDraft(pending.text, pending.attachments); await history.flush();
-			if (!history.snapshot.saveFailed) { interruptedDrafts.delete(key!); }
+			if (!history.saveFailed) { interruptedDrafts.delete(key!); }
 		}
 	}
 	async function workspaceAction(action: () => Promise<void>, kind: 'navigation' | 'permission' = 'navigation'): Promise<void> {
@@ -441,7 +457,7 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 			if (sentViewKey !== viewKey() || editingSession !== session) { return; }
 			completion = kind === 'edit' && typeof text === 'string' ? session.edit(id, text, next.generate, next.source, next.files) : kind === 'regenerate' ? session.regenerate(id, next.generate, next.source, next.files) : session.resume(id, next.generate, next.source, next.files);
 			// edit() admits and replaces the user message synchronously, before its response awaits.
-			if (kind === 'edit' && typeof text === 'string' && session.snapshot.busy && session.snapshot.messages.some(message => message.id === id && message.role === 'user' && message.text === text.trim())) {
+			if (kind === 'edit' && typeof text === 'string' && session.busy && session.messageText(id, 'user') === text.trim()) {
 				void host.webview?.postMessage({ type: 'editAccepted', id, viewKey: sentViewKey, editRevision });
 			}
 		} catch (error) { if (!controller.signal.aborted) { attachmentNotice(error); } }
@@ -463,7 +479,7 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 					permission = native.permission;
 					if ((!modeDraft || !native.state.usable) && !temporary && !native.consumingWorkspace && !busy()) { await returnHome(); }
 					else if (!modeDraft && temporary && native.consumingWorkspace && !busy()) { await replaceHistory(await native.bindHistory()); await restoreWorkspace(false); }
-					if (!modeDraft && !busy() && !history.snapshot.persisting && !history.snapshot.saveFailed && native.consumingWorkspace && binding.root === native.state.root) {
+					if (!modeDraft && !busy() && !history.persisting && !history.saveFailed && native.consumingWorkspace && binding.root === native.state.root) {
 						const owner = history, scope = native.captureScope();
 						const metadata = await native.metadata();
 						if (alive && history === owner && !modeDraft && !busy() && native.consumingWorkspace
@@ -498,7 +514,7 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 	async function addClipboardImages(images: unknown, activeId: string | undefined, expectedViewKey?: string): Promise<void> {
 		// First input creates a hidden draft without changing the originating view.
 		const target = viewKey();
-		if ((expectedViewKey !== undefined ? expectedViewKey !== target : activeId !== history.snapshot.activeId)) { publish(); return; }
+		if ((expectedViewKey !== undefined ? expectedViewKey !== target : activeId !== history.activeId)) { publish(); return; }
 		if (busy()) { attachmentNotice(new AttachmentError('busy')); return; }
 		try {
 			const captured = captureClipboardImages(images);
@@ -542,19 +558,19 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 		finally { attachmentJob = undefined; publish(); }
 	}
 	async function openAttachment(id: string): Promise<void> {
-		const activeId = history.snapshot.activeId;
+		const activeId = history.activeId;
 		const root = native.state.root;
-		const item = [...attachments(), ...session.snapshot.messages.flatMap(message => message.attachments ?? [])].find(item => item.id === id);
+		const item = attachments().find(item => item.id === id) ?? session.findAttachment(id);
 		if (!item || item.kind === 'image') { return; }
 		try {
 			if (item.source === 'internal' && item.path.startsWith('selection:')) {
 				const document = await vscode.workspace.openTextDocument({ content: item.contents, language: 'plaintext' });
-				if (alive && history.snapshot.activeId === activeId && native.state.root === root) { await vscode.window.showTextDocument(document, { preview: true, preserveFocus: true }); }
+				if (alive && history.activeId === activeId && native.state.root === root) { await vscode.window.showTextDocument(document, { preview: true, preserveFocus: true }); }
 				return;
 			}
 			const result = await createFileTools('computer', [], { suppliedFiles: [item.path] }).execute({ operation: 'read', path: item.path }, new AbortController().signal);
 			if (!result.ok) { throw new AttachmentError('read', item.name); }
-			if (!alive || history.snapshot.activeId !== activeId) { return; }
+			if (!alive || history.activeId !== activeId) { return; }
 			await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(result.path), { preview: true, preserveFocus: true });
 		} catch (error) { if (alive) { attachmentNotice(error); } }
 	}
@@ -586,7 +602,7 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 			const preparing = draftTail.then(async () => {
 				controller.signal.throwIfAborted();
 				if (unsavedInput || sentViewKey !== viewKey()) { return; }
-				if (!modeDraft && native.consumingWorkspace && !history.snapshot.activeId) {
+				if (!modeDraft && native.consumingWorkspace && !history.activeId) {
 					await bindDraft({ text, attachments: attachments() });
 				}
 			});
@@ -595,7 +611,7 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 			const refs = attachments();
 			if (unsavedInput || sentViewKey !== viewKey() || (!text.trim() && !refs.length)) { return; }
 			if (!validAttachments(refs)) { throw new AttachmentError('read'); }
-			const activeId = history.snapshot.activeId;
+			const activeId = history.activeId;
 			let next = await request();
 			if (refs.some(item => item.kind === 'image') && !next.capabilities.vision) { throw new ModelCapabilityError('vision'); }
 			const captured = structuredClone(refs);
@@ -616,7 +632,7 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 				}
 				const id = target.data.activeId;
 				const inherited = session.snapshot.messages;
-				const conversation: Conversation = { id, title: history.currentConversation?.title ?? '', updatedAt: Date.now(), messages: inherited, error: '', workspace: native.roots, draftOnly: inherited.length === 0 };
+				const conversation: Conversation = { id, title: history.activeTitle, updatedAt: Date.now(), messages: inherited, error: '', workspace: native.roots, draftOnly: inherited.length === 0 };
 				target.data = { ...target.data, conversations: [...target.data.conversations.filter(item => item.id !== id), conversation] };
 				fork = { binding: target, history: new ChatHistory(target.data, target.save, schedule, describeError, () => native.roots) };
 				if (inherited.length) { transition = temporary ? 'persistent' : 'temporary'; }
@@ -647,7 +663,7 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 			completion = session.send(text, next.generate, next.source, next.files, captured, transition);
 
 			fork = undefined; creating = undefined;
-			void host.webview?.postMessage({ type: 'sendAccepted', text, editRevision, activeId, conversationId: history.snapshot.activeId, viewKey: sentViewKey, conversationViewKey: viewKey() });
+			void host.webview?.postMessage({ type: 'sendAccepted', text, editRevision, activeId, conversationId: history.activeId, viewKey: sentViewKey, conversationViewKey: viewKey() });
 			if (home()?.id === activeId || consumedSource?.id === home()?.id) { homes.delete(native.state.root!); }
 			if (sourceHistory) {
 				if (!temporary) { temporaryDrafts.delete(native.state.root ?? ''); }
@@ -683,11 +699,11 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 	}
 	async function manageHistory(id: string, remove: boolean): Promise<void> {
 		if (screen !== 'home' || !native.consumingWorkspace || busy()) { return; }
-		const item = history.snapshot.history.find(item => item.id === id);
+		const item = history.items.find(item => item.id === id);
 		if (!item) { return; }
 		if (remove) {
 			await workspaceAction(async () => {
-				const active = history.snapshot.activeId;
+				const active = history.activeId;
 				await native.remove(id);
 				await replaceHistory(await native.bindHistory(active && active !== id ? { id: active } : undefined));
 			});
@@ -697,7 +713,7 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 			const title = await vscode.window.showInputBox({ title: vscode.l10n.t('Rename chat'), value: item.title, ignoreFocusOut: true, validateInput: value => value.trim() && value.trim().length <= 80 ? undefined : vscode.l10n.t('Enter a title between 1 and 80 characters.') });
 			if (title !== undefined && current()) { await workspaceAction(async () => {
 				if (!current()) { return; }
-				const active = history.snapshot.activeId;
+				const active = history.activeId;
 				await native.rename(id, title);
 				await replaceHistory(await native.bindHistory(active ? { id: active } : undefined));
 			}); }
@@ -726,10 +742,10 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 		let added = false;
 		draftTail = draftTail.then(async () => {
 			if (!currentSelection()) { return; }
-			if (!temporary && !modeDraft && !history.snapshot.activeId) {
+			if (!temporary && !modeDraft && !history.activeId) {
 				if (unsavedInput) { await retryInput(); }
 				else { await bindDraft(); }
-				expectedId = history.snapshot.activeId;
+				expectedId = history.activeId;
 			}
 			if (!await allowed() || !currentSelection()) { return; }
 			const current = attachments();
@@ -745,7 +761,7 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 		await restoreWorkspace(true);
 		if (!host.active()) { throw new Error('beacon-closed'); }
 		await native.refresh();
-		const current = () => alive && host.active() && native.matchesWorkspace(owner) && (!native.consumingWorkspace || (native.state.activeId ?? '') === history.snapshot.activeId);
+		const current = () => alive && host.active() && native.matchesWorkspace(owner) && (!native.consumingWorkspace || (native.state.activeId ?? '') === history.activeId);
 		if (!current()) { throw new Error('beacon-context-changed'); }
 		permission = native.permission;
 		await recordView();

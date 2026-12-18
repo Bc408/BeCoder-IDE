@@ -188,6 +188,100 @@ suite('Beacon default TextMate syntax', () => {
 });
 
 suite('Beacon shared history', () => {
+	test('view snapshots keep private material out of the UI and leave durable context intact', async () => {
+		const history = new ChatHistory(undefined, async () => { }, () => { }, String, () => [{ name: 'scope', path: 'C:/example' }]);
+		const attachment = { id: 'src', source: 'internal' as const, name: 'x.cpp', kind: 'text' as const, path: 'x.cpp', contents: 'attached material', truncated: false };
+		await history.session.send('question', async function* () {
+			yield { type: 'activity', activity: { id: 'read', type: 'read', path: 'x.cpp', status: 'complete' } };
+			yield { type: 'tool-result', result: { id: 'read', input: { operation: 'read', path: 'x.cpp' }, output: { ok: true, path: 'x.cpp', contents: 'tool material' }, path: 'x.cpp' } };
+			yield { type: 'web-result', sources: [{ id: 'web-0000000000000001', kind: 'page', url: 'https://example.org/', text: 'source material', title: 'title', truncated: false, retrievedAt: 1 }] };
+			yield { type: 'text', text: 'answer', turn: { provider: 'offline', baseURL: '', model: 'fixture', messages: [{ role: 'assistant', content: 'model material' }] } };
+		}, undefined, undefined, [attachment]);
+		await history.flush();
+		history.setDraft('before', [attachment]);
+		history.setDraft('after');
+		const view = history.viewSnapshot;
+		assert.equal(view.messages[0].attachments?.[0].contents, '');
+		assert.equal(view.messages[1].sources?.[0].text, '');
+		assert.ok(!Object.hasOwn(view.messages[1], 'protocol') && !Object.hasOwn(view.messages[1], 'toolResults'));
+		assert.ok(!JSON.stringify(view).includes('material'));
+		view.messages[1].activities[0].path = 'mutated';
+		view.messages[0].attachments![0].name = 'mutated';
+		view.history[0].workspace[0].name = 'mutated';
+		history.draft.attachments[0].name = 'mutated';
+		const record = history.checkpoint.conversations[0];
+		assert.deepStrictEqual(record.draft, { text: 'after', attachments: [attachment] });
+		assert.equal(record.workspace[0].name, 'scope');
+		assert.deepStrictEqual(record.messages[0].attachments, [attachment]);
+		assert.equal(record.messages[1].activities[0].path, 'x.cpp');
+		assert.equal(record.messages[1].toolResults?.[0].output.contents, 'tool material');
+		assert.equal(record.messages[1].sources?.[0].text, 'source material');
+		assert.equal(record.messages[1].protocol?.[0].messages[0].content, 'model material');
+		await history.dispose();
+	});
+	test('one delta publishes matching text and protocol together and owns the supplied protocol', async () => {
+		const observations: string[] = [];
+		const history = new ChatHistory(undefined, async () => { }, () => {
+			const snapshot = history.session.snapshot;
+			const reply = snapshot.messages.at(-1);
+			if (snapshot.busy && reply?.protocol?.length) { observations.push(reply.text); }
+		}, String);
+		const part = { role: 'assistant' as const, content: 'first' };
+		await history.session.send('question', async function* () {
+			yield { type: 'text', text: 'first', turn: { provider: 'offline', baseURL: '', model: 'fixture', messages: [part] } };
+			part.content = 'mutated outside';
+		});
+		await history.flush();
+		assert.deepStrictEqual(observations, ['first']);
+		assert.equal(history.currentConversation?.messages.at(-1)?.protocol?.[0].messages[0].content, 'first');
+		await history.dispose();
+	});
+
+	test('streaming avoids cloning settled protocol on every notification and captures the latest in-flight write', async t => {
+		const seed: HistoryData = { version: 1, activeId: 'active', conversations: [{
+			id: 'active', title: 'first', workspace: [], updatedAt: 1, error: '', messages: [
+				{ id: 1, role: 'user', text: 'first', status: 'complete', activities: [] },
+				{ id: 2, role: 'assistant', text: 'old answer', status: 'complete', activities: [], protocol: [{ provider: 'offline', baseURL: '', model: 'fixture', messages: [{ role: 'assistant', content: 'old answer' }] }] }
+			]
+		}] };
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const writes: HistoryData[] = [];
+		const history = new ChatHistory(seed, async data => {
+			writes.push(data);
+			if (writes.length === 1) { started.resolve(); await release.promise; }
+			return data;
+		}, () => { }, String);
+		const clone = globalThis.structuredClone;
+		let oldCopies = 0;
+		t.mock.method(globalThis, 'structuredClone', (value: { id?: number; protocol?: unknown }) => {
+			if (value?.id === 2 && value.protocol) { oldCopies++; }
+			return clone(value);
+		});
+		const pending = history.session.send('second', async function* () {
+			for (let i = 0; i < 16; i++) { yield { type: 'text', text: 'x' }; }
+			void history.flush();
+			await started.promise;
+			yield { type: 'text', text: 'y' };
+			const current = history.currentConversation!;
+			assert.equal(current.messages.at(-1)?.text, 'x'.repeat(16) + 'y');
+			current.messages[1].text = 'external mutation';
+			release.resolve();
+			yield { type: 'text', text: 'z' };
+		});
+		await pending;
+		release.resolve();
+		await history.flush();
+		assert.equal(writes[0].conversations[0].messages.at(-1)?.text, 'x'.repeat(16));
+		assert.equal(writes[0].conversations[0].messages.at(-1)?.activeStartedAt, undefined);
+		const latest = writes.at(-1)!.conversations[0];
+		assert.equal(latest.messages.at(-1)?.text, 'x'.repeat(16) + 'yz');
+		assert.equal(latest.messages.at(-1)?.status, 'complete');
+		assert.equal(latest.messages[1].text, 'old answer');
+		assert.equal(latest.messages[1].protocol?.[0].messages[0].content, 'old answer');
+		assert.ok(oldCopies <= 4, 'Settled protocol is copied only at snapshot boundaries, got ' + oldCopies);
+		await history.dispose();
+	});
 	const answer: Generate = async function* () { yield { type: 'reasoning', text: 'short internal trace' }; yield { type: 'text', text: 'answer' }; };
 	test('new chats retain history; reload restores the active conversation and isolated model context', async () => {
 		let saved: HistoryData | undefined;
@@ -433,7 +527,7 @@ suite('Beacon window session', () => {
 	test('stop keeps ownership until the generator retires and blocks clear/concurrent requests', async () => {
 		let resolvePartial!: () => void;
 		const partialReady = new Promise<void>(resolve => { resolvePartial = resolve; });
-		const session = new ChatSession(snapshot => { if (snapshot.messages.at(-1)?.text === 'partial') { resolvePartial(); } }, () => 'error');
+		const session = new ChatSession(() => { if (session.snapshot.messages.at(-1)?.text === 'partial') { resolvePartial(); } }, () => 'error');
 		let release!: () => void;
 		const barrier = new Promise<void>(resolve => { release = resolve; });
 		const generate: Generate = async function* () { yield { type: 'text', text: 'partial' }; await barrier; yield { type: 'text', text: 'late' }; };
@@ -629,7 +723,8 @@ suite('Beacon tool completion activity', () => {
 
 	test('completed SDK activity uses the resumed offset while another call remains interrupted', async () => {
 		const activitiesReady = Promise.withResolvers<void>();
-		const session = new ChatSession(snapshot => {
+		const session = new ChatSession(() => {
+			const snapshot = session.snapshot;
 			if (snapshot.messages[1]?.activities.some(activity => activity.id === 'interrupted:1' && activity.status === 'running')) { activitiesReady.resolve(); }
 		}, String);
 		session.restore({ error: '', messages: [
@@ -682,7 +777,8 @@ suite('Beacon tool completion activity', () => {
 
 	test('a new SDK step reusing a completed call id still becomes running and can be interrupted', { timeout: 5000 }, async () => {
 		let secondRunning = false;
-		const session = new ChatSession(snapshot => {
+		const session = new ChatSession(() => {
+			const snapshot = session.snapshot;
 			if (!snapshot.stopping && snapshot.messages[1]?.activities.some(activity => activity.path === 'waiting.cpp' && activity.status === 'running')) { secondRunning = true; session.stop(); }
 		}, String);
 		let requests = 0;

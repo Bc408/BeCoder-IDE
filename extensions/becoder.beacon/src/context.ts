@@ -146,14 +146,13 @@ export class BeaconContextClient {
 		}
 	}
 
-	async metadata(active?: Conversation): Promise<HistoryData> {
+	async metadata(): Promise<HistoryData> {
 		const { readHistory } = await import('./history');
 		if (!this.consumingWorkspace) { return readHistory(undefined); }
 		const items = await this.call<IBeaconHistoryItem[]>('history');
 		if (!Array.isArray(items)) { throw new Error('beacon-unreadable-history'); }
-		const conversations = items.map(item => active?.id === item.id ? active : { id: item.id, title: item.title, updatedAt: item.updatedAt, messages: [], error: '', workspace: item.workspace });
-		if (active && !conversations.some(item => item.id === active.id)) { conversations.push(active); }
-		return readHistory({ version: 1, activeId: active?.id ?? '', conversations });
+		const conversations = items.map(item => ({ id: item.id, title: item.title, updatedAt: item.updatedAt, messages: [], error: '', workspace: item.workspace }));
+		return readHistory({ version: 1, activeId: '', conversations });
 	}
 
 	async bindHistory(open?: { id: string; create?: boolean }, draft?: { scope: IBeaconContext; acquired: boolean }): Promise<BeaconHistoryBinding> {
@@ -180,7 +179,12 @@ export class BeaconContextClient {
 				revision = stored.revision;
 				await this.refresh();
 				if (!this.matchesWorkspace(previous) || active.id !== open.id || this.state.activeId !== open.id) { throw new Error('beacon-conversation-owner'); }
-				data = await this.metadata(active);
+				// Validate the fresh list separately. The full conversation from open
+				// was already checked above and may be a draft absent from the list.
+				data = await this.metadata();
+				data.activeId = active.id;
+				const index = data.conversations.findIndex(item => item.id === data.activeId);
+				if (index < 0) { data.conversations.push(active); } else { data.conversations[index] = active; }
 				await this.refresh();
 				if (!this.matchesWorkspace(previous) || this.state.activeId !== open.id) { throw new Error('beacon-conversation-owner'); }
 			} catch (error) {

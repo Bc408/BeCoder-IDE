@@ -106,6 +106,18 @@ try {
 	await publish('```cpp\nint reopened = 4;\n```', 'complete');
 	await page.waitForSelector('.code-line > span');
 	assert.equal(await page.locator('.code-block code').textContent(), 'int reopened = 4;\n', 'Closing and reopening a block has independent source state');
+	// Delay every worker reply in this fixture. The newest block must not wait
+	// behind all prior turns, and the deferred blocks still need full coloring.
+	const replies = Array.from({ length: 4 }, (_, i) => ({
+		id: i + 1, role: 'assistant', text: '```cpp\nint historical = ' + i + ';\n```', activities: [], status: 'complete'
+	}));
+	await page.evaluate(messages => window.postMessage({ type: 'snapshot', activeId: 'multi', messages }, '*'), replies);
+	await page.waitForFunction(() => document.querySelectorAll('.code-block pre code').length === 4);
+	assert.deepStrictEqual(await page.locator('.code-block pre code').allTextContents(), replies.map((_, i) => 'int historical = ' + i + ';\n'));
+	await page.waitForFunction(() => document.querySelector('.code-line > span'));
+	assert.equal(await page.locator('.code-line').first().textContent(), 'int historical = 3;', 'Latest reply is highlighted before older turns');
+	await page.waitForFunction(() => document.querySelectorAll('.code-line > span:first-child').length === 4);
+	assert.deepStrictEqual(await page.locator('.code-block pre code').allTextContents(), replies.map((_, i) => 'int historical = ' + i + ';\n'));
 	const failed = await browser.newPage();
 	await failed.route('**/onig.wasm', route => route.abort());
 	await failed.goto(`http://127.0.0.1:${address.port}`);
@@ -138,5 +150,21 @@ try {
 	await page.waitForFunction(() => document.querySelector('.katex annotation')?.textContent?.trim() === 'x^2+y^2=z^2');
 	assert.ok(await page.locator('.katex-display').evaluate(display => display.scrollWidth <= display.clientWidth + 1), 'An ordinary formula retains its layout without a scrollbar');
 	await page.locator('.markdown').screenshot({ path: path.resolve(import.meta.dirname, '../../../tmp/beacon-render/math-ordinary-review.png') });
+	const stable = '前缀保留。'.repeat(36);
+	await publish(stable, 'stopped');
+	await page.waitForFunction(prefix => document.querySelector('.assistant > .markdown')?.textContent === prefix, stable);
+	await publish(stable, 'streaming');
+	await page.waitForSelector('.markdown[data-streaming]');
+	assert.equal(await page.locator('.markdown').textContent(), stable, 'Resuming does not blank or reanimate settled text');
+	await publish('代入 $x^2$ 与 $y^2$ 保持');
+	await page.waitForFunction(() => document.querySelectorAll('.katex annotation').length === 2);
+	const formulas = await page.locator('.math-formula .katex').elementHandles();
+	const sameFormulas = () => Promise.all(formulas.map((formula, index) => formula.evaluate((element, index) => element === document.querySelectorAll('.math-formula .katex')[index], index)));
+	await publish('代入 $x^2$ 与 $y^2$ 保持不变。');
+	await page.waitForFunction(() => document.querySelector('.markdown')?.textContent?.includes('保持不变。'));
+	assert.deepStrictEqual(await sameFormulas(), [true, true], 'Appending prose preserves existing formula nodes');
+	await publish('代入 $x^2$ 与 $y^2$ 保持不变。', 'complete');
+	await page.waitForSelector('.markdown:not([data-streaming])');
+	assert.deepStrictEqual(await sameFormulas(), [true, true], 'Finishing a reply preserves formulas interleaved with prose');
 	console.log('Pending syntax never hides source tails; stable lines survive append; replacement/language change are isolated.');
 } finally { await browser.close(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }

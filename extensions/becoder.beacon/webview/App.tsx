@@ -3,10 +3,10 @@
  *  Licensed under the MIT License. See LICENSE in this directory's extension root.
  *--------------------------------------------------------------------------------------------*/
 
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent } from 'react';
 import type { Snapshot } from '../src/session';
 import type { HistoryItem } from '../src/history';
-import { Conversation, ConversationContent, ConversationScrollButton, MessageResponse } from './elements';
+import { Conversation, MessageResponse } from './elements';
 import { Icon } from './Icon';
 import { capabilitySummary } from './Settings';
 import { resolveCapabilities } from '../src/models';
@@ -29,9 +29,7 @@ const zh = document.documentElement.lang.startsWith('zh');
 const t = (en: string, cn: string) => zh ? cn : en;
 type State = Snapshot & { navigationBusy?: boolean; replacingDraft?: boolean; modeTransitionPending?: boolean; responseBusy?: boolean; context?: IBeaconContext; screen: 'home' | 'conversation'; canSend: boolean; temporary: boolean; viewKey: string; draftText?: string; homeHasDraft?: boolean; attachments: Attachment[]; connection: ConnectionState; configured: boolean; activeId: string; history: HistoryItem[]; saveFailed: boolean; historyUnreadable: boolean; permission: FilePermission; webEnabled: boolean; requestNotice?: { id: number; text: string } };
 // Calendar-day comparison avoids daylight-saving transitions changing the date label.
-const formatTime = (value: number, now: number) => {
-	const date = new Date(value);
-	if (!Number.isFinite(date.getTime())) { return ''; }
+const formatTime = (date: Date, now: number) => {
 	const today = new Date(now);
 	const locale = zh ? 'zh-CN' : 'en';
 	const time = date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -42,6 +40,12 @@ const formatTime = (value: number, now: number) => {
 	if (distance > 1 && distance <= 7) { return date.toLocaleDateString(locale, { weekday: 'long' }) + ' ' + time; }
 	return date.toLocaleDateString(locale, { year: date.getFullYear() === today.getFullYear() ? undefined : 'numeric', month: 'short', day: 'numeric' }) + ' ' + time;
 };
+
+// Streaming snapshots replace message objects, but not their timestamps.
+const Timestamp = memo(function Timestamp({ value, now }: { value: number; now: number }) {
+	const date = new Date(value);
+	return Number.isFinite(date.getTime()) ? <time dateTime={date.toISOString()}>{formatTime(date, now)}</time> : null;
+});
 
 function AttachmentCard({ item, remove, busy, preview }: { item: Attachment; remove?: () => void; busy?: boolean; preview: (item: Attachment, url?: string) => void }) {
 	const [url, setUrl] = useState<string>();
@@ -87,8 +91,6 @@ export function App() {
 	const editingRevision = useRef(0);
 	const submittedEdit = useRef<{ id: number; viewKey: string; editRevision: number } | undefined>(undefined);
 	const [preview, setPreview] = useState<{ items: Attachment[]; index: number; url?: string }>();
-	const input = useRef<HTMLTextAreaElement>(null);
-	const composer = useRef<HTMLFormElement>(null);
 	const editInput = useRef<HTMLTextAreaElement>(null);
 	const composing = useRef(false);
 	useEffect(() => { setPreview(undefined); pasteJob.current?.abort(); }, [state.viewKey]);
@@ -149,33 +151,6 @@ export function App() {
 		const timer = setInterval(() => setNow(Date.now()), 60000);
 		return () => clearInterval(timer);
 	}, []);
-	const resizeInput = useCallback(() => {
-		const textarea = input.current;
-		if (!textarea) { return; }
-		const scrollTop = textarea.scrollTop;
-		textarea.style.height = 'auto';
-		textarea.style.height = `${Math.min(textarea.scrollHeight, 180)}px`;
-		textarea.scrollTop = scrollTop;
-	}, []);
-	useLayoutEffect(resizeInput, [ready, draft, resizeInput]);
-	useLayoutEffect(() => {
-		const element = composer.current;
-		if (!element) { return; }
-		let width = element.getBoundingClientRect().width;
-		let frame = 0;
-		const observer = new ResizeObserver(() => {
-			const next = element.getBoundingClientRect().width;
-			if (next === width) { return; }
-			width = next;
-			cancelAnimationFrame(frame);
-			frame = requestAnimationFrame(resizeInput);
-		});
-		observer.observe(element);
-		return () => { observer.disconnect(); cancelAnimationFrame(frame); };
-	}, [ready, resizeInput]);
-	useEffect(() => {
-		if (editInput.current) { editInput.current.style.height = 'auto'; editInput.current.style.height = `${Math.min(editInput.current.scrollHeight, 180)}px`; }
-	}, [editing, editingDraft]);
 	useLayoutEffect(() => {
 		const textarea = editInput.current;
 		if (textarea && editing !== undefined) {
@@ -214,7 +189,7 @@ export function App() {
 	const pausedReply = state.messages.at(-1);
 	const canContinue = !state.modeTransitionPending && !state.context?.runtimeBusy && !state.context?.collectionPending && pausedReply?.role === 'assistant' && pausedReply.status === 'stopped' && !draft.trim() && !state.attachments.length;
 	const capabilities = state.connection.capabilities ?? resolveCapabilities(state.connection.provider, state.connection.baseURL, state.connection.model, undefined, state.connection.modelSettings);
-	const blocked = !capabilities.vision && [...state.attachments, ...state.messages.flatMap(message => message.attachments ?? [])].some(item => item.kind === 'image') ? t('Select a vision-capable model to send images. No automatic OCR or model switch is performed.', '请选择支持视觉的模型后发送图片，不会自动 OCR 或切换模型。') : '';
+	const blocked = !capabilities.vision && (state.attachments.some(item => item.kind === 'image') || state.messages.some(message => message.attachments?.some(item => item.kind === 'image'))) ? t('Select a vision-capable model to send images. No automatic OCR or model switch is performed.', '请选择支持视觉的模型后发送图片，不会自动 OCR 或切换模型。') : '';
 	const sendUnavailable = !ready || !state.canSend || !state.configured || state.historyUnreadable || !!blocked || (!draft.trim() && !state.attachments.length && !canContinue);
 	const send = () => {
 		if (requestBlocked || sendUnavailable) { return; }
@@ -224,6 +199,9 @@ export function App() {
 	};
 	const hasConversation = state.screen === 'conversation';
 	const home = state.screen === 'home';
+	// A settled message plus its actions and gap takes at least 48px. Give
+	// the latest viewport priority over older Markdown, math and syntax work.
+	const firstEager = state.messages.length - Math.ceil(window.innerHeight / 48) - 1;
 	const visibleHistory = state.context?.workspaceState === 'ready' ? state.history : [];
 	const failedReply = state.messages.at(-1)?.status === 'error';
 	const temporaryFailure = !!state.messages.at(-1)?.failure;
@@ -234,7 +212,7 @@ export function App() {
 	const renderHistory = (items: HistoryItem[]) => items.map(item => <div className={`history-row ${item.id === state.activeId ? 'active' : ''} ${item.id === confirmDelete ? 'confirming' : ''}`} key={item.id}
 		onMouseLeave={() => { if (confirmDelete === item.id) { setConfirmDelete(undefined); } }}
 		onBlur={() => { if (confirmDelete === item.id) { setConfirmDelete(undefined); } }}>
-		<button className="history-open" disabled={busy} aria-current={item.id === state.activeId ? 'true' : undefined} onClick={() => navigate({ type: 'openHistory', conversationId: item.id })} data-becoder-tooltip={[item.title, ...(item.workspace ?? []).map(root => root.path)].join('\n')}><span>{item.title}</span><time dateTime={new Date(item.updatedAt).toISOString()}>{formatTime(item.updatedAt, now)}</time></button>
+		<button className="history-open" disabled={busy} aria-current={item.id === state.activeId ? 'true' : undefined} onClick={() => navigate({ type: 'openHistory', conversationId: item.id })} data-becoder-tooltip={[item.title, ...(item.workspace ?? []).map(root => root.path)].join('\n')}><span>{item.title}</span><Timestamp value={item.updatedAt} now={now} /></button>
 		<div className="history-actions"><button className="history-rename" disabled={busy} onClick={() => api.postMessage({ type: 'renameHistory', conversationId: item.id })} data-becoder-tooltip={t('Rename chat', '重命名聊天')} aria-label={t('Rename chat', '重命名聊天')}><Icon name="edit" /></button><button className={`history-delete ${item.id === confirmDelete ? 'delete-confirm' : ''}`} disabled={busy} onClick={() => { if (item.id === confirmDelete) { setConfirmDelete(undefined); api.postMessage({ type: 'deleteHistory', conversationId: item.id }); } else { setConfirmDelete(item.id); } }} data-becoder-tooltip={item.id === confirmDelete ? t('Confirm delete', '确认删除') : t('Delete chat', '删除聊天')} aria-label={item.id === confirmDelete ? t('Confirm delete', '确认删除') : t('Delete chat', '删除聊天')}>{item.id === confirmDelete ? t('Confirm', '确认') : <Icon name="trash" />}</button></div>
 	</div>);
 	if (!ready) {
@@ -259,10 +237,10 @@ export function App() {
 		{state.historyUnreadable && <div className="history-notice" role="alert">{t('Chat history could not be read. Your saved data has been preserved. Reload the window to try again.', '无法读取聊天记录，已保留原有数据。请重新加载窗口后再试。')}</div>}
 		{state.saveFailed && !state.historyUnreadable && <div className="history-notice" role="alert">{t('Changes have not been saved. Keep this window open and retry.', '更改尚未保存，请保留此窗口并重试。')}<button onClick={() => api.postMessage({ type: 'saveHistory' })}>{t('Retry saving', '重试保存')}</button></div>}
 		{home && visibleHistory.length > 0 && <section className="history-list" aria-label={t('Chats', '聊天列表')}>{renderHistory(visibleHistory)}</section>}
-		<Conversation hidden={home && visibleHistory.length > 0}>
-			<ConversationContent conversationId={state.activeId}>
+		<Conversation hidden={home && visibleHistory.length > 0} conversationId={state.activeId} label={t('Back to bottom', '回到底部')} streaming={!!state.responseBusy}>
+			<div className="conversation-content">
 				{home && <div className="welcome"><div className="welcome-mark" aria-hidden="true" style={{ maskImage: `url(${JSON.stringify(beaconIcon)})` }} /><p>{welcome}</p></div>}
-				{state.messages.map(message => <Fragment key={message.id}>
+				{state.messages.map((message, index) => <Fragment key={`${state.activeId}:${message.id}`}>
 					{message.transition && <div className="conversation-transition" role="separator"><span>{message.transition === 'temporary' ? t('Context inherited. Starting a temporary conversation.', '已继承上文，开始临时对话') : t('Context inherited. Creating a persistent conversation.', '已继承上文，建立持久化对话')}</span></div>}
 					<article className={`message ${message.role} ${editing === message.id ? 'editing' : ''}`}>
 					{message.role === 'user' ? <>
@@ -273,10 +251,10 @@ export function App() {
 							}} />
 							<div><button type="button" onClick={() => { editingRef.current = undefined; submittedEdit.current = undefined; editingRevision.current++; setEditing(undefined); }}>{t('Cancel', '取消')}</button><button className="edit-submit" type="submit" disabled={(!editingDraft.trim() && !message.attachments?.length) || requestBlocked}>{t('Send', '发送')}</button></div>
 						</form> : <div className="user-content">{message.text}</div>}
-						{editing !== message.id && <div className="message-actions user-actions">{message.createdAt !== undefined && <time dateTime={new Date(message.createdAt).toISOString()}>{formatTime(message.createdAt, now)}</time>}<button onClick={() => { api.postMessage({ type: 'copy', id: message.id }); setCopied(message.id); }} data-becoder-tooltip={copied === message.id ? t('Copied', '已复制') : t('Copy message', '复制消息')} aria-label={copied === message.id ? t('Copied', '已复制') : t('Copy message', '复制消息')}><Icon name={copied === message.id ? 'check' : 'copy'} /></button><button disabled={busy || state.modeTransitionPending} onClick={() => { editingRef.current = message.id; editingRevision.current++; submittedEdit.current = undefined; setEditing(message.id); setEditingDraft(message.text); }} data-becoder-tooltip={t('Edit message', '编辑消息')} aria-label={t('Edit message', '编辑消息')}><Icon name="edit" /></button></div>}
+						{editing !== message.id && <div className="message-actions user-actions">{message.createdAt !== undefined && <Timestamp value={message.createdAt} now={now} />}<button onClick={() => { api.postMessage({ type: 'copy', id: message.id }); setCopied(message.id); }} data-becoder-tooltip={copied === message.id ? t('Copied', '已复制') : t('Copy message', '复制消息')} aria-label={copied === message.id ? t('Copied', '已复制') : t('Copy message', '复制消息')}><Icon name={copied === message.id ? 'check' : 'copy'} /></button><button disabled={busy || state.modeTransitionPending} onClick={() => { editingRef.current = message.id; editingRevision.current++; submittedEdit.current = undefined; setEditing(message.id); setEditingDraft(message.text); }} data-becoder-tooltip={t('Edit message', '编辑消息')} aria-label={t('Edit message', '编辑消息')}><Icon name="edit" /></button></div>}
 					</> : <>
 						<ResponseActivity message={message} retry={message.status === 'streaming' ? state.retry : undefined} />
-						{message.text && <MessageResponse streaming={message.status === 'streaming'}>{message.text}</MessageResponse>}
+						{message.text && <MessageResponse streaming={message.status === 'streaming'} defer={index < firstEager}>{message.text}</MessageResponse>}
 						{!!message.sources?.length && <details className="web-sources"><summary><Icon name="globe" />{t('Sources', '来源')} · {message.sources.length}<Icon name="chevron" /></summary><ul>{message.sources.map(source => <li key={source.id}><a href={source.url} data-becoder-tooltip={source.url}>{source.title}<span>{new URL(source.url).hostname}</span></a><small>{source.kind === 'search' ? t('Search excerpt', '搜索摘要') : t('Page excerpt', '网页节选')}{source.truncated ? t(' · truncated', ' · 已截断') : ''}</small></li>)}</ul></details>}
 						{message.status === 'stopped' && <div className="message-status">{t('Paused', '已暂停')}</div>}
 						{message.status === 'error' && message.id === state.messages.at(-1)?.id && <>
@@ -285,20 +263,19 @@ export function App() {
 						{message.status !== 'streaming' && <div className="message-actions assistant-actions">
 							{message.text && <button onClick={() => { api.postMessage({ type: 'copy', id: message.id }); setCopied(message.id); }} data-becoder-tooltip={copied === message.id ? t('Copied', '已复制') : t('Copy response', '复制回复')} aria-label={copied === message.id ? t('Copied', '已复制') : t('Copy response', '复制回复')}><Icon name={copied === message.id ? 'check' : 'copy'} /></button>}
 							<button disabled={requestBlocked || state.modeTransitionPending || !state.configured || state.historyUnreadable} onClick={() => { setPending('response'); api.postMessage({ type: 'regenerate', id: message.id, viewKey: activeRef.current }); }} data-becoder-tooltip={t('Regenerate response', '重新回答')} aria-label={t('Regenerate response', '重新回答')}><Icon name="retry" /></button>
-							{message.createdAt !== undefined && <time dateTime={new Date(message.createdAt).toISOString()}>{formatTime(message.createdAt, now)}</time>}
+							{message.createdAt !== undefined && <Timestamp value={message.createdAt} now={now} />}
 						</div>}
 					</>}
 				</article></Fragment>)}
-			</ConversationContent>
-			<ConversationScrollButton label={t('Back to bottom', '回到底部')} streaming={!!state.responseBusy} />
+			</div>
 		</Conversation>
 		<footer>
 			{!failedReply && state.error && <div className={temporaryFailure ? 'connection-notice' : 'error'} role="alert">{temporaryFailure && <Icon name="info" />}{state.error}</div>}
 			{state.context?.collectionPending && <div className="attachment-warning" role="status">{t('Saving user activity context', '正在保存用户行为上下文')}</div>}
-			<form ref={composer} className="composer" onSubmit={event => { event.preventDefault(); send(); }}>
+			<form className="composer" onSubmit={event => { event.preventDefault(); send(); }}>
 				{!!state.attachments.length && <div className="attachments draft-attachments">{state.attachments.map(item => <AttachmentCard key={item.id} item={item} busy={busy} preview={(item, url) => openAttachment(state.attachments, item, url)} remove={() => api.postMessage({ type: 'removeAttachment', id: item.id })} />)}</div>}
 				{blocked && <div className="attachment-warning" role="status">{blocked}</div>}
-				<textarea ref={input} value={draft} readOnly={pending === 'navigation' || state.replacingDraft} maxLength={32000} rows={1} aria-label={t('Message Beacon', '向 Beacon 提问')} placeholder={t('Ask Beacon…', '向 Beacon 提问…')} onPaste={pasteImages} onChange={event => { draftEditRevision.current++; draftRef.current = event.target.value; draftPending.current = true; setDraft(event.target.value); api.postMessage({ type: 'draft', text: event.target.value, viewKey: activeRef.current }); }} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} onKeyDown={event => {
+				<textarea value={draft} readOnly={pending === 'navigation' || state.replacingDraft} maxLength={32000} rows={1} aria-label={t('Message Beacon', '向 Beacon 提问')} placeholder={t('Ask Beacon…', '向 Beacon 提问…')} onPaste={pasteImages} onChange={event => { draftEditRevision.current++; draftRef.current = event.target.value; draftPending.current = true; setDraft(event.target.value); api.postMessage({ type: 'draft', text: event.target.value, viewKey: activeRef.current }); }} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} onKeyDown={event => {
 					if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !composing.current && event.keyCode !== 229) { event.preventDefault(); send(); }
 				}} />
 				<div className="composer-toolbar">

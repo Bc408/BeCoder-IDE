@@ -86,7 +86,7 @@ suite('Beacon request recovery', () => {
 	});
 	test('a quota rejection reaches the session as an account error without a temporary failure or retry label', async () => {
 		let requests = 0; const snapshots: Snapshot[] = [];
-		const session = new ChatSession(snapshot => snapshots.push(snapshot), error => error instanceof RequestRejectedError && error.code === 'QUOTA_EXHAUSTED' ? 'safe account failure' : 'unexpected failure');
+		const session = new ChatSession(() => snapshots.push(session.snapshot), error => error instanceof RequestRejectedError && error.code === 'QUOTA_EXHAUSTED' ? 'safe account failure' : 'unexpected failure');
 		await session.send('question', createGenerator(async () => connection, async () => { requests++; return new Response(JSON.stringify({ error: { code: 'insufficient_quota', message: 'private quota body' } }), { status: 429 }); }, 'none', [], false, undefined, { wait: async () => { assert.fail('Quota error was retried by an outer layer'); } }));
 		assert.equal(requests, 1); assert.equal(session.snapshot.error, 'safe account failure');
 		assert.equal(session.snapshot.messages[1].failure, undefined); assert.equal(session.snapshot.messages[1].status, 'error');
@@ -159,7 +159,7 @@ suite('Beacon request recovery', () => {
 	});
 	test('native abortable delay retires immediately; stopping keeps no error or later request', async () => {
 		let requests = 0; const snapshots: Snapshot[] = [];
-		const session = new ChatSession(snapshot => { snapshots.push(snapshot); if (snapshot.retry) { session.stop(); } }, () => 'error');
+		const session = new ChatSession(() => { const snapshot = session.snapshot; snapshots.push(snapshot); if (snapshot.retry) { session.stop(); } }, () => 'error');
 		await session.send('question', createGenerator(async () => connection, async () => { requests++; throw networkError(); }));
 		assert.equal(requests, 1); assert.equal(session.snapshot.messages.length, 2);
 		assert.equal(session.snapshot.messages[1].status, 'stopped'); assert.equal(session.snapshot.error, '');
@@ -172,7 +172,7 @@ suite('Beacon request recovery', () => {
 		const images = captureClipboardImages([{ name: 'image.png', mediaType: 'image/png', contents: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB' }]);
 		for (const provider of ['deepseek', 'bailian', 'moonshot', 'ollama'] as const) {
 			let reads = 0; const bodies: string[] = []; const snapshots: Snapshot[] = [];
-			const session = new ChatSession(snapshot => snapshots.push(snapshot), () => 'error');
+			const session = new ChatSession(() => snapshots.push(session.snapshot), () => 'error');
 			await session.send('question', createGenerator(async () => { reads++; return { ...connection, provider, baseURL: providers[provider].baseURL }; }, async (_url, options) => { bodies.push(String(options?.body)); if (bodies.length === 1) { throw networkError(); } return answer(); }, 'none', [], false, undefined, { wait }), undefined, async () => { assert.fail('Screenshot read from disk'); }, images);
 			assert.equal(reads, 1); assert.equal(bodies.length, 2); assert.equal(bodies[0], bodies[1]);
 			assert.ok(bodies[0].includes('data:image/png;base64,' + images[0].contents));
@@ -193,7 +193,8 @@ suite('Beacon request recovery', () => {
 			const timeout = AbortSignal.timeout.bind(AbortSignal);
 			t.mock.method(AbortSignal, 'timeout', (ms: number) => ms === 180000 ? deadline.signal : timeout(ms));
 			let requests = 0, reads = 0, interrupted = false;
-			const session = new ChatSession(snapshot => {
+			const session = new ChatSession(() => {
+				const snapshot = session.snapshot;
 				if (interrupted || !snapshot.messages[1]?.text) { return; }
 				interrupted = true;
 				if (interruptedBy === 'user') { session.stop(); }
@@ -259,7 +260,7 @@ suite('Beacon request recovery', () => {
 	test('partial text or reasoning and completed tools prevent replay after disconnection', async () => {
 		for (const type of ['content', 'reasoning_content']) {
 			let requests = 0; let stream: ReadableStreamDefaultController<Uint8Array>; let interrupted = false;
-			const session = new ChatSession(snapshot => { if (!interrupted && (snapshot.messages.at(-1)?.text || snapshot.messages.at(-1)?.reasoning)) { interrupted = true; stream.error(networkError()); } }, () => 'connection failed');
+			const session = new ChatSession(() => { const reply = session.snapshot.messages.at(-1); if (!interrupted && (reply?.text || reply?.reasoning)) { interrupted = true; stream.error(networkError()); } }, () => 'connection failed');
 			await session.send('question', createGenerator(async () => connection, async () => { requests++; return new Response(new ReadableStream({ start(controller) { stream = controller; controller.enqueue(new TextEncoder().encode(chunk({ [type]: 'partial' }))); } }), { headers: { 'Content-Type': 'text/event-stream' } }); }, 'none', [], false, undefined, { wait: async () => { assert.fail('Partial response was retried'); } }));
 			assert.equal(requests, 1); assert.equal(type === 'content' ? session.snapshot.messages[1].text : session.snapshot.messages[1].reasoning, 'partial');
 			assert.equal(session.snapshot.messages[1].status, 'error'); assert.deepStrictEqual(session.snapshot.messages[1].failure, { kind: 'connection', retries: 0 });

@@ -4,8 +4,7 @@
  * See UPSTREAM.md and licenses/ai-elements.txt. BeCoder replaces styling and
  * controls for its Webview and omits branches, downloads and Mermaid.
  */
-import { Children, createContext, isValidElement, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
-import { StickToBottom, useStickToBottomContext } from 'use-stick-to-bottom';
+import { Children, createContext, isValidElement, memo, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { toJsxRuntime } from 'hast-util-to-jsx-runtime';
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import { parseBeaconMarkdown } from 'becoder-content';
@@ -17,7 +16,7 @@ import { Icon } from './Icon';
 const StreamingContext = createContext(false);
 const ReducedMotionContext = createContext(false);
 
-function MathFormula({ expression, display }: { expression: string; display: boolean }) {
+const MathFormula = memo(function MathFormula({ expression, display }: { expression: string; display: boolean }) {
 	const streaming = useContext(StreamingContext);
 	const previous = useRef<{ expression: string; display: boolean; html: string } | undefined>(undefined);
 	const rendered = useMemo(() => {
@@ -31,9 +30,10 @@ function MathFormula({ expression, display }: { expression: string; display: boo
 	// Retain only an append-compatible result from this formula, never another one.
 	const retained = streaming && previous.current?.display === display && expression.startsWith(previous.current.expression) ? previous.current.html : undefined;
 	const html = rendered ?? retained;
-	return html ? <span className="math-formula" data-math-pending={!rendered || undefined} dangerouslySetInnerHTML={{ __html: html }} />
+	const markup = useMemo(() => html ? { __html: html } : undefined, [html]);
+	return markup ? <span className="math-formula" data-math-pending={!rendered || undefined} dangerouslySetInnerHTML={markup} />
 		: <span className={`math-pending${display ? ' is-display' : ''}`}>{expression}</span>;
-}
+});
 
 /** Keep generated formula markup and highlighted code outside prose animation. */
 function rehypeStreamingText() {
@@ -43,7 +43,8 @@ function rehypeStreamingText() {
 			parent.children = parent.children.map(child => {
 				if (child.type === 'element') { visit(child); }
 				if (child.type !== 'text' || !child.value.trim()) { return child; }
-				return { type: 'element', tagName: 'span', properties: { 'data-stream-text': true }, children: [child as Text] } as Element;
+				// JSX keys count siblings by tag. Prose must not renumber formula spans when streaming ends.
+				return { type: 'element', tagName: 'beacon-stream-text', properties: { 'data-stream-text': true }, children: [child as Text] } as Element;
 			});
 		};
 		visit(tree);
@@ -73,7 +74,7 @@ function StreamingSpan({ children, ...props }: ComponentProps<'span'>) {
 
 function MarkdownSpan({ children, ...props }: ComponentProps<'span'>) {
 	if (props.className?.split(' ').includes('math-formula')) { return <MathFormula expression={Children.toArray(children).join('')} display={props.className.includes('math-display')} />; }
-	return 'data-stream-text' in props ? <StreamingSpan {...props}>{children}</StreamingSpan> : <span {...props}>{children}</span>;
+	return <span {...props}>{children}</span>;
 }
 
 function useReducedMotion() {
@@ -140,41 +141,72 @@ function MarkdownPre({ children, ...props }: ComponentProps<'pre'>) {
 	return <CodeBlock text={readCode(codeProps.children)} language={language} streaming={streaming} />;
 }
 
-const components = { img: () => null, pre: MarkdownPre, span: MarkdownSpan, a: ({ title, ...props }: ComponentProps<'a'>) => <a {...props} data-becoder-tooltip={title} /> };
+const components = { img: () => null, pre: MarkdownPre, span: MarkdownSpan, 'beacon-stream-text': StreamingSpan, a: ({ title, ...props }: ComponentProps<'a'>) => <a {...props} data-becoder-tooltip={title} /> };
 
-export function Conversation(props: ComponentProps<typeof StickToBottom>) {
+export function Conversation({ conversationId, label, streaming, hidden, children }: {
+	conversationId: string;
+	label: string;
+	streaming: boolean;
+	hidden: boolean;
+	children: ReactNode;
+}) {
 	const reduced = useReducedMotion();
-	return <StickToBottom className="conversation" initial="instant" resize={reduced ? 'instant' : { damping: 0.8, stiffness: 0.08, mass: 1 }} role="log" {...props} />;
-}
-
-export function ConversationContent({ conversationId, ...props }: ComponentProps<typeof StickToBottom.Content> & { conversationId: string }) {
-	const { scrollToBottom } = useStickToBottomContext();
+	const viewport = useRef<HTMLDivElement>(null);
+	const animation = useRef<number | undefined>(undefined);
+	const [away, setAway] = useState(false);
+	const stopReturn = () => {
+		if (animation.current !== undefined) {
+			cancelAnimationFrame(animation.current);
+			animation.current = undefined;
+		}
+	};
 	useLayoutEffect(() => {
-		void scrollToBottom({ animation: 'instant', preserveScrollPosition: false });
-	}, [conversationId, scrollToBottom]);
-	return <StickToBottom.Content className="conversation-content" scrollClassName="conversation-scroll" {...props} />;
+		viewport.current!.scrollTop = 0;
+		setAway(false);
+		return stopReturn;
+	}, [conversationId]);
+
+	const returnToBottom = () => {
+		const element = viewport.current!;
+		const start = element.scrollTop;
+		if (reduced || animation.current !== undefined) {
+			stopReturn();
+			element.scrollTop = 0;
+			return;
+		}
+		// Only an explicit return animates. Zero stays at the latest reply even
+		// when the sidebar reflows or the response grows during the animation.
+		const started = performance.now();
+		const step = (now: number) => {
+			const progress = Math.min(1, Math.max(0, (now - started) / 300));
+			element.scrollTop = start * (1 - progress) ** 3;
+			animation.current = progress < 1 ? requestAnimationFrame(step) : undefined;
+		};
+		animation.current = requestAnimationFrame(step);
+	};
+
+	return <ReducedMotionContext.Provider value={reduced}>
+		<div className="conversation" role="log" hidden={hidden} onWheel={event => { if (event.deltaY < 0) { stopReturn(); } }}
+			onKeyDown={event => { if (['ArrowUp', 'PageUp', 'Home'].includes(event.key) || (event.shiftKey && event.key === ' ')) { stopReturn(); } }}>
+			<div className="conversation-scroll" ref={viewport} onPointerDown={stopReturn}
+				onScroll={event => setAway(event.currentTarget.scrollTop < 0)}>
+				{children}
+			</div>
+			{away && <button className="scroll-bottom" type="button" data-becoder-tooltip={label} aria-label={label} onClick={returnToBottom}>
+				{streaming ? <span className="scroll-typing" aria-hidden="true"><span /><span /><span /></span> : <Icon name="down" />}
+			</button>}
+		</div>
+	</ReducedMotionContext.Provider>;
 }
 
-export function ConversationScrollButton({ label, streaming }: { label: string; streaming: boolean }) {
-	const { isAtBottom, scrollToBottom, scrollRef, contentRef } = useStickToBottomContext();
-	useEffect(() => {
-		// The library watches content; also cover viewport changes from composer resizing.
-		const element = scrollRef.current;
-		if (!element) { return; }
-		const observer = new ResizeObserver(entries => {
-			if (entries.some(entry => entry.target === element)) {
-				void scrollToBottom({ animation: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : { damping: 0.8, stiffness: 0.08, mass: 1 }, preserveScrollPosition: true });
-			}
-		});
-		observer.observe(element);
-		if (contentRef.current) { observer.observe(contentRef.current); }
-		return () => observer.disconnect();
-	}, [contentRef, scrollRef, scrollToBottom]);
-	return !isAtBottom && <button className="scroll-bottom" type="button" data-becoder-tooltip={label} aria-label={label} onClick={() => { void scrollToBottom({ animation: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : { damping: 0.55, stiffness: 0.045, mass: 1 } }); }}>{streaming ? <span className="scroll-typing" aria-hidden="true"><span /><span /><span /></span> : <Icon name="down" />}</button>;
-}
-
-export const MessageResponse = memo(function MessageResponse({ children, streaming }: { children: string; streaming: boolean }) {
-	const reduced = useReducedMotion();
+export const MessageResponse = memo(function MessageResponse({ children, streaming, defer }: { children: string; streaming: boolean; defer?: boolean }) {
+	// Only defer the initial formatting of older replies. Never defer a change
+	// of source, reuse markup from another conversation or hide the raw text.
+	const ready = useDeferredValue(true, !defer);
+	const reduced = useContext(ReducedMotionContext);
+	// On resume the existing prefix must not animate in again.
+	const wasStreaming = useRef(streaming);
+	useLayoutEffect(() => { wasStreaming.current = streaming; }, [streaming]);
 	// Batch transport bursts for one frame. Animation stays inside parsed text
 	// leaves and never drives another whole-message Markdown parse.
 	const [settled, setSettled] = useState(children);
@@ -190,6 +222,7 @@ export const MessageResponse = memo(function MessageResponse({ children, streami
 	}, [children, settled, streaming]);
 	useEffect(() => () => window.clearTimeout(timer.current), []);
 	const content = useMemo(() => {
+		if (!ready && !streaming) { return <span style={{ whiteSpace: 'pre-wrap' }}>{text}</span>; }
 		const tree = parseBeaconMarkdown(text, { streaming });
 		// Deeply nested author markup can crash the native renderer before an
 		// error boundary can intervene. Preserve the complete source as text.
@@ -201,8 +234,8 @@ export const MessageResponse = memo(function MessageResponse({ children, streami
 				if (child.type === 'element') { pending.push({ node: child, depth: depth + 1 }); }
 			}
 		}
-		rehypeStreamingText()(tree);
+		if (streaming) { rehypeStreamingText()(tree); }
 		return toJsxRuntime(tree, { Fragment, jsx, jsxs, components });
-	}, [text, streaming]);
-	return <ReducedMotionContext.Provider value={reduced}><StreamingContext.Provider value={streaming}><div className="markdown" data-streaming={streaming || undefined}>{content}</div></StreamingContext.Provider></ReducedMotionContext.Provider>;
+	}, [ready, text, streaming]);
+	return <ReducedMotionContext.Provider value={reduced || !wasStreaming.current}><StreamingContext.Provider value={streaming}><div className="markdown" data-streaming={streaming || undefined}>{content}</div></StreamingContext.Provider></ReducedMotionContext.Provider>;
 });

@@ -104,17 +104,21 @@ export class ChatHistory {
 	private disposed = false;
 	private restoring = false;
 	private saveFailure: { error: unknown } | undefined;
-	private get saveFailed(): boolean { return !!this.saveFailure; }
+	private messagesDirty = false;
+	get saveFailed(): boolean { return !!this.saveFailure; }
 	throwIfSaveFailed(): void { if (this.saveFailure) { throw this.saveFailure.error; } }
 	private compactionWriting: Promise<void> | undefined;
 
 	constructor(value: unknown, private readonly save: (data: HistoryData, expectedScope?: IBeaconContext) => PromiseLike<HistoryData | void>, private readonly changed: () => void, describeError: (error: unknown) => string, private readonly workspace: () => FileRoot[] = () => []) {
 		this.data = readHistory(value);
-		this.session = new ChatSession(snapshot => this.capture(snapshot), describeError, {
-			current: () => ({ conversationId: this.data.activeId, checkpoints: this.currentConversation?.compaction ? [this.currentConversation.compaction] : [] }),
+		this.session = new ChatSession(() => this.capture(), describeError, {
+			current: () => {
+				const checkpoint = this.active?.compaction;
+				return { conversationId: this.activeId, checkpoints: checkpoint ? [structuredClone(checkpoint)] : [] };
+			},
 			commit: (candidate, expected, signal) => this.commitCompaction(candidate, expected, signal)
 		});
-		const active = this.data.conversations.find(item => item.id === this.data.activeId);
+		const active = this.active;
 		if (active) {
 			this.restoring = true;
 			this.session.restore(active);
@@ -122,65 +126,97 @@ export class ChatHistory {
 		}
 	}
 
-	get snapshot(): Snapshot & { activeId: string; history: HistoryItem[]; saveFailed: boolean; persisting: boolean } {
-		return { ...this.session.snapshot, activeId: this.data.activeId, history: this.data.conversations.filter(item => !item.draftOnly).map(({ id, title, updatedAt, workspace }) => ({ id, title, updatedAt, workspace })).sort((a, b) => b.updatedAt - a.updatedAt), saveFailed: this.saveFailed, persisting: !!(this.timer || this.pending || this.writing) };
+	private get active(): Conversation | undefined { return this.data.conversations.find(item => item.id === this.activeId); }
+	get activeId(): string { return this.data.activeId; }
+	get activeTitle(): string { return this.active?.title ?? ''; }
+	get persisting(): boolean { return !!(this.timer || this.pending || this.writing); }
+	get items(): HistoryItem[] {
+		return this.data.conversations.filter(item => !item.draftOnly).map(({ id, title, updatedAt, workspace }) => ({ id, title, updatedAt, workspace: workspace.map(root => ({ ...root })) })).sort((a, b) => b.updatedAt - a.updatedAt);
 	}
+
+	private withHistory(snapshot: Snapshot) {
+		return { ...snapshot, activeId: this.activeId, history: this.items, saveFailed: this.saveFailed, persisting: this.persisting };
+	}
+	get snapshot() { return this.withHistory(this.session.snapshot); }
+	get viewSnapshot() { return this.withHistory(this.session.viewSnapshot); }
 
 	get draft(): { text: string; attachments: Attachment[] } {
-		return structuredClone(this.data.conversations.find(item => item.id === this.data.activeId)?.draft ?? { text: '', attachments: [] });
+		const draft = this.active?.draft;
+		return { text: draft?.text ?? '', attachments: draft?.attachments.map(item => ({ ...item })) ?? [] };
 	}
 
-	setDraft(text: string, attachments: Attachment[]): void {
+	setDraft(text: string, attachments?: Attachment[]): void {
 		if (this.disposed) { return; }
-		if (typeof text !== 'string' || !validAttachments(attachments)) { throw new Error('invalid-history'); }
-		const active = this.data.conversations.find(item => item.id === this.data.activeId);
+		if (typeof text !== 'string' || (attachments !== undefined && !validAttachments(attachments))) { throw new Error('invalid-history'); }
+		const active = this.active;
 		if (!active) { return; }
-		active.draft = structuredClone({ text, attachments });
+		// Text-only edits keep the already validated, privately owned attachment
+		// records. In particular they do not decode a pasted image on each key.
+		active.draft = { text, attachments: attachments ? structuredClone(attachments) : active.draft?.attachments ?? [] };
 		if (!this.timer) { this.timer = setTimeout(() => { this.timer = undefined; void this.flush(); }, 300); }
 		this.changed();
 	}
 
 	get currentConversation(): Conversation | undefined {
-		return structuredClone(this.data.conversations.find(item => item.id === this.data.activeId));
+		this.captureMessages();
+		return structuredClone(this.active);
 	}
 
-	get checkpoint(): HistoryData { return structuredClone(this.data); }
+	get checkpoint(): HistoryData {
+		this.captureMessages();
+		return structuredClone(this.data);
+	}
 
-	private capture(snapshot: Snapshot): void {
+	// The live session is authoritative between checkpoints. Copy its messages
+	// only when a reader, writer or merge needs a detached version of the data.
+	private captureMessages(): void {
+		if (!this.messagesDirty) { return; }
+		const active = this.active;
+		if (active) {
+			const snapshot = this.session.snapshot;
+			for (const message of snapshot.messages) {
+				if (message.status === 'streaming' && message.activeStartedAt !== undefined) {
+					message.durationMs = (message.durationMs ?? 0) + Math.max(0, Date.now() - message.activeStartedAt);
+					delete message.activeStartedAt;
+				}
+			}
+			active.messages = snapshot.messages;
+			active.error = snapshot.error;
+		}
+		this.messagesDirty = false;
+	}
+
+	private capture(): void {
 		if (this.restoring || this.disposed) { return; }
-		let active = this.data.conversations.find(item => item.id === this.data.activeId);
-		if (!active && snapshot.messages.length) {
-			active = { id: randomUUID(), title: (snapshot.messages[0].text || snapshot.messages[0].attachments?.map(item => item.name).join(', ') || '').replace(/\s+/g, ' ').slice(0, 80), updatedAt: Date.now(), messages: [], error: '', workspace: this.workspace() };
+		let active = this.active;
+		if (!active && this.session.hasMessages) {
+			active = { id: randomUUID(), title: '', updatedAt: Date.now(), messages: [], error: '', workspace: this.workspace() };
 			this.data.conversations.push(active);
 			this.data.activeId = active.id;
 		}
 		if (active) {
-			if (snapshot.messages.length) { active.draftOnly = false; }
-			if (!active.title && snapshot.messages.length) { active.title = (snapshot.messages[0].text || snapshot.messages[0].attachments?.map(item => item.name).join(', ') || '').replace(/\s+/g, ' ').slice(0, 80); }
-			active.messages = snapshot.messages.map(message => {
-				if (message.status !== 'streaming' || message.activeStartedAt === undefined) { return message; }
-				const saved = { ...message, durationMs: (message.durationMs ?? 0) + Math.max(0, Date.now() - message.activeStartedAt) };
-				delete saved.activeStartedAt;
-				return saved;
-			});
-			active.error = snapshot.error;
+			if (this.session.hasMessages) {
+				active.draftOnly = false;
+				active.title ||= this.session.suggestedTitle;
+			}
 			active.updatedAt = Date.now();
+			this.messagesDirty = true;
 		}
 		// Checkpoint partial output, while committing completed turns immediately.
-		if (snapshot.busy) {
+		if (this.session.busy) {
 			if (!this.timer) { this.timer = setTimeout(() => { this.timer = undefined; void this.flush(); }, 500); }
 		} else { void this.flush(); }
 		this.changed();
 	}
 
 	newConversation(): void {
-		if (this.session.snapshot.busy || this.disposed) { return; }
+		if (this.session.busy || this.disposed) { return; }
 		this.data.activeId = '';
 		this.session.clear();
 	}
 
 	open(id: string): void {
-		if (this.session.snapshot.busy || this.disposed) { return; }
+		if (this.session.busy || this.disposed) { return; }
 		const item = this.data.conversations.find(item => item.id === id);
 		if (!item) { return; }
 		this.data.activeId = id;
@@ -192,7 +228,7 @@ export class ChatHistory {
 	}
 
 	rename(id: string, title: string): void {
-		if (this.session.snapshot.busy || this.disposed || !title.trim()) { return; }
+		if (this.session.busy || this.disposed || !title.trim()) { return; }
 		const item = this.data.conversations.find(item => item.id === id);
 		if (!item) { return; }
 		item.title = title.trim().slice(0, 80);
@@ -201,32 +237,28 @@ export class ChatHistory {
 	}
 
 	remove(id: string): void {
-		if (this.session.snapshot.busy || this.disposed) { return; }
+		if (this.session.busy || this.disposed) { return; }
 		this.data.conversations = this.data.conversations.filter(item => item.id !== id);
 		if (this.data.activeId === id) { this.newConversation(); }
 		else { void this.flush(); this.changed(); }
 	}
 
 	refresh(value: HistoryData): boolean {
-		if (this.session.snapshot.busy || this.timer || this.pending || this.writing || this.saveFailed || this.disposed) { return false; }
+		if (this.session.busy || this.timer || this.pending || this.writing || this.saveFailed || this.disposed) { return false; }
 		const activeId = this.data.activeId;
-		const current = this.currentConversation;
+		const current = this.active;
 		const next = readHistory(value);
 		// Metadata may have been read before a completed response or draft save.
 		// The locally owned conversation remains authoritative across list refreshes.
 		if (current) { next.conversations = [...next.conversations.filter(item => item.id !== activeId), current]; }
 		this.data = { ...next, activeId: current ? activeId : '' };
-		this.restoring = true;
-		const active = this.data.conversations.find(item => item.id === this.data.activeId);
-		if (active) { this.session.restore(active); } else { this.session.clear(); }
-		this.restoring = false;
 		this.changed();
 		return true;
 	}
 
 	async flush(): Promise<void> {
 		if (this.timer) { clearTimeout(this.timer); this.timer = undefined; }
-		this.pending = structuredClone(this.data);
+		this.pending = this.checkpoint;
 		if (this.compactionWriting) { await this.compactionWriting.catch(() => { }); }
 		if (!this.writing) {
 			this.writing = this.drain();
@@ -242,7 +274,7 @@ export class ChatHistory {
 			signal.throwIfAborted();
 			const current = this.data.conversations.find(item => item.id === expected.conversationId);
 			if (this.disposed || !current || this.data.activeId !== expected.conversationId || this.session.activeRequestId !== expected.requestId || expected.prefixSha256 !== candidate.prefixSha256 || !selectCompaction(this.session.effectiveContextUnits(), [candidate])) { throw new Error('beacon-compaction-stale'); }
-			const data = structuredClone(this.data), target = data.conversations.find(item => item.id === current.id)!;
+			const data = this.checkpoint, target = data.conversations.find(item => item.id === current.id)!;
 			target.compaction = structuredClone(candidate);
 			const saved = expected.persist === false ? data : await this.save(data, expected.scope);
 			// A completed save is authoritative even if cancellation arrived during publication.
@@ -251,7 +283,7 @@ export class ChatHistory {
 			const committed = accepted.conversations.find(item => item.id === current.id);
 			if (!local || !committed?.compaction) { throw new Error('beacon-compaction-save-failed'); }
 			local.compaction = structuredClone(committed.compaction);
-			if (this.pending) { this.pending = structuredClone(this.data); }
+			if (this.pending) { this.pending = this.checkpoint; }
 			this.saveFailure = undefined; this.changed();
 		});
 		this.compactionWriting = operation;
@@ -270,6 +302,7 @@ export class ChatHistory {
 					if (saved) {
 						// Adopt other windows' records without discarding local changes made
 						// while this snapshot was being written.
+						this.captureMessages();
 						const previous = new Map(data.conversations.map(item => [item.id, item]));
 						const local = new Map(this.data.conversations.map(item => [item.id, item]));
 						const merged = new Map(saved.conversations.map(item => [item.id, item]));
@@ -279,7 +312,7 @@ export class ChatHistory {
 							if (item) { merged.set(id, item); } else { merged.delete(id); }
 						}
 						this.data = { version: 1, activeId: merged.has(this.data.activeId) ? this.data.activeId : '', conversations: [...merged.values()] };
-						if (this.pending) { this.pending = structuredClone(this.data); }
+						if (this.pending) { this.pending = this.checkpoint; }
 					}
 					this.saveFailure = undefined;
 				}

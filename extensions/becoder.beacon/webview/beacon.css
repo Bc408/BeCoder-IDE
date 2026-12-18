@@ -231,7 +231,11 @@ main[data-navigation-lock] .send:disabled:not([data-unavailable]):hover { filter
 /* Chat rendering primitives. Captain Who motion reference: see UPSTREAM.md. */
 .streaming-run { animation: beacon-text-reveal 160ms ease-out both; }
 @keyframes beacon-text-reveal { from { opacity: .22; } to { opacity: 1; } }
-.conversation-scroll { overflow-anchor: none; scrollbar-gutter: stable !important; }
+/* Only the scroll origin is reversed. Keep messages in reading and tab order. */
+.conversation-scroll { display: flex; flex-direction: column-reverse; height: 100%; overflow: auto; scrollbar-gutter: stable; }
+.conversation-content { flex: none; }
+/* Let the scrollport anchor the paragraph being read as older replies reflow. */
+.message.assistant:not(:last-child) { content-visibility: auto; contain-intrinsic-block-size: auto 16em; }
 .markdown li > p { margin-bottom: 6px; }
 .markdown li + li { margin-top: 4px; }
 .markdown del { color: var(--vscode-descriptionForeground); }
@@ -308,8 +312,8 @@ main[data-navigation-lock] .conversation-back:disabled:hover svg { filter: drop-
 footer { padding: 8px 8px 12px; max-width: 920px; }
 .composer { container: composer / inline-size; min-width: 0; min-height: 100px; padding: 13px 15px 11px; border: 1px solid color-mix(in srgb, var(--vscode-foreground) 9%, transparent); border-radius: 22px; }
 .composer:focus-within { border-color: color-mix(in srgb, var(--vscode-foreground) 14%, transparent); box-shadow: none; }
-.composer textarea { min-height: 37px; line-height: 1.55; overflow-y: auto; }
-.composer textarea { font-size: 13px; }
+.composer textarea, .message-edit textarea { field-sizing: content; overflow-y: auto; }
+.composer textarea { min-height: 37px; line-height: 1.55; font-size: 13px; }
 .composer-spacer { flex: 1 1 auto; }
 .composer-toolbar .model-label { display: inline-flex; height: var(--composer-tool-target); min-width: 0; max-width: 100%; align-items: center; gap: 5px; padding: 3px 7px; border-radius: 999px; color: var(--chat-muted); font-size: 12px; }
 .model-label > svg { width: 10px; height: 10px; flex: 0 0 auto; transform: rotate(90deg); }

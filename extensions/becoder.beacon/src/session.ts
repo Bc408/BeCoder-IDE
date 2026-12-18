@@ -90,20 +90,53 @@ export class ChatSession {
 	get activeRequestId(): string | undefined { return this.requestId; }
 	effectiveContextUnits(source?: ProtocolSource): EffectiveUnit[] { return effectiveUnits(this.messages, source, this.activeTurn); }
 
-	constructor(private readonly changed: (snapshot: Snapshot) => void, private readonly describeError: (error: unknown) => string, private readonly compactionHost?: SessionCompactionHost) { }
+	constructor(private readonly changed: () => void, private readonly describeError: (error: unknown) => string, private readonly compactionHost?: SessionCompactionHost) { }
 
-	get snapshot(): Snapshot {
+	get busy(): boolean { return !!this.controller; }
+	get hasMessages(): boolean { return this.messages.length > 0; }
+	get suggestedTitle(): string {
+		const first = this.messages[0];
+		return (first?.text || first?.attachments?.map(item => item.name).join(', ') || '').replace(/\s+/g, ' ').slice(0, 80);
+	}
+
+	hasImagesBefore(id: number): boolean {
+		return this.messages.some(message => message.id < id && (message.attachments?.some(item => item.kind === 'image') || message.toolResults?.some(item => item.output.kind === 'image')));
+	}
+
+	messageText(id: number, role?: Message['role']): string | undefined {
+		return this.messages.find(message => message.id === id && (!role || message.role === role))?.text;
+	}
+
+	findAttachment(id: string, kind?: Attachment['kind']): Attachment | undefined {
+		for (const message of this.messages) {
+			const item = message.attachments?.find(item => item.id === id && (!kind || item.kind === kind));
+			if (item) { return { ...item }; }
+		}
+		return undefined;
+	}
+
+	get snapshot(): Snapshot { return this.makeSnapshot(false); }
+	get viewSnapshot(): Snapshot { return this.makeSnapshot(true); }
+
+	private makeSnapshot(forView: boolean): Snapshot {
 		const messages = this.messages.map(message => {
 			const { attachments, ...content } = message;
-			// Attachment strings are immutable. Copy their records without copying
-			// megabytes of image bytes on each streaming update.
-			return { ...structuredClone(content), ...(attachments ? { attachments: attachments.map(item => ({ ...item })) } : {}) };
+			// Remove model-only data before copying. Neither tools nor complete page
+			// bodies belong in a Webview snapshot, even during a partial reply.
+			if (forView) {
+				delete content.toolResults;
+				delete content.protocol;
+				if (content.sources) { content.sources = content.sources.map(source => ({ ...source, text: '' })); }
+			}
+			const copy: Message = structuredClone(content);
+			if (attachments) { copy.attachments = attachments.map(item => ({ ...item, contents: forView ? '' : item.contents })); }
+			return copy;
 		});
-		return { messages, busy: !!this.controller, error: this.error, ...(this.retry ? { retry: { ...this.retry } } : {}), ...(this.controller?.signal.aborted ? { stopping: true } : {}) };
+		return { messages, busy: this.busy, error: this.error, ...(this.retry ? { retry: { ...this.retry } } : {}), ...(this.controller?.signal.aborted ? { stopping: true } : {}) };
 	}
 
 	private publish(): void {
-		if (!this.disposed) { this.changed(this.snapshot); }
+		if (!this.disposed) { this.changed(); }
 	}
 
 	async send(text: string, generate: Generate, source?: ResponseSource, files: FileTool = unavailableFileTool, attachments: Attachment[] = [], transition?: Message['transition']): Promise<void> {
@@ -218,22 +251,23 @@ export class ChatSession {
 		const completed = new Map<string, CompletedToolFact>();
 		const completedActivities = new Set<string>();
 		let raw: ProtocolTurn = { provider: source?.provider ?? '', baseURL: source?.baseURL ?? '', model: source?.model ?? '', messages: [] };
+		const continuation = resumedReply ? [structuredClone(context.at(-1)!)] : [];
 		const install = () => {
+			// Raw turns and completed facts were detached at ingestion. Reuse
+			// these owned values until a consumer asks for a detached snapshot.
 			const sealedSteps = new Set(raw.stepEnds?.map(step => step.stepId) ?? []);
 			const extra: ModelMessage[] = [];
 			for (const fact of completed.values()) {
 				if (sealedSteps.has(fact.logicalStepId)) { continue; }
-				extra.push({ role: 'assistant', content: [{ type: 'tool-call', toolCallId: fact.toolCallId, toolName: fact.toolName, input: structuredClone(fact.input) }] }, { role: 'tool', content: [{ type: 'tool-result', toolCallId: fact.toolCallId, toolName: fact.toolName, output: structuredClone(fact.output) }] });
+				extra.push({ role: 'assistant', content: [{ type: 'tool-call', toolCallId: fact.toolCallId, toolName: fact.toolName, input: fact.input }] }, { role: 'tool', content: [{ type: 'tool-result', toolCallId: fact.toolCallId, toolName: fact.toolName, output: fact.output }] });
 			}
-			const continuation = resumedReply ? [context.at(-1)!] : [];
-			(reply.protocol ??= [])[protocolOffset] = structuredClone({ ...raw, ...(raw.stepEnds ? { stepEnds: raw.stepEnds.map(step => ({ ...step, end: step.end + continuation.length })) } : {}), messages: [...continuation, ...raw.messages, ...extra] });
-			this.publish();
+			(reply.protocol ??= [])[protocolOffset] = { ...raw, ...(raw.stepEnds ? { stepEnds: raw.stepEnds.map(step => ({ ...step, end: step.end + continuation.length })) } : {}), messages: [...continuation, ...raw.messages, ...extra] };
 		};
 		const generation: GenerationContext = {
 			requestId, replyId: reply.id, turnIndex: protocolOffset,
 			acceptClosed: snapshot => {
 				if (snapshot.requestId !== requestId || snapshot.sequence <= installedSequence || this.controller !== controller) { return; }
-				installedSequence = snapshot.sequence; raw = structuredClone({ ...snapshot.turn, stepEnds: [...snapshot.stepEnds] }); install();
+				installedSequence = snapshot.sequence; raw = structuredClone({ ...snapshot.turn, stepEnds: [...snapshot.stepEnds] }); install(); this.publish();
 			},
 			acceptCompletedTool: (fact, activity, result) => {
 				if (fact.requestId !== requestId || fact.turnIndex !== protocolOffset || this.controller !== controller) { return; }
@@ -242,7 +276,7 @@ export class ChatSession {
 				completed.set(key, structuredClone(fact));
 				if (activity?.id === fact.toolCallId) { installActivity(activity); completedActivities.add(key); }
 				if (result) { installResult(result); }
-				install();
+				install(); this.publish();
 			},
 			prepare: async (snapshot, signal) => {
 				signal.throwIfAborted(); generation.acceptClosed(snapshot);
@@ -268,7 +302,6 @@ export class ChatSession {
 						raw = structuredClone(delta.turn); installedSequence = delta.sequence ?? installedSequence;
 						install();
 					}
-
 				}
 				if (delta.type === 'protocol') { this.publish(); continue; }
 				if (delta.type === 'text') {

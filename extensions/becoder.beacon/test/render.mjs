@@ -106,14 +106,14 @@ async function checkLinkRouting(page) {
 		document.head.append(script);
 	}, handler);
 	try {
-		await page.evaluate(() => window.fixtureSnapshot({ type: 'snapshot', screen: 'conversation', activeId: 'link-routing', configured: true, messages: [{ id: 1, role: 'assistant', text: '# Section\n\n[Markdown link](https://example.org/markdown?q=beacon#answer)\n\n[Section link](#section)', status: 'complete', activities: [], sources: [{ id: 'web-0123456789abcdef', title: 'Search source', url: 'https://example.org/source', kind: 'search', text: 'excerpt', retrievedAt: 1, truncated: false }] }] }, '*'));
+		await page.evaluate(() => window.fixtureSnapshot({ type: 'snapshot', screen: 'conversation', activeId: 'link-routing', configured: true, messages: [{ id: 1, role: 'assistant', text: '# Section\n\n[**Markdown link**](https://example.org/markdown?q=beacon#answer)\n\n[Section link](#section)', status: 'complete', activities: [], sources: [{ id: 'web-0123456789abcdef', title: 'Search source', url: 'https://example.org/source', kind: 'search', text: 'excerpt', retrievedAt: 1, truncated: false }] }] }, '*'));
 		await page.locator('.web-sources summary').click();
 		const markdown = page.getByRole('link', { name: 'Markdown link', exact: true });
 		const source = page.locator('.web-sources a');
 		for (const [link, keyboard] of [[markdown, false], [source, false], [markdown, true], [source, true]]) {
 			await page.evaluate(() => { window.nativeLinks = []; window.messages = []; });
 			if (keyboard) { await link.focus(); await page.keyboard.press('Enter'); }
-			else { await link.locator('span').first().click(); }
+			else { await link.locator(link === markdown ? 'strong' : 'span').first().click(); }
 			const result = await page.evaluate(() => ({ native: window.nativeLinks, beacon: window.messages.filter(message => message.type === 'link') }));
 			assert.deepStrictEqual(result.native, [{ type: 'did-click-link', uri: await link.getAttribute('href') }], 'Each click reaches the host opener exactly once');
 			assert.deepStrictEqual(result.beacon, [], 'Beacon must not also ask its extension to open the link directly');
@@ -441,6 +441,107 @@ async function renderCustomSettings(context) {
 	}
 	console.log('Production Custom UI: optional key, addresses, manual model drafts, duplicate errors, selection, thinking omission, en/zh, light/dark and narrow/wide passed. Screenshots: ' + output);
 }
+async function checkConversationLayout(page) {
+	const frame = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+	const resize = async width => { await page.setViewportSize({ width, height: 830 }); await frame(); };
+	await resize(760);
+	const messages = Array.from({ length: 18 }, (_, i) => [
+		{ id: i * 2 + 1, role: 'user', status: 'complete', activities: [], text: '比较每次调整窗口宽度后的换行变化。'.repeat(6) },
+		{ id: i * 2 + 2, role: 'assistant', status: 'complete', activities: [], reasoning: '隐藏推导 $x^2$。', text: [
+			'第 ' + i + ' 轮。' + '区间内按单调性枚举分割点并维护集合，随后重新计算。'.repeat(5),
+			'阅读位置 ' + i + '，代入 $n=' + i + '$ 后得到结果。',
+			'```cpp\nint value = ' + i + ';\n```'
+		].join('\n\n') }
+	]).flat();
+	const open = (activeId, messages) => page.evaluate(({ activeId, messages }) => window.fixtureSnapshot({ type: 'snapshot', activeId, configured: true, busy: false, draftText: '', attachments: [], messages }, '*'), { activeId, messages });
+	await open('first', messages);
+	const viewport = page.locator('.conversation-scroll');
+	const bottomGap = () => viewport.evaluate(element => element.querySelector('.conversation-content').getBoundingClientRect().bottom - element.getBoundingClientRect().bottom);
+	await page.waitForFunction(count => document.querySelectorAll('article > .markdown .code-line').length === count, messages.length / 2);
+	await page.evaluate(() => document.fonts.ready);
+	await frame();
+	assert.ok(await bottomGap() < 4, 'Opening a history entry shows the most recent reply');
+	assert.equal(await page.locator('.reasoning-details .markdown, [data-stream-text]').count(), 0, 'Collapsed reasoning and settled prose have no active rendering work');
+	assert.equal(await page.locator('article:last-child > .markdown .katex annotation').textContent(), 'n=17');
+	for (const width of [550, 380, 300, 460, 760]) {
+		await resize(width);
+		assert.ok(await bottomGap() < 4, 'Resizing keeps the latest reply pinned at ' + width);
+	}
+	// Exercise the intermediate frames too. A panel can reflow before a window
+	// resize event (or without one, for example when the composer grows).
+	const gaps = await viewport.evaluate(async element => {
+		const panel = element.closest('.conversation');
+		const content = element.querySelector('.conversation-content');
+		const result = [];
+		try {
+			for (const width of [695, 621, 547, 473, 399, 325, 300, 331, 390, 480, 590, 680, 760]) {
+				panel.style.width = width + 'px';
+				await new Promise(resolve => requestAnimationFrame(resolve));
+				result.push(content.getBoundingClientRect().bottom - element.getBoundingClientRect().bottom);
+			}
+		} finally { panel.style.removeProperty('width'); }
+		return result;
+	});
+	assert.ok(gaps.every(gap => Math.abs(gap) < 2), 'Latest reply stays pinned throughout the drag: ' + gaps.join(', '));
+	const back = page.getByRole('button', { name: '回到底部', exact: true });
+	await viewport.hover();
+	await page.mouse.wheel(0, -45);
+	await back.waitFor();
+	// A pending scroll event from just before the click must not cancel it.
+	await viewport.evaluate(element => {
+		element.addEventListener('scroll', () => document.querySelector('.scroll-bottom').click(), { once: true });
+		element.scrollTop -= 1500;
+	});
+	await back.waitFor({ state: 'detached' });
+	assert.ok(Math.abs(await bottomGap()) < 2, 'The return control stays available until the bottom is reached');
+	await page.mouse.wheel(0, -2200);
+	await back.waitFor();
+	await back.click();
+	await frame();
+	await page.mouse.move(130, 180);
+	await page.mouse.wheel(0, -900);
+	await page.waitForTimeout(350);
+	assert.ok(await bottomGap() > 400, 'Scrolling up intentionally interrupts a return');
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await frame();
+	await back.click();
+	assert.ok(Math.abs(await bottomGap()) < 2, 'A second click returns immediately with reduced motion');
+	await page.emulateMedia({ reducedMotion: 'no-preference' });
+	await viewport.hover();
+	await page.mouse.wheel(0, -1600);
+	await page.locator('.scroll-bottom').waitFor();
+	const anchor = page.locator('.message.assistant > .markdown > p:nth-child(2)').nth(12);
+	const top = await anchor.evaluate(element => {
+		const scroll = element.closest('.conversation-scroll');
+		scroll.scrollTop += element.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 2;
+		return element.getBoundingClientRect().top;
+	});
+	await frame();
+	for (const width of [500, 340, 610, 760]) {
+		await resize(width);
+		assert.ok(Math.abs(await anchor.evaluate(element => element.getBoundingClientRect().top) - top) < 5, 'A reader stays on the same paragraph at ' + width);
+		assert.ok(await bottomGap() > 400);
+	}
+	await page.locator('.message.user').last().getByRole('button', { name: '编辑消息' }).click();
+	const edit = page.locator('.message-edit textarea');
+	await frame();
+	const wide = await edit.evaluate(element => element.clientHeight);
+	await resize(310);
+	assert.ok(await edit.evaluate((element, wide) => element.clientHeight > wide && element.clientHeight >= Math.min(element.scrollHeight, 180) - 2, wide), 'Resizing reflows an existing message editor');
+	await resize(760);
+	assert.equal(await edit.evaluate(element => element.clientHeight), wide);
+	await page.locator('.message-edit').getByRole('button', { name: '取消' }).click();
+	await page.locator('.reasoning-details summary').last().click();
+	await page.locator('.reasoning-content .katex').waitFor();
+	await open('second', [{ ...messages.at(-1), text: '另一份对话。', reasoning: '其他推导 $z$。' }]);
+	await page.getByText('另一份对话。', { exact: true }).waitFor();
+	assert.equal(await page.locator('.reasoning-details[open], .reasoning-content').count(), 0, 'Reused message IDs across histories cannot inherit expanded reasoning');
+	await page.locator('.reasoning-details summary').click();
+	await page.locator('.reasoning-content .katex').waitFor();
+	assert.equal(await page.locator('.reasoning-content .katex annotation').textContent(), 'z');
+	await page.setViewportSize({ width: 360, height: 1000 });
+}
+
 async function renderExistingUI(context) {
 	const page = await context.newPage();
 	const errors = [];
@@ -1159,11 +1260,14 @@ async function renderExistingUI(context) {
 	assert.equal(await page.locator('.running-text').evaluate(element => getComputedStyle(element).animationName), 'none');
 	await page.emulateMedia({ reducedMotion: 'no-preference' });
 	await publishAnswer('', '检查 **边界条件** 与 $n^2$。');
-	await page.locator('.reasoning-content strong').waitFor({ state: 'attached' });
+	await page.locator('.reasoning-details summary').waitFor();
+	assert.equal(await page.locator('.reasoning-content').count(), 0, 'Unopened reasoning skips Markdown and formula work');
 	assert.equal(await page.locator('.reasoning-details').getAttribute('open'), null, 'Reasoning starts collapsed');
 	assert.match(await page.locator('.reasoning-details summary').innerText(), /正在思考/);
 	assert.doesNotMatch(await page.locator('.reasoning-details summary').innerText(), /思考过程|Reasoning/);
 	await page.locator('.reasoning-details summary').click();
+	await page.locator('.reasoning-content strong').waitFor();
+	await page.locator('.reasoning-content .katex').waitFor();
 	assert.ok(await page.locator('.reasoning-content').isVisible());
 	await publishAnswer('', '检查 **边界条件** 与 $n^2$。\n补充判断。');
 	assert.ok(await page.locator('.reasoning-details').getAttribute('open') !== null, 'Snapshot updates preserve the reader choice');
@@ -1172,9 +1276,10 @@ async function renderExistingUI(context) {
 	assert.ok(await page.locator('.reasoning-content').isVisible());
 	assert.equal(await page.locator('.running-text').count(), 0);
 	await publishAnswer('新的回答。', '新的思考过程。', 'complete', 90000, 21);
-	await page.getByText('新的思考过程。', { exact: true }).waitFor({ state: 'attached' });
+	await page.getByText('新的回答。', { exact: true }).waitFor();
 	assert.equal(await page.locator('.reasoning-details').getAttribute('open'), null, 'A new response starts collapsed');
 	await page.locator('.reasoning-details summary').click();
+	await page.getByText('新的思考过程。', { exact: true }).waitFor();
 	await page.screenshot({ path: path.join(output, 'activity-expanded-dark-360.png') });
 
 	// Real browser layout growth, user escape, explicit return and composer resize.
@@ -1183,28 +1288,31 @@ async function renderExistingUI(context) {
 	// The presentation buffer initially fits in the viewport; wait for actual content
 	// before treating "at bottom" as evidence that the long response has settled.
 	await page.getByText('段落 54：阅读时应保留滚动位置。', { exact: true }).waitFor();
-	const atBottom = () => page.waitForFunction(() => { const el = document.querySelector('.conversation-scroll'); return el.scrollHeight - el.scrollTop - el.clientHeight < 4; });
+	const atBottom = () => page.waitForFunction(() => { const el = document.querySelector('.conversation-scroll'); return Math.abs(el.querySelector('.conversation-content').getBoundingClientRect().bottom - el.getBoundingClientRect().bottom) < 2; });
 	await atBottom();
 	await page.locator('.scroll-bottom').waitFor({ state: 'detached' });
 	await page.locator('.conversation-scroll').hover();
 	await page.mouse.wheel(0, -650);
 	await page.getByRole('button', { name: '回到底部', exact: true }).waitFor();
-	await page.waitForFunction(() => { const el = document.querySelector('.conversation-scroll'); return el.scrollHeight - el.scrollTop - el.clientHeight > 400; });
-	const readingTop = await page.locator('.conversation-scroll').evaluate(element => element.scrollTop);
+	await page.waitForFunction(() => { const el = document.querySelector('.conversation-scroll'); return el.querySelector('.conversation-content').getBoundingClientRect().bottom - el.getBoundingClientRect().bottom > 400; });
+	const readingParagraph = page.getByText('段落 30：阅读时应保留滚动位置。', { exact: true });
+	const readingTop = await readingParagraph.evaluate(element => element.getBoundingClientRect().top);
 	await publishAnswer(longAnswer + '\n\n新增长的回复。');
 	await page.getByText('新增长的回复。', { exact: true }).waitFor({ state: 'attached' });
 	await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-	assert.ok(Math.abs(await page.locator('.conversation-scroll').evaluate(element => element.scrollTop) - readingTop) < 5, 'New content must not pull the reader down');
+	assert.ok(Math.abs(await readingParagraph.evaluate(element => element.getBoundingClientRect().top) - readingTop) < 5, 'New content must not pull the reader down');
 	assert.equal(await page.locator('.scroll-typing > span').count(), 3, 'A live response shows three dots only when away from the bottom');
 	assert.equal(await page.locator('.scroll-bottom svg').count(), 0);
 	await page.screenshot({ path: path.join(output, 'return-to-bottom-dark-360.png') });
 	await page.getByRole('button', { name: '回到底部', exact: true }).click();
+	await publishAnswer(longAnswer + '\n\n新增长的回复。\n\n' + '在返回动画期间继续增长。'.repeat(35));
 	const returnPositions = await page.locator('.conversation-scroll').evaluate(element => new Promise(resolve => {
 		const positions = [];
 		const sample = () => { positions.push(element.scrollTop); if (positions.length < 8) { requestAnimationFrame(sample); } else { resolve(positions); } };
 		requestAnimationFrame(sample);
 	}));
 	assert.ok(new Set(returnPositions).size > 2, 'Returning to the bottom moves across paint frames');
+	await page.getByText('在返回动画期间继续增长。'.repeat(35), { exact: true }).waitFor({ state: 'attached' });
 	await atBottom();
 	await page.locator('.scroll-bottom').waitFor({ state: 'detached' });
 	await publishAnswer(longAnswer + '\n\n```cpp\nint a;\nint b;\n```\n\n$$n^2$$');
@@ -1495,6 +1603,7 @@ async function renderExistingUI(context) {
 	assert.equal(await page.getByRole('button', { name: '继续回答', exact: true }).count(), 0, 'A new attachment sends a new message after pause');
 	await page.getByRole('button', { name: '发送', exact: true }).click();
 	assert.deepStrictEqual(await page.evaluate(() => window.messages.at(-1)), { type: 'send', text: '', editRevision: await page.evaluate(() => window.messages.at(-1).editRevision), viewKey: await page.evaluate(() => window.fixtureState().viewKey) });
+	await checkConversationLayout(page);
 	await page.goto('http://127.0.0.1:' + server.address().port + '/configuration');
 	await page.evaluate(() => {
 		window.settings = { revision: 1, pending: false, error: '', supplierEnabled: true, keyConfigured: { deepseek: true }, providers: { deepseek: { baseURL: 'https://api.deepseek.com', enabled: true, models: [] } } };

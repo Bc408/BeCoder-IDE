@@ -15,7 +15,20 @@ function CodeBlockView({ text, language, streaming }: { text: string; language: 
 		renderer.current = createCodeRenderer(code.current!);
 		return () => { renderer.current?.dispose(); renderer.current = undefined; };
 	}, []);
-	useLayoutEffect(() => { renderer.current?.update(text, resolved.id); }, [text, resolved.id]);
+	useLayoutEffect(() => {
+		const element = code.current!;
+		const current = renderer.current!;
+		// Mounting a transcript visits the oldest reply first. Expose its literal
+		// source now, but let the newest reply submit its syntax work first.
+		if (nativeSyntax && !streaming && !element.hasChildNodes() && element.closest('.message:not(:last-child)')) {
+			element.textContent = text;
+			let cancelled = false;
+			queueMicrotask(() => { if (!cancelled) { current.update(text, resolved.id); } });
+			return () => { cancelled = true; };
+		}
+		current.update(text, resolved.id);
+		return undefined;
+	}, [nativeSyntax, streaming, text, resolved.id]);
 	useEffect(() => {
 		if (!copied) { return; }
 		const timeout = window.setTimeout(() => setCopied(false), 1600);

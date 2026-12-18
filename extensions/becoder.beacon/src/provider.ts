@@ -336,7 +336,7 @@ export function createGenerator(readConnection: () => PromiseLike<Connection>, f
 						}
 						if (part.type === 'text-delta' || part.type === 'reasoning-delta') {
 							protocol.text(part.type === 'text-delta' ? 'text' : 'reasoning', part.id, part.text, part.providerMetadata);
-							yield { type: part.type === 'text-delta' ? 'text' : 'reasoning', text: part.text, turn: checkpoint().turn, sequence: checkpoint().sequence };
+							yield { ...checkpoint(), type: part.type === 'text-delta' ? 'text' : 'reasoning', text: part.text };
 						}
 						if (part.type === 'text-end' || part.type === 'reasoning-end') { protocol.text(part.type === 'text-end' ? 'text' : 'reasoning', part.id, '', part.providerMetadata); yield checkpoint(); }
 						if (part.type === 'finish') { protocol.finishStep(); yield checkpoint(); }

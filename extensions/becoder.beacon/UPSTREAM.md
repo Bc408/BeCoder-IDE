@@ -19,7 +19,7 @@ transport, stream rollback or provider cooldown service is imported.
 - https://github.com/vercel/ai-elements/blob/main/packages/elements/src/message.tsx
 - Copyright 2023 Vercel, Inc.; Apache-2.0 (full notice in `licenses/ai-elements.txt`).
 
-Modifications: replaced Tailwind/shadcn styling and buttons with the BeCoder Webview theme, localized scroll control, omitted downloads, message branches and Mermaid; retained StickToBottom and replaced Streamdown's renderer composition with the shared unified/remark/rehype content pipeline. The composer is a BeCoder textarea with IME handling, not the upstream rich composer.
+Modifications: replaced Tailwind/shadcn styling and buttons with the BeCoder Webview theme, localized scroll control, omitted downloads, message branches and Mermaid; replaced StickToBottom with a native bottom-origin scroll container and replaced Streamdown's renderer composition with the shared unified/remark/rehype content pipeline. The composer is a BeCoder textarea with IME handling, not the upstream rich composer.
 
 Pinned npm sources and integrity hashes are in `package-lock.json`. `build.mjs` bundles the extension and generates `dist/ThirdPartyNotices.txt` from licenses of all bundled dependency packages, with exact package versions and source tarball URLs. React, AI SDK, its DeepSeek and OpenAI-compatible providers, unified/remark/rehype, KaTeX and their bundled transitive dependencies retain their own licenses.
 

@@ -17,13 +17,52 @@ export type LanqiaoOperation = { kind: 'account' | 'catalogue-page' }
 	| { kind: 'report'; problem: ProblemRef; id: string };
 export interface LanqiaoResponse { readonly status: number; readonly body: string }
 export interface LanqiaoTransport { request(operation: LanqiaoOperation, signal: AbortSignal, beforeDispatch?: () => void): Promise<LanqiaoResponse> }
+
+// Never pass an Electron error message, request URL or arbitrary code into diagnostics.
+// Only transient failures on the fixed, read-only operations can be retried by the session client.
+const networkErrors = {
+	ERR_CONNECTION_ABORTED: 'transient-network',
+	ERR_CONNECTION_CLOSED: 'transient-network',
+	ERR_CONNECTION_RESET: 'transient-network',
+	ERR_NETWORK_CHANGED: 'transient-network',
+	ERR_NAME_NOT_RESOLVED: 'transient-network',
+	ERR_DNS_SERVER_FAILED: 'transient-network',
+	ERR_EMPTY_RESPONSE: 'transient-network',
+	ERR_HTTP2_PROTOCOL_ERROR: 'transient-network',
+	ERR_QUIC_PROTOCOL_ERROR: 'transient-network',
+	ERR_TIMED_OUT: 'timeout',
+	ERR_CONNECTION_TIMED_OUT: 'timeout',
+	ERR_DNS_TIMED_OUT: 'timeout',
+	ERR_CERT_AUTHORITY_INVALID: 'certificate',
+	ERR_CERT_COMMON_NAME_INVALID: 'certificate',
+	ERR_CERT_DATE_INVALID: 'certificate',
+	ERR_CERT_INVALID: 'certificate',
+	ERR_CERT_REVOKED: 'certificate',
+	ERR_PROXY_CONNECTION_FAILED: 'proxy',
+	ERR_TUNNEL_CONNECTION_FAILED: 'proxy',
+	ERR_ABORTED: 'cancelled',
+	ERR_CONNECTION_FAILED: 'connection',
+	ERR_CONNECTION_REFUSED: 'connection',
+	ERR_INTERNET_DISCONNECTED: 'connection',
+	ERR_ADDRESS_UNREACHABLE: 'connection',
+	ERR_SSL_PROTOCOL_ERROR: 'tls',
+	ERR_SSL_VERSION_OR_CIPHER_MISMATCH: 'tls',
+	ERR_BLOCKED_BY_CLIENT: 'blocked',
+	ERR_ACCESS_DENIED: 'blocked',
+	ERR_FAILED: 'other',
+} as const;
+type NetworkCode = keyof typeof networkErrors;
+type LanqiaoFailure = typeof networkErrors[NetworkCode] | 'invalid-response';
 export class LanqiaoRequestError extends Error {
-	constructor(readonly operation: LanqiaoOperation['kind'], readonly failure: 'transient-network' | 'timeout' | 'cancelled' | 'invalid-response' | 'other', readonly dispatchReached: boolean, readonly responseStatus?: number) {
-		super('lanqiao-request-' + (failure === 'other' ? 'failed' : failure));
+	constructor(readonly operation: LanqiaoOperation['kind'], readonly failure: LanqiaoFailure, readonly dispatchReached: boolean, readonly responseStatus?: number, readonly networkCode?: NetworkCode) {
+		super('lanqiao-request-' + (failure === 'transient-network' || failure === 'timeout' || failure === 'cancelled' || failure === 'invalid-response' ? failure : 'failed'));
 	}
 }
-function networkFailure(error: unknown): 'transient-network' | 'other' {
-	return error instanceof Error && /\bnet::ERR_(?:CONNECTION_RESET|CONNECTION_CLOSED|TIMED_OUT|NETWORK_CHANGED)\b/.test(error.message) ? 'transient-network' : 'other';
+function networkFailure(operation: LanqiaoOperation['kind'], error: unknown, dispatched: boolean, status?: number): LanqiaoRequestError {
+	const native = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
+	const code = typeof native === 'string' && Object.hasOwn(networkErrors, native) ? native : error instanceof Error ? /(?:\bnet::|^)(ERR_[A-Z0-9_]{1,64})\b/.exec(error.message)?.[1] : undefined;
+	const known = code && Object.hasOwn(networkErrors, code) ? code as NetworkCode : undefined;
+	return new LanqiaoRequestError(operation, known ? networkErrors[known] : 'other', dispatched, status, known);
 }
 function target(operation: LanqiaoOperation): { url: string; method: 'GET' | 'POST'; body?: string } {
 	const origin = 'https://www.lanqiao.cn';
@@ -66,7 +105,7 @@ export function createLanqiaoTransport(session: Session, factory?: typeof import
 			return new Promise<LanqiaoResponse>((resolve, reject) => {
 				let req: Electron.ClientRequest, done = false, dispatched = false, responseStatus: number | undefined;
 				try { req = request({ url: endpoint.url, method: endpoint.method, session, useSessionCookies: true, redirect: 'manual', cache: 'no-store' }); }
-				catch (error) { reject(new LanqiaoRequestError(operation.kind, networkFailure(error), false)); return; }
+				catch (error) { reject(networkFailure(operation.kind, error, false)); return; }
 				const finish = (value?: LanqiaoResponse, error?: unknown) => {
 					if (done) { return; } done = true; clearTimeout(timer); signal.removeEventListener('abort', abort);
 					if (error !== undefined) { reject(error); } else { resolve(value!); }
@@ -76,11 +115,11 @@ export function createLanqiaoTransport(session: Session, factory?: typeof import
 				const timer = setTimeout(() => finish(undefined, new LanqiaoRequestError(operation.kind, 'timeout', dispatched, responseStatus)), 15000);
 				signal.addEventListener('abort', abort, { once: true });
 				req.on('redirect', status => finish({ status, body: '' }));
-				req.on('error', error => finish(undefined, new LanqiaoRequestError(operation.kind, networkFailure(error), dispatched, responseStatus)));
+				req.on('error', error => finish(undefined, networkFailure(operation.kind, error, dispatched, responseStatus)));
 				req.on('response', response => {
 					responseStatus = response.statusCode;
 					const chunks: Buffer[] = []; let size = 0;
-					response.on('error', error => finish(undefined, new LanqiaoRequestError(operation.kind, networkFailure(error), dispatched, responseStatus)));
+					response.on('error', error => finish(undefined, networkFailure(operation.kind, error, dispatched, responseStatus)));
 					if (responseStatus !== 200) { finish({ status: responseStatus, body: '' }); return; }
 					response.on('data', (chunk: Buffer) => { if (done) { return; } size += chunk.length; if (size > 4 * 1024 * 1024) { finish(undefined, new LanqiaoRequestError(operation.kind, 'invalid-response', dispatched, responseStatus)); } else { chunks.push(chunk); } });
 					response.on('end', () => finish({ status: response.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
@@ -89,7 +128,7 @@ export function createLanqiaoTransport(session: Session, factory?: typeof import
 					req.setHeader('Accept', endpoint.method === 'POST' ? 'application/json' : '*/*');
 					if (endpoint.body !== undefined) { req.setHeader('Content-Type', 'application/json'); req.setHeader('Origin', 'https://www.lanqiao.cn'); }
 					signal.throwIfAborted(); beforeDispatch?.(); dispatched = true; req.end(endpoint.body);
-				} catch { finish(undefined, new LanqiaoRequestError(operation.kind, signal.aborted ? 'cancelled' : 'other', dispatched)); }
+				} catch (error) { finish(undefined, signal.aborted ? new LanqiaoRequestError(operation.kind, 'cancelled', dispatched) : networkFailure(operation.kind, error, dispatched, responseStatus)); }
 			});
 		}
 	};

@@ -145,7 +145,7 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 					const value = args[0] as { statementOnLeft?: boolean };
 					return { sourceColumn: value.statementOnLeft ? 2 : 1, readingColumn: value.statementOnLeft ? 1 : 2 };
 				}
-				if (id === '_becoder.ojConnect.openBrowserForSource') { browsers.push(args[0]); return; }
+				if (id === '_becoder.ojConnect.openBrowserForSource' || id === '_becoder.ojConnect.openSubmissionPage') { browsers.push(args[0]); return; }
 				if (id === 'workbench.action.browser.open') { browsers.push(args[0]); return undefined; }
 				if (id === '_becoder.ojConnect.statementCache') {
 					if (args[0] === 'publishAcquired') { statements.push(structuredClone((args[1] as { document: ProblemDocument }).document)); await options.statementPublication?.promise; if (options.statementError) { throw new Error(options.statementError); } }
@@ -1085,7 +1085,8 @@ test('a same-problem observation for another attempt cannot adopt the panel or p
 	await querying;
 	assert.strictEqual(f.previews[0].adopted.length, 0);
 	assert.strictEqual(f.captures.length, 0);
-	assert.match(f.notices.at(-1)!.message, /could not be confirmed/);
+	assert.match(f.notices.at(-1)!.message, /Could not confirm this submission/);
+	assert.deepStrictEqual(f.notices.at(-1)!.actions, ['Open Official Submission Page']);
 	const retry = f.query(); await f.settle();
 	f.queries[1].result.resolve(f.record('a'.repeat(24))); await retry;
 	assert.strictEqual(f.previews[0].adopted.length, 1);
@@ -1146,19 +1147,49 @@ test('a failed reconciliation for a closed preview can be retried without sendin
 	assert.strictEqual(f.sentInputs.length, 1);
 });
 
-test('an unconfirmed query keeps a single clear notification and recovers the original attempt', async t => {
+test('Lanqiao opens the original submission page without polling or resending, while explicit queries remain available', async t => {
 	const f = await fixture(t, true);
-	const submitting = f.submit(); await f.settle();
-	assert.strictEqual((f.notices[0].message.match(/unconfirmed/g) ?? []).length, 1, 'the cause is not wrapped in another unconfirmed explanation');
-	f.notices[0].resolve('Continue Querying'); await f.settle();
-	f.queries[0].result.resolve({ kind: 'unconfirmed', problem: { site: 'lanqiao', nativeId: '254', url: 'https://www.lanqiao.cn/problems/254/learning/' }, attemptId: 'attempt-1', message: 'lanqiao-receipt-unconfirmed' });
-	await submitting; await f.settle();
-	assert.deepStrictEqual(f.notices[1].actions, ['Continue Querying']);
-	f.notices[1].resolve('Continue Querying'); await f.settle();
+	await f.submit();
+	assert.deepStrictEqual(f.notices[0].actions, ['Open Official Submission Page']);
+	assert.match(f.notices[0].message, /Lanqiao 254.*submission history/);
+	assert.doesNotMatch(f.notices[0].message, /continue querying|no code was submitted/i);
+	f.focusOtherSource(); f.notices[0].resolve('Open Official Submission Page'); await f.settle();
+	assert.deepStrictEqual(f.browsers, [f.prepared[0]]);
+	assert.strictEqual(f.queries.length, 0);
+	const first = f.query(); await f.settle();
+	f.queries[0].result.resolve({ kind: 'unconfirmed', problem: f.prepared[0], attemptId: 'attempt-1', message: 'lanqiao-receipt-unconfirmed' });
+	await first;
+	assert.deepStrictEqual(f.notices[1].actions, ['Open Official Submission Page']);
+	const second = f.query(); await f.settle();
 	assert.deepStrictEqual(f.queries.map(query => query.attemptId), ['attempt-1', 'attempt-1']);
-	f.queries[1].result.resolve(f.record('a'.repeat(24))); await f.settle();
+	f.queries[1].result.resolve(f.record('a'.repeat(24))); await second;
+	f.notices[1].resolve('Open Official Submission Page'); await f.settle();
+	assert.strictEqual(f.browsers.length, 1, 'a confirmed receipt retires the old action');
 	assert.strictEqual(f.sentInputs.length, 1);
 	assert.strictEqual(f.previews[0].adopted.length, 1);
+});
+
+test('expired Lanqiao attempts retire querying and still point to the original problem', async t => {
+	const f = await fixture(t, true);
+	await f.submit();
+	const query = f.query(); await f.settle();
+	f.queries[0].result.reject(new Error('lanqiao-attempt-unavailable')); await query;
+	assert.deepStrictEqual(f.notices[1].actions, ['Open Official Submission Page']);
+	assert.match(f.notices[1].message, /no longer be verified.*submission history/);
+	f.notices[1].resolve('Open Official Submission Page'); await f.settle();
+	await f.query();
+	assert.deepStrictEqual(f.browsers, [f.prepared[0]]);
+	assert.deepStrictEqual([f.queries.length, f.sentInputs.length], [1, 1]);
+});
+
+test('Lanqiao login failure offers only sign-in and does not restart a query', async t => {
+	const f = await fixture(t, true);
+	await f.submit();
+	const query = f.query(); await f.settle();
+	f.queries[0].result.reject(new Error('lanqiao-login-required')); await query;
+	assert.deepStrictEqual(f.notices[1].actions, ['Sign In']);
+	f.notices[1].resolve('Sign In'); await f.settle();
+	assert.deepStrictEqual([f.notices.length, f.queries.length, f.sentInputs.length, f.browsers.length], [2, 1, 1, 0]);
 });
 
 test('a query started before closing the pending preview cannot reopen it on a late receipt', async t => {

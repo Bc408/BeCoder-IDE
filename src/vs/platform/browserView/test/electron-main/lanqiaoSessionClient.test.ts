@@ -219,6 +219,47 @@ suite('Lanqiao one-source one-report transaction', () => {
 			assert.strictEqual(f.sourcePosts(), 1); assert.strictEqual(f.reportPosts(), 1);
 		}
 	});
+	test('an interrupted first execution read recovers the same ID without logging the URL or replaying a write', async () => {
+		const f = fixture(), signal = new AbortController().signal, prepared = await f.client.prepare(problem, signal);
+		const reads: string[] = [];
+		const factory = (() => {
+			const req = Object.assign(new EventEmitter(), {
+				abort() { }, setHeader() { },
+				end() { queueMicrotask(() => req.emit('error', new Error('net::ERR_HTTP2_PROTOCOL_ERROR https://secret.example/'))); }
+			});
+			return req as unknown as Electron.ClientRequest;
+		}) as typeof import('electron').net.request;
+		const transport = createLanqiaoTransport({} as Electron.Session, factory);
+		f.intercept((operation, signal) => {
+			if (operation.kind === 'execute') {
+				reads.push(operation.url);
+				if (reads.length === 1) { return transport.request(operation, signal); }
+			}
+			return undefined;
+		});
+		assert.strictEqual((await f.client.send(problem, payload, prepared.ownerKey, 'private-attempt', signal)).kind, 'record');
+		assert.strictEqual(reads.length, 2);
+		assert.strictEqual(reads[0], reads[1]);
+		assert.ok(reads[0].includes('/' + id + '/'));
+		assert.deepStrictEqual(f.delays, [3000, 1000]);
+		assert.strictEqual(f.sourcePosts(), 1); assert.strictEqual(f.reportPosts(), 1);
+		assert.ok(f.traces.some(({ event, details }) => event === 'operation-failed' && details.networkCode === 'ERR_HTTP2_PROTOCOL_ERROR' && details.dispatchReached && !details.responseReceived));
+		assert.deepStrictEqual(f.traces.filter(t => t.event === 'read-recovery').map(t => t.details), [{ operation: 'execute', retries: 1, result: 'recovered' }]);
+		assert.doesNotMatch(JSON.stringify(f.traces), /secret|private|int main|43756|6aff1ff|https:\/\//i);
+	});
+	test('transient errors on source or report never grant a second write', async () => {
+		for (const kind of ['source', 'report'] as const) {
+			const f = fixture(), signal = new AbortController().signal, prepared = await f.client.prepare(problem, signal);
+			f.intercept(operation => {
+				if (operation.kind === kind) { throw new LanqiaoRequestError(kind, 'transient-network', true, undefined, 'ERR_NAME_NOT_RESOLVED'); }
+				return undefined;
+			});
+			const result = await f.client.send(problem, payload, prepared.ownerKey, 'write-' + kind, signal);
+			assert.strictEqual(result.kind, kind === 'source' ? 'unconfirmed' : 'record');
+			assert.deepStrictEqual(f.operations.filter(op => op === 'source' || op === 'report'), kind === 'source' ? ['source'] : ['source', 'report']);
+			assert.ok(!f.traces.some(t => t.event === 'read-recovery'));
+		}
+	});
 	test('read timeouts and HTTP 5xx share the same two recoveries', async () => {
 		const f = fixture(), signal = new AbortController().signal, prepared = await f.client.prepare(problem, signal);
 		let reads = 0;
@@ -232,6 +273,7 @@ suite('Lanqiao one-source one-report transaction', () => {
 		f.intercept(operation => { if (operation.kind === 'execute') { reads++; throw new LanqiaoRequestError('execute', 'transient-network', true); } return undefined; });
 		assert.strictEqual((await f.client.send(problem, payload, prepared.ownerKey, 'persistent', signal)).kind, 'unconfirmed');
 		assert.strictEqual(reads, 3); assert.deepStrictEqual(f.delays, [3000, 1000, 2000]);
+		assert.deepStrictEqual(f.traces.filter(t => t.event === 'read-recovery').map(t => t.details), [{ operation: 'execute', retries: 2, result: 'failed' }]);
 		f.intercept(undefined); assert.strictEqual((await f.client.reconcile('persistent', signal)).kind, 'record');
 		assert.strictEqual(f.sourcePosts(), 1); assert.strictEqual(f.reportPosts(), 0);
 	});
@@ -261,11 +303,12 @@ suite('Lanqiao one-source one-report transaction', () => {
 			f.intercept(operation => { if (operation.kind === 'execute') { reads++; throw new LanqiaoRequestError('execute', 'transient-network', true); } return undefined; });
 			f.onPause(ms => { if (ms === delay) { controller.abort(); } });
 			assert.strictEqual((await f.client.send(problem, payload, prepared.ownerKey, 'cancel-delay', controller.signal)).kind, 'unconfirmed');
+			assert.deepStrictEqual(f.traces.filter(t => t.event === 'read-recovery').map(t => t.details), [{ operation: 'execute', retries: delay === 1000 ? 0 : 1, result: 'cancelled' }]);
 			assert.strictEqual(reads, delay === 1000 ? 1 : 2); assert.strictEqual(f.sourcePosts(), 1); assert.strictEqual(f.reportPosts(), 0);
 		}
 	});
 	test('nonrecoverable reads never retry or reinterpret identity and structure failures', async () => {
-		for (const failure of [401, 403, 429, 'unknown', 'invalid-response', 'json', 'cancelled'] as const) {
+		for (const failure of [401, 403, 429, 'unknown', 'invalid-response', 'json', 'cancelled', 'certificate', 'tls', 'proxy', 'blocked', 'connection'] as const) {
 			const f = fixture(), signal = new AbortController().signal, prepared = await f.client.prepare(problem, signal);
 			let reads = 0;
 			f.intercept(operation => {

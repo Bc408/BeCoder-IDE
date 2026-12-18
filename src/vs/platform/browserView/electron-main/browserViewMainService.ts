@@ -14,6 +14,7 @@ import { BrowserView } from './browserView.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { IWindowsMainService } from '../../windows/electron-main/windows.js';
 import { BrowserSession } from './browserSession.js';
+import { BrowserSessionNetwork } from './browserSessionNetwork.js';
 import { IApplicationStorageMainService } from '../../storage/electron-main/storageMainService.js';
 import { IPermissionCategoryState } from '../common/browserPermissions.js';
 import { IntegratedBrowserOpenSource, logBrowserOpen } from '../common/browserViewTelemetry.js';
@@ -45,7 +46,10 @@ import { LuoguSessionClient } from './luoguSessionClient.js';
 import { fetchLuoguDirect } from './luoguSessionTransport.js';
 import { ILogService } from '../../log/common/log.js';
 // eslint-disable-next-line local/code-import-patterns -- Internal type-only DTOs for the bundled OJ extension.
-import type { SubmissionOutcome, ProblemRef, ProblemDocument, ProblemReadOptions, RecordRef, RecordSnapshot, LoginSummary, LanguageOption, LanguageCatalogue, ILuoguSourcePayload, INowcoderSourcePayload, ICodeforcesSourcePayload, ILanqiaoSourcePayload } from 'becoder-oj-connect';
+import type { AtCoderSubmissionPhase, SubmissionOutcome, ProblemRef, ProblemDocument, ProblemReadOptions, RecordRef, RecordSnapshot, LoginSummary, LanguageOption, LanguageCatalogue, ILuoguSourcePayload, INowcoderSourcePayload, ICodeforcesSourcePayload, ILanqiaoSourcePayload } from 'becoder-oj-connect';
+
+// Electron sessions are shared across main-window and browser-view lifetimes.
+const browserNetwork = new BrowserSessionNetwork();
 
 export const IBrowserViewMainService = createDecorator<IBrowserViewMainService>('browserViewMainService');
 
@@ -86,6 +90,8 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 	private readonly codeforcesRequests = new Map<string, { windowId: number; requestId: string; controller: AbortController }>();
 	private readonly luoguClients = new Map<string, { windowId: number; session: BrowserSession; client: LuoguSessionClient }>();
 	private readonly luoguCaptchas = new Map<string, { windowId: number; client: LuoguSessionClient; signal: AbortSignal; resolve(answer: string | undefined): void }>();
+	private readonly _onDidChangeAtCoderSubmission = this._register(new Emitter<{ windowId: number; viewId: string; phase: AtCoderSubmissionPhase }>());
+	readonly onDidChangeAtCoderSubmission = this._onDidChangeAtCoderSubmission.event;
 	private readonly _onDidRequireLuoguCaptcha = this._register(new Emitter<{ windowId: number; requestId: string; image: string }>());
 	readonly onDidRequireLuoguCaptcha = this._onDidRequireLuoguCaptcha.event;
 	private readonly _onDidCancelLuoguCaptcha = this._register(new Emitter<{ windowId: number; requestId: string }>());
@@ -360,7 +366,34 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		}
 	}
 
+	private networkSession(id: string, windowId: number): BrowserSession {
+		const view = this._getBrowserView(id);
+		if (view.owner.mainWindowId !== windowId || view.webContents.isDestroyed()) { throw new Error('browser-session-closed'); }
+		return view.session;
+	}
+
+	async getBrowserNetworkState(id: string, windowId: number) {
+		return browserNetwork.state(this.networkSession(id, windowId).id);
+	}
+
+	async reconnectBrowserNetwork(id: string, windowId: number) {
+		const session = this.networkSession(id, windowId);
+		const started = Date.now();
+		const result = await browserNetwork.reconnect(session.id, session.electronSession);
+		this.logService.info('[Browser Network] reconnect', { windowId, result, elapsedMs: Date.now() - started });
+		return result;
+	}
+
+	async beginOjSubmission(windowId: number, scope: BrowserViewStorageScope): Promise<string> {
+		return browserNetwork.begin(this.ojSession(windowId, scope).id, windowId);
+	}
+
+	async endOjSubmission(windowId: number, token: string): Promise<void> {
+		browserNetwork.end(windowId, token);
+	}
+
 	async cancelOjOperations(windowId: number): Promise<void> {
+		browserNetwork.stop(windowId);
 		this.lanqiaoRequests.get(windowId)?.controller.abort();
 		for (const [key, entry] of this.lanqiaoClients) { if (entry.windowId === windowId) { entry.client.dispose(); this.lanqiaoClients.delete(key); } }
 		for (const request of this.codeforcesRequests.values()) { if (request.windowId === windowId) { request.controller.abort(); } }
@@ -748,7 +781,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		if (this.codeforcesRequests.has(key)) { throw new Error('codeforces-submission-busy'); }
 		if (typeof requestId !== 'string' || !requestId || requestId.length > 200) { throw new Error('codeforces-invalid-request'); }
 		const request = { windowId, requestId, controller: new AbortController() }; this.codeforcesRequests.set(key, request);
-		try { return await client.submit(problem, payload, ownerKey, requestId, request.controller.signal); }
+		try { return await browserNetwork.send(id, () => client.submit(problem, payload, ownerKey, requestId, request.controller.signal)); }
 		finally { if (this.codeforcesRequests.get(key) === request) { this.codeforcesRequests.delete(key); } }
 	}
 	async cancelCodeforcesTask(id: string, windowId: number, requestId: string): Promise<void> {
@@ -808,7 +841,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		const client = this.lanqiaoClient(id, windowId); assertLanqiaoProblem(problem);
 		if (this.lanqiaoRequests.has(windowId) || typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{1,100}$/.test(requestId)) { throw new Error('lanqiao-submission-busy'); }
 		const pending = { id, requestId, controller: new AbortController() }; this.lanqiaoRequests.set(windowId, pending);
-		try { return await client.send(problem, payload, ownerKey, requestId, pending.controller.signal); }
+		try { return await browserNetwork.send(id, () => client.send(problem, payload, ownerKey, requestId, pending.controller.signal)); }
 		finally { if (this.lanqiaoRequests.get(windowId) === pending) { this.lanqiaoRequests.delete(windowId); } }
 	}
 	async cancelLanqiaoTask(id: string, windowId: number, requestId: string): Promise<void> { this.lanqiaoClient(id, windowId); const pending = this.lanqiaoRequests.get(windowId); if (pending?.id === id && pending.requestId === requestId) { pending.controller.abort(); } }
@@ -863,7 +896,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		if (typeof requestId !== 'string' || !requestId || requestId.length > 200) { throw new Error('nowcoder-invalid-request'); }
 		const request = { windowId, requestId, controller: new AbortController() }; this.nowcoderRequests.set(key, request);
 		try {
-			const outcome = await client.submit(problem, payload, ownerKey, requestId, request.controller.signal);
+			const outcome = await browserNetwork.send(id, () => client.submit(problem, payload, ownerKey, requestId, request.controller.signal));
 			for (const [key, attempt] of this.nowcoderAttempts) { if (attempt.expires < Date.now()) { this.nowcoderAttempts.delete(key); } }
 			if (outcome.kind === 'unconfirmed' && this.nowcoderClients.get(key)?.client === client) { this.nowcoderAttempts.set(requestId, { windowId, sessionId: id, outcome, expires: Date.now() + 600000 }); }
 			return outcome;
@@ -1019,7 +1052,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		const controller = new AbortController(), startedAt = Date.now();
 		this.luoguRequests.set(key, { windowId, requestId, controller, cancel: async () => controller.abort(new Error('luogu-submission-cancelled')) });
 		try {
-			const outcome = await client.submit(problem, { ...payload }, ownerKey, requestId, controller.signal);
+			const outcome = await browserNetwork.send(id, () => client.submit(problem, { ...payload }, ownerKey, requestId, controller.signal));
 			if (outcome.kind === 'unconfirmed') {
 				const timer = setTimeout(() => this.luoguAttempts.delete(requestId), 600000);
 				this.luoguAttempts.set(requestId, { problem, viewId: id, windowId, ownerKey, startedAt, timer, sourceHash: createHash('sha256').update(payload.source.replace(/\r\n/g, '\n')).digest('hex') });
@@ -1190,13 +1223,18 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 	}
 
 	async sendAndConfirmAtCoderTask(id: string, windowId: number, expectedURL: string, payload: IAtCoderSourcePayload): Promise<SubmissionOutcome> {
+		const session = this.networkSession(id, windowId);
+		return browserNetwork.send(session.id, () => this.submitAtCoderTask(session, id, windowId, expectedURL, payload));
+	}
+
+	private async submitAtCoderTask(session: BrowserSession, id: string, windowId: number, expectedURL: string, payload: IAtCoderSourcePayload): Promise<SubmissionOutcome> {
 		let attempt: AtCoderAttempt | undefined;
 		let detail: { url: string; html: string; source: string } | undefined;
-		const session = this._getBrowserView(id).session;
 		const result = await runAtCoderTransaction({
 			view: this._getBrowserView(id), requests: this.atCoderRequests,
 			prepare: value => this.prepareAtCoderTask(id, windowId, expectedURL, value),
-			trace: (phase, elapsedMs) => this.logService.info('[OJ Connect AtCoder]', phase, { windowId, elapsedMs }),
+			onProgress: phase => this._onDidChangeAtCoderSubmission.fire({ windowId, viewId: id, phase }),
+			trace: (phase, elapsedMs, verificationMs) => this.logService.info('[OJ Connect AtCoder]', phase, { windowId, elapsedMs, verificationMs }),
 			onAttempt: value => { attempt = value; },
 			onConfirmedDetail: (url, html, source) => { detail = { url, html, source }; }
 		}, id, windowId, expectedURL, payload);
@@ -1283,7 +1321,11 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			return;
 		}
 		const onWindowGone = Event.any(window.onDidClose, window.onDidDestroy);
-		this._windowCloseSubscriptions.set(windowId, Event.once(onWindowGone)(() => {
+		const subscriptions = new DisposableStore();
+		this._windowCloseSubscriptions.set(windowId, subscriptions);
+		// A renderer reload abandons prepared forms, but native sends protect themselves until settled.
+		subscriptions.add(window.onWillLoad(() => browserNetwork.stop(windowId)));
+		subscriptions.add(Event.once(onWindowGone)(() => {
 			void this.cancelOjOperations(windowId).catch(() => undefined);
 			for (const [key, attempt] of this.atCoderAttempts) {
 				if (attempt.windowId === windowId) { clearTimeout(attempt.timer); this.atCoderAttempts.delete(key); }

@@ -29,6 +29,9 @@ function atCoderFixture(loading = false) {
 	const snapshot = (rawStatus = 'Judging') => ({ ref: record, phase: rawStatus === 'Judging' ? 'judging' : 'finished', rawStatus, sourceVerification: 'not-checked' });
 	const stop = new Emitter<void>();
 	const interaction = new Emitter<{ windowId: number; id: string }>();
+	const progress = new Emitter<{ windowId: number; viewId: string; phase: string }>();
+	const updates: unknown[][] = [], leases: string[] = [];
+	let reconnecting = false;
 	let scope = BrowserViewStorageScope.Global, creations = 0, recordReads = 0;
 	let readRecord = async () => snapshot();
 	let send: () => Promise<unknown> = async () => ({ kind: 'record', record });
@@ -60,7 +63,13 @@ function atCoderFixture(loading = false) {
 	};
 	const main = {
 		getChannel: () => ({
-			listen: (name: string) => name === 'onDidRequireOjInteraction' ? interaction.event : Event.None, call: async (name: string, args: unknown[]) => {
+			listen: (name: string) => name === 'onDidRequireOjInteraction' ? interaction.event : name === 'onDidChangeAtCoderSubmission' ? progress.event : Event.None, call: async (name: string, args: unknown[]) => {
+				if (name === 'beginOjSubmission') {
+					if (reconnecting) { throw new Error('oj-connect-network-reconnecting'); }
+					assert.deepStrictEqual(args, [mainWindow.vscodeWindowId, scope]);
+					leases.push('begin'); return 'fixture-lease';
+				}
+				if (name === 'endOjSubmission') { assert.deepStrictEqual(args, [mainWindow.vscodeWindowId, 'fixture-lease']); leases.push('end'); }
 				if (name === 'sendAndConfirmAtCoderTask') { return send(); }
 				if (name === 'reconcileAtCoderAttempt') { return { kind: 'record', record }; }
 				if (name === 'readAtCoderRecord') { assert.strictEqual(args[0], scope); recordReads++; return readRecord(); }
@@ -75,10 +84,12 @@ function atCoderFixture(loading = false) {
 		})
 	};
 	const extensions = { getExtensionsStatus: () => ({ 'becoder.oj-connect': { activationStarted: true } }), onWillStop: stop.event, onDidChangeExtensions: Event.None, onDidChangeExtensionsStatus: Event.None };
-	const contribution = new BrowserOjConnectContribution(editors as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[0], browsers as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[1], { executeCommand: async () => undefined } as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[2], main as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[3], extensions as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[4]);
+	const contribution = new BrowserOjConnectContribution(editors as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[0], browsers as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[1], { executeCommand: async (...args: unknown[]) => { updates.push(args); } } as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[2], main as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[3], extensions as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[4]);
 	const execute = (suffix: string, ...args: unknown[]): unknown => CommandsRegistry.getCommand('_becoder.ojConnect.atcoder.' + suffix)!.handler(undefined!, ...args);
 	return {
-		record, snapshot, known, editors, execute, problemReads, problemWaits, statementReads,
+		record, snapshot, known, editors, execute, problemReads, problemWaits, statementReads, leases, progress, updates,
+		setReconnecting: () => { reconnecting = true; },
+		openPage: async (target: unknown) => CommandsRegistry.getCommand('_becoder.ojConnect.openSubmissionPage')!.handler(undefined!, target),
 		get creations() { return creations; }, get recordReads() { return recordReads; },
 		setScope: (value: BrowserViewStorageScope) => { scope = value; },
 		setRead: (value: typeof readRecord) => { readRecord = value; },
@@ -99,7 +110,7 @@ function atCoderFixture(loading = false) {
 		},
 		read: async () => await execute('readRecord', record) as ReturnType<typeof snapshot>,
 		reset: () => stop.fire(),
-		dispose: () => { contribution.dispose(); stop.dispose(); interaction.dispose(); }
+		dispose: () => { contribution.dispose(); stop.dispose(); interaction.dispose(); progress.dispose(); }
 	};
 }
 
@@ -324,6 +335,93 @@ suite('OJ Connect source shortcut', () => {
 			await started.p; await f.execute('cancelRecord', f.record);
 			await pending.complete({ ref: f.record, phase: 'finished', rawStatus: 'Accepted', sourceVerification: 'matched' });
 			await rejected;
+		} finally { f.dispose(); }
+	});
+	test('manual submission opens fresh task-specific pages without taking over a matching draft', async () => {
+		const f = atCoderFixture(true);
+		const url = 'https://atcoder.jp/contests/abc086/submit?taskScreenName=abc086_a';
+		const draft = f.addCarrier('draft', BrowserViewStorageScope.Global, url);
+		f.editors.editors.push(draft);
+		const problem = { site: 'lanqiao', nativeId: '254', url: 'https://www.lanqiao.cn/problems/254/learning/' };
+		const id = '6aff1ff717e87398a15a4abf', record = { problem, id, url: `https://www.lanqiao.cn/problems/254/submissions/${id}/` };
+		try {
+			await f.openPage(f.record.problem);
+			await f.openPage(problem);
+			await f.openPage(record);
+			assert.deepStrictEqual(f.editors.editors.map(input => input.url), [url, url, problem.url, record.url]);
+			assert.strictEqual(f.creations, 3);
+			assert.deepStrictEqual(f.leases, []);
+			f.reset();
+			assert.ok(f.editors.editors.every(input => !input.isDisposed()));
+		} finally { f.dispose(); }
+	});
+	test('manual submission rejects mixed identities, noncanonical URLs and temporary sessions', async () => {
+		const f = atCoderFixture(), task = f.record.problem;
+		try {
+			for (const value of [null, { ...task, nativeId: 'abc086/abc086_b' }, { ...task, url: task.url + '?redirect=1' }, { ...task, site: 'luogu' }, f.record,
+				{ site: 'lanqiao', nativeId: '254', url: 'https://www.lanqiao.cn/problems/255/learning/' },
+				{ problem: { site: 'lanqiao', nativeId: '254', url: 'https://www.lanqiao.cn/problems/254/learning/' }, id: '6aff1ff717e87398a15a4abf', url: 'https://example.org/' }]) {
+				await assert.rejects(f.openPage(value));
+			}
+			f.setScope(BrowserViewStorageScope.Ephemeral);
+			await assert.rejects(f.openPage(task), /persistent/);
+			assert.strictEqual(f.creations, 0);
+		} finally { f.dispose(); }
+	});
+	test('AtCoder rechecks account scope and cancellation immediately before native dispatch', async () => {
+		const f = atCoderFixture();
+		let sends = 0;
+		f.setSend(async () => { sends++; return { kind: 'record', record: f.record }; });
+		try {
+			for (const change of ['scope', 'cancel'] as const) {
+				f.setScope(BrowserViewStorageScope.Global);
+				const page = await f.execute('openTask', f.record.problem.url, 'file:///C:/abc086_a.cpp');
+				if (change === 'scope') { f.setScope(BrowserViewStorageScope.Workspace); }
+				const sending = f.execute('sendAndConfirm', page, { source: 'int main() {}', fileName: 'abc086_a.cpp', languageId: '5001', replaceDraft: false }) as Promise<unknown>;
+				if (change === 'cancel') {
+					const stopped = assert.rejects(sending, /stopped/);
+					await f.execute('cancel', page);
+					await stopped;
+				} else {
+					assert.deepStrictEqual(await sending, { kind: 'not-sent', reason: 'oj-connect-session-scope-changed' });
+				}
+				await f.execute('release', page);
+			}
+			assert.strictEqual(sends, 0);
+			assert.deepStrictEqual(f.leases, ['begin', 'end', 'begin', 'end']);
+		} finally { f.dispose(); }
+	});
+	test('AtCoder progress follows the live transaction and its network lease ends before record tracking', async () => {
+		const f = atCoderFixture();
+		try {
+			const phase = { windowId: mainWindow.vscodeWindowId, viewId: '', phase: 'verifying' };
+			f.setSend(async () => {
+				assert.deepStrictEqual(f.leases, ['begin']);
+				phase.viewId = [...f.known.keys()][0];
+				f.progress.fire({ ...phase, windowId: phase.windowId + 1 });
+				f.progress.fire({ ...phase, viewId: 'other' });
+				f.progress.fire(phase);
+				return { kind: 'record', record: f.record };
+			});
+			await f.accept(); f.progress.fire(phase);
+			assert.deepStrictEqual(f.leases, ['begin', 'end']);
+			assert.strictEqual(f.updates.length, 1);
+			assert.strictEqual(f.updates[0][0], '_becoder.ojConnect.atcoder.progress');
+			assert.strictEqual(f.updates[0][2], 'verifying');
+			assert.notStrictEqual(f.updates[0][1], phase.viewId);
+			await f.read();
+			assert.deepStrictEqual(f.leases, ['begin', 'end']);
+		} finally { f.dispose(); }
+	});
+	test('reconnecting rejects preparation before a browser is opened and failed preparation releases the lease', async () => {
+		const f = atCoderFixture();
+		try {
+			f.setPrepare(async () => { throw new Error('atcoder-form-missing'); });
+			await assert.rejects(f.accept(), /form-missing/);
+			assert.deepStrictEqual(f.leases, ['begin', 'end']);
+			f.setReconnecting();
+			await assert.rejects(f.accept(), /network-reconnecting/);
+			assert.strictEqual(f.creations, 1);
 		} finally { f.dispose(); }
 	});
 	test('AtCoder signed-out preparation reports login without revealing or navigating a browser', async () => {
@@ -592,30 +690,44 @@ suite('OJ Connect source shortcut', () => {
 			assert.deepStrictEqual(calls.find(([name]) => name === 'openNowcoderSession')?.[1], [mainWindow.vscodeWindowId, BrowserViewStorageScope.Global]);
 		} finally { contribution.dispose(); }
 	});
-	test('Nowcoder refuses a prepared send after browser storage scope changes', async () => {
-		const problem = { site: 'nowcoder', nativeId: 'problem/18204', url: 'https://ac.nowcoder.com/acm/problem/18204' };
-		let scope = BrowserViewStorageScope.Global, sends = 0;
-		const browsers = { getKnownBrowserViews: () => new Map(), resolveStorageScope: async () => scope };
-		const main = {
-			getChannel: () => ({
-				listen: () => Event.None, call: async (name: string, args: unknown[]) => {
-					if (name === 'openNowcoderSession') { return args[1] === BrowserViewStorageScope.Global ? 'global' : 'workspace'; }
-					if (name === 'prepareNowcoderTask') { return { ownerKey: '123', languages: [{ id: '2', label: 'C++', family: 'cpp' }] }; }
-					if (name === 'submitNowcoderTask') { sends++; return { kind: 'not-sent', reason: 'fixture' }; }
-					return undefined;
+	for (const site of ['luogu', 'nowcoder'] as const) {
+		test(site + ' refuses a prepared send after scope change or cancellation', async () => {
+			const problem = site === 'luogu' ? { site, nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' } : { site, nativeId: 'problem/18204', url: 'https://ac.nowcoder.com/acm/problem/18204' };
+			let scope = BrowserViewStorageScope.Global, sends = 0;
+			const browsers = { getKnownBrowserViews: () => new Map(), resolveStorageScope: async () => scope };
+			const main = {
+				getChannel: () => ({
+					listen: () => Event.None, call: async (name: string, args: unknown[]) => {
+						if (name === 'openNowcoderSession' || name === 'openLuoguSession') { return args[1] === BrowserViewStorageScope.Global ? 'global' : 'workspace'; }
+						if (name === 'prepareNowcoderTask' || name === 'prepareLuoguTask') { return { ownerKey: '123', languages: [{ id: '2', label: 'C++', family: 'cpp' }] }; }
+						if (name === 'submitNowcoderTask' || name === 'submitLuoguTask') { sends++; return { kind: 'not-sent', reason: 'fixture' }; }
+						return undefined;
+					}
+				})
+			};
+			const extensions = { getExtensionsStatus: () => ({ 'becoder.oj-connect': { activationStarted: true } }), onWillStop: Event.None, onDidChangeExtensions: Event.None, onDidChangeExtensionsStatus: Event.None };
+			const contribution = new BrowserOjConnectContribution({ editors: [] } as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[0], browsers as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[1], { executeCommand: async () => undefined } as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[2], main as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[3], extensions as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[4]);
+			const execute = (suffix: string, ...args: unknown[]): unknown => CommandsRegistry.getCommand(`_becoder.ojConnect.${site}.` + suffix)!.handler(undefined!, ...args);
+			try {
+				const fileName = site === 'luogu' ? 'P1001.cpp' : '18204.cpp';
+				const prepare = async () => await execute('prepare', problem, `file:///C:/${site}/${fileName}`) as { handle: string };
+				const send = (handle: string) => execute('send', handle, { source: 'int main(){}', fileName, languageId: '2' }) as Promise<unknown>;
+				const prepared = await prepare();
+				scope = BrowserViewStorageScope.Workspace;
+				if (site === 'luogu') {
+					assert.deepStrictEqual(await send(prepared.handle), { kind: 'not-sent', reason: 'oj-connect-session-scope-changed' });
+				} else {
+					await assert.rejects(send(prepared.handle), /oj-connect-session-scope-changed/);
 				}
-			})
-		};
-		const extensions = { getExtensionsStatus: () => ({ 'becoder.oj-connect': { activationStarted: true } }), onWillStop: Event.None, onDidChangeExtensions: Event.None, onDidChangeExtensionsStatus: Event.None };
-		const contribution = new BrowserOjConnectContribution({ editors: [] } as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[0], browsers as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[1], { executeCommand: async () => undefined } as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[2], main as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[3], extensions as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[4]);
-		const execute = (suffix: string, ...args: unknown[]): unknown => CommandsRegistry.getCommand('_becoder.ojConnect.nowcoder.' + suffix)!.handler(undefined!, ...args);
-		try {
-			const prepared = await execute('prepare', problem, 'file:///C:/nowcoder/18204.cpp') as { handle: string };
-			scope = BrowserViewStorageScope.Workspace;
-			await assert.rejects(async () => execute('send', prepared.handle, { source: 'int main(){}', fileName: '18204.cpp', languageId: '2' }), /oj-connect-session-scope-changed/);
-			assert.strictEqual(sends, 0, 'changing the selected Session cannot send using the old account');
-		} finally { contribution.dispose(); }
-	});
+				await execute('release', prepared.handle);
+				const next = await prepare();
+				const stopped = assert.rejects(send(next.handle), /stopped/);
+				await execute('cancel', next.handle);
+				await stopped;
+				assert.strictEqual(sends, 0);
+			} finally { contribution.dispose(); }
+		});
+	}
 
 	test('Nowcoder releases the original subscription after its browser storage scope changes', async () => {
 		const problem = { site: 'nowcoder', nativeId: 'problem/18204', url: 'https://ac.nowcoder.com/acm/problem/18204' };

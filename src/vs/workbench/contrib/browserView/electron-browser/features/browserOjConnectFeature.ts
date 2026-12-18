@@ -5,9 +5,10 @@
 
 // eslint-disable-next-line local/code-import-patterns -- BeCoder's internal type-only extension bridge contract.
 import type { IAtCoderPageRef, IAtCoderSourcePayload, RecordRef, RecordSnapshot, ProblemRef, ProblemReadOptions, ILuoguSourcePayload, INowcoderSourcePayload, ICodeforcesSourcePayload, ILanqiaoSourcePayload, LoginSummary, SubmissionOutcome } from 'becoder-oj-connect';
-import { LanqiaoBridgeController, assertLanqiaoProblem } from '../../../../../platform/browserView/common/lanqiaoBridge.js';
+import { LanqiaoBridgeController, assertLanqiaoProblem, lanqiaoRecord } from '../../../../../platform/browserView/common/lanqiaoBridge.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
+import { hasKey } from '../../../../../base/common/types.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { ProxyChannel } from '../../../../../base/parts/ipc/common/ipc.js';
@@ -24,6 +25,27 @@ import { atCoderTask, atCoderSubmitURL } from '../../../../../platform/browserVi
 import { IEditorService, SIDE_GROUP } from '../../../../services/editor/common/editorService.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
+
+function submissionPageURL(target: ProblemRef | RecordRef): string {
+	if (!target || typeof target !== 'object') { throw new Error('oj-connect-problem-route'); }
+	if (hasKey(target, { problem: true })) {
+		if (typeof target.problem?.nativeId !== 'string') { throw new Error('lanqiao-invalid-record'); }
+		const record = lanqiaoRecord(target.problem, target.id);
+		if (target.url !== record.url) { throw new Error('lanqiao-invalid-record'); }
+		return record.url;
+	}
+	if (target.site === 'lanqiao' && typeof target.nativeId === 'string') {
+		assertLanqiaoProblem(target);
+		return target.url;
+	}
+	if (target.site === 'atcoder' && typeof target.url === 'string' && target.url.length <= 2048) {
+		const task = atCoderTask(target.url);
+		if (task && target.nativeId === `${task.contestId}/${task.taskId}` && target.url === `https://atcoder.jp/contests/${task.contestId}/tasks/${task.taskId}`) {
+			return atCoderSubmitURL(target.url);
+		}
+	}
+	throw new Error('oj-connect-problem-route');
+}
 
 /** Fixed operations only. The command service supplies this window, never an extension-supplied window ID. */
 export class BrowserOjConnectContribution extends Disposable implements IWorkbenchContribution {
@@ -256,6 +278,11 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 			if (!active()) { throw new Error('oj-connect-extension-unavailable'); }
 			return service.openLanqiaoSession(owner, await browsers.resolveStorageScope());
 		};
+		this._register(service.onDidChangeAtCoderSubmission(event => {
+			if (event.windowId !== owner || !active()) { return; }
+			const handle = this.bridge.progressHandle(event.viewId);
+			if (handle) { void _commands.executeCommand('_becoder.ojConnect.atcoder.progress', handle, event.phase).catch(() => undefined); }
+		}));
 		this._register(service.onDidRequireLuoguCaptcha(event => {
 			if (event.windowId !== owner || !active()) { return; }
 			void _commands.executeCommand<string | undefined>('_becoder.ojConnect.luogu.askCaptcha', event.image, event.requestId)
@@ -302,13 +329,51 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 			try { return await service.readAtCoderLogin(owner, await browsers.resolveStorageScope()); }
 			catch { return { site, state: 'unknown' }; }
 		};
+		// A prepared form owns its network lease across compiler and draft prompts. The
+		// native transaction independently protects any work still settling after cancel.
+		const submissionLeases = new WeakMap<object, { token: string; scope: BrowserViewStorageScope; cancelled: boolean }>();
+		const prepareSubmission = async <T extends object>(open: (scope: BrowserViewStorageScope) => Promise<T>): Promise<T> => {
+			const epoch = preparationEpoch, scope = await browsers.resolveStorageScope();
+			const current = () => {
+				if (epoch !== preparationEpoch || !active()) { throw new Error('oj-connect-stopped'); }
+			};
+			current();
+			const token = await service.beginOjSubmission(owner, scope);
+			try {
+				current();
+				const page = await open(scope);
+				submissionLeases.set(page, { token, scope, cancelled: false });
+				return page;
+			} catch (error) {
+				await service.endOjSubmission(owner, token).catch(() => undefined);
+				throw error;
+			}
+		};
+		// A cancellation can arrive while resolving the current browser scope, before native dispatch.
+		const cancelSubmission = (page: object) => {
+			const lease = submissionLeases.get(page);
+			if (lease) { lease.cancelled = true; }
+		};
+		const submissionScope = (page: object, epoch: number) => {
+			assertLifecycle(epoch);
+			const lease = submissionLeases.get(page);
+			if (!lease || lease.cancelled || !active()) { throw new Error('oj-connect-stopped'); }
+			return lease.scope;
+		};
+		const releaseSubmission = (page: object) => {
+			const lease = submissionLeases.get(page);
+			if (lease) {
+				submissionLeases.delete(page);
+				void service.endOjSubmission(owner, lease.token).catch(() => undefined);
+			}
+		};
 		const createBridge = () => new AtCoderBridgeController({
 			newHandle: generateUuid,
 			isPageCurrent: page => { const model = find(page.viewId)?.model; return !!model && canonical(model.url) === atCoderSubmitURL(page.url) && generations.isCurrent(page); },
-			openTask: async url => {
+			openTask: url => prepareSubmission(async scope => {
 				const epoch = preparationEpoch;
 				const submitURL = atCoderSubmitURL(url);
-				const input = await openPage(submitURL, preparationController.signal, await browsers.resolveStorageScope(), true, false);
+				const input = await openPage(submitURL, preparationController.signal, scope, true, false);
 				const page = { viewId: input.model!.id };
 				try {
 					await service.prepareAtCoderTask(page.viewId, owner, url);
@@ -319,11 +384,15 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 					if (epoch !== preparationEpoch || input.isDisposed() || input.model !== model || canonical(model.url) !== submitURL || !generations.isCurrent(current)) { throw new Error('oj-connect-page-changed'); }
 					return current;
 				} catch (error) { release(page); throw error; }
-			},
+			}),
 			inspectTask: page => service.prepareAtCoderTask(page.viewId, owner, page.url),
 			sendAndConfirm: async (page, payload) => {
-				const epoch = lifecycleEpoch, scope = find(page.viewId)?.model?.storageScope;
-				if (scope === undefined || scope === BrowserViewStorageScope.Ephemeral) { throw new Error('oj-connect-session-scope-changed'); }
+				const epoch = lifecycleEpoch, scope = await browsers.resolveStorageScope();
+				const model = find(page.viewId)?.model;
+				if (submissionScope(page, epoch) !== scope || scope === BrowserViewStorageScope.Ephemeral || model?.storageScope !== scope) {
+					return { kind: 'not-sent', reason: 'oj-connect-session-scope-changed' };
+				}
+				if (!generations.isCurrent(page) || canonical(model.url) !== atCoderSubmitURL(page.url)) { return { kind: 'not-sent', reason: 'oj-connect-page-changed' }; }
 				const outcome = await service.sendAndConfirmAtCoderTask(page.viewId, owner, page.url, payload);
 				assertLifecycle(epoch);
 				remember(outcome, scope);
@@ -350,25 +419,27 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 				assertLifecycle(epoch); reconciled(outcome, attemptId);
 				return outcome;
 			},
-			cancel: page => service.cancelAtCoderTask(page.viewId, owner),
-			release
+			cancel: page => { cancelSubmission(page); return service.cancelAtCoderTask(page.viewId, owner); },
+			release: page => { releaseSubmission(page); release(page); }
 		});
 		const createLuoguBridge = () => new LuoguBridgeController({
 			newHandle: generateUuid,
 			isCurrent: () => active(),
-			open: async problem => {
-				const epoch = preparationEpoch, id = await luoguSessionId();
+			open: problem => prepareSubmission(async scope => {
+				const epoch = preparationEpoch, id = await service.openLuoguSession(owner, scope);
 				const form = await service.prepareLuoguTask(id, owner, problem);
 				if (epoch !== preparationEpoch || !active()) { throw new Error('oj-connect-stopped'); }
 				return { viewId: id, url: 'https://www.luogu.com.cn/', ownerKey: form.ownerKey, languages: form.languages };
-			},
+			}),
+			release: releaseSubmission,
 			send: async (page, problem, payload, requestId) => {
-				const epoch = lifecycleEpoch;
+				const epoch = lifecycleEpoch, scope = await browsers.resolveStorageScope();
+				if (submissionScope(page, epoch) !== scope) { return { kind: 'not-sent', reason: 'oj-connect-session-scope-changed' }; }
 				const outcome = await service.submitLuoguTask(page.viewId, owner, problem, payload, page.ownerKey, requestId);
 				assertLifecycle(epoch);
 				return rememberLuogu(outcome, page.viewId);
 			},
-			cancel: (page, requestId) => service.cancelLuoguTask(page.viewId, owner, requestId),
+			cancel: (page, requestId) => { cancelSubmission(page); return service.cancelLuoguTask(page.viewId, owner, requestId); },
 			readRecord: async record => {
 				const epoch = lifecycleEpoch;
 				const id = luoguSessions.get(record.url);
@@ -396,21 +467,22 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 		const createNowcoderBridge = () => new NowcoderBridgeController({
 			newHandle: generateUuid,
 			isCurrent: () => active(),
-			open: async problem => {
-				const epoch = preparationEpoch, id = await nowcoderSessionId();
+			open: problem => prepareSubmission(async scope => {
+				const epoch = preparationEpoch, id = await service.openNowcoderSession(owner, scope);
 				const form = await service.prepareNowcoderTask(id, owner, problem);
 				if (epoch !== preparationEpoch || !active()) { throw new Error('oj-connect-stopped'); }
 				return { viewId: id, url: 'https://ac.nowcoder.com/', ownerKey: form.ownerKey, languages: form.languages };
-			},
+			}),
+			release: releaseSubmission,
 			send: async (page, problem, payload, requestId) => {
 				const epoch = lifecycleEpoch;
 				if (await nowcoderSessionId() !== page.viewId) { throw new Error('oj-connect-session-scope-changed'); }
-				assertLifecycle(epoch);
+				submissionScope(page, epoch);
 				const outcome = await service.submitNowcoderTask(page.viewId, owner, problem, payload, page.ownerKey, requestId);
 				assertLifecycle(epoch);
 				return rememberNowcoder(outcome, page.viewId);
 			},
-			cancel: (page, requestId) => service.cancelNowcoderTask(page.viewId, owner, requestId),
+			cancel: (page, requestId) => { cancelSubmission(page); return service.cancelNowcoderTask(page.viewId, owner, requestId); },
 			readRecord: async record => {
 				const epoch = lifecycleEpoch;
 				const id = nowcoderSessions.get(record.url);
@@ -438,14 +510,15 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 		const createCodeforcesBridge = () => new CodeforcesBridgeController({
 			newHandle: generateUuid,
 			isCurrent: () => active(),
-			open: async problem => {
-				const epoch = preparationEpoch, id = await codeforcesSessionId();
+			open: problem => prepareSubmission(async scope => {
+				const epoch = preparationEpoch, id = await service.openCodeforcesSession(owner, scope);
 				const form = await service.prepareCodeforcesTask(id, owner, problem);
 				if (epoch !== preparationEpoch || !active()) { throw new Error('oj-connect-stopped'); }
 				if (await codeforcesSessionId() !== id) { throw new Error('oj-connect-session-scope-changed'); }
 				if (epoch !== preparationEpoch || !active()) { throw new Error('oj-connect-stopped'); }
 				return { viewId: id, url: 'https://codeforces.com/', ownerKey: form.ownerKey, languages: form.languages };
-			},
+			}),
+			release: releaseSubmission,
 			send: async (page, problem, payload, requestId, signal) => {
 				const epoch = lifecycleEpoch;
 				if (await codeforcesSessionId() !== page.viewId) { throw new Error('oj-connect-session-scope-changed'); }
@@ -483,13 +556,13 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 		const createLanqiaoBridge = () => new LanqiaoBridgeController({
 			newHandle: generateUuid,
 			isCurrent: page => active() && page.generation === lanqiaoEpoch,
-			open: async problem => {
-				const preparation = preparationEpoch, epoch = lifecycleEpoch, context = lanqiaoEpoch, id = await lanqiaoSessionId();
+			open: problem => prepareSubmission(async scope => {
+				const preparation = preparationEpoch, epoch = lifecycleEpoch, context = lanqiaoEpoch, id = await service.openLanqiaoSession(owner, scope);
 				const form = await service.prepareLanqiaoTask(id, owner, problem);
 				assertLifecycle(epoch);
 				if (preparation !== preparationEpoch || context !== lanqiaoEpoch || !active() || await lanqiaoSessionId() !== id) { await service.releaseLanqiaoPreparation(id, owner, form.ownerKey).catch(() => undefined); throw new Error('oj-connect-session-scope-changed'); }
 				return { viewId: id, url: 'https://www.lanqiao.cn/', generation: context, ownerKey: form.ownerKey, languages: form.languages };
-			},
+			}),
 			send: async (page, problem, payload, requestId, signal) => {
 				const epoch = lifecycleEpoch;
 				if (await lanqiaoSessionId() !== page.viewId) { throw new Error('oj-connect-session-scope-changed'); }
@@ -507,7 +580,7 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 				assertLifecycle(epoch);
 				return page.generation === lanqiaoEpoch && await lanqiaoSessionId() === page.viewId ? value : undefined;
 			},
-			release: page => { void service.releaseLanqiaoPreparation(page.viewId, owner, page.ownerKey).catch(() => undefined); },
+			release: page => { releaseSubmission(page); void service.releaseLanqiaoPreparation(page.viewId, owner, page.ownerKey).catch(() => undefined); },
 			readRecord: async record => {
 				const epoch = lifecycleEpoch, context = lanqiaoEpoch, id = lanqiaoSessions.get(record.url), signal = recordLifetime(record);
 				if (id === undefined || await lanqiaoSessionId() !== id) { throw new Error('oj-connect-session-scope-changed'); }
@@ -597,6 +670,16 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 		this._register(CommandsRegistry.registerCommand(lanqiaoPrefix + 'cancelStatementRead', (_accessor, id: string) => service.cancelOjStatementRead(owner, id)));
 		this._register(CommandsRegistry.registerCommand(lanqiaoPrefix + 'loginSummary', (_accessor, requestId?: string) => loginSummary('lanqiao', requestId)));
 		this._register(CommandsRegistry.registerCommand(lanqiaoPrefix + 'cancelLoginSummary', (_accessor, requestId: string) => cancelLanqiaoLogin(requestId)));
+		this._register(CommandsRegistry.registerCommand('_becoder.ojConnect.openSubmissionPage', async (_accessor, target: ProblemRef | RecordRef) => {
+			const url = submissionPageURL(target);
+			const epoch = lifecycleEpoch, scope = await browsers.resolveStorageScope();
+			assertLifecycle(epoch);
+			if (scope === BrowserViewStorageScope.Ephemeral) { throw new Error('OJ Connect requires a persistent browser session.'); }
+			// Even an exact URL match may be a draft or a stalled verification document.
+			const input = await openPage(url, undefined, scope, true, false);
+			const viewId = input.model!.id;
+			try { await reveal(input); } finally { release({ viewId }); }
+		}));
 		this._register(CommandsRegistry.registerCommand(lanqiaoPrefix + 'login', async () => {
 			await lanqiaoSessionId();
 			const input = await openPage('https://passport.lanqiao.cn/login/', undefined, await browsers.resolveStorageScope(), false, false);

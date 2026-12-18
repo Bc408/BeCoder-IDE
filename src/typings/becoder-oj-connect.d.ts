@@ -18,7 +18,8 @@ declare module 'becoder-oj-connect' {
 	export interface ILanqiaoSourcePayload { readonly source: string; readonly fileName: string; readonly languageId: string }
 	/** Memory-only milestones of an active send; never a verified record or a send capability. */
 	export interface ILanqiaoProgress { readonly phase: 'sending' | 'judging' | 'confirming'; readonly attemptId?: string; readonly groups?: RecordSnapshot['groups'] }
-	export interface SubmissionEvaluation { readonly phase: 'preparing' | ILanqiaoProgress['phase']; readonly attemptId?: string; readonly problem: ProblemRef; readonly language?: string; readonly codeLength: string; readonly groups?: RecordSnapshot['groups'] }
+	export type AtCoderSubmissionPhase = 'verifying' | 'sending' | 'confirming';
+	export interface SubmissionEvaluation { readonly phase: 'preparing' | AtCoderSubmissionPhase | ILanqiaoProgress['phase']; readonly attemptId?: string; readonly problem: ProblemRef; readonly language?: string; readonly codeLength: string; readonly groups?: RecordSnapshot['groups'] }
 	export interface Section { readonly heading?: string; readonly format: 'markdown' | 'html'; readonly content: string; readonly kind?: 'notes' | 'sample-explanation'; readonly sampleIndex?: number }
 	export interface ProblemDocument {
 		readonly ref: ProblemRef; readonly title: string;

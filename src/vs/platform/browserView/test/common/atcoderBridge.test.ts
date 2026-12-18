@@ -77,6 +77,26 @@ suite('AtCoder extension bridge', () => {
 			clock.restore();
 		}
 	});
+	test('progress resolves only an active current page and stops before release', async () => {
+		const f = fixture(), page = await f.bridge.openTask(url, 'file:///test.cpp');
+		assert.strictEqual(f.bridge.progressHandle('native-view'), undefined);
+		const pending = f.bridge.sendAndConfirm(page, payload);
+		assert.strictEqual(f.bridge.progressHandle('other-view'), undefined);
+		assert.strictEqual(f.bridge.progressHandle('native-view'), page.handle);
+		await pending;
+		assert.strictEqual(f.bridge.progressHandle('native-view'), undefined);
+		await f.bridge.release(page);
+		assert.strictEqual(f.bridge.progressHandle('native-view'), undefined);
+	});
+	test('progress cannot follow a page after navigation or cancellation', async () => {
+		const f = fixture(), page = await f.bridge.openTask(url, 'file:///test.cpp');
+		const pending = f.bridge.sendAndConfirm(page, payload);
+		f.change();
+		assert.strictEqual(f.bridge.progressHandle('native-view'), undefined);
+		await f.bridge.cancel(page);
+		assert.strictEqual(f.bridge.progressHandle('native-view'), undefined);
+		assert.strictEqual((await pending).kind, 'record');
+	});
 	test('rejects foreign window handle', async () => {
 		const first = fixture(), other = fixture();
 		const page = await first.bridge.openTask(url, 'file:///test.cpp');

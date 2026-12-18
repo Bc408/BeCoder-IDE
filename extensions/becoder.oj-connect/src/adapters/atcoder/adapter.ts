@@ -3,7 +3,7 @@
  *  Licensed under the GPL-3.0-or-later license. See LICENSE in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { IAtCoderBridge, IAtCoderPageRef, IAtCoderSourcePayload } from 'becoder-oj-connect';
+import type { AtCoderSubmissionPhase, IAtCoderBridge, IAtCoderPageRef, IAtCoderSourcePayload } from 'becoder-oj-connect';
 import type { OjAdapter, SubmissionSession } from '../adapter';
 import { prepareSubmissionSession } from '../submissionSession';
 import { type ProblemRef, type ProblemDocument, type RecordRef, type RecordSnapshot, type LoginSummary, type SubmissionOutcome, validateProblemRef, validateRecord, validateRecordRef } from '../../domain';
@@ -22,7 +22,11 @@ export interface AtCoderHost extends Pick<IAtCoderBridge, 'openTask' | 'inspectT
 export class AtCoderAdapter implements OjAdapter {
 	readonly site = 'atcoder';
 	private readonly recordCancellations = new Map<string, Promise<void>>();
+	private readonly progress = new Map<string, (phase: AtCoderSubmissionPhase) => void>();
 	constructor(private readonly host: AtCoderHost) { }
+	updateProgress(handle: string, phase: unknown): void {
+		if (phase === 'verifying' || phase === 'sending' || phase === 'confirming') { this.progress.get(handle)?.(phase); }
+	}
 	resolve(input: string): ProblemRef | undefined { return atCoderProblem(input); }
 	fileName(problem: ProblemRef): string {
 		this.problem(problem);
@@ -60,10 +64,22 @@ export class AtCoderAdapter implements OjAdapter {
 			release: page => this.host.release(page),
 			inspect: async page => {
 				const form = await this.host.inspectTask(page);
+				const details = (input: Parameters<SubmissionSession['send']>[0]) => ({
+					problem, language: form.languages.find(option => option.id === input.languageId)?.label, codeLength: Buffer.byteLength(input.snapshot.source) + ' B'
+				});
 				return {
 					languages: form.languages.map(option => ({ ...option, family: option.label.startsWith('C++') ? 'cpp' as const : 'c' as const })), hasDraft: form.hasDraft,
-					sendingProgress: () => ({ phase: 'sending', message: 'Submitting code.' }),
-					send: input => this.host.sendAndConfirm(page, { source: input.snapshot.source, fileName: input.snapshot.fileName, languageId: input.languageId, replaceDraft: input.replaceDraft })
+					sendingProgress: input => ({ phase: 'preparing', message: 'Preparing submission…', evaluation: { ...details(input), phase: 'preparing' } }),
+					send: async (input, report) => {
+						const submitted = details(input);
+						this.progress.set(page.handle, phase => report({
+							phase: phase === 'verifying' ? 'interaction' : phase,
+							message: phase === 'verifying' ? 'Waiting for site verification…' : phase === 'sending' ? 'Submitting code.' : 'Confirming the official record…',
+							evaluation: { ...submitted, phase }
+						}));
+						try { return await this.host.sendAndConfirm(page, { source: input.snapshot.source, fileName: input.snapshot.fileName, languageId: input.languageId, replaceDraft: input.replaceDraft }); }
+						finally { this.progress.delete(page.handle); }
+					}
 				};
 			}
 		});

@@ -69,12 +69,12 @@ export class LanqiaoSessionClient {
 		const controller = new AbortController(), abort = () => controller.abort(signal.reason);
 		const timeout = deadline === undefined ? 15000 : Math.min(15000, this.remaining(signal, deadline));
 		const timer = setTimeout(() => controller.abort(new LanqiaoRequestError(operation.kind, 'timeout', dispatchReached)), timeout);
-		const started = this.now(); let dispatchReached = false, responseReceived = false;
+		const started = this.now(); let dispatchReached = false, responseStatus: number | undefined;
 		this.trace('operation-start', { operation: operation.kind, generation: this.generation, revision: this.credentialRevision });
 		signal.addEventListener('abort', abort, { once: true }); this.requests.add(controller);
 		try {
 			const value = await withCancellation(this.ports.transport.request(operation, controller.signal, () => { this.current(controller.signal); if (deadline !== undefined) { this.remaining(controller.signal, deadline); } beforeDispatch?.(); dispatchReached = true; }), controller.signal);
-			responseReceived = true;
+			responseStatus = value.status;
 			this.trace('operation-response', { operation: operation.kind, elapsedMs: this.now() - started, status: value.status, dispatchReached });
 			this.current(controller.signal);
 			if (deadline !== undefined) { this.remaining(controller.signal, deadline); }
@@ -82,25 +82,47 @@ export class LanqiaoSessionClient {
 			if (typeof value.body !== 'string' || Buffer.byteLength(value.body) > 4 * 1024 * 1024) { throw new Error('lanqiao-response-too-large'); }
 			return value.body;
 		} catch (error) {
-			responseReceived ||= error instanceof LanqiaoRequestError && error.responseStatus !== undefined;
-			this.trace('operation-failed', { operation: operation.kind, elapsedMs: this.now() - started, failure: error instanceof LanqiaoRequestError ? error.failure : controller.signal.aborted ? 'cancelled' : 'other', dispatchReached: error instanceof LanqiaoRequestError ? error.dispatchReached : dispatchReached, responseReceived });
+			const transport = error instanceof LanqiaoRequestError ? error : undefined;
+			responseStatus ??= transport?.responseStatus;
+			this.trace('operation-failed', {
+				operation: operation.kind, elapsedMs: this.now() - started,
+				failure: transport?.failure ?? (controller.signal.aborted ? 'cancelled' : responseStatus !== undefined && responseStatus !== 200 ? 'http' : 'other'),
+				dispatchReached: transport?.dispatchReached ?? dispatchReached, responseReceived: responseStatus !== undefined,
+				...(responseStatus !== undefined ? { status: responseStatus } : {}),
+				...(transport?.networkCode ? { networkCode: transport.networkCode } : {}),
+			});
 			throw error;
 		} finally { clearTimeout(timer); signal.removeEventListener('abort', abort); this.requests.delete(controller); }
 	}
 	private async json(operation: LanqiaoOperation, signal: AbortSignal, beforeDispatch?: () => void, deadline?: number): Promise<Record<string, unknown>> { return lanqiaoObject(JSON.parse(await this.request(operation, signal, beforeDispatch, deadline))); }
 	private async readJson(operation: LanqiaoReadOperation, signal: AbortSignal, stage: LanqiaoReadStage): Promise<Record<string, unknown>> {
-		for (; ;) {
-			this.remaining(signal, stage.deadline);
-			if (stage.requests >= 3) { throw new Error('lanqiao-read-exhausted'); }
-			stage.requests++;
-			try { return await this.json(operation, signal, undefined, stage.deadline); }
-			catch (error) {
-				const remaining = this.remaining(signal, stage.deadline);
-				const recoverable = error instanceof LanqiaoRequestError ? error.failure === 'transient-network' || error.failure === 'timeout' : error instanceof Error && /^lanqiao-http-5\d\d$/.test(error.message);
-				if (!recoverable || stage.requests >= 3 || stage.recoveries >= 2) { throw error; }
-				const delay = ++stage.recoveries * 1000;
-				if (delay >= remaining) { throw new Error('lanqiao-execution-timeout'); }
-				await this.pause(delay, signal, stage.deadline);
+		const previousRequests = stage.requests;
+		let recovering = false, succeeded = false;
+		try {
+			for (; ;) {
+				this.remaining(signal, stage.deadline);
+				if (stage.requests >= 3) { throw new Error('lanqiao-read-exhausted'); }
+				stage.requests++;
+				try {
+					const result = await this.json(operation, signal, undefined, stage.deadline);
+					succeeded = true;
+					return result;
+				} catch (error) {
+					const remaining = this.remaining(signal, stage.deadline);
+					const recoverable = error instanceof LanqiaoRequestError
+						? error.failure === 'transient-network' || error.failure === 'timeout'
+						: error instanceof Error && /^lanqiao-http-5\d\d$/.test(error.message);
+					if (!recoverable) { throw error; }
+					recovering = true;
+					if (stage.requests >= 3 || stage.recoveries >= 2) { throw error; }
+					const delay = ++stage.recoveries * 1000;
+					if (delay >= remaining) { throw new Error('lanqiao-execution-timeout'); }
+					await this.pause(delay, signal, stage.deadline);
+				}
+			}
+		} finally {
+			if (recovering) {
+				this.trace('read-recovery', { operation: operation.kind, retries: stage.requests - previousRequests - 1, result: succeeded ? 'recovered' : signal.aborted ? 'cancelled' : 'failed' });
 			}
 		}
 	}

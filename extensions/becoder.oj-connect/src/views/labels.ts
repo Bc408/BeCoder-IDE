@@ -9,7 +9,7 @@ export function localizeLabels(t: (message: string) => string): Record<string, s
 		continueQuery: t('Continue Querying'), record: t('Submission Details'),
 		compilerCatalogue: t('Verified catalogue; checked again after sign-in'),
 		tracking: t('Reading the current submission result…'), resultUnavailable: t('No submission result has been read yet.'), language: t('Language'), submissionLanguage: t('Submission language'),
-		preparing: t('Preparing submission…'), submitting: t('Submitting code…'), confirming: t('Confirming the official record…'),
+		preparing: t('Preparing submission…'), verifying: t('Waiting for site verification…'), submitting: t('Submitting code…'), confirming: t('Confirming the official record…'),
 		interactive: t('Interactive problem'), samples: t('Samples'), input: t('Input'), output: t('Output'),
 		copy: t('Copy'), copied: t('Copied'), copyFailed: t('Copy failed. Select the text and copy it manually.'), score: t('Score'),
 		translatingChinese: t('Translating to Chinese…'), translatingEnglish: t('Translating to English…'), cancelTranslation: t('Cancel translation'),

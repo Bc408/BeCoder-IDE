@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 import assert from 'assert';
 import { test } from 'node:test';
-import type { IAtCoderSourcePayload } from 'becoder-oj-connect';
+import type { IAtCoderSourcePayload, SubmissionEvaluation } from 'becoder-oj-connect';
 import { SubmissionController, type SubmissionHost } from '../src/workflowController';
 import { AtCoderAdapter, type AtCoderHost } from '../src/adapters/atcoder/adapter';
 import { defaultDirectories } from '../src/settings';
@@ -124,6 +124,34 @@ test('changing compilers during source revalidation cannot dispatch the old sele
 	assert.strictEqual(f.releases(), 1);
 	await f.controller.submit(snapshot);
 	assert.deepStrictEqual(f.sent.map(value => value.languageId), ['20']);
+});
+
+test('AtCoder progress follows only the active handle and retains the selected language and source byte count', async () => {
+	const f = fixture(), adapter = f.host.adapters[0] as AtCoderAdapter, send = f.bridge.sendAndConfirm;
+	const evaluations: SubmissionEvaluation[] = [], phases: string[] = [];
+	f.host.beginEvaluation = value => {
+		evaluations.push(value);
+		return { update(next) { evaluations.push(next); }, finish() { } };
+	};
+	f.host.runWithProgress = async (_name, operation) => operation(value => phases.push(value.phase));
+	f.bridge.sendAndConfirm = async (page, payload) => {
+		adapter.updateProgress('foreign', 'confirming');
+		adapter.updateProgress(page.handle, 'invalid');
+		adapter.updateProgress(page.handle, 'verifying');
+		adapter.updateProgress(page.handle, 'sending');
+		adapter.updateProgress(page.handle, 'confirming');
+		return send(page, payload);
+	};
+	assert.strictEqual((await f.controller.submit(snapshot))?.kind, 'record');
+	adapter.updateProgress('opaque', 'verifying');
+	assert.deepStrictEqual(phases, ['preparing', 'interaction', 'sending', 'confirming']);
+	assert.deepStrictEqual(evaluations.map(value => value.phase), ['preparing', 'verifying', 'sending', 'confirming']);
+	for (const value of evaluations) {
+		assert.strictEqual(value.language, 'C++17');
+		assert.strictEqual(value.codeLength, '10 B');
+		assert.strictEqual(value.problem.nativeId, 'abc086/abc086_a');
+	}
+	assert.strictEqual(f.sent.length, 1);
 });
 
 test('snapshot is fixed before asynchronous language choice and normalized without saving', async () => {

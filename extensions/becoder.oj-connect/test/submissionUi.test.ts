@@ -156,6 +156,12 @@ for (const waiting of ['association', 'scope', 'verification', 'sending'] as con
 	});
 }
 
+test('a changed browser scope reports the unsent result and asks the user to check the account', async t => {
+	const f = await submissionFixture(t, { send: async () => ({ kind: 'not-sent', reason: 'oj-connect-session-scope-changed' }) });
+	await f.submit();
+	assert.deepStrictEqual(f.notices, ['No code was submitted: Browser storage has changed. Check the current account before continuing.']);
+});
+
 test('a later shortcut cannot overtake the original association read', async t => {
 	const association = Promise.withResolvers<undefined>();
 	let reads = 0;
@@ -271,6 +277,8 @@ test('shortcut sends with noncancelable status and preserves the manual verifica
 	const openedRecords: unknown[] = [];
 	let problemFailure = 'lanqiao-login-required';
 	const browserSources: { url: string }[] = [];
+	const submissionPages: unknown[] = [];
+	let atCoderSends = 0;
 	const status = { text: '', tooltip: '', command: '', show: () => { shown = true; }, dispose: () => { disposed = true; } };
 	const disposable = () => ({ dispose() { } });
 	let configurationChanged!: (event: { affectsConfiguration: (section: string) => boolean }) => void;
@@ -287,7 +295,10 @@ test('shortcut sends with noncancelable status and preserves the manual verifica
 			registerCommand: (id: string, fn: (...args: unknown[]) => Promise<void>) => { commands.set(id, fn); return disposable(); }, executeCommand: async (id: string, ...args: unknown[]) => {
 				if (id.endsWith('.login') || id === 'workbench.action.browser.open') { nativeActions.push(id); return; }
 				if (id === '_becoder.ojConnect.openBrowserForSource') { browserSources.push(args[0] as { url: string }); return; }
-				if (id.endsWith('.openTask') && prepareFailure) { throw new Error(prepareFailure); }
+				if (id === '_becoder.ojConnect.openSubmissionPage') { submissionPages.push(args[0]); return; }
+				if (id.endsWith('.openTask')) { if (prepareFailure) { throw new Error(prepareFailure); } return { handle: 'atcoder-page', url: args[0] }; }
+				if (id.endsWith('.inspectTask')) { return { hasDraft: false, languages: [{ id: '6017', label: 'C++ 20 (gcc 12.2)' }] }; }
+				if (id.endsWith('.sendAndConfirm')) { atCoderSends++; return { kind: 'not-sent', reason: 'atcoder-browser-verification-required' }; }
 				if (id === '_becoder.ojConnect.lanqiao.readProblem') { assert.deepStrictEqual(args[2], { family: 'cpp' }); throw new Error(problemFailure); }
 				if (id.endsWith('.prepare')) { if (prepareFailure) { throw new Error(prepareFailure); } return { handle: 'prepared', languages: [{ id: '27', family: 'cpp', label: 'C++' }], ownerKey: '123', hasDraft: false }; }
 				if (id.endsWith('.send')) { entered(); return new Promise(resolve => { finish = resolve; }); }
@@ -431,6 +442,14 @@ test('shortcut sends with noncancelable status and preserves the manual verifica
 		finish({ kind: 'record', record }); await manuallySubmitted;
 		assert.deepStrictEqual(openedRecords, [record]);
 		assert.deepStrictEqual(resets, [{ sites: ['luogu'] }], 'a completed manually selected submission refreshes only its actual site');
+		selectedProblem = 'https://atcoder.jp/contests/abc086/tasks/abc086_a';
+		chooseAction = 'Open Official Submission Page';
+		await commands.get('becoder.ojConnect.submit')!();
+		assert.deepStrictEqual(notices.at(-1)!.actions, ['Open Official Submission Page']);
+		assert.match(notices.at(-1)!.message, /abc086_a.*No code was submitted: AtCoder verification timed out/);
+		assert.deepStrictEqual(submissionPages, [{ site: 'atcoder', nativeId: 'abc086/abc086_a', url: selectedProblem }]);
+		assert.strictEqual(atCoderSends, 1, 'the manual handoff never resubmits code');
+		assert.deepStrictEqual(openedRecords, [record]);
 		await extension.deactivate();
 	} finally { Module._load = original; }
 });
@@ -447,7 +466,7 @@ test('native failures retain the specific cause for submission diagnosis', () =>
 		assert.strictEqual(userError('atcoder-login-required'), 'Sign in to AtCoder from the OJ Connect sidebar.');
 		assert.strictEqual(userError('codeforces-login-required'), 'Sign in to Codeforces from the OJ Connect sidebar.');
 		assert.strictEqual(userError('nowcoder-login-required'), 'Sign in to Nowcoder from the OJ Connect sidebar.');
-		assert.strictEqual(userError('atcoder-browser-verification-required'), 'AtCoder requires manual verification. Submit in the built-in browser and complete verification manually.');
+		assert.strictEqual(userError('atcoder-browser-verification-required'), 'AtCoder verification timed out. Complete verification and submit manually in the built-in browser.');
 		assert.match(userError('codeforces-login-required'), /Sign in to Codeforces/);
 		assert.match(userError('codeforces-browser-verification-required'), /browser.*verification/);
 		assert.match(userError('codeforces-practice-unavailable'), /ended public Codeforces/);

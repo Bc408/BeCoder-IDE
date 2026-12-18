@@ -19,7 +19,12 @@ import { IInstantiationService, ServicesAccessor } from '../../../../../platform
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
-import { BrowserViewCommandId } from '../../../../../platform/browserView/common/browserView.js';
+import { BrowserViewCommandId, IBrowserViewService, ipcBrowserViewChannelName } from '../../../../../platform/browserView/common/browserView.js';
+import { mainWindow } from '../../../../../base/browser/window.js';
+import { ProxyChannel } from '../../../../../base/parts/ipc/common/ipc.js';
+import { IMainProcessService } from '../../../../../platform/ipc/common/mainProcessService.js';
+import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IPreferencesService } from '../../../../services/preferences/common/preferences.js';
@@ -501,6 +506,53 @@ class OpenInExternalBrowserAction extends Action2 {
 	}
 }
 
+class ReconnectBrowserAction extends Action2 {
+	private static readonly pending = new WeakSet<IBrowserViewModel>();
+
+	constructor() {
+		super({
+			id: BrowserViewCommandId.Reconnect,
+			title: localize2('browser.reconnect', 'Reconnect Browser Network'),
+			category: BrowserActionCategory,
+			icon: Codicon.plug,
+			precondition: BROWSER_EDITOR_ACTIVE,
+			menu: { id: MenuId.BrowserActionsToolbar, group: BrowserActionGroup.Tools, order: 11, isHiddenByDefault: true }
+		});
+	}
+
+	async run(accessor: ServicesAccessor, editor = accessor.get(IEditorService).activeEditorPane): Promise<void> {
+		if (!(editor instanceof BrowserEditor) || !editor.model) { return; }
+		const model = editor.model;
+		if (ReconnectBrowserAction.pending.has(model)) { return; }
+		const dialog = accessor.get(IDialogService);
+		const notifications = accessor.get(INotificationService);
+		const service = ProxyChannel.toService<IBrowserViewService>(accessor.get(IMainProcessService).getChannel(ipcBrowserViewChannelName));
+		const owner = mainWindow.vscodeWindowId;
+		const busy = (state: 'submitting' | 'reconnecting') => notifications.info(state === 'submitting'
+			? localize('browser.reconnect.submitting', 'A submission is in progress in this browser session. Reconnect after it finishes.')
+			: localize('browser.reconnect.busy', 'This browser session is already reconnecting.'));
+		const failed = localize('browser.reconnect.failed', 'Could not complete the browser network reset. Try again later.');
+		ReconnectBrowserAction.pending.add(model);
+		try {
+			const state = await service.getBrowserNetworkState(model.id, owner);
+			if (state !== 'ready') { busy(state); return; }
+			if (editor.model !== model) { return; }
+			const { confirmed } = await dialog.confirm({
+				type: 'warning',
+				message: localize('browser.reconnect.confirm', 'Reconnect this browser session?'),
+				detail: localize('browser.reconnect.detail', 'This interrupts network requests in all tabs and windows sharing this session. Sign-ins and site data are kept. Pages will not refresh or resubmit automatically.'),
+				primaryButton: localize('browser.reconnect.button', '&&Reconnect')
+			});
+			if (!confirmed || editor.model !== model) { return; }
+			const result = await service.reconnectBrowserNetwork(model.id, owner);
+			if (result === 'submitting' || result === 'reconnecting') { busy(result); }
+			else if (result === 'completed') { notifications.info(localize('browser.reconnect.completed', 'Browser network connections reset. Reload the affected page if needed.')); }
+			else { notifications.warn(failed); }
+		} catch { notifications.warn(failed); }
+		finally { ReconnectBrowserAction.pending.delete(model); }
+	}
+}
+
 class OpenBrowserSettingsAction extends Action2 {
 	static readonly ID = BrowserViewCommandId.OpenSettings;
 
@@ -533,4 +585,5 @@ registerAction2(HardReloadAction);
 registerAction2(FocusUrlInputAction);
 
 registerAction2(OpenInExternalBrowserAction);
+registerAction2(ReconnectBrowserAction);
 registerAction2(OpenBrowserSettingsAction);

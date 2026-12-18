@@ -151,7 +151,9 @@ export default function Record({ state }: { state: PanelState }) {
 	const pending = !!state.tracking && (!snapshot || snapshot.phase === 'queued' || snapshot.phase === 'judging');
 	const progress = !acm && snapshot?.phase === 'judging' && problem.site === 'atcoder' ? /^(\d+)\s*\/\s*(\d+)(?:\s.*)?$/.exec(snapshot.rawStatus) : null;
 	const codeforcesProgress = !acm && problem.site === 'codeforces' && snapshot?.phase === 'judging' && /^running on (?:test|pretest) \d+$/i.test(snapshot.rawStatus) ? snapshot.rawStatus : undefined;
-	const submissionStatus = !state.tracking ? labels.resultUnavailable : record || submission?.phase === 'confirming' ? labels.confirming : submission?.phase === 'preparing' ? labels.preparing : submission?.phase === 'sending' ? labels.submitting : 'Judging';
+	const submissionStatus = !state.tracking ? labels.resultUnavailable : record || submission?.phase === 'confirming' ? labels.confirming
+		: submission?.phase === 'preparing' ? labels.preparing : submission?.phase === 'verifying' ? labels.verifying
+		: submission?.phase === 'sending' ? labels.submitting : 'Judging';
 	const verdict = snapshot ? acm ? acmStatusName(snapshot.rawStatus) : statusName(snapshot.rawStatus) : submission ? submissionStatus : state.tracking ? labels.tracking : labels.resultUnavailable;
 	const verdictTitle = snapshot && (acm ? verdict : [...new Set([statusLabel(snapshot.rawStatus), problem.site === 'codeforces' ? snapshot.rawStatus : undefined].filter(Boolean))].join(' · ') || undefined);
 	// The submitted metadata and real report stay local to this view while official fields take over.

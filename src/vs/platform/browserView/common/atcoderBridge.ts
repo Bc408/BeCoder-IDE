@@ -72,6 +72,15 @@ export class AtCoderBridgeController implements IAtCoderBridge {
 		return result;
 	}
 
+	/** Native progress may only reach the extension through its active page handle. */
+	progressHandle(viewId: string): string | undefined {
+		if (this.disposed) { return undefined; }
+		for (const [handle, lease] of this.leases) {
+			if (lease.active && !lease.stopped && lease.page.viewId === viewId && this.ports.isPageCurrent(lease.page)) { return handle; }
+		}
+		return undefined;
+	}
+
 	private async consume<T>(ref: IAtCoderPageRef, payload: IAtCoderSourcePayload, operation: (page: IAtCoderHostPage) => Promise<T>, accepted: (value: T) => boolean = () => false): Promise<T> {
 		const lease = this.lease(ref, true);
 		if (lease.consumed) { throw new Error('atcoder-handle-consumed'); }

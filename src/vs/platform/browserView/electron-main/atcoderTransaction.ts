@@ -3,6 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+// eslint-disable-next-line local/code-import-patterns -- Internal type-only DTO shared with the bundled extension.
+import type { AtCoderSubmissionPhase } from 'becoder-oj-connect';
 import { combinedDisposable } from '../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { createHash } from 'crypto';
@@ -18,7 +20,8 @@ export interface AtCoderTransactionPorts {
 	prepare(payload: IAtCoderSourcePayload): Promise<unknown>;
 	onAttempt?(attempt: AtCoderAttempt | undefined): void;
 	onConfirmedDetail?(url: string, html: string, source: string): void;
-	trace?(phase: string, elapsedMs: number): void;
+	onProgress?(phase: AtCoderSubmissionPhase): void;
+	trace?(phase: string, elapsedMs: number, verificationMs?: number): void;
 }
 
 /** Read-only work must release its caller when the owning transaction stops. */
@@ -90,13 +93,37 @@ export async function runAtCoderTransaction(ports: AtCoderTransactionPorts, id: 
 	const submitURL = atCoderSubmitURL(expectedURL);
 	const backgroundThrottling = contents.getBackgroundThrottling();
 	const started = Date.now();
-	const trace = (phase: string) => ports.trace?.(phase, Date.now() - started);
+	let verificationStarted: number | undefined;
+	let verificationDeadline: number | undefined;
+	const trace = (phase: string) => {
+		const now = Date.now();
+		try { ports.trace?.(phase, now - started, verificationStarted === undefined ? undefined : now - verificationStarted); }
+		catch { /* Diagnostics must not influence delivery. */ }
+	};
+	const progress = (phase: AtCoderSubmissionPhase) => {
+		try { ports.onProgress?.(phase); } catch { /* Presentation cannot stop or repeat the submission. */ }
+	};
 	const controller = new AbortController();
 	ports.requests.set(id, controller);
 	const close = combinedDisposable(view.onDidClose(() => controller.abort()), view.onDidNavigate(() => controller.abort()));
-	let timedOut = false, verificationPending = false, attempted = false;
+	let timedOut = false, attempted = false;
 	const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 120000);
 	let verificationTimer: ReturnType<typeof setTimeout> | undefined;
+	const waitForVerification = async () => {
+		if (verificationStarted === undefined) {
+			// Losing readiness in the final form check cannot grant another 20 seconds.
+			verificationDeadline ??= Date.now() + 20000;
+			verificationStarted = verificationDeadline - 20000;
+			const remaining = verificationDeadline - Date.now();
+			if (remaining <= 0) { timedOut = true; controller.abort(); controller.signal.throwIfAborted(); }
+			verificationTimer = setTimeout(() => { timedOut = true; controller.abort(); }, remaining);
+			trace('waiting-verification');
+			progress('verifying');
+		}
+		let poll: ReturnType<typeof setTimeout> | undefined;
+		try { await interrupted(new Promise<void>(resolve => { poll = setTimeout(resolve, 100); }), controller.signal); }
+		finally { clearTimeout(poll); }
+	};
 	const available = () => {
 		controller.signal.throwIfAborted();
 		if (contents.isDestroyed() || contents.getURL() !== submitURL) { throw new Error('atcoder-page-changed'); }
@@ -113,15 +140,11 @@ export async function runAtCoderTransaction(ports: AtCoderTransactionPorts, id: 
 			available();
 			const ready: unknown = await interrupted(contents.executeJavaScriptInIsolatedWorld(1005, [{ code: atCoderReadinessScript(expectedURL, payload.languageId) }]), controller.signal);
 			available();
-			if (ready === false) {
-				verificationPending = true;
-				if (!verificationTimer) { trace('waiting-verification'); verificationTimer = setTimeout(() => { timedOut = true; controller.abort(); }, 20000); }
-				await interrupted(new Promise(resolve => setTimeout(resolve, 100)), controller.signal);
-				continue;
-			}
+			if (ready === false) { await waitForVerification(); continue; }
 			if (ready !== true) { return { status: typeof ready === 'string' ? ready : 'atcoder-invalid-readiness', verified: false, stopped: true }; }
 			if (verificationTimer) { clearTimeout(verificationTimer); verificationTimer = undefined; }
 			trace('verification-ready');
+			verificationStarted = undefined;
 			// A queued renderer invocation is unable to POST after this short lease.
 			// Nothing asynchronous in the script precedes its final expiry check.
 			const expiresAt = Date.now() + 6000;
@@ -131,6 +154,7 @@ export async function runAtCoderTransaction(ports: AtCoderTransactionPorts, id: 
 			const sendTimer = setTimeout(() => controller.abort(new Error('atcoder-send-timeout')), 10000);
 			try {
 				trace('dispatching');
+				progress('sending');
 				response = await interrupted(contents.executeJavaScriptInIsolatedWorld(1005, [{ code: atCoderSendScript(expectedURL, payload.source, payload.languageId, attempt.id, expiresAt) }]), controller.signal) as AtCoderSendResult;
 			} catch {
 				// Retire any still-queued invocation before handing the channel back.
@@ -138,9 +162,10 @@ export async function runAtCoderTransaction(ports: AtCoderTransactionPorts, id: 
 				if (controller.signal.aborted) { return { status: 'unknown', verified: false, stopped: true }; }
 				response = { kind: 'unknown' };
 			} finally { clearTimeout(sendTimer); }
-			if (response?.kind === 'pending') { attempted = false; ports.onAttempt?.(undefined); continue; }
+			if (response?.kind === 'pending') { attempted = false; ports.onAttempt?.(undefined); await waitForVerification(); continue; }
 			if (response?.kind === 'not-sent') { attempted = false; ports.onAttempt?.(undefined); return { status: response.status, verified: false, stopped: true }; }
-			trace('response-received');
+			trace(response?.kind === 'response' ? 'response-received' : 'response-unconfirmed');
+			progress('confirming');
 			available();
 			const receiptHTML = response?.kind === 'response' && response.url === 'https://atcoder.jp/contests/' + task.contestId + '/submissions/me' && typeof response.html === 'string' && Buffer.byteLength(response.html) <= 4 * 1024 * 1024 ? response.html : undefined;
 			const result = await confirm({ session: contents.session, signal: controller.signal, onConfirmedDetail: ports.onConfirmedDetail }, attempt, receiptHTML);
@@ -148,7 +173,9 @@ export async function runAtCoderTransaction(ports: AtCoderTransactionPorts, id: 
 			return result;
 		}
 	} catch (error) {
-		return { status: attempted ? 'unknown' : timedOut && verificationPending ? 'atcoder-browser-verification-required' : error instanceof Error ? error.message : 'not-sent', verified: false, stopped: true };
+		const verificationTimeout = !attempted && timedOut && verificationStarted !== undefined;
+		if (verificationTimeout) { trace('verification-timeout'); }
+		return { status: attempted ? 'unknown' : verificationTimeout ? 'atcoder-browser-verification-required' : error instanceof Error ? error.message : 'not-sent', verified: false, stopped: true };
 	} finally {
 		clearTimeout(timer);
 		if (verificationTimer) { clearTimeout(verificationTimer); }

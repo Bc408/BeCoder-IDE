@@ -799,6 +799,13 @@ try {
 		}
 		const record = { problem: ref, id: '22', url: site === 'luogu' ? 'https://www.luogu.com.cn/record/22' : 'https://atcoder.jp/contests/abc086/submissions/22' };
 		if (site === 'atcoder') {
+			for (const localLabels of [labels, englishLabels]) {
+				state = { kind: 'record', labels: localLabels, sourceName: 'solution.cpp', tracking: true, submission: { problem: ref, phase: 'verifying', language: 'C++23', codeLength: '171 B' } };
+				await page.goto(url); await page.locator('.record-verdict').waitFor();
+				assert.equal(await page.locator('.record-verdict').textContent(), localLabels === labels ? '正在等待官网验证…' : 'Waiting for site verification…');
+				assert.equal(await page.locator('.record-verdict .spinner').count(), 1);
+				assert.equal(await page.locator('h1 a, .testcase, .notice').count(), 0);
+			}
 			for (const phase of ['queued', 'judging', 'unknown']) {
 				state = { kind: 'record', labels, sourceName: 'solution.cpp', record, tracking: true, snapshot: { ref: record, phase, rawStatus: phase === 'queued' ? 'WJ' : phase === 'judging' ? '1/21' : 'unknown', score: '0', sourceVerification: 'not-checked', groups: [] } };
 				await page.goto(url); await page.locator('.record-verdict').waitFor();
@@ -1104,12 +1111,15 @@ try {
 	assert.equal(await page.getByRole('link', { name: labels.viewSource }).count(), 1);
 	await page.screenshot({ path: path.join(output, 'lanqiao-progress-finished.png'), fullPage: true });
 	const retainedState = state, Module = require('module'), originalLoad = Module._load, recordModulePath = require.resolve('../out/views/recordPanel.js'), messagesPath = require.resolve('../out/messages.js');
-	let queryAction, explicitReads = 0, chooseQuery, notificationActions;
+	let queryAction, explicitReads = 0, chooseAction, notificationActions;
+	const manualActions = [];
+	const updateFailure = 'Could not update this record. View the official record for the latest result.';
 	delete require.cache[recordModulePath]; delete require.cache[messagesPath];
 	Module._load = function (id, ...args) {
 		if (id === 'vscode') { return {
 			l10n: { t: (value, ...args) => (translations[value] ?? value).replace(/\{(\d+)\}/g, (_, index) => args[index]) },
-			window: { showWarningMessage: (_message, ...actions) => { notificationActions = actions; return new Promise(resolve => { chooseQuery = resolve; }); } }
+			commands: { executeCommand: async (...args) => { manualActions.push(args); } },
+			window: { showWarningMessage: (_message, ...actions) => { notificationActions = actions; return new Promise(resolve => { chooseAction = resolve; }); } }
 		}; }
 		if (id === './webview') { return { labels: () => labels, Panel: class {
 			constructor(_context, value, action) { state = value; queryAction = action; }
@@ -1132,13 +1142,15 @@ try {
 		assert.equal(explicitReads, 1);
 		assert.equal(await page.locator('.record-verdict').textContent(), 'Accepted');
 		assert.equal(await page.locator('.testcase').count(), 2, 'a failed read retains the verified point cards');
-		assert.deepEqual(notificationActions, [labels.continueQuery]);
-		chooseQuery(labels.continueQuery); await new Promise(resolve => setImmediate(resolve)); await updateLanqiao();
-		assert.equal(explicitReads, 2, 'the notification reads the original record once without sending code');
+		assert.deepEqual(notificationActions, ['查看官网记录']);
+		assert.equal(state.message, translations[updateFailure]);
+		chooseAction(notificationActions[0]); await new Promise(resolve => setImmediate(resolve)); await updateLanqiao();
+		assert.deepEqual(manualActions, [['_becoder.ojConnect.openSubmissionPage', lanqiaoRecord]]);
+		assert.equal(explicitReads, 1, 'the notification opens the official record without running another query');
 		assert.equal(await page.getByRole('button', { name: labels.continueQuery, exact: true }).count(), 0);
 		assert.equal(await page.locator('.spinner').count(), 0);
-	} finally { chooseQuery?.(undefined); explicitPanel.dispose(); state = retainedState; }
-	state.message = translations['Could not update this record: {0} Use the notification to continue querying; no code will be resent.'].replace('{0}', '网络暂时不可用。');
+	} finally { chooseAction?.(undefined); explicitPanel.dispose(); state = retainedState; }
+	state.message = translations[updateFailure];
 	await updateLanqiao(); await page.locator('.notice').waitFor();
 	assert.equal(await page.locator('.record-verdict').textContent(), 'Accepted');
 	assert.equal(await page.locator('.testcase').count(), 2, 'a failed refresh retains the verified point cards');
@@ -1159,7 +1171,7 @@ try {
 			const columns = await page.locator('.record-info > div > :last-child').evaluateAll(elements => elements.map(element => element.getBoundingClientRect().x));
 			assert.ok(columns.every(value => value === columns[0]), 'metadata values retain a common left edge');
 			assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'narrow metadata and long IDs do not overflow horizontally');
-			state.tracking = false; state.message = 'Official result temporarily unavailable. Continue querying; no code will be resent.';
+			state.tracking = false; state.message = locale === 'zh-cn' ? translations[updateFailure] : updateFailure;
 			await updateLanqiao(); await page.locator('.notice').waitFor();
 			assert.equal(await page.getByRole('button', { name: localLabels.continueQuery }).count(), 0);
 			assert.equal(await page.locator('.testcase').count(), 1, 'failed result reads retain the known report');

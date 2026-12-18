@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 // eslint-disable-next-line local/code-import-patterns -- Internal type-only DTOs shared with the bundled OJ extension.
-import type { SubmissionOutcome, ProblemRef, ProblemDocument, ProblemReadOptions, LoginSummary, LanguageOption, LanguageCatalogue, ILuoguSourcePayload, INowcoderSourcePayload, ICodeforcesSourcePayload, ILanqiaoSourcePayload, ILanqiaoProgress, RecordRef, RecordSnapshot } from 'becoder-oj-connect';
+import type { AtCoderSubmissionPhase, SubmissionOutcome, ProblemRef, ProblemDocument, ProblemReadOptions, LoginSummary, LanguageOption, LanguageCatalogue, ILuoguSourcePayload, INowcoderSourcePayload, ICodeforcesSourcePayload, ILanqiaoSourcePayload, ILanqiaoProgress, RecordRef, RecordSnapshot } from 'becoder-oj-connect';
 import { Event } from '../../../base/common/event.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { localize } from '../../../nls.js';
@@ -12,6 +12,8 @@ import { IPermissionCategoryState, ISerializedBrowserPermissionsSnapshot, IBrows
 import type { IAtCoderTaskForm, IAtCoderSourcePayload } from './atcoderWorkflow.js';
 
 const commandPrefix = 'workbench.action.browser';
+export type BrowserNetworkState = 'ready' | 'submitting' | 'reconnecting';
+export type BrowserNetworkResult = Exclude<BrowserNetworkState, 'ready'> | 'completed' | 'proxy' | 'dns' | 'connections';
 export enum BrowserViewCommandId {
 	// Tab management
 	Open = `${commandPrefix}.open`,
@@ -30,6 +32,7 @@ export enum BrowserViewCommandId {
 
 	// Editor actions
 	FocusUrlInput = `${commandPrefix}.focusUrlInput`,
+	Reconnect = `${commandPrefix}.reconnect`,
 	OpenExternal = `${commandPrefix}.openExternal`,
 	OpenSettings = `${commandPrefix}.openSettings`,
 	ImportProblem = `${commandPrefix}.importProblem`,
@@ -346,6 +349,7 @@ export interface IBrowserViewService {
 	 * Fires when a new browser view is created from an internal source (e.g. CDP or window.open).
 	 */
 	onDidCreateBrowserView: Event<IBrowserViewCreatedEvent>;
+	readonly onDidChangeAtCoderSubmission: Event<{ windowId: number; viewId: string; phase: AtCoderSubmissionPhase }>;
 	readonly onDidRequireLuoguCaptcha: Event<{ windowId: number; requestId: string; image: string }>;
 	readonly onDidCancelLuoguCaptcha: Event<{ windowId: number; requestId: string }>;
 	openNowcoderSession(windowId: number, scope: BrowserViewStorageScope): Promise<string>;
@@ -470,6 +474,10 @@ export interface IBrowserViewService {
 	 * @param hard Whether to do a hard reload (bypassing cache)
 	 */
 	reload(id: string, hard?: boolean): Promise<void>;
+	getBrowserNetworkState(id: string, windowId: number): Promise<BrowserNetworkState>;
+	reconnectBrowserNetwork(id: string, windowId: number): Promise<BrowserNetworkResult>;
+	beginOjSubmission(windowId: number, scope: BrowserViewStorageScope): Promise<string>;
+	endOjSubmission(windowId: number, token: string): Promise<void>;
 
 	/**
 	 * Toggle developer tools for the browser view.

@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { EventEmitter } from 'events';
-import { createLanqiaoTransport } from '../../electron-main/lanqiaoTransport.js';
+import { createLanqiaoTransport, LanqiaoRequestError } from '../../electron-main/lanqiaoTransport.js';
 import { lanqiaoFixtureProblem as problem } from './lanqiaoFixtures.js';
 
 // eslint-disable-next-line local/code-ensure-no-disposables-leak-in-test -- Finite EventEmitter request doubles.
@@ -34,6 +34,32 @@ suite('Lanqiao fixed native operations', () => {
 				return true;
 			});
 			assert.strictEqual(calls, 1, 'transport must never retry');
+		}
+	});
+	test('only known network codes are retained, and permanent failures never gain retry rights', async () => {
+		for (const [error, failure, code] of [
+			[new Error('net::ERR_NAME_NOT_RESOLVED https://secret.example/'), 'transient-network', 'ERR_NAME_NOT_RESOLVED'],
+			[Object.assign(new Error('secret body'), { code: 'ERR_CONNECTION_ABORTED' }), 'transient-network', 'ERR_CONNECTION_ABORTED'],
+			[new Error('net::ERR_CONNECTION_TIMED_OUT'), 'timeout', 'ERR_CONNECTION_TIMED_OUT'],
+			[Object.assign(new Error('request failed: net::ERR_CONNECTION_RESET'), { code: 'unrecognized' }), 'transient-network', 'ERR_CONNECTION_RESET'],
+			[new Error('net::ERR_CERT_AUTHORITY_INVALID'), 'certificate', 'ERR_CERT_AUTHORITY_INVALID'],
+			[new Error('net::ERR_PROXY_CONNECTION_FAILED'), 'proxy', 'ERR_PROXY_CONNECTION_FAILED'],
+			[new Error('net::ERR_ABORTED'), 'cancelled', 'ERR_ABORTED'],
+			[new Error('net::ERR_CONNECTION_RESET_SECRET'), 'other', undefined],
+			[new Error('net::ERR_SECRET_COOKIE'), 'other', undefined],
+		] as const) {
+			const factory = (() => {
+				const req = Object.assign(new EventEmitter(), { abort() { }, setHeader() { }, end() { throw error; } });
+				return req as unknown as Electron.ClientRequest;
+			}) as typeof import('electron').net.request;
+			await assert.rejects(createLanqiaoTransport({} as Electron.Session, factory).request({ kind: 'account' }, new AbortController().signal), value => {
+				assert.ok(value instanceof LanqiaoRequestError);
+				assert.strictEqual(value.failure, failure);
+				assert.strictEqual(value.networkCode, code);
+				assert.strictEqual(value.dispatchReached, true);
+				assert.doesNotMatch(value.message + JSON.stringify(value), /secret/i);
+				return true;
+			});
 		}
 	});
 	test('one source dispatch uses bound Session, manual redirects and original body', async () => {

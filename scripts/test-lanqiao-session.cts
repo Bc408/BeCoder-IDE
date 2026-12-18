@@ -58,10 +58,17 @@ app.whenReady().then(async () => {
 			unexpected++; return new Response('', { status: 418 });
 		});
 		const browserSession = { id: 'global', storageScope: 'global', electronSession: native, connectStorage() { } };
+		const windowEvents = new EventEmitter();
+		const windowEvent = name => listener => {
+			windowEvents.on(name, listener);
+			return { dispose: () => windowEvents.removeListener(name, listener) };
+		};
 		host = Object.assign(Object.create(BrowserViewMainService.prototype), {
 			lanqiaoClients: new Map(), lanqiaoRequests: new Map(), ojReads: new Map(), cancelledOjStatementReads: new Set(), cancelledOjLanguageReads: new Set(),
-			windowsMainService: { getWindowById: windowId => [1, 2].includes(windowId) ? { openedWorkspace: { id: 'fixture' } } : undefined },
-			instantiationService: { createInstance: () => browserSession }, environmentMainService: {}, applicationStorageMainService: {}, _ensureWindowCloseSubscription() { },
+			windowsMainService: { getWindowById: windowId => [1, 2].includes(windowId) ? {
+				openedWorkspace: { id: 'fixture' }, onWillLoad: windowEvent('load-' + windowId), onDidClose: windowEvent('close-' + windowId), onDidDestroy: windowEvent('destroy-' + windowId)
+			} : undefined },
+			instantiationService: { createInstance: () => browserSession }, environmentMainService: {}, applicationStorageMainService: {}, _windowCloseSubscriptions: new Map(),
 			_onDidChangeOjSession: { fire(event) { events.push(event); } }
 		});
 		await assert.rejects(host.openLanqiaoSession(99, 'global'), /owner/);
@@ -87,9 +94,25 @@ app.whenReady().then(async () => {
 		const document = await host.readOjStatement(1, 'global', problem, 'read', { family: 'c' });
 		assert.equal(document.limits[0].value, '2 s'); assert.deepEqual(document.samples, [{ input: '1 2\n', output: '3\n' }]);
 		const catalogue = await host.readOjLanguages(1, 'global', problem, 'catalogue'); assert.equal(catalogue.languages[0].id, 'cpp');
+		// A different window with the same global Electron Session must not reset an active submission.
+		host._getBrowserView = () => ({ owner: { mainWindowId: 2 }, session: browserSession, webContents: { isDestroyed: () => false } });
+		host.logService = { info() { } };
+		await host.beginOjSubmission(1, 'global');
+		const otherToken = await host.beginOjSubmission(2, 'global');
+		windowEvents.emit('load-1');
+		assert.equal(await host.getBrowserNetworkState('other-window', 2), 'submitting', 'another window still owns a form');
+		await host.endOjSubmission(2, otherToken);
+		assert.equal(await host.getBrowserNetworkState('other-window', 2), 'ready', 'reload retired the abandoned form');
+		const token = await host.beginOjSubmission(1, 'global');
+		assert.equal(await host.getBrowserNetworkState('other-window', 2), 'submitting');
+		await assert.rejects(host.reconnectBrowserNetwork('other-window', 1), /session-closed/);
+		assert.equal(await host.reconnectBrowserNetwork('other-window', 2), 'submitting');
 		const prepared = await host.prepareLanqiaoTask(sessionId, 1, problem);
 		const sending = host.submitLanqiaoTask(sessionId, 1, problem, payload, prepared.ownerKey, 'attempt');
 		await sourceRequest;
+		windowEvents.emit('load-1');
+		await host.endOjSubmission(1, token);
+		assert.equal(await host.reconnectBrowserNetwork('other-window', 2), 'submitting');
 		const beforeProgress = reads;
 		assert.equal((await host.readLanqiaoProgress(sessionId, 1, 'attempt')).phase, 'sending');
 		assert.equal(await host.readLanqiaoProgress(sessionId, 1, 'foreign'), undefined);
@@ -97,6 +120,7 @@ app.whenReady().then(async () => {
 		assert.equal(reads, beforeProgress, 'progress is local and never issues another website request');
 		await assert.rejects(host.submitLanqiaoTask(sessionId, 1, problem, payload, prepared.ownerKey, 'second'), /busy/);
 		const outcome = await sending; assert.equal(outcome.kind, 'record');
+		assert.equal(await host.getBrowserNetworkState('other-window', 2), 'ready');
 		assert.equal(await host.readLanqiaoProgress(sessionId, 1, 'attempt'), undefined);
 		const record = await host.readLanqiaoRecord(sessionId, 1, outcome.record);
 		// allow-any-unicode-next-line
@@ -130,6 +154,8 @@ app.whenReady().then(async () => {
 		await host.cancelLanqiaoOperations(1);
 		assert.equal([...host.lanqiaoClients.values()].filter(entry => entry.windowId === 1).length, 0);
 		await assert.rejects(host.readLanqiaoRecord(sessionId, 1, outcome.record), /owner/);
+		for (const subscription of host._windowCloseSubscriptions.values()) { subscription.dispose(); }
+		assert.deepEqual(windowEvents.eventNames(), []);
 		console.log('Lanqiao native Session fixture passed: current source, fixed operations, one source/report, formal source verification, owner/busy boundaries, zero values, private point projection, Ephemeral Get and zero browser windows/external requests.');
 	} catch (error) { console.error(error.stack); process.exitCode = 1; }
 	finally { clearTimeout(watchdog); if (host) { for (const entry of host.lanqiaoClients.values()) { entry.client.dispose(); } } app.exit(process.exitCode || 0); }

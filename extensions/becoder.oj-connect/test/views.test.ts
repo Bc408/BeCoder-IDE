@@ -396,6 +396,8 @@ test('pending Lanqiao views upgrade in place, keep retries GET-only, and ignore 
 		const third = panels.beginEvaluation(initial, ''), pending = captures.at(-1)!;
 		third.finish({ kind: 'unconfirmed', problem, attemptId: 'attempt', message: 'pending' });
 		assert.strictEqual(pending.state.tracking, false);
+		assert.match(pending.state.message!, /submission history/);
+		assert.doesNotMatch(pending.state.message!, /continue querying/i);
 		await pending.action({ action: 'continueQuery' }); await new Promise(resolve => setImmediate(resolve));
 		assert.strictEqual(queries, 1); assert.strictEqual(pending.state.snapshot?.rawStatus, 'AC');
 		assert.strictEqual(captureAttempts.at(-1), 'attempt', 'continued receipt queries retain the unconfirmed attempt even without a progress milestone');
@@ -406,7 +408,7 @@ test('pending Lanqiao views upgrade in place, keep retries GET-only, and ignore 
 		assert.deepStrictEqual(stopped.state.submission, report, 'a failed first result read cannot remove an already visible report');
 		assert.strictEqual(stopped.state.snapshot, undefined);
 		assert.strictEqual(stopped.state.tracking, false);
-		assert.match(stopped.state.message!, /notification to continue querying; no code will be resent/);
+		assert.match(stopped.state.message!, /official record/);
 		unavailable.dispose();
 		const seeded = new RecordPanel({}, [{ site: 'lanqiao', readRecord: async () => { throw new Error('lanqiao-request-failed'); } }], async () => { }, async () => { });
 		t.after(() => seeded.dispose());
@@ -1016,8 +1018,9 @@ test('failed record queries recover only through current notifications and retai
 	delete require.cache[entry]; delete require.cache[messages];
 	const views: { state: PanelState; action: (value: PanelAction) => Promise<void>; close(): void }[] = [];
 	const notices: { actions: string[]; choose: (choice?: string) => void }[] = [];
+	const browserOpens: unknown[][] = [];
 	Module._load = function (id: string, ...args: unknown[]) {
-		if (id === 'vscode') { return { l10n: { t: (value: string, ...args: string[]) => value.replace('{0}', args[0]) }, window: { showWarningMessage: (_message: string, ...actions: string[]) => new Promise(resolve => notices.push({ actions, choose: resolve })) } }; }
+		if (id === 'vscode') { return { l10n: { t: (value: string, ...args: string[]) => value.replace('{0}', args[0]) }, commands: { executeCommand: async (...args: unknown[]) => { browserOpens.push(args); } }, window: { showWarningMessage: (_message: string, ...actions: string[]) => new Promise(resolve => notices.push({ actions, choose: resolve })) } }; }
 		if (id === './webview') { return { labels: () => ({}), Panel: class {
 			constructor(_context: unknown, readonly state: PanelState, action: (value: PanelAction) => Promise<void>, close: () => void) { views.push({ state, action, close }); }
 			update(value: Partial<PanelState>) { Object.assign(this.state, value); } reveal() { } dispose() { }
@@ -1040,15 +1043,23 @@ test('failed record queries recover only through current notifications and retai
 			const panels = new RecordPanel({}, [{ site: task.site, readRecord: async (record: RecordRef) => { assert.deepStrictEqual(record, ref); if (++reads === 1) { throw new Error('offline'); } return result; } }], async () => undefined, async () => undefined);
 			await panels.open(ref); await new Promise(resolve => setImmediate(resolve));
 			const notice = notices.at(-1)!, view = views.at(-1)!;
-			assert.deepStrictEqual(notice.actions, ['Continue Querying']);
-			notice.choose('Continue Querying'); await new Promise(resolve => setImmediate(resolve));
-			assert.strictEqual(reads, 2); assert.deepStrictEqual(view.state.snapshot, result);
+			const action = task.site === 'lanqiao' ? 'View Official Record' : 'Continue Querying';
+			assert.deepStrictEqual(notice.actions, [action]);
+			notice.choose(action); await new Promise(resolve => setImmediate(resolve));
+			if (task.site === 'lanqiao') {
+				assert.match(view.state.message!, /official record/);
+				assert.deepStrictEqual(browserOpens, [['_becoder.ojConnect.openSubmissionPage', ref]]);
+				assert.strictEqual(reads, 1);
+			} else {
+				assert.strictEqual(reads, 2); assert.deepStrictEqual(view.state.snapshot, result);
+			}
+			const previousReads = reads, previousOpens = browserOpens.length;
 			panels.dispose();
 			const closed = new RecordPanel({}, [{ site: task.site, readRecord: async () => { reads++; throw new Error('offline'); } }], async () => undefined, async () => undefined);
 			await closed.open(ref); await new Promise(resolve => setImmediate(resolve));
 			const old = notices.at(-1)!;
-			views.at(-1)!.close(); old.choose('Continue Querying'); await new Promise(resolve => setImmediate(resolve));
-			assert.strictEqual(reads, 3, 'closing the page retires its notification'); closed.dispose();
+			views.at(-1)!.close(); old.choose(action); await new Promise(resolve => setImmediate(resolve));
+			assert.deepStrictEqual([reads, browserOpens.length], [previousReads + 1, previousOpens], 'closing the page retires its notification'); closed.dispose();
 		}
 	} finally { for (const notice of notices) { notice.choose(); } Module._load = original; delete require.cache[entry]; delete require.cache[messages]; }
 });

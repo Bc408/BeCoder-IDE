@@ -31,7 +31,7 @@ import { LuoguCaptcha } from './views/luoguCaptcha';
 import { cphSamples } from './cphHost';
 import { companionContestTitle, problemImportTarget } from './importTarget';
 import { OperationError } from './operationError';
-import { notifyError, siteNames, userError } from './messages';
+import { lanqiaoRecovery, notifyError, siteNames, userError } from './messages';
 import { OjPreferences } from './preferences';
 import { readPresentation, type ImportPresentation, type SourceLayout } from './presentation';
 import { validateLanguageCatalogue, validateProblemRef, validateOutcome, type LanguageCatalogue, type ProblemRef, type ProblemDocument, type RecordRef, type RecordSnapshot, type SubmissionOutcome, type ISourceSnapshot } from './domain';
@@ -182,7 +182,9 @@ export async function activate(context: vscode.ExtensionContext) {
 		vscode.commands.registerCommand('_becoder.ojConnect.luogu.askCaptcha', (image: string, requestId: string) => captcha.ask(image, requestId)),
 		vscode.commands.registerCommand('_becoder.ojConnect.luogu.cancelCaptcha', (requestId: string) => captcha.cancel(requestId))
 	);
-	const adapters = [new LuoguAdapter(new CommandLuoguHost(execute)), new AtCoderAdapter(new CommandBrowserHost(execute)), new NowcoderAdapter(new CommandNowcoderHost(execute)), new CodeforcesAdapter(new CommandCodeforcesHost(execute)), new LanqiaoAdapter(new CommandLanqiaoHost(execute))];
+	const atCoder = new AtCoderAdapter(new CommandBrowserHost(execute));
+	context.subscriptions.push(vscode.commands.registerCommand('_becoder.ojConnect.atcoder.progress', (handle: string, phase: unknown) => atCoder.updateProgress(handle, phase)));
+	const adapters = [new LuoguAdapter(new CommandLuoguHost(execute)), atCoder, new NowcoderAdapter(new CommandNowcoderHost(execute)), new CodeforcesAdapter(new CommandCodeforcesHost(execute)), new LanqiaoAdapter(new CommandLanqiaoHost(execute))];
 	const directories = () => {
 		const setting = vscode.workspace.getConfiguration('becoder.ojConnect').inspect('directories');
 		return readDirectories(setting?.globalValue ?? setting?.defaultValue);
@@ -319,7 +321,11 @@ export async function activate(context: vscode.ExtensionContext) {
 			try {
 				status.text = '$(sync~spin) ' + vscode.l10n.t('OJ Connect: submitting {0}', fileName);
 				status.show();
-				return await operation(value => { status.tooltip = value.phase === 'sending' || value.phase === 'interaction' ? vscode.l10n.t('Submitting code.') : value.evaluation ? vscode.l10n.t('Reading the current submission result…') : value.message; });
+				return await operation(value => {
+					if (value.evaluation?.phase === 'verifying') { status.tooltip = vscode.l10n.t('Waiting for site verification…'); }
+					else if (value.evaluation?.phase === 'preparing') { status.tooltip = vscode.l10n.t('Preparing submission…'); }
+					else { status.tooltip = value.phase === 'sending' || value.phase === 'interaction' ? vscode.l10n.t('Submitting code.') : value.evaluation ? vscode.l10n.t('Reading the current submission result…') : value.message; }
+				});
 			} finally { status.dispose(); }
 		}, openRecord, beginEvaluation: (value, sourceUri, scope, layout) => records.beginEvaluation(value, sourceUri, scope, layout),
 		onRecord: publishObservedRecord
@@ -335,7 +341,12 @@ export async function activate(context: vscode.ExtensionContext) {
 	};
 	const queryNotice = (value: Pending, error: unknown = 'oj-connect-receipt-unconfirmed') => {
 		const generation = value.queries;
-		void notifyError(error, { level: 'warning', queryLabel: value.label, query: () => continueQuery(value), current: () => !value.resolved && value.queries === generation });
+		const current = () => !value.resolved && value.queries === generation;
+		if (value.outcome.problem.site === 'lanqiao') {
+			void notifyError(lanqiaoRecovery(error, !!value.record), { queryLabel: value.label, submissionPage: value.record ?? value.outcome.problem, current });
+		} else {
+			void notifyError(error, { level: 'warning', queryLabel: value.label, query: () => continueQuery(value), current });
+		}
 	};
 	const continueQuery = async (value = pending, presentationOwned = false): Promise<void> => {
 		if (!value || value.resolved) { return; }
@@ -369,7 +380,7 @@ export async function activate(context: vscode.ExtensionContext) {
 				if (!value.record && error instanceof Error && [site + '-attempt-unavailable', site + '-attempt-unowned', site + '-invalid-attempt'].includes(error.message)) {
 					finishQuery(value);
 					value.onUnavailable?.(userError('oj-connect-attempt-unavailable'));
-					void notifyError('oj-connect-attempt-unavailable', { level: 'warning', queryLabel: value.label });
+					void notifyError('oj-connect-attempt-unavailable', { level: 'warning', queryLabel: value.label, submissionPage: site === 'lanqiao' ? value.outcome.problem : undefined });
 				} else { queryNotice(value, error); }
 			}
 		})();
@@ -403,7 +414,7 @@ export async function activate(context: vscode.ExtensionContext) {
 			site = problem?.site ?? (resolution.kind === 'problem' ? resolution.problem.site : resolution.site);
 			// The controller takes ownership synchronously; layout and notification waits remain independent.
 			assertWorkspace();
-			submission = owner.submit(input, problem, scope, value, resolved => { site = resolved.site; }, async resolved => {
+			submission = owner.submit(input, problem, scope, value, resolved => { problem = resolved; site = resolved.site; }, async resolved => {
 				assertWorkspace();
 				await checkAssociation(input.uri, 'existing', 'submit', resolved, resolution);
 				assertWorkspace();
@@ -413,7 +424,11 @@ export async function activate(context: vscode.ExtensionContext) {
 		try { outcome = await submission; }
 		finally { if (site) { void login.refresh({ sites: [site] }); } }
 		if (outcome?.kind === 'not-sent') {
-			void notifyError(outcome.reason, { level: 'information', notSent: true });
+			if (problem?.site === 'atcoder' && outcome.reason === 'atcoder-browser-verification-required') {
+				void notifyError(outcome.reason, { notSent: true, queryLabel: problem.nativeId, submissionPage: problem });
+			} else {
+				void notifyError(outcome.reason, { level: 'information', notSent: true });
+			}
 		}
 		else if (outcome?.kind === 'rejected') { void notifyError(outcome.reason, { level: 'warning' }); }
 		else if (outcome?.kind === 'unconfirmed') {

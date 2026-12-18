@@ -330,6 +330,8 @@ export default defineConfig(
 			'src/vs/platform/browserView/test/electron-main/lanqiao*.ts',
 			'src/vs/platform/browserView/electron-main/codeforces{Protocol,SessionClient,Transport}.ts',
 			'src/vs/platform/browserView/test/electron-main/codeforces*.ts',
+			'src/vs/platform/browserView/electron-main/browserSessionNetwork.ts',
+			'src/vs/platform/browserView/test/electron-main/{browserSessionNetwork,atcoderTransaction}.test.ts',
 			'src/vs/platform/browserView/electron-main/ojLanguageTransport.ts',
 			'src/vs/platform/browserView/test/electron-main/ojLanguageTransport.test.ts',
 			'src/vs/platform/browserView/electron-main/nowcoder{Protocol,SessionClient}.ts',

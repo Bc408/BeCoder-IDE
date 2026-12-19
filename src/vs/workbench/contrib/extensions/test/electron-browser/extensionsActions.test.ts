@@ -186,7 +186,7 @@ suite('ExtensionsActions', () => {
 						testObject.extension = paged.firstPage[0];
 						assert.ok(!testObject.enabled);
 						assert.strictEqual('Install', testObject.label);
-						assert.strictEqual('extension-action label prominent install hide', testObject.class);
+						assert.strictEqual('extension-action label filled-label prominent install hide', testObject.class);
 					});
 			});
 	});
@@ -204,7 +204,7 @@ suite('ExtensionsActions', () => {
 
 				assert.ok(!testObject.enabled);
 				assert.strictEqual('Installing', testObject.label);
-				assert.strictEqual('extension-action label install installing', testObject.class);
+				assert.strictEqual('extension-action label filled-label install installing', testObject.class);
 			});
 	});
 
@@ -271,7 +271,7 @@ suite('ExtensionsActions', () => {
 				uninstallEvent.fire({ identifier: local.identifier, profileLocation: null! });
 				assert.ok(!testObject.enabled);
 				assert.strictEqual('Uninstalling', testObject.label);
-				assert.strictEqual('extension-action label uninstall uninstalling', testObject.class);
+				assert.strictEqual('extension-action label filled-label uninstall uninstalling', testObject.class);
 			});
 	});
 
@@ -286,7 +286,7 @@ suite('ExtensionsActions', () => {
 				testObject.extension = extensions[0];
 				assert.ok(testObject.enabled);
 				assert.strictEqual('Uninstall', testObject.label);
-				assert.strictEqual('extension-action label uninstall', testObject.class);
+				assert.strictEqual('extension-action label filled-label uninstall', testObject.class);
 			});
 	});
 
@@ -301,7 +301,7 @@ suite('ExtensionsActions', () => {
 				testObject.extension = extensions[0];
 				assert.ok(!testObject.enabled);
 				assert.strictEqual('Uninstall', testObject.label);
-				assert.strictEqual('extension-action label uninstall', testObject.class);
+				assert.strictEqual('extension-action label filled-label uninstall', testObject.class);
 			});
 	});
 
@@ -338,7 +338,7 @@ suite('ExtensionsActions', () => {
 		await promise;
 		assert.ok(testObject.enabled);
 		assert.strictEqual('Uninstall', testObject.label);
-		assert.strictEqual('extension-action label uninstall', testObject.class);
+		assert.strictEqual('extension-action label filled-label uninstall', testObject.class);
 	});
 
 	test('Test UpdateAction when there is no extension', () => {

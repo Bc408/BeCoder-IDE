@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { MULTI_DIFF_EDITOR_SYNC_SPLIT_VIEW_SETTING } from '../multiDiffEditor.js';
 import type { IJSONSchemaSnippet } from '../../../base/common/jsonSchema.js';
 import { diffEditorDefaultOptions } from './diffEditor.js';
 import { editorOptionsRegistry } from './editorOptions.js';
@@ -95,6 +96,13 @@ const editorConfiguration: IConfigurationNode = {
 			type: 'integer',
 			default: 20_000,
 			description: nls.localize('maxTokenizationLineLength', "Lines above this length will not be tokenized for performance reasons")
+		},
+		'editor.textMateWebAssembly': {
+			type: 'boolean',
+			default: false,
+			scope: ConfigurationScope.WINDOW,
+			description: nls.localize('editor.textMateWebAssembly', "Controls whether TextMate grammars are tokenized by the WebAssembly build of the Rust port of vscode-textmate instead of its JavaScript implementation. Requires a window reload."),
+			tags: ['experimental'],
 		},
 		'editor.experimental.asyncTokenization': {
 			type: 'boolean',
@@ -259,6 +267,12 @@ const editorConfiguration: IConfigurationNode = {
 				nls.localize('wordWrap.inherit', "Lines will wrap according to the {0} setting.", '`#editor.wordWrap#`'),
 			]
 		},
+		[MULTI_DIFF_EDITOR_SYNC_SPLIT_VIEW_SETTING]: {
+			type: 'boolean',
+			default: true,
+			scope: ConfigurationScope.WINDOW,
+			description: nls.localize('multiDiffEditor.syncSplitView', "Controls whether resizing the split between the original and modified side of one file in a multi diff editor resizes all files."),
+		},
 		'diffEditor.diffAlgorithm': {
 			type: 'string',
 			enum: ['legacy', 'advanced', 'advanced-external', 'advanced-wasm'],
@@ -292,6 +306,13 @@ const editorConfiguration: IConfigurationNode = {
 			default: diffEditorDefaultOptions.hideUnchangedRegions.contextLineCount,
 			markdownDescription: nls.localize('hideUnchangedRegions.contextLineCount', "Controls how many lines are used as context when comparing unchanged regions."),
 			minimum: 1,
+		},
+		'diffEditor.experimental.verifyDiffSampleRate': {
+			type: 'number',
+			minimum: 0,
+			maximum: 1,
+			default: 0,
+			description: nls.localize('diffEditor.experimental.verifyDiffSampleRate', "The probability (from 0 to 1) that a computed diff is checked for correctness. Invalid results from optional algorithms are replaced by the built-in algorithm."),
 		},
 		'diffEditor.experimental.showMoves': {
 			type: 'boolean',

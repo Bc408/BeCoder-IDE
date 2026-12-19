@@ -485,6 +485,34 @@ suite('NativeExtensionsScanerService Test', () => {
 		// The cache is only used for built products, development always scans from disk
 		setup(() => instantiationService.stub(INativeEnvironmentService, 'isBuilt', true));
 
+		test('D1 统一安装、扫描和加载策略: cold and cached profile scans protect only configured IDs and retain user files', async () => {
+			const profileLocation = instantiationService.get(IUserDataProfilesService).defaultProfile.extensionsResource;
+			const fileService = instantiationService.get(IFileService);
+			const builtin = await aSystemExtension(anExtensionManifest({ publisher: 'becoder', name: 'notebook' }));
+			const copy = await aUserExtension(anExtensionManifest({ publisher: 'BeCoder', name: 'NoteBook', version: '99.0.0' }));
+			await aSystemExtension(anExtensionManifest({ publisher: 'pub', name: 'other' }));
+			const newer = await aUserExtension(anExtensionManifest({ publisher: 'pub', name: 'other', version: '2.0.0' }));
+			const before = await fileService.readFile(joinPath(copy, 'package.json'));
+			const createScanner = () => disposables.add(instantiationService.createInstance(ExtensionsScannerService));
+			const first = createScanner();
+			await first.initializeDefaultProfileExtensions();
+			const options = { profileLocation, language: 'en', useCache: true };
+			const initial = await first.scanAllExtensions({ language: 'en' }, options);
+			assert.ok(initial.some(e => e.location.toString() === copy.toString()));
+			const profile = await fileService.readFile(profileLocation);
+
+			// The same cached manifests must obey the new product policy on restart.
+			instantiationService.stub(IProductService, 'protectedExtensions', ['BECODER.NOTEBOOK']);
+			const restarted = createScanner();
+			for (const useCache of [true, false]) {
+				const result = await restarted.scanAllExtensions({ language: 'en' }, { ...options, useCache });
+				assert.deepStrictEqual(result.map(e => e.location.toString()).sort(), [builtin.toString(), newer.toString()].sort());
+			}
+			assert.ok((await restarted.scanUserExtensions(options)).some(e => e.location.toString() === copy.toString()));
+			assert.strictEqual((await fileService.readFile(profileLocation)).value.toString(), profile.value.toString());
+			assert.strictEqual((await fileService.readFile(joinPath(copy, 'package.json'))).value.toString(), before.value.toString());
+		});
+
 		test('system extensions are cached per scan language', async () => {
 			await aSystemExtension(anExtensionManifest({ 'name': 'name', 'publisher': 'pub' }));
 			const testObject: IExtensionsScannerService = disposables.add(instantiationService.createInstance(ExtensionsScannerService));

@@ -7,7 +7,7 @@ import assert from 'assert';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { EditorInputCapabilities, EditorResourceAccessor, IResourceSideBySideEditorInput, isResourceSideBySideEditorInput, isSideBySideEditorInput, IUntypedEditorInput } from '../../../../common/editor.js';
+import { canOpenEditorsInNewWindow, EditorInputCapabilities, EditorResourceAccessor, IResourceSideBySideEditorInput, isResourceSideBySideEditorInput, isSideBySideEditorInput, IUntypedEditorInput } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { SideBySideEditorInput } from '../../../../common/editor/sideBySideEditorInput.js';
 import { TestFileEditorInput, workbenchInstantiationService } from '../../workbenchTestServices.js';
@@ -125,6 +125,19 @@ suite('SideBySideEditorInput', () => {
 		input.fireLabelChangeEvent();
 		otherInput.fireLabelChangeEvent();
 		assert.strictEqual(labelChangeCounter, 2);
+	});
+
+	test('providing a title does not grant or deny permission to open in another window', () => {
+		const titled = disposables.add(new class extends MyEditorInput {
+			override get capabilities(): EditorInputCapabilities { return EditorInputCapabilities.ProvidesTitle; }
+		}());
+		const restricted = disposables.add(new class extends MyEditorInput {
+			override get capabilities(): EditorInputCapabilities { return EditorInputCapabilities.ProvidesTitle | EditorInputCapabilities.NoNewWindow; }
+		}());
+
+		assert.strictEqual(canOpenEditorsInNewWindow([titled]), true);
+		assert.strictEqual(canOpenEditorsInNewWindow([restricted]), false);
+		assert.strictEqual(canOpenEditorsInNewWindow([titled, restricted]), false);
 	});
 
 	test('inherits the no-new-window capability from either side', () => {

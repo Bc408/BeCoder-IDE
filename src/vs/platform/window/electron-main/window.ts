@@ -135,6 +135,7 @@ export interface IWindowState {
 	y?: number;
 	mode?: WindowMode;
 	zoomLevel?: number;
+	alwaysOnTop?: boolean;
 	readonly display?: number;
 }
 

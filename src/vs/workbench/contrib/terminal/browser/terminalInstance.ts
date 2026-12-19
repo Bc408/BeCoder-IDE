@@ -20,7 +20,7 @@ import { ISeparator, normalizeDriveLetter, template, tildify } from '../../../..
 import { Disposable, DisposableMap, DisposableStore, IDisposable, ImmortalReference, MutableDisposable, dispose, toDisposable, type IReference } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import * as path from '../../../../base/common/path.js';
-import { OS, OperatingSystem, isMacintosh, isWindows } from '../../../../base/common/platform.js';
+import { OS, OperatingSystem, isLinux, isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { ScrollbarVisibility } from '../../../../base/common/scrollable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { TabFocus } from '../../../../editor/browser/config/tabFocus.js';
@@ -53,7 +53,7 @@ import { getIconRegistry } from '../../../../platform/theme/common/iconRegistry.
 import { IColorTheme, IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../platform/workspace/common/workspace.js';
 import { IWorkspaceTrustRequestService } from '../../../../platform/workspace/common/workspaceTrust.js';
-import { PANEL_BACKGROUND, SIDE_BAR_BACKGROUND } from '../../../common/theme.js';
+import { getModernSideBarBackground, PANEL_BACKGROUND, SIDE_BAR_BACKGROUND } from '../../../common/theme.js';
 import { IViewDescriptorService, ViewContainerLocation } from '../../../common/views.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { AccessibilityVerbositySettingId } from '../../accessibility/browser/accessibilityConfiguration.js';
@@ -75,11 +75,11 @@ import { TerminalContextKeys } from '../common/terminalContextKey.js';
 import { getUriLabelForShell, getShellIntegrationTimeout, getWorkspaceForTerminal, preparePathForShell } from '../common/terminalEnvironment.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IHistoryService } from '../../../services/history/common/history.js';
-import { isHorizontal, IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
+import { isHorizontal, IWorkbenchLayoutService, LayoutSettings } from '../../../services/layout/browser/layoutService.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { IPreferencesService } from '../../../services/preferences/common/preferences.js';
 import { importAMDNodeModule } from '../../../../amdX.js';
-import type { IMarker, Terminal as XTermTerminal, IBufferLine } from '@xterm/xterm';
+import type { IMarker, Terminal as XTermTerminal } from '@xterm/xterm';
 import { AccessibilityCommandId } from '../../accessibility/common/accessibilityCommands.js';
 import { terminalStrings } from '../common/terminalStrings.js';
 import { TerminalIconPicker } from './terminalIconPicker.js';
@@ -148,6 +148,7 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 	private _latestXtermWriteData: number = 0;
 	private _latestXtermParseData: number = 0;
 	private _isExiting: boolean;
+	private _launchId = 0;
 	private _isDisposing: boolean;
 	private _hadFocusOnExit: boolean;
 	private _exitCode: number | undefined;
@@ -196,6 +197,7 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 	private _shellIntegrationInjectionInfo: ShellIntegrationInjectionFailureReason | undefined;
 	get shellIntegrationInjectionFailureReason(): ShellIntegrationInjectionFailureReason | undefined { return this._shellIntegrationInjectionInfo; }
 	private _lineDataEventAddon: LineDataEventAddon | undefined;
+	private _lineDataEventAddonLoaded = false;
 	private readonly _scopedContextKeyService: IContextKeyService;
 	private _resizeDebouncer?: TerminalResizeDebouncer;
 
@@ -356,7 +358,13 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 	readonly onDidChangeVisibility = this._onDidChangeVisibility.event;
 
 	private readonly _onLineData = this._register(new Emitter<string>({
-		onDidAddFirstListener: async () => (this.xterm ?? await this._xtermReadyPromise)?.raw.loadAddon(this._lineDataEventAddon!)
+		onDidAddFirstListener: async () => {
+			const xterm = this.xterm ?? await this._xtermReadyPromise;
+			if (xterm && this._lineDataEventAddon && !this._lineDataEventAddonLoaded) {
+				xterm.raw.loadAddon(this._lineDataEventAddon);
+				this._lineDataEventAddonLoaded = true;
+			}
+		}
 	}));
 	readonly onLineData = this._onLineData.event;
 
@@ -525,10 +533,18 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 
 		this._containerReadyBarrier = new AutoOpenBarrier(Constants.WaitForContainerThreshold);
 		this._attachBarrier = new AutoOpenBarrier(1000);
+		this._register(toDisposable(() => {
+			this._containerReadyBarrier.open();
+			this._attachBarrier.open();
+		}));
+		const initialLaunch = this._launchId;
 		this._xtermReadyPromise = this._createXterm();
 		this._xtermReadyPromise.then(async () => {
 			// Wait for a period to allow a container to be ready
 			await this._containerReadyBarrier.wait();
+			if (!this._isCurrentLaunch(initialLaunch)) {
+				return;
+			}
 
 			// Resolve the executable ahead of time if shell integration is enabled, this should not
 			// be done for custom PTYs as that would cause extension Pseudoterminal-based terminals
@@ -536,7 +552,13 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 			let os: OperatingSystem | undefined;
 			if (!this.shellLaunchConfig.customPtyImplementation && this._terminalConfigurationService.config.shellIntegration?.enabled && !this.shellLaunchConfig.executable) {
 				os = await this._processManager.getBackendOS();
-				const defaultProfile = (await this._terminalProfileResolverService.getDefaultProfile({ os }));
+				if (!this._isCurrentLaunch(initialLaunch)) {
+					return;
+				}
+				const defaultProfile = await this._terminalProfileResolverService.getDefaultProfile({ os });
+				if (!this._isCurrentLaunch(initialLaunch)) {
+					return;
+				}
 				this.shellLaunchConfig.executable = defaultProfile.path;
 				this.shellLaunchConfig.args = defaultProfile.args;
 				// Only use default icon and color and env if they are undefined in the SLC
@@ -551,7 +573,13 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 				this.setShellType(guessShellTypeFromExecutable(os, this.shellLaunchConfig.executable));
 			}
 
-			await this._createProcess();
+			// Starts the window handle lookup early; createProcess waits for it before starting the shell
+			this._processManager.setParentWindow(dom.getWindow(this._container).vscodeWindowId);
+
+			await this._createProcess(initialLaunch);
+			if (!this._isCurrentLaunch(initialLaunch)) {
+				return;
+			}
 
 			// Re-establish the title after reconnect
 			if (this.shellLaunchConfig.attachPersistentProcess) {
@@ -654,8 +682,9 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 	}
 
 	private async _handleOnData(data: string): Promise<void> {
-		await this._processManager.write(data);
-		this._onDidInputData.fire(data);
+		if (await this._processManager.write(data)) {
+			this._onDidInputData.fire(data);
+		}
 	}
 
 	private _getIcon(): TerminalIcon | undefined {
@@ -668,8 +697,8 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 	}
 
 	private _getColor(): string | undefined {
-		if (this.shellLaunchConfig.color) {
-			return this.shellLaunchConfig.color;
+		if (this.shellLaunchConfig.color !== undefined) {
+			return this.shellLaunchConfig.color || undefined;
 		}
 		if (this.shellLaunchConfig?.attachPersistentProcess?.color) {
 			return this.shellLaunchConfig.attachPersistentProcess.color;
@@ -1056,10 +1085,12 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 		// The container changed, reattach
 		this._container = container;
 		this._container.appendChild(this._wrapperElement);
+		this._processManager.setParentWindow(dom.getWindow(container).vscodeWindowId);
 
 		// If xterm is already attached, call open again to pick up any changes to the window.
 		if (this.xterm?.raw.element) {
 			this.xterm.raw.open(this.xterm.raw.element);
+			this.xterm.updateGpuRendererWindow();
 		}
 
 		this.xterm?.refresh();
@@ -1370,7 +1401,9 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 	async focusWhenReady(force?: boolean): Promise<void> {
 		await this._xtermReadyPromise;
 		await this._attachBarrier.wait();
-		this.focus(force);
+		if (!this.isDisposed) {
+			this.focus(force);
+		}
 	}
 
 	async sendText(text: string, shouldExecute: boolean, forceBracketedPasteMode?: boolean): Promise<void> {
@@ -1388,7 +1421,9 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 
 		// Send it to the process
 		this._logService.debug('sending data (vscode)', text);
-		await this._processManager.write(text);
+		if (!await this._processManager.write(text)) {
+			return;
+		}
 		this._onDidInputData.fire(text);
 		this._onDidSendText.fire(text);
 		this.xterm?.scrollToBottom();
@@ -1403,7 +1438,11 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 	}
 
 	async sendPath(originalPath: string | URI, shouldExecute: boolean): Promise<void> {
-		return this.sendText(await this.preparePathForShell(originalPath), shouldExecute);
+		const launch = this.processReady;
+		const path = await this.preparePathForShell(originalPath);
+		if (launch === this.processReady && !this.isDisposed) {
+			await this.sendText(path, shouldExecute);
+		}
 	}
 
 	async preparePathForShell(originalPath: string | URI): Promise<string> {
@@ -1587,15 +1626,20 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 		return processManager;
 	}
 
-	private async _createProcess(): Promise<void> {
-		if (this.isDisposed) {
+	private _isCurrentLaunch(id: number): boolean {
+		return id === this._launchId && !this._isDisposing && !this.isDisposed;
+	}
+
+	private async _createProcess(launch = this._launchId): Promise<void> {
+		const error = await this._checkLaunchTrust(launch);
+		if (!this._isCurrentLaunch(launch)) {
 			return;
 		}
-		const trusted = await this._trust();
-		if (!trusted) {
-			this._onProcessExit({ message: nls.localize('workspaceNotTrustedCreateTerminal', "Cannot launch a terminal process in an untrusted workspace") });
+		if (error) {
+			await this._onProcessExit(error);
 			return;
-		} else if (this._workspaceContextService.getWorkspace().folders.length === 0 && this._cwd && this._userHome && normalizeDriveLetter(this._cwd) !== normalizeDriveLetter(this._userHome)) {
+		}
+		if (this._workspaceContextService.getWorkspace().folders.length === 0 && this._cwd && this._userHome && normalizeDriveLetter(this._cwd) !== normalizeDriveLetter(this._userHome)) {
 			// something strange is going on if cwd is not userHome in an empty workspace
 			this._onProcessExit({
 				message: nls.localize('workspaceEmptyCreateTerminalCwd', "Cannot launch a terminal process in an empty workspace with cwd {0} different from userHome {1}", this._cwd, this._userHome)
@@ -1608,18 +1652,15 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 			this.xterm?.resize(this._cols || Constants.DefaultCols, this._rows || Constants.DefaultRows);
 		}
 		const originalIcon = this.shellLaunchConfig.icon;
-		await this._processManager.createProcess(this._shellLaunchConfig, this._cols || Constants.DefaultCols, this._rows || Constants.DefaultRows).then(result => {
-			if (result) {
-				if (hasKey(result, { message: true })) {
-					this._onProcessExit(result);
-				} else if (hasKey(result, { injectedArgs: true })) {
-					this._injectedArgs = result.injectedArgs;
-				}
-			}
-		});
-		if (this.isDisposed) {
+		const result = await this._processManager.createProcess(this._shellLaunchConfig, this._cols || Constants.DefaultCols, this._rows || Constants.DefaultRows);
+		if (!this._isCurrentLaunch(launch)) {
 			return;
 		}
+		if (result && hasKey(result, { message: true })) {
+			await this._onProcessExit(result);
+			return;
+		}
+		this._injectedArgs = result?.injectedArgs;
 		if (originalIcon !== this.shellLaunchConfig.icon || this.shellLaunchConfig.color) {
 			this._icon = this._shellLaunchConfig.attachPersistentProcess?.icon || this._shellLaunchConfig.icon;
 			this._onIconChanged.fire({ instance: this, userInitiated: false });
@@ -1705,8 +1746,11 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 		}
 
 		this._isExiting = true;
-
+		const launch = this._launchId;
 		await this._flushXtermData();
+		if (launch !== this._launchId) {
+			return;
+		}
 
 		this._exitCode = parsedExitResult?.code;
 		const exitMessage = parsedExitResult?.message;
@@ -1720,8 +1764,8 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 		// "Running" state.
 		this._onExit.fire(exitCodeOrError);
 
-		// Bail if disposed during flush; the work below would touch disposed services.
-		if (this.isDisposed) {
+		// An exit listener can synchronously dispose or reuse this terminal.
+		if (!this._isCurrentLaunch(launch)) {
 			return;
 		}
 
@@ -1730,7 +1774,7 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 		const waitOnExit = this.waitOnExit;
 		if (waitOnExit && this._processManager.processState !== ProcessState.KilledByUser) {
 			this._xtermReadyPromise.then(xterm => {
-				if (!xterm) {
+				if (!xterm || !this._isCurrentLaunch(launch)) {
 					return;
 				}
 				if (exitMessage) {
@@ -1832,26 +1876,32 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 		}
 	}
 
-	private _writeInitialText(xterm: XtermTerminal, callback?: () => void): void {
-		if (!this._shellLaunchConfig.initialText) {
+	private _writeInitialText(xterm: XtermTerminal, callback?: () => void, initialText = this._shellLaunchConfig.initialText): void {
+		if (!initialText) {
 			callback?.();
-			return;
-		}
-		const text = isString(this._shellLaunchConfig.initialText)
-			? this._shellLaunchConfig.initialText
-			: this._shellLaunchConfig.initialText?.text;
-		if (isString(this._shellLaunchConfig.initialText)) {
-			xterm.raw.writeln(text, callback);
+		} else if (isString(initialText)) {
+			xterm.raw.writeln(initialText, callback);
+		} else if (initialText.trailingNewLine) {
+			xterm.raw.writeln(initialText.text, callback);
 		} else {
-			if (this._shellLaunchConfig.initialText.trailingNewLine) {
-				xterm.raw.writeln(text, callback);
-			} else {
-				xterm.raw.write(text, callback);
-			}
+			xterm.raw.write(initialText.text, callback);
 		}
 	}
 
-	async reuseTerminal(shell: IShellLaunchConfig, reset: boolean = false): Promise<void> {
+	async reuseTerminal(shell: IShellLaunchConfig, reset: boolean = false): Promise<ITerminalLaunchError | undefined> {
+		// Reserve the intent before any async work, including a pending initial profile.
+		const launch = ++this._launchId;
+		const error = await this._checkLaunchTrust(launch);
+		if (!this._isCurrentLaunch(launch)) {
+			return this._cancelledLaunch();
+		}
+		if (error) {
+			if (shell.type !== 'Task') {
+				await this._onProcessExit(error);
+			}
+			return error;
+		}
+
 		// Unsubscribe any key listener we may have.
 		this._pressAnyKeyToCloseListener?.dispose();
 		this._pressAnyKeyToCloseListener = undefined;
@@ -1861,23 +1911,34 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 			if (!reset) {
 				// Ensure new processes' output starts at start of new line
 				await new Promise<void>(r => xterm.raw.write('\n\x1b[G', r));
+				if (!this._isCurrentLaunch(launch)) {
+					return this._cancelledLaunch();
+				}
 			}
 
 			// Print initialText if specified
 			if (shell.initialText) {
-				this._shellLaunchConfig.initialText = shell.initialText;
-				await new Promise<void>(r => this._writeInitialText(xterm, r));
+				await new Promise<void>(r => this._writeInitialText(xterm, r, shell.initialText));
+				if (!this._isCurrentLaunch(launch)) {
+					return this._cancelledLaunch();
+				}
 			}
 
 			// Clean up waitOnExit state
 			if (this._isExiting && this._shellLaunchConfig.waitOnExit) {
 				xterm.raw.options.disableStdin = false;
-				this._isExiting = false;
 			}
 			if (reset) {
 				xterm.clearDecorations();
 			}
 		}
+
+		// The previous process may have exited without disposing the terminal (e.g. a task that
+		// failed), so clear the exiting state to ensure the new process's exit is handled.
+		this._isExiting = false;
+		this._exitCode = undefined;
+		this._injectedArgs = undefined;
+		this._usedShellIntegrationInjection = false;
 
 		// Dispose the environment info widget if it exists
 		this.statusList.remove(TerminalStatus.RelaunchNeeded);
@@ -1892,15 +1953,16 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 
 		// Set the new shell launch config
 		this._shellLaunchConfig = shell; // Must be done before calling _createProcess()
-		await this._processManager.relaunch(this._shellLaunchConfig, this._cols || Constants.DefaultCols, this._rows || Constants.DefaultRows, reset).then(result => {
-			if (result) {
-				if (hasKey(result, { message: true })) {
-					this._onProcessExit(result);
-				} else if (hasKey(result, { injectedArgs: true })) {
-					this._injectedArgs = result.injectedArgs;
-				}
-			}
-		});
+		const result = await this._processManager.relaunch(shell, this._cols || Constants.DefaultCols, this._rows || Constants.DefaultRows, reset);
+		if (launch !== this._launchId) {
+			return this._cancelledLaunch();
+		}
+		if (result && hasKey(result, { message: true })) {
+			await this._onProcessExit(result);
+			return result;
+		}
+		this._injectedArgs = result?.injectedArgs;
+		return undefined;
 	}
 
 	@debounce(1000)
@@ -1921,6 +1983,20 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 
 	private _handleShellTypeChange(shellType: TerminalShellType | undefined): void {
 		this.setShellType(shellType);
+	}
+
+	private _cancelledLaunch(): ITerminalLaunchError {
+		return { message: nls.localize('terminal.launchCancelled', "Terminal launch was cancelled.") };
+	}
+
+	private async _checkLaunchTrust(launch: number): Promise<ITerminalLaunchError | undefined> {
+		if (!this._isCurrentLaunch(launch)) {
+			return this._cancelledLaunch();
+		}
+		if (!await this._trust()) {
+			return { message: nls.localize('workspaceNotTrustedCreateTerminal', "Cannot launch a terminal process in an untrusted workspace") };
+		}
+		return undefined;
 	}
 
 	private async _trust(): Promise<boolean> {
@@ -2027,7 +2103,10 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 
 			// Any of the above setting changes could have changed the dimensions of the
 			// terminal, re-evaluate now.
-			this._initDimensions();
+			if (this._lastLayoutDimensions && this._lastLayoutDimensions.width > 0 && this._lastLayoutDimensions.height > 0) {
+				// Use the last layout, the container can have a temporary size while its view is laid out
+				this._evaluateColsAndRows(this._lastLayoutDimensions.width, this._lastLayoutDimensions.height);
+			}
 			cols = this.cols;
 			rows = this.rows;
 
@@ -2254,13 +2333,7 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 		// work around for https://github.com/xtermjs/xterm.js/issues/3482
 		if (isWindows) {
 			for (let i = this.xterm.raw.buffer.active.viewportY; i < this.xterm.raw.buffer.active.length; i++) {
-				interface ILineWithInternals extends IBufferLine {
-					_line: {
-						isWrapped: boolean;
-					};
-				}
-				const line = this.xterm.raw.buffer.active.getLine(i);
-				(line as ILineWithInternals)._line.isWrapped = false;
+				this.xterm.setBufferLineWrapped(i, false);
 			}
 		}
 	}
@@ -2284,9 +2357,11 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 		this._shellLaunchConfig.env = shellLaunchConfig.env;
 	}
 
-	private _onEnvironmentVariableInfoChanged(info: IEnvironmentVariableInfo): void {
-		if (info.requiresAction) {
+	private _onEnvironmentVariableInfoChanged(info: IEnvironmentVariableInfo | undefined): void {
+		if (info?.requiresAction) {
 			this.xterm?.raw.textarea?.setAttribute('aria-label', nls.localize('terminalStaleTextBoxAriaLabel', "Terminal {0} environment is stale, run the 'Show Environment Information' command for more information", this._instanceId));
+		} else {
+			this._setAriaLabel(this.xterm?.raw, this._instanceId, this._title);
 		}
 		this._refreshEnvironmentVariableInfoWidgetState(info);
 	}
@@ -2472,6 +2547,20 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 	}
 
 	async handleMouseEvent(event: MouseEvent, contextMenu: IMenu): Promise<{ cancelContextMenu: boolean } | void> {
+		if (isLinux && event.button === 1) {
+			const xtermElement = this.xterm?.raw.element;
+			if (!xtermElement || !dom.isHTMLElement(event.target)) {
+				return;
+			}
+			if (!xtermElement.contains(event.target)) {
+				if (!event.target.contains(xtermElement)) {
+					return; // Sibling widgets own their own paste and focus handling.
+				}
+				// Unlike xterm's own mousedown handler, the non-focusable host would leave focus on the document.
+				event.preventDefault();
+				this.focus(true);
+			}
+		}
 		// Don't handle mouse event if it was on the scroll bar
 		if (dom.isHTMLElement(event.target) && (event.target.classList.contains('scrollbar') || event.target.classList.contains('slider'))) {
 			return { cancelContextMenu: true };
@@ -2862,6 +2951,7 @@ export class TerminalInstanceColorProvider implements IXtermColorProvider {
 	constructor(
 		private readonly _target: IReference<TerminalLocation | undefined>,
 		@IViewDescriptorService private readonly _viewDescriptorService: IViewDescriptorService,
+		@IConfigurationService private readonly _configurationService: IConfigurationService,
 	) {
 	}
 
@@ -2877,8 +2967,15 @@ export class TerminalInstanceColorProvider implements IXtermColorProvider {
 		if (location === ViewContainerLocation.Panel) {
 			return theme.getColor(PANEL_BACKGROUND);
 		}
-		return theme.getColor(SIDE_BAR_BACKGROUND);
+		return getTerminalSideBarBackground(theme, this._configurationService);
 	}
+}
+
+export function getTerminalSideBarBackground(theme: IColorTheme, configurationService: IConfigurationService) {
+	if (configurationService.getValue<boolean>(LayoutSettings.MODERN_UI) === true) {
+		return getModernSideBarBackground(theme) ?? theme.getColor(SIDE_BAR_BACKGROUND);
+	}
+	return theme.getColor(SIDE_BAR_BACKGROUND);
 }
 
 function guessShellTypeFromExecutable(os: OperatingSystem, executable: string): TerminalShellType | undefined {

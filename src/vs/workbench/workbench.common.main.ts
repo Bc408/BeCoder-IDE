@@ -63,6 +63,7 @@ import './services/extensions/browser/extensionUrlHandler.js';
 import './services/keybinding/common/keybindingEditing.js';
 import './services/decorations/browser/decorationsService.js';
 import './services/dialogs/common/dialogService.js';
+import './services/lifecycle/common/unattendedRestart.js';
 import './services/progress/browser/progressService.js';
 import './services/editor/browser/codeEditorService.js';
 import './services/preferences/browser/preferencesService.js';
@@ -207,6 +208,7 @@ import './contrib/files/browser/files.contribution.js';
 
 // Images Preview
 import './contrib/imageCarousel/browser/imageCarousel.contribution.js';
+import './contrib/mediaPreview/browser/mediaPreview.contribution.js';
 
 // Bulk Edit
 import './contrib/bulkEdit/browser/bulkEditService.js';
@@ -357,6 +359,7 @@ import './contrib/codeActions/browser/codeActions.contribution.js';
 
 // Timeline
 import './contrib/timeline/browser/timeline.service.contribution.js';
+import './contrib/timeline/browser/timeline.contribution.js';
 
 // Local History
 import './contrib/localHistory/browser/localHistory.contribution.js';

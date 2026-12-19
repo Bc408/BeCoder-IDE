@@ -806,6 +806,32 @@ suite('OI extension boundary', () => {
 		assert.doesNotMatch(gettingStartedContent, /topLevelRemoteOpen|topLevelOpenTunnel|workbench\.action\.remote\.show(?:Menu|WebStartEntryActions)/);
 	});
 
+	test('ships native media previews with their encoder and one PDF provider', () => {
+		const encoder = 'vs/workbench/contrib/mediaPreview/browser/imageEncoderWorkerMain';
+		assert.ok(fs.existsSync(path.join(repositoryRoot, 'src', `${encoder}.ts`)));
+		for (const file of ['build/buildfile.ts', 'build/next/index.ts']) {
+			assert.ok(fs.readFileSync(path.join(repositoryRoot, file), 'utf8').includes(encoder), file);
+		}
+		for (const file of ['build/gulpfile.vscode.ts', 'build/lib/mangle/index.ts']) {
+			assert.ok(fs.readFileSync(path.join(repositoryRoot, file), 'utf8').includes('buildfile.workerImageEncoder'), file);
+		}
+		const pdfProviders: string[] = [];
+		for (const folder of fs.readdirSync(extensionsRoot)) {
+			const manifestPath = path.join(extensionsRoot, folder, 'package.json');
+			if (!fs.existsSync(manifestPath)) {
+				continue;
+			}
+			const manifest = readJson<{ publisher: string; name: string; contributes?: { customEditors?: { viewType: string; selector?: { filenamePattern: string }[] }[] } }>(manifestPath);
+			for (const editor of manifest.contributes?.customEditors ?? []) {
+				assert.ok(!['imagePreview.previewEditor', 'vscode.videoPreview', 'vscode.audioPreview'].includes(editor.viewType));
+				if (editor.selector?.some(selector => selector.filenamePattern.toLowerCase() === '*.pdf')) {
+					pdfProviders.push(`${manifest.publisher}.${manifest.name}`);
+				}
+			}
+		}
+		assert.deepStrictEqual(pdfProviders, ['mathematic.vscode-pdf']);
+	});
+
 	test('owns the Stage 4.6 dependency, terminal, SCM, and workspace boundary', () => {
 		const packageManifest = readJson<{
 			dependencies?: Record<string, string>;
@@ -853,13 +879,18 @@ suite('OI extension boundary', () => {
 		for (const retainedContribution of [
 			'contrib/multiDiffEditor/browser/multiDiffEditor.contribution.js',
 			'contrib/timeline/browser/timeline.service.contribution.js',
+			'contrib/timeline/browser/timeline.contribution.js',
+			'contrib/mediaPreview/browser/mediaPreview.contribution.js',
+			'services/lifecycle/common/unattendedRestart.js',
 			'contrib/localHistory/browser/localHistory.contribution.js',
 			'contrib/tasks/browser/task.contribution.js',
 			'contrib/markdown/browser/markdown.contribution.js',
 		]) {
 			assert.ok(commonWorkbench.includes(retainedContribution), `Ordinary Workbench contribution was lost: ${retainedContribution}`);
 		}
-		assert.doesNotMatch(commonWorkbench, /contrib\/timeline\/browser\/timeline\.contribution\.js/);
+		const timelineContribution = fs.readFileSync(path.join(repositoryRoot, 'src', 'vs', 'workbench', 'contrib', 'timeline', 'browser', 'timeline.contribution.ts'), 'utf8');
+		assert.match(timelineContribution, /readonly hideByDefault = true;/);
+		assert.match(timelineContribution, /readonly canToggleVisibility = true;/);
 		assert.match(desktopWorkbench, /contrib\/tasks\/electron-browser\/taskService\.js/);
 		assert.match(desktopWorkbench, /contrib\/browserView\/electron-browser\/browserView\.contribution\.js/);
 
@@ -911,7 +942,7 @@ suite('OI extension boundary', () => {
 		assert.match(extensionBuildSource, /'github-authentication'/);
 	});
 
-	test('uses only Open VSX and protects the complete BeCoder core set', () => {
+	test('D1 统一安装、扫描和加载策略: uses only Open VSX and protects the complete BeCoder core set', () => {
 		const productPath = path.join(repositoryRoot, 'product.json');
 		const productText = fs.readFileSync(productPath, 'utf8');
 		const product = JSON.parse(productText) as {
@@ -940,6 +971,8 @@ suite('OI extension boundary', () => {
 			'becoder.gcc-diagnostics',
 			'becoder.cph',
 			'becoder.beacon',
+			'becoder.oj-connect',
+			'becoder.notebook',
 			'becoder.one-monokai',
 			'llvm-vs-code-extensions.vscode-clangd',
 			'adpyke.codesnap',
@@ -992,6 +1025,7 @@ suite('OI extension boundary', () => {
 				commands?: readonly { command?: string }[];
 				menus?: Record<string, readonly { when?: string }[]>;
 				'markdown.previewScripts'?: readonly { path?: string }[];
+				'markdown.codeBlockEditorProviders'?: readonly { id?: string; selector?: { language?: string } }[];
 				notebookRenderer?: readonly { entrypoint?: { path?: string } }[];
 				'markdown.markdownItPlugins'?: boolean;
 				chatOutputRenderers?: unknown;
@@ -1002,8 +1036,9 @@ suite('OI extension boundary', () => {
 		assert.strictEqual(manifest.browser, './dist/browser/extension');
 		assert.deepStrictEqual(manifest.enabledApiProposals, undefined);
 		assert.strictEqual(manifest.contributes?.chatOutputRenderers, undefined);
-		assert.deepStrictEqual(manifest.contributes?.['markdown.previewScripts']?.map(item => item.path), ['./markdown-preview-out/index.js']);
-		assert.deepStrictEqual(manifest.contributes?.notebookRenderer?.map(item => item.entrypoint?.path), ['./notebook-out/index.js']);
+		assert.deepStrictEqual(manifest.contributes?.['markdown.previewScripts']?.map(item => item.path), ['./webview-out/markdown-preview.js']);
+		assert.deepStrictEqual(manifest.contributes?.notebookRenderer?.map(item => item.entrypoint?.path), ['./webview-out/notebook.js']);
+		assert.deepStrictEqual(manifest.contributes?.['markdown.codeBlockEditorProviders']?.map(item => [item.id, item.selector?.language]), [['mermaid', 'mermaid']]);
 		assert.strictEqual(manifest.contributes?.['markdown.markdownItPlugins'], true);
 		assert.ok(manifest.contributes?.commands?.some(command => command.command === '_mermaid-markdown.openInEditor'));
 		for (const menu of Object.values(manifest.contributes?.menus ?? {})) {
@@ -1020,15 +1055,19 @@ suite('OI extension boundary', () => {
 		const combinedSource = `${extensionSource}\n${editorSource}\n${webviewBuild}`;
 		assert.doesNotMatch(combinedSource, /registerChatOutputRenderer|text\/vnd\.mermaid|ChatOutputDataItem|LanguageModelTextPart|LanguageModelToolResult|chat-webview-out|preview-src[\\/]chat/);
 		assert.match(extensionSource, /extendMarkdownItWithMermaid/);
-		assert.match(editorSource, /diagram-preview-out/);
-		assert.match(webviewBuild, /diagram-preview-out/);
-		assert.match(webviewBuild, /markdown-preview-out/);
-		assert.match(webviewBuild, /notebook-out/);
-		assert.match(gitIgnore, /^diagram-preview-out$/m);
+		assert.match(editorSource, /webview-out/);
+		assert.match(editorSource, /diagram-editor\.js/);
+		assert.match(webviewBuild, /webview-out/);
+		assert.match(webviewBuild, /splitting: true/);
+		for (const entry of ['diagram-editor', 'markdown-preview', 'markdown-editor', 'notebook']) {
+			assert.ok(webviewBuild.includes(`'${entry}':`), `Missing Mermaid entry: ${entry}`);
+		}
+		assert.doesNotMatch(webviewBuild, /['"]chat['"]\s*:/);
+		assert.match(gitIgnore, /^webview-out$/m);
 		assert.doesNotMatch(gitIgnore, /^chat-webview-out$/m);
 		assert.match(renderingSource, /createMermaidErrorElement/);
 		assert.match(renderingSource, /function isAbortError\(error: unknown\)/);
-		assert.match(renderingSource, /if \(isAbortError\(error\)\) \{\s*throw error;\s*\}[\s\S]*markVsCodeContextAsError\(mermaidContainer\);[\s\S]*writeOut\(mermaidContainer, createMermaidErrorElement\(error\)\.outerHTML, true\);/);
+		assert.match(renderingSource, /if \(signal\.aborted \|\| isAbortError\(error\)\) \{\s*return;\s*\}[\s\S]*markVsCodeContextAsError\(mermaidContainer\);[\s\S]*writeOut\(mermaidContainer, createMermaidErrorElement\(error\)\.outerHTML, true\);/);
 		assert.match(renderingSource, /renderMermaidBlocksInElement/);
 		assert.ok(!fs.existsSync(path.join(extensionPath, 'src', 'chatOutputRenderer.ts')));
 		assert.ok(!fs.existsSync(path.join(extensionPath, 'preview-src', 'chat')));
@@ -1057,6 +1096,7 @@ suite('OI extension boundary', () => {
 				contentSha256?: string;
 				packagedContentSha256?: string;
 				licensePath?: string;
+				upstreamCommit?: string;
 				archiveLicenseEntry?: string;
 				packageInventory?: string;
 				correspondingSource?: string;
@@ -1108,8 +1148,19 @@ suite('OI extension boundary', () => {
 		assert.ok(fs.existsSync(path.join(repositoryRoot, 'src', 'typings', 'becoder-source.d.ts')));
 		assert.strictEqual(clangd?.sha256, 'ce54f16e0b4fd76d450eeda9664420b195360b73febcfe40e661108fa57f2ce1');
 		assert.strictEqual(clangd?.archiveLicenseEntry, 'clangd_22.1.6/LICENSE.TXT');
+		const kernel = components.find(component => component.id === 'code-oss');
+		assert.strictEqual(kernel?.version, '1.150.0');
+		assert.strictEqual(kernel?.upstreamCommit, 'c1c08d4bc39acf595a956a93846b9cd257d466af');
+		assert.strictEqual(readJson<{ extensionApiVersion: string }>(path.join(repositoryRoot, 'product.json')).extensionApiVersion, kernel.version);
 		const electron = components.find(component => component.id === 'electron');
-		assert.strictEqual(electron?.version, '43.7.3');
+		assert.strictEqual(electron?.version, '43.10.1');
+		assert.strictEqual(electron?.source, 'https://github.com/electron/electron/tree/v43.10.1');
+		assert.strictEqual(electron?.archive, 'electron-v43.10.1-win32-x64.zip');
+		assert.strictEqual(electron?.sha256, 'ff9986831bf094c492caa2cfc34c0a8a769841f0973866f23f24388b8041c15a');
+		const checksumLines = fs.readFileSync(path.join(repositoryRoot, 'build', 'checksums', 'electron.txt'), 'utf8').split(/\r?\n/);
+		assert.ok(checksumLines.includes(`${electron.sha256} *${electron.archive}`));
+		const cpp = components.find(component => component.id === 'vscode.cpp');
+		assert.strictEqual(cpp?.source, readJson<{ version: string }>(path.join(extensionsRoot, 'cpp', 'syntaxes', 'cpp.tmLanguage.json')).version);
 		assert.strictEqual(electron?.spdxIdentifier, 'MIT');
 		assert.strictEqual(electron?.licensePath, 'licenses/MIT-Electron.txt');
 		assert.match(fs.readFileSync(path.join(repositoryRoot, electron.licensePath), 'utf8'), /Copyright \(c\) Electron contributors/);
@@ -1120,11 +1171,12 @@ suite('OI extension boundary', () => {
 		const languagePack = components.find(component => component.id === 'ms-ceintl.vscode-language-pack-zh-hans');
 		const mermaid = components.find(component => component.id === 'vscode.mermaid-markdown-features');
 		assert.strictEqual(mermaid?.version, '10.0.0');
+		assert.strictEqual(mermaid?.source, 'https://github.com/microsoft/vscode/tree/1.150.0/extensions/mermaid-markdown-features');
 		assert.strictEqual(mermaid?.licensePath, 'licenses/MIT-VSCode.txt');
 		assert.strictEqual(mermaid?.thirdPartyNoticesPath, 'extensions/mermaid-markdown-features/ThirdPartyNotices.txt');
 		assert.ok(fs.statSync(path.join(repositoryRoot, mermaid.thirdPartyNoticesPath)).size > 0);
-		assert.strictEqual(languagePack?.version, '1.130.2026072017');
-		assert.strictEqual(languagePack?.sha256, '265536b3db2bdcc01e764679da8fb6d7ceaa7a7f3bb35c8b53dd0db51e8707f0');
+		assert.strictEqual(languagePack?.version, '1.148.2026121217');
+		assert.strictEqual(languagePack?.sha256, '51d66d6f3d3d5c2424272cd3f6f423448f64a11b35c40461871a980ed77d753e');
 		assert.strictEqual(computeDirectoryFilesSha256(path.join(extensionsRoot, 'MS-CEINTL.vscode-language-pack-zh-hans')), languagePack?.contentSha256);
 		assert.strictEqual(computeDirectoryFilesSha256(
 			path.join(extensionsRoot, 'MS-CEINTL.vscode-language-pack-zh-hans'),
@@ -1138,7 +1190,7 @@ suite('OI extension boundary', () => {
 			contributes?: { localizations?: readonly { translations?: readonly { id?: string; path?: string }[] }[] };
 		}>(path.join(repositoryRoot, 'extensions', 'MS-CEINTL.vscode-language-pack-zh-hans', 'package.json'));
 		assert.strictEqual(languagePackManifest.version, languagePack?.version);
-		assert.strictEqual(languagePackManifest.engines?.vscode, '^1.130.0');
+		assert.strictEqual(languagePackManifest.engines?.vscode, '^1.148.0');
 		const languagePackTranslations = languagePackManifest.contributes?.localizations?.flatMap(localization => localization.translations ?? []) ?? [];
 		for (const removedTranslationId of [
 			'ms-vscode.js-debug',
@@ -1460,7 +1512,7 @@ suite('OI extension boundary', () => {
 	});
 
 	test('pins the selected Better C++ Syntax grammar snapshot', () => {
-		const expectedVersion = 'https://github.com/jeff-hykin/better-cpp-syntax/commit/071dd6ecc9eda347bd84c8aa0e0b557396cb6a40';
+		const expectedVersion = 'https://github.com/jeff-hykin/better-cpp-syntax/commit/2fe8b635aa580a5fed0b3c4457da0d65a764168f';
 		for (const file of ['cpp.tmLanguage.json', 'cpp.embedded.macro.tmLanguage.json']) {
 			const grammar = readJson<{ version?: string }>(path.join(extensionsRoot, 'cpp', 'syntaxes', file));
 			assert.strictEqual(grammar.version, expectedVersion);
@@ -1469,7 +1521,7 @@ suite('OI extension boundary', () => {
 		const manifest = readJson<{ registrations?: Array<{ component?: { git?: { name?: string; commitHash?: string } }; license?: string }> }>(
 			path.join(extensionsRoot, 'cpp', 'cgmanifest.json'));
 		const registration = manifest.registrations?.find(entry => entry.component?.git?.name === 'jeff-hykin/better-cpp-syntax');
-		assert.strictEqual(registration?.component?.git?.commitHash, '071dd6ecc9eda347bd84c8aa0e0b557396cb6a40');
+		assert.strictEqual(registration?.component?.git?.commitHash, '2fe8b635aa580a5fed0b3c4457da0d65a764168f');
 		assert.strictEqual(registration?.license, 'MIT');
 	});
 

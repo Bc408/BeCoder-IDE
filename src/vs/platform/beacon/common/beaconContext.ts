@@ -12,6 +12,7 @@ export const IBeaconContextService = createDecorator<IBeaconContextService>('bea
 export interface IBeaconContextService {
 	readonly _serviceBrand: undefined;
 	readonly onDidChange: Event<number>;
+	canRestartUnattended(windowId: number): Promise<boolean>;
 	getContext(windowId: number): Promise<IBeaconContext>;
 	getProtectedResourceRoots(windowId: number): Promise<readonly string[]>;
 	getResume(windowId: number): Promise<IBeaconResume | undefined>;

@@ -22,6 +22,7 @@ import { CommentContextKeys } from '../common/commentContextKeys.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { CommentsModel, ICommentsModel } from './commentsModel.js';
 import { IModelService } from '../../../../editor/common/services/model.js';
+import { Schemas } from '../../../../base/common/network.js';
 
 export const ICommentService = createDecorator<ICommentService>('commentService');
 
@@ -236,6 +237,10 @@ export class CommentService extends Disposable implements ICommentService {
 		}));
 
 		this._register(this.modelService.onModelAdded(model => {
+			// A reply editor is not a document that providers can comment on.
+			if (model.uri.scheme === Schemas.commentsInput) {
+				return;
+			}
 			// Allows comment providers to cause their commenting ranges to be prefetched by opening text documents in the background.
 			if (!this._commentingRangeResources.has(model.uri.toString())) {
 				this.getDocumentComments(model.uri);
@@ -244,15 +249,15 @@ export class CommentService extends Disposable implements ICommentService {
 	}
 
 	private _updateResourcesWithCommentingRanges(resource: URI, commentInfos: (ICommentInfo | null)[]) {
-		let addedResources = false;
+		const resourceKey = resource.toString();
 		for (const comments of commentInfos) {
 			if (comments && (comments.commentingRanges.ranges.length > 0 || comments.threads.length > 0)) {
-				this._commentingRangeResources.add(resource.toString());
-				addedResources = true;
+				if (!this._commentingRangeResources.has(resourceKey)) {
+					this._commentingRangeResources.add(resourceKey);
+					this._onResourceHasCommentingRanges.fire();
+				}
+				return;
 			}
-		}
-		if (addedResources) {
-			this._onResourceHasCommentingRanges.fire();
 		}
 	}
 

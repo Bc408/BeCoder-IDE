@@ -437,6 +437,19 @@ suite('Terminal history', () => {
 				}
 			});
 
+			test('escaped backslashes', () => {
+				deepStrictEqual([
+					'ls my\\\\ dir',
+					'echo C:\\\\\\\\Users',
+					'printf \'%s\\\\n\' a b',
+					'echo a \\\\\\nb',
+				].map(sanitizeFishHistoryCmd), [
+					'ls my\\ dir',
+					'echo C:\\\\Users',
+					'printf \'%s\\n\' a b',
+					'echo a \\\nb',
+				]);
+			});
 		});
 	});
 });

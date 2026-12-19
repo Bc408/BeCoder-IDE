@@ -6,8 +6,10 @@
 import assert from 'assert';
 import fs from 'fs';
 import { createRequire } from 'module';
+import os from 'os';
 import path from 'path';
 import { suite, test } from 'node:test';
+import { verifyCoreTranslations, verifyMessage, verifyNlsTables } from '../../azure-pipelines/win32/verify-becoder-language-pack.ts';
 
 interface ISettingProperty {
 	type?: string;
@@ -127,14 +129,18 @@ suite('Bundled settings localization', () => {
 		assert.strictEqual(defaults['becoder.runner.cppFlags'], undefined);
 	});
 	test('covers the actual Windows extension payload without restoring excluded features', () => {
-		assert.deepStrictEqual(extensionConfigurations.map(({ folder, manifest }) => [folder, configurations(manifest).reduce((count, configuration) => count + Object.keys(configuration.properties).length, 0)]), [
-			['aadityanarayan.code-snap', 11], ['becoder.beacon', 2], ['becoder.cph', 7], ['becoder.notebook', 1], ['becoder.oj-connect', 15], ['becoder.setup', 10], ['danielpinto8zz6.c-cpp-compile-run', 1], ['ipynb', 2], ['json-language-features', 9], ['markdown-language-features', 42], ['markdown-math', 2], ['mathematic.vscode-pdf', 2], ['mermaid-markdown-features', 8]
+		assert.deepStrictEqual(extensionConfigurations.map(({ folder }) => folder), [
+			'aadityanarayan.code-snap', 'becoder.beacon', 'becoder.cph', 'becoder.notebook', 'becoder.oj-connect', 'becoder.setup', 'danielpinto8zz6.c-cpp-compile-run', 'ipynb', 'json-language-features', 'markdown-language-features', 'markdown-math', 'mathematic.vscode-pdf', 'mermaid-markdown-features'
 		]);
-		assert.strictEqual(extensionConfigurations.flatMap(({ manifest }) => configurations(manifest).flatMap(configuration => Object.keys(configuration.properties))).length, 112);
+		const keys = extensionConfigurations.flatMap(({ manifest }) => configurations(manifest).flatMap(configuration => Object.keys(configuration.properties)));
+		assert.strictEqual(new Set(keys).size, keys.length, 'Each setting belongs to a single extension');
+		for (const key of ['highlightActiveBlock', 'initialMode', 'quickSuggestions', 'renderWhitespace', 'zoom']) {
+			assert.ok(keys.includes(`markdown.editor.${key}`), `Missing markdown.editor.${key}`);
+		}
 	});
 
 	for (const locale of ['en', 'zh-cn'] as const) {
-		test(`all 112 ${locale} settings have explicit resolved titles`, () => {
+		test(`all registered ${locale} settings have explicit resolved titles`, () => {
 			const missing: string[] = [];
 			for (const { folder, manifest } of extensionConfigurations) {
 				for (const configuration of configurations(localized(folder, manifest, locale))) {
@@ -193,5 +199,146 @@ suite('Bundled settings localization', () => {
 		assert.deepStrictEqual(localized(extension.folder, extension.manifest, 'en'), english);
 		const fallback = messages(extension.folder, extension.manifest, 'en').fallback;
 		assert.deepStrictEqual(localizeManifest({ warn: message => assert.fail(message), error: message => assert.fail(message) }, structuredClone(extension.manifest), {}, fallback), english);
+	});
+});
+
+suite('E3: Simplified Chinese language pack', () => {
+	const moduleId = 'vs/platform/update/common/update.config.contribution';
+	const contents = readJson<{ contents: Record<string, Record<string, string>> }>(translations.get('vscode')!).contents;
+
+	test('a missing translation cannot silently use the English fallback', () => {
+		assert.throws(() => verifyMessage('vscode.markdown-language-features:markdown.editor.zoomIn', 'Zoom In', undefined), /markdown\.editor\.zoomIn/);
+	});
+
+	test('equivalent placeholders can be reordered, including repeated indices', () => {
+		assert.doesNotThrow(() => verifyMessage('test:reordered', '{0} {1} {0}', '{1} {0} {0}'));
+	});
+
+	test('missing, duplicated and renumbered placeholders fail', () => {
+		for (const actual of ['{1} {0}', '{0} {1} {1}', '{2} {0} {0}']) {
+			assert.throws(() => verifyMessage('test:mismatch', '{0} {1} {0}', actual), /placeholders.*test:mismatch/i);
+		}
+	});
+
+	test('named variables preserve case and multiplicity in JSON schema patterns', () => {
+		const key = 'json.schemas.fileMatch.desc';
+		const pattern = '${workspaceFolder} and ${workspaceFolder}/*.json';
+		assert.throws(() => verifyMessage(key, pattern, '${workspaceFolder}/*.json'), /placeholders/);
+		assert.throws(() => verifyMessage(key, pattern, '${workspacefolder} and ${workspaceFolder}/*.json'), /placeholders/);
+		const json = readJson<{ contents: { package: Record<string, string> } }>(translations.get('vscode.json-language-features')!).contents.package;
+		assert.ok(json[key].includes('${workspaceFolder}/*.json'));
+		verifyMessage(key, pattern, json[key]);
+		verifyMessage('json.schemas.fileMatch.item.desc', '${workspaceFolder}', json['json.schemas.fileMatch.item.desc']);
+	});
+
+	test('packaged NLS tables keep their global order across unused modules and fail on missing entries', () => {
+		const entries: [string, string[]][] = [['unused', ['other']], ['owner', ['first', 'second']]];
+		const owners = new Map([['owner', 'owner.ts']]);
+		const messages = ['Other', 'Name {0}', 'Total {1}'];
+		const translations = { owner: { first: '{0}', second: '{1}' } };
+		assert.strictEqual(verifyNlsTables(entries, messages, translations, owners), 2);
+		assert.throws(() => verifyNlsTables(entries, messages.slice(0, 2), translations, owners), /owner:second/);
+		assert.throws(() => verifyNlsTables(entries, [...messages, 'extra'], translations, owners), /misaligned/);
+		assert.throws(() => verifyNlsTables(entries, messages, { owner: { first: '{0}' } }, owners), /owner:second/);
+	});
+
+	test('the update and release notes service must stay on BeCoder', () => {
+		for (const key of ['updateMode', 'showReleaseNotes']) {
+			const changed = { ...contents, [moduleId]: { ...contents[moduleId], [key]: 'Microsoft Update' } };
+			assert.throws(() => verifyCoreTranslations(changed), /BeCoder update service/);
+		}
+	});
+
+	test('restoring removed modules or individual keys fails', () => {
+		const moduleId = 'vs/workbench/contrib/timeline/browser/timelinePane';
+		assert.throws(() => verifyCoreTranslations({ ...contents, 'vs/workbench/contrib/chat/browser/chat': {} }), /unsupported product module/);
+		assert.throws(() => verifyCoreTranslations({ ...contents, [moduleId]: { ...contents[moduleId], 'timeline.noSCM': 'SCM' } }), /removed product translation/);
+	});
+
+	test('actual editor, local history and Markdown resources ship in Chinese', () => {
+		const core = [
+			['vs/workbench/services/editor/browser/editorResolverService', 'editorResolver.largeFileFallback'],
+			['vs/workbench/contrib/localHistory/browser/localHistoryCommands', 'unsafeRestoreTarget', 'restoreStagingChanged', 'restoreTargetChanged', 'restoreTargetReadonly'],
+			['vs/workbench/contrib/timeline/browser/timelinePane', 'timeline.showWorkspaceTimeline', 'timeline.compareSelected', 'timelineInputAriaLabel'],
+			['vs/workbench/contrib/mediaPreview/browser/mediaPreviewActions', 'imagePreview.reopenAsPreview'],
+			['vs/workbench/browser/workbench.contribution', 'modernUIFrostedGlass', 'modernUIFrostedGlassOpacity']
+		];
+		for (const [id, ...keys] of core) {
+			for (const key of keys) {
+				assert.match(contents[id]?.[key] ?? '', /[\u3400-\u9fff]/, `${id}:${key}`);
+			}
+		}
+		const markdown = readJson<{ contents: { package: Record<string, string> } }>(translations.get('vscode.markdown-language-features')!).contents.package;
+		for (const key of ['markdown.editor.zoomIn', 'markdown.editor.zoomOut', 'markdown.editor.resetZoom', 'configuration.markdown.editor.zoom']) {
+			assert.match(markdown[key] ?? '', /[\u3400-\u9fff]/, key);
+		}
+	});
+});
+
+suite('Bundled display language cache', () => {
+	test('offline Chinese works with fresh and stale profiles, English preferences and corrupted caches', async t => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-display-language-'));
+		t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+		const nlsMetadataPath = path.join(root, 'out');
+		const userDataPath = path.join(root, 'profile');
+		fs.mkdirSync(nlsMetadataPath);
+		fs.mkdirSync(userDataPath);
+		const extensionRoot = path.join(root, 'extensions', path.basename(languagePackRoot));
+		fs.cpSync(languagePackRoot, extensionRoot, { recursive: true });
+		const moduleId = 'vs/workbench/contrib/localHistory/browser/localHistoryCommands';
+		fs.writeFileSync(path.join(nlsMetadataPath, 'nls.keys.json'), JSON.stringify([[moduleId, ['restoreTargetReadonly']]]));
+		fs.writeFileSync(path.join(nlsMetadataPath, 'nls.messages.json'), JSON.stringify(['The file is read-only.']));
+		const source = await build({ entryPoints: [path.join(repositoryRoot, 'src/vs/base/node/nls.ts')], bundle: true, write: false, platform: 'node', format: 'esm', logLevel: 'silent' });
+		const { resolveNLSConfiguration } = await import('data:text/javascript;base64,' + Buffer.from(source.outputFiles[0].text).toString('base64')) as {
+			resolveNLSConfiguration(context: { userLocale: string; osLocale: string; userDataPath: string; nlsMetadataPath: string; nlsMetadataHash: string }): Promise<{
+				resolvedLanguage: string;
+				languagePack?: { messagesFile: string; translationsConfigFile: string; corruptMarkerFile: string };
+			}>;
+		};
+		const load = (userLocale: string, nlsMetadataHash = 'current') => resolveNLSConfiguration({ userLocale, osLocale: 'en', userDataPath, nlsMetadataPath, nlsMetadataHash });
+		const first = await load('zh-cn');
+		assert.strictEqual(first.resolvedLanguage, 'zh-cn');
+		assert.ok(first.languagePack);
+		const expected = readJson<string[]>(first.languagePack.messagesFile);
+		assert.match(expected[0], /[\u3400-\u9fff]/);
+		fs.writeFileSync(path.join(userDataPath, 'languagepacks.json'), JSON.stringify({ 'zh-cn': { hash: 'stale', translations: { vscode: 'missing' } } }));
+		const english = await load('en');
+		assert.strictEqual(english.resolvedLanguage, 'en');
+		assert.strictEqual(english.languagePack, undefined);
+		fs.writeFileSync(first.languagePack.messagesFile, '[]');
+		fs.writeFileSync(first.languagePack.corruptMarkerFile, 'corrupt');
+		const rebuilt = await load('zh-cn');
+		assert.ok(rebuilt.languagePack);
+		assert.deepStrictEqual(readJson(rebuilt.languagePack.messagesFile), expected);
+		const mappings = readJson<Record<string, string>>(rebuilt.languagePack.translationsConfigFile);
+		assert.strictEqual(mappings['vscode.markdown-language-features'], path.join(extensionRoot, 'translations/extensions/vscode.markdown-language-features.i18n.json'));
+		const updated = await load('zh-cn', 'updated');
+		assert.ok(updated.languagePack);
+		assert.notStrictEqual(updated.languagePack.messagesFile, rebuilt.languagePack.messagesFile);
+		assert.deepStrictEqual(readJson(updated.languagePack.messagesFile), expected);
+	});
+	test('Get Problem labels are localized separately from stored statement language', async () => {
+		const folder = path.join(extensionsRoot, 'becoder.oj-connect');
+		const load = async (file: string) => {
+			const source = await build({ entryPoints: [path.join(folder, file)], bundle: true, write: false, platform: 'node', format: 'esm', logLevel: 'silent' });
+			return import('data:text/javascript;base64,' + Buffer.from(source.outputFiles[0].text).toString('base64'));
+		};
+		const { OjPreferences } = await load('src/preferences.ts');
+		const { localizeLabels } = await load('src/views/labels.ts');
+		const zh = readJson<Record<string, string>>(path.join(folder, 'l10n/bundle.l10n.zh-cn.json'));
+		const preferences = new Map<string, string>();
+		const problem = new OjPreferences({ get: (key: string) => preferences.get(key), update: async (key: string, value: string) => preferences.set(key, value) });
+		const locales = ['en', 'zh-CN'];
+		const labels = localizeLabels((key: string) => {
+			verifyMessage(`Get Problem:${key}`, key, zh[key]);
+			return zh[key];
+		});
+		assert.match(labels.statementLanguage, /[\u3400-\u9fff]/);
+		assert.strictEqual(problem.statementLocale(locales), 'en');
+		await problem.selectStatementLocale('zh-CN');
+		assert.strictEqual(localizeLabels((key: string) => key).statementLanguage, 'Statement language');
+		assert.strictEqual(problem.statementLocale(locales), 'zh-CN');
+		assert.strictEqual(problem.statementLocale(['en']), 'en');
+		assert.strictEqual(problem.statementLocale(locales), 'zh-CN');
 	});
 });

@@ -24,6 +24,10 @@ class WebBrowserViewWorkbenchService implements IBrowserViewWorkbenchService {
 		return this._known;
 	}
 
+	async createDuplicate(): Promise<BrowserEditorInput> {
+		throw new Error('Integrated Browser is not available in web.');
+	}
+
 	async getPreferredGroup(preferredGroup?: PreferredGroup): Promise<PreferredGroup | undefined> {
 		return preferredGroup;
 	}

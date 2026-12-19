@@ -6,6 +6,7 @@
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import * as path from 'node:path';
+import { resolveMarkdownEditorPackage } from './markdownEditorPackage.mts';
 import type {
 	EditorCommandDefinition,
 	EditorCommandKeybinding,
@@ -44,6 +45,7 @@ interface CommandPaletteContribution extends GeneratedItem {
 
 interface PackageJson {
 	readonly contributes?: {
+		readonly configuration?: readonly { readonly properties: Readonly<Record<string, { readonly title?: string }>> }[];
 		readonly commands?: readonly Record<string, unknown>[];
 		readonly keybindings?: readonly Record<string, unknown>[];
 		readonly menus?: {
@@ -137,10 +139,14 @@ export function updatePackageJson(
 export function updatePackageNlsJson(
 	currentPackageNlsJson: PackageNlsJson,
 	commandDefinitions: readonly EditorCommandDefinition[],
+	manifest?: PackageJson,
 ): PackageNlsJsonUpdate {
+	// BeCoder setting titles share the markdown.editor.*.title namespace with generated commands.
+	const settingTitles = new Set(manifest?.contributes?.configuration?.flatMap(group => Object.values(group.properties).map(property => property.title)));
+	const isGenerated = (key: string) => !settingTitles.has(`%${key}%`) && isGeneratedCommandTitleLocalizationKey(key);
 	const currentEntries = Object.entries(currentPackageNlsJson);
-	const firstGeneratedIndex = currentEntries.findIndex(([key]) => isGeneratedCommandTitleLocalizationKey(key));
-	const manualEntries = currentEntries.filter(([key]) => !isGeneratedCommandTitleLocalizationKey(key));
+	const firstGeneratedIndex = currentEntries.findIndex(([key]) => isGenerated(key));
+	const manualEntries = currentEntries.filter(([key]) => !isGenerated(key));
 	const generatedEntries = commandDefinitions.map(command => [commandTitleLocalizationKey(command), {
 		message: command.title,
 		comment: [GENERATED_COMMAND_TITLE_COMMENT],
@@ -268,7 +274,7 @@ async function updateManifestFilesNow(mode: 'write' | 'check'): Promise<'unchang
 	const currentPackageNlsJson = JSON.parse(currentPackageNlsJsonText) as PackageNlsJson;
 	const commandDefinitions = await loadCommandDefinitions();
 	const packageJsonUpdate = updatePackageJson(currentPackageJson, commandDefinitions);
-	const packageNlsJsonUpdate = updatePackageNlsJson(currentPackageNlsJson, commandDefinitions);
+	const packageNlsJsonUpdate = updatePackageNlsJson(currentPackageNlsJson, commandDefinitions, currentPackageJson);
 	if (packageJsonUpdate.kind === 'unchanged' && packageNlsJsonUpdate.kind === 'unchanged') {
 		return 'unchanged';
 	}
@@ -330,7 +336,7 @@ export function debounceAsync<T>(callback: () => Promise<T>, delay: number): () 
 }
 
 async function loadCommandDefinitions(): Promise<readonly EditorCommandDefinition[]> {
-	const commandsUrl = import.meta.resolve('@vscode/markdown-editor/commands');
+	const { commandsUrl } = await resolveMarkdownEditorPackage();
 	const commandsPath = fileURLToPath(commandsUrl);
 	const version = (await stat(commandsPath)).mtimeMs;
 	const module = await import(`${commandsUrl}?version=${version}`) as {

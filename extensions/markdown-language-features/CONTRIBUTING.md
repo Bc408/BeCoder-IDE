@@ -1,6 +1,6 @@
 # Contributing
 
-This extension provides language features for working with Markdown files in vscode. This include the Markdown Preview, as well as IntelliSense, link validation, and other language features.
+This bundled BeCoder extension provides the Markdown preview, optional visual editor, IntelliSense and link validation.
 
 Almost all language features are implemented in the upstream [Markdown Language Service](https://github.com/microsoft/vscode-markdown-languageservice) and surfaced through the [Markdown Language Server](https://github.com/microsoft/vscode-markdown-languageserver), so many language feature changes belong in one of those repositories instead of this one.
 
@@ -18,11 +18,12 @@ src/
   markdownExtensions.ts  Reads `markdown.*` contributions from other extensions
 
 preview-src/             Frontend code that runs inside the preview webview
+markdown-editor-src/     Separate visual editor webview and RPC client
 notebook/                Notebook Markdown renderer source
 media/                   Default Markdown preview styles and scripts
 ```
 
-Build outputs are written to `out/` (desktop), `dist/` (web), and `notebook-out/` (notebook renderer).
+Build outputs are written to `out/` (desktop), `dist/` (web), `notebook-out/` (notebook renderer), and `markdown-editor-out/` (visual editor).
 
 ### Developing the Markdown editor
 
@@ -35,6 +36,8 @@ Build outputs are written to `out/` (desktop), `dist/` (web), and `notebook-out/
    The package exports files from `dist`, so VS Code does not consume its TypeScript sources directly. Run `pnpm build` once in `vscode-packages/vscode-team-tools/packages/markdown-editor`. For ongoing work, keep `pnpm dev` running there so `dist` stays up to date.
 
 3. **Point the extension at your local package**
+
+   Set `VSCODE_MARKDOWN_EDITOR_PATH` in the build process to the built package directory and run `npm run build-markdown-editor` in this extension. This selects the same package for manifest generation, the webview bundle and exported CSS. Invalid paths fail explicitly. Type checks still use the installed dependency. Clear the override to return to the locked version. The following npm options are alternatives for development against local types.
 
    **A. Use a `file:` dependency for a durable local setup**
 
@@ -70,11 +73,11 @@ Build outputs are written to `out/` (desktop), `dist/` (web), and `notebook-out/
 
    The output should be the local `vscode-packages/vscode-team-tools/packages/markdown-editor` directory.
 
-4. **Rebuild and run VS Code**
+4. **Rebuild and run BeCoder**
 
-   Source-built VS Code does not load `@vscode/markdown-editor` dynamically from `node_modules`. `esbuild.markdownEditor.mts` bundles it into `markdown-editor-out`, so keep both the package `pnpm dev` watcher and VS Code's **Ext - Build** task running. For a one-time build, run `npm run build-markdown-editor` in `extensions/markdown-language-features` after the package build completes.
+   Source-built BeCoder does not load `@vscode/markdown-editor` dynamically from `node_modules`. `esbuild.markdownEditor.mts` bundles it into `markdown-editor-out`, so keep both the package `pnpm dev` watcher and `npm run watch-markdown-editor` running. For a one-time build, run `npm run build-markdown-editor` in `extensions/markdown-language-features` after the package build completes.
 
-   Launch VS Code with the **Run VS Code** task. After the Markdown editor bundle is rebuilt, reload the development window or close and reopen the Markdown custom editor.
+   After the Markdown editor bundle is rebuilt, reload the development window or close and reopen the Markdown custom editor.
 
 5. **Update editor commands**
 
@@ -82,7 +85,21 @@ Build outputs are written to `out/` (desktop), `dist/` (web), and `notebook-out/
 
 ### Running tests
 
-You can run the VS Code extension tests by running the `Markdown Extension Tests` target in VS Code. This will run the tests under `./src/test`
+Run the following in `extensions/markdown-language-features`. Its own npm lock pins the visual editor package. The `@vscode/hubrpc` override applies only to the declared version of `@vscode/web-editors`; check the actual tree after changing either package.
+
+```sh
+npm ls @vscode/hubrpc --all
+npm run check-markdown-editor-package-json
+npm run test-markdown-editor-package-json
+npm run test-editor-title
+npm run test-markdown-editor-clipboard
+npm run typecheck-web
+npm run typecheck-markdown-editor
+npm run compile
+node --test ./scripts/markdownEditorPackage.test.mts ./scripts/codeBlockEditorPresentation.test.mts ./scripts/linkPresentationProvider.test.mts
+```
+
+From the repository root, `npm run test-extension -- -l markdown-language-features` runs extension host tests under `src/test`. The workbench editor resolver owns automatic size fallback and manual reopening. The document and webview share text history through `TextDocumentSync`. Test navigation against the synchronized text in both read and edit mode, including CRLF offsets, canceled previews and external changes. Media paste and rename must recheck their document state before applying a workspace edit.
 
 ### Updating the Markdown language service
 

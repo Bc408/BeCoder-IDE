@@ -3,29 +3,15 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { isProtectedExtensionId } from '../../../../platform/extensionManagement/common/extensionManagementUtil.js';
 import { ExtensionIdentifier, ExtensionIdentifierMap, IExtensionDescription } from '../../../../platform/extensions/common/extensions.js';
 import { localize } from '../../../../nls.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import * as semver from '../../../../base/common/semver/semver.js';
 import { Mutable } from '../../../../base/common/types.js';
 
-const protectedBeCoderBuiltinExtensions = new Set([
-	'llvm-vs-code-extensions.vscode-clangd',
-	'becoder.becoder-setup',
-	'becoder.runner',
-	'becoder.one-monokai',
-	'becoder.gcc-diagnostics',
-	'adpyke.codesnap',
-	'vscode.cpp',
-	'ms-ceintl.vscode-language-pack-zh-hans'
-]);
-
-function isProtectedBeCoderBuiltin(extension: IExtensionDescription | undefined): boolean {
-	return Boolean(extension?.isBuiltin && protectedBeCoderBuiltinExtensions.has(ExtensionIdentifier.toKey(extension.identifier)));
-}
-
 // TODO: @sandy081 merge this with deduping in extensionsScannerService.ts
-export function dedupExtensions(system: IExtensionDescription[], user: IExtensionDescription[], workspace: IExtensionDescription[], development: IExtensionDescription[], logService: ILogService): IExtensionDescription[] {
+export function dedupExtensions(system: IExtensionDescription[], user: IExtensionDescription[], workspace: IExtensionDescription[], development: IExtensionDescription[], logService: ILogService, protectedExtensions: readonly string[] | undefined): IExtensionDescription[] {
 	const result = new ExtensionIdentifierMap<IExtensionDescription>();
 	system.forEach((systemExtension) => {
 		const extension = result.get(systemExtension.identifier);
@@ -35,12 +21,12 @@ export function dedupExtensions(system: IExtensionDescription[], user: IExtensio
 		result.set(systemExtension.identifier, systemExtension);
 	});
 	user.forEach((userExtension) => {
+		if (isProtectedExtensionId(userExtension.identifier.value, protectedExtensions)) {
+			logService.warn(`Skipping extension ${userExtension.extensionLocation.path} because BeCoder protects its builtin ${ExtensionIdentifier.toKey(userExtension.identifier)}.`);
+			return;
+		}
 		const extension = result.get(userExtension.identifier);
 		if (extension) {
-			if (isProtectedBeCoderBuiltin(extension)) {
-				logService.warn(`Skipping extension ${userExtension.extensionLocation.path} because BeCoder protects its builtin ${ExtensionIdentifier.toKey(extension.identifier)}.`);
-				return;
-			}
 			if (extension.isBuiltin) {
 				if (semver.gte(extension.version, userExtension.version)) {
 					logService.warn(`Skipping extension ${userExtension.extensionLocation.path} in favour of the builtin extension ${extension.extensionLocation.path}.`);
@@ -58,12 +44,12 @@ export function dedupExtensions(system: IExtensionDescription[], user: IExtensio
 		result.set(userExtension.identifier, userExtension);
 	});
 	workspace.forEach(workspaceExtension => {
+		if (isProtectedExtensionId(workspaceExtension.identifier.value, protectedExtensions)) {
+			logService.warn(`Skipping workspace extension ${workspaceExtension.extensionLocation.path} because BeCoder protects its builtin ${ExtensionIdentifier.toKey(workspaceExtension.identifier)}.`);
+			return;
+		}
 		const extension = result.get(workspaceExtension.identifier);
 		if (extension) {
-			if (isProtectedBeCoderBuiltin(extension)) {
-				logService.warn(`Skipping workspace extension ${workspaceExtension.extensionLocation.path} because BeCoder protects its builtin ${ExtensionIdentifier.toKey(extension.identifier)}.`);
-				return;
-			}
 			logService.warn(localize('overwritingWithWorkspaceExtension', "Overwriting {0} with Workspace Extension {1}.", extension.extensionLocation.fsPath, workspaceExtension.extensionLocation.fsPath));
 		}
 		result.set(workspaceExtension.identifier, workspaceExtension);

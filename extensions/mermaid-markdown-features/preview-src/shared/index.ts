@@ -8,6 +8,7 @@ import zenuml from '@mermaid-js/mermaid-zenuml';
 import mermaid, { MermaidConfig } from 'mermaid';
 import { iconPacks } from './iconPackConfig';
 import { ClickDragMode, MermaidExtensionConfig, ShowControlsMode } from './config';
+import { subgraphTitleMargin } from './subgraphTitles';
 import { vsCodeMermaidTheme, VsCodeMermaidThemeTracker } from './vsCodeTheme';
 
 /**
@@ -99,20 +100,20 @@ function renderMermaidElement(
 				// Catch any parsing errors
 				await mermaid.parse(source);
 				if (signal.aborted) {
-					throw new DOMException('Aborted', 'AbortError');
+					return;
 				}
 
 				//  Render the diagram
 				const renderResult = await mermaid.render(diagramId, source);
 				if (signal.aborted) {
-					throw new DOMException('Aborted', 'AbortError');
+					return;
 				}
 
 				writeOut(mermaidContainer, renderResult.svg, false);
 				renderResult.bindFunctions?.(mermaidContainer);
 			} catch (error) {
-				if (isAbortError(error)) {
-					throw error;
+				if (signal.aborted || isAbortError(error)) {
+					return;
 				}
 
 				// Keep a malformed diagram local to its block so the rest of the document still renders.
@@ -128,6 +129,10 @@ export async function renderMermaidBlocksInElement(
 	writeOut: (mermaidContainer: HTMLElement, content: string, contentHash: string, isError: boolean) => void,
 	signal: AbortSignal,
 ): Promise<void> {
+	if (signal.aborted) {
+		return;
+	}
+
 	// Track used IDs for this render pass
 	const usedIds = new Set<string>();
 
@@ -192,6 +197,7 @@ export function buildMermaidConfig(
 ): MermaidConfig {
 	return {
 		startOnLoad: false,
+		flowchart: { subGraphTitleMargin: { ...subgraphTitleMargin } },
 		...vsCodeThemeTracker.resolveMermaidTheme(extensionConfig),
 	};
 }

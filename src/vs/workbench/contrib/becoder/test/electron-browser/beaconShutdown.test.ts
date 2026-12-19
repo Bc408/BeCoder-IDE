@@ -8,10 +8,11 @@ import { Event } from '../../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IMainProcessService } from '../../../../../platform/ipc/common/mainProcessService.js';
-import { ILogService } from '../../../../../platform/log/common/log.js';
+import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
 import { BeforeShutdownEvent, ILifecycleService, ShutdownReason } from '../../../../services/lifecycle/common/lifecycle.js';
+import { UnattendedRestartService } from '../../../../services/lifecycle/common/unattendedRestart.js';
 import { BeaconContextContribution } from '../../electron-browser/beaconContext.contribution.js';
 
 suite('Beacon window shutdown', () => {
@@ -27,6 +28,7 @@ suite('Beacon window shutdown', () => {
 			{ onWillStop: Event.None, onDidChangeExtensionsStatus: Event.None } as unknown as IExtensionService,
 			{ onBeforeShutdown: (listener: typeof before) => { before = listener; return { dispose() { } }; } } as unknown as ILifecycleService,
 			{ error: (_message: string, error: unknown) => errors.push(error) } as unknown as ILogService,
+			new UnattendedRestartService(disposables.add(new NullLogService())),
 			{ error: (message: string) => notices.push(message) } as unknown as INotificationService
 		));
 		const attempt = () => {

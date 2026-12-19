@@ -7,6 +7,7 @@ import assert from 'assert';
 import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
+import * as sinon from 'sinon';
 import { Schemas } from '../../../../base/common/network.js';
 import * as path from '../../../../base/common/path.js';
 import * as platform from '../../../../base/common/platform.js';
@@ -22,7 +23,7 @@ import { OPTIONS, parseArgs } from '../../../environment/node/argv.js';
 import { HotExitConfiguration } from '../../../files/common/files.js';
 import { ConsoleMainLogger } from '../../../log/common/log.js';
 import product from '../../../product/common/product.js';
-import { IFolderBackupInfo, isFolderBackupInfo, IWorkspaceBackupInfo } from '../../common/backup.js';
+import { IFolderBackupInfo, isFolderBackupInfo, IWorkspaceBackupInfo, WORKING_COPY_BACKUP_TEMP_FILE_SUFFIX } from '../../common/backup.js';
 import { IWorkspaceIdentifier } from '../../../workspace/common/workspace.js';
 import { InMemoryTestStateMainService } from '../../../test/electron-main/workbenchTestServices.js';
 import { LogService } from '../../../log/common/logService.js';
@@ -212,6 +213,90 @@ flakySuite('BackupMainService', () => {
 		assert.strictEqual(service.getEmptyWindowBackups().length, 1);
 	});
 
+	test('service ignores abandoned temporary backups on startup', async () => {
+		const backupFolder = service.toBackupPath(fooFile);
+		const fileBackups = path.join(backupFolder, Schemas.file);
+		fs.mkdirSync(fileBackups, { recursive: true });
+		fs.writeFileSync(path.join(fileBackups, `partial${WORKING_COPY_BACKUP_TEMP_FILE_SUFFIX}`), 'partial');
+		service.registerFolderBackup(toFolderBackupInfo(fooFile));
+		await service.initialize();
+
+		assert.deepStrictEqual({
+			folders: service.testGetFolderBackups(),
+			emptyWindows: service.getEmptyWindowBackups(),
+		}, { folders: [], emptyWindows: [] });
+	});
+
+	test('B1 backup - startup retains unowned entries without reporting them as drafts', async () => {
+		const roots = [
+			service.registerFolderBackup(toFolderBackupInfo(existingTestFolder1)),
+			service.registerWorkspaceBackup(toWorkspaceBackupInfo(barFile.fsPath)),
+			service.registerEmptyWindowBackup({ backupFolder: 'empty' }),
+		];
+		for (const root of roots) {
+			const foreign = path.join(root, Schemas.file, `hash${WORKING_COPY_BACKUP_TEMP_FILE_SUFFIX}`);
+			await fs.promises.mkdir(foreign, { recursive: true });
+			await fs.promises.writeFile(path.join(foreign, 'unrelated.txt'), 'preserve');
+		}
+		await service.initialize();
+		assert.deepStrictEqual(await service.getDirtyWorkspaces(), []);
+		assert.deepStrictEqual(service.getEmptyWindowBackups(), []);
+		for (const root of roots) {
+			assert.strictEqual(await fs.promises.readFile(path.join(root, Schemas.file, `hash${WORKING_COPY_BACKUP_TEMP_FILE_SUFFIX}`, 'unrelated.txt'), 'utf8'), 'preserve');
+		}
+	});
+
+	test('B1 backup - invalid metadata cannot point startup cleanup outside the backup home', async () => {
+		const outside = path.join(testDir, 'outside');
+		await fs.promises.mkdir(outside);
+		writeWorkspacesMetadata(JSON.stringify({ workspaces: [], folders: [], emptyWindows: [{ backupFolder: '../outside' }] }));
+		await service.initialize();
+		assert.deepStrictEqual(service.getEmptyWindowBackups(), []);
+		assert.ok(fs.existsSync(outside));
+	});
+
+	test('B1 backup - unreadable drafts are not opened but remain discoverable at the next startup', async () => {
+		const info = { backupFolder: 'locked' };
+		const root = service.registerEmptyWindowBackup(info);
+		await createBackupFolder(root);
+		const readdir = Promises.readdir;
+		const read = sinon.stub(Promises, 'readdir').get(() => async (folder: string, options?: { withFileTypes: true }) => {
+			if (folder === path.join(root, Schemas.file)) {
+				throw Object.assign(new Error('locked'), { code: 'EACCES' });
+			}
+			return options ? readdir(folder, options) : readdir(folder);
+		});
+		try {
+			await service.initialize();
+			assert.deepStrictEqual(service.getEmptyWindowBackups(), []);
+		} finally {
+			read.restore();
+		}
+		await service.initialize();
+		assert.deepStrictEqual(service.getEmptyWindowBackups(), [info]);
+		assert.strictEqual(await fs.promises.readFile(path.join(root, Schemas.file, 'foo.txt'), 'utf8'), 'Hello');
+	});
+
+	test('B1 backup - startup cannot remove data arriving between enumeration and empty directory cleanup', async () => {
+		const root = service.registerEmptyWindowBackup({ backupFolder: 'incoming' });
+		await fs.promises.mkdir(root);
+		const incoming = path.join(root, 'other.txt');
+		const readdir = Promises.readdir;
+		const read = sinon.stub(Promises, 'readdir').get(() => async (folder: string, options?: { withFileTypes: true }) => {
+			const entries = options ? await readdir(folder, options) : await readdir(folder);
+			if (folder === root) {
+				await fs.promises.writeFile(incoming, 'arrived');
+			}
+			return entries;
+		});
+		try {
+			await service.initialize();
+		} finally {
+			read.restore();
+		}
+		assert.strictEqual(await fs.promises.readFile(incoming, 'utf8'), 'arrived');
+	});
+
 	test('service validates backup workspaces on startup and cleans up (root workspaces)', async function () {
 
 		// 1) backup workspace path does not exist
@@ -255,6 +340,50 @@ flakySuite('BackupMainService', () => {
 		await service.initialize();
 		assert.strictEqual(service.testGetWorkspaceBackups().length, 0);
 		assert.strictEqual(service.getEmptyWindowBackups().length, 1);
+	});
+
+	for (const failure of ['preserve', 'migrate']) {
+		test(`B1 backup - a failed ${failure} rename does not switch workspace identity or orphan the other draft`, async () => {
+			const source = service.registerFolderBackup(toFolderBackupInfo(existingTestFolder1));
+			await ensureFolderExists(existingTestFolder1);
+			const targetInfo = toWorkspaceBackupInfo(path.join(testDir, 'other.code-workspace'));
+			const target = service.toBackupPath(targetInfo.workspace.id);
+			await createBackupFolder(target);
+			await fs.promises.writeFile(path.join(target, Schemas.file, 'foo.txt'), 'other');
+			const rename = fs.promises.rename;
+			const blocked = sinon.stub(fs.promises, 'rename').callsFake(async (from, to) => {
+				if (from === (failure === 'preserve' ? target : source)) {
+					throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+				}
+				return rename(from, to);
+			});
+			try {
+				await assert.rejects(service.registerWorkspaceBackup(targetInfo, source), /locked/);
+			} finally {
+				blocked.restore();
+			}
+			assert.deepStrictEqual(readWorkspacesMetadata().workspaces, []);
+			assert.deepStrictEqual(service.testGetWorkspaceBackups(), []);
+			await service.initialize();
+			assertEqualFolderInfos(service.testGetFolderBackups(), [toFolderBackupInfo(existingTestFolder1)]);
+			assert.strictEqual(await fs.promises.readFile(path.join(source, Schemas.file, 'foo.txt'), 'utf8'), 'Hello');
+			const empty = service.getEmptyWindowBackups();
+			assert.strictEqual(empty.length, failure === 'preserve' ? 0 : 1);
+			const preserved = failure === 'preserve' ? target : service.toBackupPath(empty[0].backupFolder);
+			assert.strictEqual(await fs.promises.readFile(path.join(preserved, Schemas.file, 'foo.txt'), 'utf8'), 'other');
+		});
+	}
+
+	test('B1 backup - only a missing source qualifies as an empty migration', async () => {
+		const targetInfo = toWorkspaceBackupInfo(barFile.fsPath);
+		const source = service.toBackupPath('bad-source');
+		await fs.promises.writeFile(source, 'unrelated');
+		await assert.rejects(service.registerWorkspaceBackup(targetInfo, source));
+		assert.deepStrictEqual(service.testGetWorkspaceBackups(), []);
+		assert.strictEqual(await fs.promises.readFile(source, 'utf8'), 'unrelated');
+		const target = await service.registerWorkspaceBackup(targetInfo, service.toBackupPath('missing'));
+		assert.strictEqual(target, service.toBackupPath(targetInfo.workspace.id));
+		assert.deepStrictEqual(service.testGetWorkspaceBackups(), [targetInfo]);
 	});
 
 	test('service supports to migrate backup data from another location', async () => {

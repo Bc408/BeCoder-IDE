@@ -38,12 +38,15 @@ suite('WebviewViewPane', () => {
 		const activityEvents: string[] = [];
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		instantiationService.stub(IViewDescriptorService, new TestViewDescriptorService());
-		instantiationService.stub(IActivityService, new class extends mock<IActivityService>() {
-			override showViewActivity(viewId: string) {
+		const activityService = {
+			onDidChangeViewTitleBadge: Event.None,
+			getViewTitleBadge() { return undefined; },
+			showViewActivity(viewId: string) {
 				activityEvents.push(`show:${viewId}`);
 				return toDisposable(() => activityEvents.push(`dispose:${viewId}`));
 			}
-		});
+		};
+		instantiationService.stub(IActivityService, activityService);
 		instantiationService.stub(IViewsService, new TestViewsService());
 		instantiationService.stub(IWebviewService, new class extends mock<IWebviewService>() { });
 		instantiationService.stub(IWebviewViewService, new class extends mock<IWebviewViewService>() {

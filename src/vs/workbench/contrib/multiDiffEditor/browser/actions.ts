@@ -9,6 +9,8 @@ import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { URI } from '../../../../base/common/uri.js';
 import { Categories } from '../../../../platform/action/common/actionCommonCategories.js';
 import { Selection } from '../../../../editor/common/core/selection.js';
+import { MULTI_DIFF_EDITOR_SYNC_SPLIT_VIEW_SETTING } from '../../../../editor/common/multiDiffEditor.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
 import { ILanguageService } from '../../../../editor/common/languages/language.js';
 import { IModelService } from '../../../../editor/common/services/model.js';
@@ -264,5 +266,33 @@ export class ExpandAllAction extends Action2 {
 			const viewModel = await editor.getViewModel();
 			viewModel.expandAll();
 		}
+	}
+}
+
+export class ToggleSyncSplitViewAction extends Action2 {
+	static readonly ID = 'multiDiffEditor.toggleSyncSplitView';
+	static readonly TITLE = localize2('resizeAllDiffsTogether', "Resize All Diffs Together");
+	static readonly TOGGLED = ContextKeyExpr.equals(`config.${MULTI_DIFF_EDITOR_SYNC_SPLIT_VIEW_SETTING}`, true);
+
+	constructor() {
+		super({
+			id: ToggleSyncSplitViewAction.ID,
+			title: ToggleSyncSplitViewAction.TITLE,
+			toggled: ToggleSyncSplitViewAction.TOGGLED,
+			menu: {
+				id: MenuId.EditorTitle,
+				group: '1_diff',
+				order: 20,
+				when: ContextKeyExpr.and(
+					ActiveEditorContext.isEqualTo(MultiDiffEditor.ID),
+					ContextKeyExpr.notEquals('config.diffEditor.renderSideBySide', false),
+				),
+			},
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const configurationService = accessor.get(IConfigurationService);
+		await configurationService.updateValue(MULTI_DIFF_EDITOR_SYNC_SPLIT_VIEW_SETTING, !configurationService.getValue<boolean>(MULTI_DIFF_EDITOR_SYNC_SPLIT_VIEW_SETTING));
 	}
 }

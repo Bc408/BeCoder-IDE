@@ -20,7 +20,10 @@ import { IThemeService, Themable } from '../../../../platform/theme/common/theme
 import { isTemporaryWorkspace, IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { CodeDataTransfers, containsDragType, Extensions as DragAndDropExtensions, IDragAndDropContributionRegistry, LocalSelectionTransfer } from '../../../../platform/dnd/browser/dnd.js';
 import { DraggedEditorGroupIdentifier, DraggedEditorIdentifier, extractTreeDropData, ResourcesDropHandler } from '../../dnd.js';
-import { IEditorGroupsView, IEditorGroupView, prepareMoveCopyEditors } from './editor.js';
+import { EditorInput } from '../../../common/editor/editorInput.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+import { getEditorsTransferVeto, showEditorTransferVeto } from './editorTransferVeto.js';
+import { GroupTransferKind, IEditorGroupsView, IEditorGroupView, prepareMoveCopyEditors } from './editor.js';
 import { EditorInputCapabilities, IEditorIdentifier, IUntypedEditorInput } from '../../../common/editor.js';
 import { EDITOR_DRAG_AND_DROP_BACKGROUND, EDITOR_DROP_INTO_PROMPT_BACKGROUND, EDITOR_DROP_INTO_PROMPT_BORDER, EDITOR_DROP_INTO_PROMPT_FOREGROUND } from '../../../common/theme.js';
 import { GroupDirection, IEditorDropTargetDelegate, IEditorGroup, IEditorGroupsService, IMergeGroupOptions, MergeGroupMode } from '../../../services/editor/common/editorGroupsService.js';
@@ -64,6 +67,7 @@ class DropOverlay extends Themable {
 	constructor(
 		private readonly groupView: IEditorGroupView,
 		private readonly supportsSplitting: boolean,
+		@IDialogService private readonly dialogService: IDialogService,
 		@IThemeService themeService: IThemeService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
@@ -87,6 +91,7 @@ class DropOverlay extends Themable {
 		// Container
 		const container = this.container = $('div', { id: DropOverlay.OVERLAY_ID });
 		container.style.top = `${overlayOffsetHeight}px`;
+		container.style.height = `calc(100% - ${overlayOffsetHeight}px)`;
 
 		// Parent
 		this.groupView.element.appendChild(container);
@@ -141,58 +146,64 @@ class DropOverlay extends Themable {
 		}
 	}
 
+	update(e: DragEvent): void {
+		if (this.enableDropIntoEditor && isDragIntoEditorEvent(e)) {
+			this.dispose();
+			return;
+		}
+
+		const isDraggingGroup = this.groupTransfer.hasData(DraggedEditorGroupIdentifier.prototype);
+		const isDraggingEditor = this.editorTransfer.hasData(DraggedEditorIdentifier.prototype);
+
+		// Update the dropEffect to "copy" if there is no local data to be dragged because
+		// in that case we can only copy the data into and not move it from its source
+		if (!isDraggingEditor && !isDraggingGroup && e.dataTransfer) {
+			e.dataTransfer.dropEffect = 'copy';
+		}
+
+		// Find out if operation is valid
+		let isCopy = true;
+		if (isDraggingGroup) {
+			isCopy = this.isCopyOperation(e);
+		} else if (isDraggingEditor) {
+			const data = this.editorTransfer.getData(DraggedEditorIdentifier.prototype);
+			if (Array.isArray(data) && data.length > 0) {
+				isCopy = this.isCopyOperation(e, data[0].identifier);
+			}
+		}
+
+		if (!isCopy) {
+			const sourceGroupView = this.findSourceGroupView();
+			if (sourceGroupView === this.groupView) {
+				if (isDraggingGroup || (isDraggingEditor && sourceGroupView.count < 2)) {
+					this.hideOverlay();
+					return; // do not allow to drop group/editor on itself if this results in an empty group
+				}
+			}
+		}
+
+		// Position overlay and conditionally enable or disable
+		// editor group splitting support based on setting and
+		// keymodifiers used.
+		let splitOnDragAndDrop = this.supportsSplitting && !!this.groupView.groupsView.partOptions.splitOnDragAndDrop;
+		if (this.supportsSplitting && this.isToggleSplitOperation(e)) {
+			splitOnDragAndDrop = !splitOnDragAndDrop;
+		}
+		const container = assertReturnsDefined(this.container);
+		const bounds = container.getBoundingClientRect();
+		const x = bounds.width ? (e.clientX - bounds.left) * container.clientWidth / bounds.width : e.offsetX;
+		const y = bounds.height ? (e.clientY - bounds.top) * container.clientHeight / bounds.height : e.offsetY;
+		this.positionOverlay(x, y, isDraggingGroup, splitOnDragAndDrop);
+
+		// Make sure to stop any running cleanup scheduler to remove the overlay
+		if (this.cleanupOverlayScheduler.isScheduled()) {
+			this.cleanupOverlayScheduler.cancel();
+		}
+	}
+
 	private registerListeners(container: HTMLElement): void {
 		this._register(new DragAndDropObserver(container, {
-			onDragOver: e => {
-				if (this.enableDropIntoEditor && isDragIntoEditorEvent(e)) {
-					this.dispose();
-					return;
-				}
-
-				const isDraggingGroup = this.groupTransfer.hasData(DraggedEditorGroupIdentifier.prototype);
-				const isDraggingEditor = this.editorTransfer.hasData(DraggedEditorIdentifier.prototype);
-
-				// Update the dropEffect to "copy" if there is no local data to be dragged because
-				// in that case we can only copy the data into and not move it from its source
-				if (!isDraggingEditor && !isDraggingGroup && e.dataTransfer) {
-					e.dataTransfer.dropEffect = 'copy';
-				}
-
-				// Find out if operation is valid
-				let isCopy = true;
-				if (isDraggingGroup) {
-					isCopy = this.isCopyOperation(e);
-				} else if (isDraggingEditor) {
-					const data = this.editorTransfer.getData(DraggedEditorIdentifier.prototype);
-					if (Array.isArray(data) && data.length > 0) {
-						isCopy = this.isCopyOperation(e, data[0].identifier);
-					}
-				}
-
-				if (!isCopy) {
-					const sourceGroupView = this.findSourceGroupView();
-					if (sourceGroupView === this.groupView) {
-						if (isDraggingGroup || (isDraggingEditor && sourceGroupView.count < 2)) {
-							this.hideOverlay();
-							return; // do not allow to drop group/editor on itself if this results in an empty group
-						}
-					}
-				}
-
-				// Position overlay and conditionally enable or disable
-				// editor group splitting support based on setting and
-				// keymodifiers used.
-				let splitOnDragAndDrop = this.supportsSplitting && !!this.groupView.groupsView.partOptions.splitOnDragAndDrop;
-				if (this.supportsSplitting && this.isToggleSplitOperation(e)) {
-					splitOnDragAndDrop = !splitOnDragAndDrop;
-				}
-				this.positionOverlay(e.offsetX, e.offsetY, isDraggingGroup, splitOnDragAndDrop);
-
-				// Make sure to stop any running cleanup scheduler to remove the overlay
-				if (this.cleanupOverlayScheduler.isScheduled()) {
-					this.cleanupOverlayScheduler.cancel();
-				}
-			},
+			onDragOver: e => this.update(e),
 
 			onDragLeave: e => this.dispose(),
 			onDragEnd: e => this.dispose(),
@@ -270,6 +281,15 @@ class DropOverlay extends Themable {
 				const sourceGroup = this.editorGroupService.getGroup(data[0].identifier);
 				if (sourceGroup) {
 					if (typeof splitDirection !== 'number' && sourceGroup === this.groupView) {
+						this.groupTransfer.clearData(DraggedEditorGroupIdentifier.prototype);
+						return;
+					}
+
+					// Into another part only when its editors can go there, before any group is added or moved. A split copies the
+					// group with its editors themselves (see `copyGroup`), so all are asked; a merge copies each editor
+					const kind = typeof splitDirection === 'number' ? (this.isCopyOperation(event) ? GroupTransferKind.CopyGroup : GroupTransferKind.MoveGroup) : GroupTransferKind.Merge;
+					if (this.isTransferVetoed(sourceGroup.editors, sourceGroup, this.isCopyOperation(event) && kind === GroupTransferKind.Merge, kind)) {
+						this.groupTransfer.clearData(DraggedEditorGroupIdentifier.prototype);
 						return;
 					}
 
@@ -311,13 +331,26 @@ class DropOverlay extends Themable {
 
 				const sourceGroup = this.editorGroupService.getGroup(firstDraggedEditor.groupId);
 				if (sourceGroup) {
+					if (draggedEditors.some(({ identifier }) => identifier.groupId !== sourceGroup.id || !sourceGroup.editors.includes(identifier.editor))) {
+						this.editorTransfer.clearData(DraggedEditorIdentifier.prototype);
+						return;
+					}
 					const copyEditor = this.isCopyOperation(event, firstDraggedEditor);
 					let targetGroup: IEditorGroup | undefined = undefined;
 
 					// Optimization: if we move the last editor of an editor group
 					// and we are configured to close empty editor groups, we can
 					// rather move the entire editor group according to the direction
-					if (this.groupView.groupsView.partOptions.closeEmptyGroups && sourceGroup.count === 1 && typeof splitDirection === 'number' && !copyEditor) {
+					const moveGroup = this.groupView.groupsView.partOptions.closeEmptyGroups && sourceGroup.count === 1 && typeof splitDirection === 'number' && !copyEditor;
+
+					// Into another part only when the dragged editors can go there, before any group is added or moved
+					const kind = moveGroup ? GroupTransferKind.MoveGroup : typeof splitDirection === 'number' ? GroupTransferKind.AddGroup : GroupTransferKind.Merge;
+					if (this.isTransferVetoed(draggedEditors.map(editor => editor.identifier.editor), sourceGroup, copyEditor, kind)) {
+						this.editorTransfer.clearData(DraggedEditorIdentifier.prototype);
+						return;
+					}
+
+					if (moveGroup) {
 						targetGroup = this.editorGroupService.moveGroup(sourceGroup, this.groupView, splitDirection);
 					}
 
@@ -325,10 +358,11 @@ class DropOverlay extends Themable {
 					else {
 						targetGroup = ensureTargetGroup();
 						if (sourceGroup === targetGroup) {
+							this.editorTransfer.clearData(DraggedEditorIdentifier.prototype);
 							return;
 						}
 
-						const editorsWithOptions = prepareMoveCopyEditors(this.groupView, draggedEditors.map(editor => editor.identifier.editor));
+						const editorsWithOptions = prepareMoveCopyEditors(sourceGroup, draggedEditors.map(editor => editor.identifier.editor));
 						if (!copyEditor) {
 							sourceGroup.moveEditors(editorsWithOptions, targetGroup);
 						} else {
@@ -369,6 +403,26 @@ class DropOverlay extends Themable {
 			const dropHandler = this.instantiationService.createInstance(ResourcesDropHandler, { allowWorkspaceOpen: !isWeb || isTemporaryWorkspace(this.contextService.getWorkspace()) });
 			dropHandler.handleDrop(event, getWindow(this.groupView.element), () => ensureTargetGroup(), targetGroup => targetGroup?.focus());
 		}
+	}
+
+	/**
+	 * Whether `editors` of `sourceGroup`, dropped into another part, cannot go there, telling the user why. A group of
+	 * the part they are dropped in stands for the group a split adds.
+	 */
+	private isTransferVetoed(editors: readonly EditorInput[], sourceGroup: IEditorGroup, copy: boolean, kind: GroupTransferKind): boolean {
+
+		// Where the operation puts them, such as the main window for a group added to a compact auxiliary window
+		const target = this.groupView.groupsView.getTransferTarget?.(kind, sourceGroup.id, this.groupView) ?? this.groupView;
+		if (this.editorGroupService.getPart(sourceGroup) === this.editorGroupService.getPart(target)) {
+			return false;
+		}
+		const veto = getEditorsTransferVeto(editors, sourceGroup.id, target.id, { copy, acrossWindows: sourceGroup.windowId !== target.windowId });
+		if (veto) {
+			showEditorTransferVeto(this.dialogService, veto);
+			return true;
+		}
+
+		return false;
 	}
 
 	private isCopyOperation(e: DragEvent, draggedEditor?: IEditorIdentifier): boolean {
@@ -656,6 +710,7 @@ export class EditorDropTarget extends Themable {
 				const targetGroupView = this.findTargetGroupView(target);
 				if (targetGroupView) {
 					this._overlay = this.instantiationService.createInstance(DropOverlay, targetGroupView, this.delegate.supportsSplitting !== false);
+					this._overlay.update(event);
 				}
 			}
 		}

@@ -534,11 +534,16 @@ export class BrowserEditor extends EditorPane {
 
 	override async setInput(input: BrowserEditorInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
 		await super.setInput(input, options, context, token);
-		if (token.isCancellationRequested) {
+		if (token.isCancellationRequested || this.input !== input) {
 			return;
 		}
 
 		this._inputDisposables.clear();
+		if (this._model && this._model !== input.model) {
+			// Do not retain the previous page, dialogs or focus while resolving the new input.
+			this._model = undefined;
+			this._onDidChangeModel.fire({ model: undefined, isNew: false });
+		}
 
 		let model = input.model;
 		const isNew = !model;
@@ -592,7 +597,7 @@ export class BrowserEditor extends EditorPane {
 		this._inputDisposables.add(model.onDidChangeFocus(({ focused }) => {
 			// When the view gets focused, make sure the editor reports that it has focus,
 			// but focus is removed from the workbench.
-			if (focused) {
+			if (focused && this.isVisible() && this._model === model && model.visible) {
 				this._onDidFocus?.fire();
 				this.ensureBrowserFocus();
 			}
@@ -623,6 +628,9 @@ export class BrowserEditor extends EditorPane {
 	 * Make the browser container the active element without moving focus from the browser view.
 	 */
 	ensureBrowserFocus(): void {
+		if (!this.isVisible()) {
+			return;
+		}
 		originalHtmlElementFocus.call(this._browserContainer);
 		this.window.document.getSelection()?.removeAllRanges();
 	}

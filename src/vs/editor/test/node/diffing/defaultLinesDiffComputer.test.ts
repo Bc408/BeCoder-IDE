@@ -12,6 +12,18 @@ import { MyersDiffAlgorithm } from '../../../common/diff/defaultLinesDiffCompute
 import { DynamicProgrammingDiffing } from '../../../common/diff/defaultLinesDiffComputer/algorithms/dynamicProgrammingDiffing.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { ArrayText } from '../../../common/core/text/abstractText.js';
+import { DefaultLinesDiffComputer } from '../../../common/diff/defaultLinesDiffComputer/defaultLinesDiffComputer.js';
+
+suite('B5 DefaultLinesDiffComputer', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('move detection does not throw when a move starts in the first line of only one side', () => {
+		const original = ['\t\t\t\t// ignore', '\t\t\t}', '\t}', '\t\tthis._recommendations = [];', '\t\tthis._ignoredRecommendations = [];', '\t\t\t\t\t}'];
+		const modified = ['\t\tthis._recommendations = [];', '\t\tthis._ignoredRecommendations = [];', '', '\t\t\t\t// ignore', '\t\t\t}', '\t\t}'];
+		const diff = new DefaultLinesDiffComputer().computeDiff(original, modified, { ignoreTrimWhitespace: false, maxComputationTimeMs: 0, computeMoves: true });
+		assert.deepStrictEqual(diff.moves, []);
+	});
+});
 
 suite('myers', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();

@@ -517,7 +517,7 @@ if ($displayLanguage.default -ne 'zh-cn' -or
 
 $cppExtensionPath = Join-Path $appPath 'extensions\cpp'
 $cppGrammar = Get-Content -LiteralPath (Join-Path $cppExtensionPath 'syntaxes\cpp.tmLanguage.json') -Raw | ConvertFrom-Json
-$expectedGrammarVersion = 'https://github.com/jeff-hykin/better-cpp-syntax/commit/071dd6ecc9eda347bd84c8aa0e0b557396cb6a40'
+$expectedGrammarVersion = 'https://github.com/jeff-hykin/better-cpp-syntax/commit/2fe8b635aa580a5fed0b3c4457da0d65a764168f'
 if ($cppGrammar.version -ne $expectedGrammarVersion) {
 	throw 'The packaged C++ grammar is not the selected Better C++ Syntax snapshot.'
 }
@@ -527,11 +527,13 @@ if (-not $grammarLicense.Contains('Copyright (c) 2019 Jeff Hykin')) {
 }
 
 $grammarOwners = @()
+$packagedExtensions = @()
 Get-ChildItem -LiteralPath (Join-Path $appPath 'extensions') -Directory | ForEach-Object {
 	$extensionDirectoryName = $_.Name
 	$manifestPath = Join-Path $_.FullName 'package.json'
 	if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
 		$manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+		$packagedExtensions += [PSCustomObject]@{ Id = "$($manifest.publisher).$($manifest.name)"; Version = $manifest.version }
 		@($manifest.contributes.grammars) | Where-Object { $_.scopeName -eq 'source.cpp' } | ForEach-Object {
 			$grammarOwners += [PSCustomObject]@{ Extension = $extensionDirectoryName; GrammarPath = $_.path }
 		}
@@ -593,6 +595,8 @@ $expectedProtectedExtensions = @(
 	'becoder.gcc-diagnostics',
 	'becoder.cph',
 	'becoder.beacon',
+	'becoder.oj-connect',
+	'becoder.notebook',
 	'becoder.one-monokai',
 	'llvm-vs-code-extensions.vscode-clangd',
 	'adpyke.codesnap',
@@ -602,6 +606,11 @@ $expectedProtectedExtensions = @(
 )
 if ((@($product.protectedExtensions) -join ',') -ne ($expectedProtectedExtensions -join ',')) {
 	throw 'The packaged product does not protect the complete BeCoder core extension set.'
+}
+foreach ($protectedId in $expectedProtectedExtensions) {
+	if (@($packagedExtensions | Where-Object { $_.Id -eq $protectedId }).Count -ne 1) {
+		throw "The packaged product must contain exactly one built-in extension with ID $protectedId."
+	}
 }
 if (@($product.builtInExtensionsEnabledWithAutoUpdates).Count -ne 0) {
 	throw 'The packaged product must not allow gallery updates for built-in extensions.'
@@ -713,10 +722,11 @@ foreach ($mermaidFile in @(
 	'README.md',
 	'ThirdPartyNotices.txt',
 	'dist\extension.js',
-	'diagram-preview-out\index.js',
-	'diagram-preview-out\codicon.css',
-	'markdown-preview-out\index.js',
-	'notebook-out\index.js'
+	'webview-out\diagram-editor.js',
+	'webview-out\markdown-editor.js',
+	'webview-out\codicon.css',
+	'webview-out\markdown-preview.js',
+	'webview-out\notebook.js'
 )) {
 	if (-not (Test-Path -LiteralPath (Join-Path $mermaidExtensionPath $mermaidFile) -PathType Leaf)) {
 		throw "The packaged Mermaid Markdown extension is missing $mermaidFile."
@@ -733,7 +743,8 @@ if ("$($mermaidManifest.publisher).$($mermaidManifest.name)" -ne 'vscode.mermaid
 	$mermaidManifest.enabledApiProposals) {
 	throw 'The packaged Mermaid extension does not match the BeCoder Markdown-only contribution boundary.'
 }
-if (Test-Path -LiteralPath (Join-Path $mermaidExtensionPath 'chat-webview-out')) {
+if ((Test-Path -LiteralPath (Join-Path $mermaidExtensionPath 'chat-webview-out')) -or
+	(Test-Path -LiteralPath (Join-Path $mermaidExtensionPath 'webview-out\chat.js'))) {
 	throw 'The packaged Mermaid extension contains the removed Chat output bundle.'
 }
 $mermaidBundle = Get-Content -LiteralPath (Join-Path $mermaidExtensionPath 'dist\extension.js') -Raw
@@ -746,9 +757,9 @@ foreach ($forbiddenMermaidApi in @('registerChatOutputRenderer', 'text/vnd.merma
 $languagePackPath = Join-Path $appPath 'extensions\MS-CEINTL.vscode-language-pack-zh-hans'
 $languagePackManifest = Get-Content -LiteralPath (Join-Path $languagePackPath 'package.json') -Raw | ConvertFrom-Json
 if ("$($languagePackManifest.publisher).$($languagePackManifest.name)".ToLowerInvariant() -ne 'ms-ceintl.vscode-language-pack-zh-hans' -or
-	$languagePackManifest.version -ne '1.130.2026072017' -or
-	$languagePackManifest.engines.vscode -ne '^1.130.0') {
-	throw 'The packaged Simplified Chinese language pack does not match the approved BeCoder 1.130 snapshot.'
+	$languagePackManifest.version -ne '1.148.2026121217' -or
+	$languagePackManifest.engines.vscode -ne '^1.148.0') {
+	throw 'The packaged Simplified Chinese language pack does not match the approved BeCoder 1.148 snapshot.'
 }
 foreach ($languagePackFile in @('LICENSE.md', 'ThirdPartyNotices.txt', 'translations\main.i18n.json')) {
 	if (-not (Test-Path -LiteralPath (Join-Path $languagePackPath $languagePackFile) -PathType Leaf)) {
@@ -913,6 +924,13 @@ $expectedComponentIds = @(
 if ((@($componentInventory.components.id) -join ',') -ne ($expectedComponentIds -join ',')) {
 	throw 'The bundled component inventory does not contain the exact approved component set.'
 }
+foreach ($protectedId in $expectedProtectedExtensions) {
+	$packagedExtension = $packagedExtensions | Where-Object { $_.Id -eq $protectedId }
+	$component = $componentInventory.components | Where-Object { $_.id -eq $protectedId }
+	if ($packagedExtension.Version -cne $component.version) {
+		throw "The packaged extension version does not match the component inventory for $protectedId."
+	}
+}
 $requiredComponentFields = @('id', 'version', 'source', 'modificationStatus', 'spdxIdentifier', 'copyrightNotice')
 foreach ($component in @($componentInventory.components)) {
 	foreach ($field in $requiredComponentFields) {
@@ -934,6 +952,12 @@ foreach ($component in @($componentInventory.components)) {
 	}
 }
 $clangdComponent = @($componentInventory.components) | Where-Object { $_.id -eq 'clangd-windows' }
+$cppComponent = @($componentInventory.components) | Where-Object { $_.id -eq 'vscode.cpp' }
+$kernelComponent = @($componentInventory.components) | Where-Object { $_.id -eq 'code-oss' }
+if ($kernelComponent.version -ne '1.150.0' -or $product.extensionApiVersion -ne $kernelComponent.version -or
+	$kernelComponent.upstreamCommit -ne 'c1c08d4bc39acf595a956a93846b9cd257d466af') {
+	throw 'The bundled Code - OSS source and the extension API must match the verified kernel.'
+}
 $electronComponent = @($componentInventory.components) | Where-Object { $_.id -eq 'electron' }
 $ucrt64Component = @($componentInventory.components) | Where-Object { $_.id -eq 'becoder-ucrt64' }
 $languagePackComponent = @($componentInventory.components) | Where-Object { $_.id -eq 'ms-ceintl.vscode-language-pack-zh-hans' }
@@ -946,19 +970,26 @@ if ($acornComponent.version -ne '8.16.0' -or $acornComponent.spdxIdentifier -ne 
 if ($clangdComponent.sha256 -ne $expectedClangdHash -or $ucrt64Component.sha256 -ne $expectedCompilerHash) {
 	throw 'The bundled component inventory does not pin the audited source toolchain archives.'
 }
-if ($electronComponent.version -ne '43.7.3' -or
+if ($cppComponent.source -ne $expectedGrammarVersion) {
+	throw 'The C++ grammar does not match its source in the bundled component inventory.'
+}
+if ($electronComponent.version -ne '43.10.1' -or
+	$electronComponent.source -ne 'https://github.com/electron/electron/tree/v43.10.1' -or
+	$electronComponent.archive -ne 'electron-v43.10.1-win32-x64.zip' -or
+	$electronComponent.sha256 -ne 'ff9986831bf094c492caa2cfc34c0a8a769841f0973866f23f24388b8041c15a' -or
 	$electronComponent.spdxIdentifier -ne 'MIT' -or
 	$electronComponent.licensePath -ne 'licenses/MIT-Electron.txt' -or
 	(Get-Content -LiteralPath (Join-Path $appPath $electronComponent.licensePath) -Raw -Encoding utf8) -notmatch 'Copyright \(c\) Electron contributors') {
 	throw 'The bundled component inventory does not preserve the Electron runtime license boundary.'
 }
 if ($languagePackComponent.version -ne $languagePackManifest.version -or
-	$languagePackComponent.sha256 -ne '265536b3db2bdcc01e764679da8fb6d7ceaa7a7f3bb35c8b53dd0db51e8707f0' -or
-	$languagePackComponent.contentSha256 -ne 'db3a5fc1bb3a7488bf2727205622606d493799e0cebcef0b9703331caeb9592c' -or
-	$languagePackComponent.packagedContentSha256 -ne '8741054f334ee55d02361860b4ec78d5307f8fd336db622a9e162e0b57f0e815') {
+	$languagePackComponent.sha256 -ne '51d66d6f3d3d5c2424272cd3f6f423448f64a11b35c40461871a980ed77d753e' -or
+	$languagePackComponent.contentSha256 -ne '77c4627b9028fb7d5b43e9ade8b968da99c9138f0c0533df911aed5cfde37cca' -or
+	$languagePackComponent.packagedContentSha256 -ne 'e9d84d84c09704ac37ee6c7ab559df84875d4449b706ea2e454244320617ce18') {
 	throw 'The bundled component inventory does not pin the approved Simplified Chinese language pack snapshot.'
 }
 if ($mermaidComponent.version -ne '10.0.0' -or
+	$mermaidComponent.source -ne 'https://github.com/microsoft/vscode/tree/1.150.0/extensions/mermaid-markdown-features' -or
 	$mermaidComponent.licensePath -ne 'licenses/MIT-VSCode.txt' -or
 	$mermaidComponent.thirdPartyNoticesPath -ne 'extensions/mermaid-markdown-features/ThirdPartyNotices.txt') {
 	throw 'The bundled component inventory does not preserve the Mermaid Markdown license boundary.'

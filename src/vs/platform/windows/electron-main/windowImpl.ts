@@ -33,7 +33,7 @@ import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { ThemeIcon } from '../../../base/common/themables.js';
 import { IThemeMainService } from '../../theme/electron-main/themeMainService.js';
 import { getMenuBarVisibility, IFolderToOpen, INativeWindowConfiguration, IWindowSettings, IWorkspaceToOpen, MenuBarVisibility, hasNativeTitlebar, useNativeFullScreen, DEFAULT_CUSTOM_TITLEBAR_HEIGHT, TitlebarStyle, MenuSettings } from '../../window/common/window.js';
-import { defaultBrowserWindowOptions, getAllWindowsExcludingOffscreen, IWindowsMainService, OpenContext, WindowStateValidator } from './windows.js';
+import { defaultBrowserWindowOptions, getAllWindowsExcludingOffscreen, isHiddenWindowMode, IWindowsMainService, OpenContext, WindowStateValidator } from './windows.js';
 import { ISingleFolderWorkspaceIdentifier, IWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier, toWorkspaceIdentifier } from '../../workspace/common/workspace.js';
 import { IWorkspacesManagementMainService } from '../../workspaces/electron-main/workspacesManagementMainService.js';
 import { IWindowState, ICodeWindow, ILoadEvent, WindowMode, WindowError, LoadReason, defaultWindowState, IBaseWindow } from '../../window/electron-main/window.js';
@@ -257,7 +257,7 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 		}
 
 		// Open devtools if instructed from command line args
-		if (this.environmentMainService.args['open-devtools'] === true) {
+		if (this.environmentMainService.args['open-devtools'] === true && !isHiddenWindowMode(this.environmentMainService)) {
 			win.webContents.openDevTools();
 		}
 
@@ -335,6 +335,13 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 
 		if (state.mode === WindowMode.Maximized || state.mode === WindowMode.Fullscreen) {
 
+			// maximize() and setFullScreen() would reveal a window that was never shown,
+			// so only give it the size it would have
+			if (isHiddenWindowMode(this.environmentMainService)) {
+				this._win?.setBounds(this.getDisplayArea(state.mode));
+				return;
+			}
+
 			// this call may or may not show the window, depends
 			// on the platform: currently on Windows and Linux will
 			// show the window as active. To be on the safe side,
@@ -349,6 +356,12 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 			// to maximize or fullscreen, we only show after
 			this._win?.show();
 		}
+	}
+
+	protected getDisplayArea(mode: WindowMode.Maximized | WindowMode.Fullscreen): electron.Rectangle {
+		const display = this._win ? electron.screen.getDisplayMatching(this._win.getBounds()) : electron.screen.getPrimaryDisplay();
+
+		return mode === WindowMode.Fullscreen ? display.bounds : display.workArea;
 	}
 
 	private representedFilename: string | undefined;
@@ -410,6 +423,10 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 	}
 
 	focus(options?: { mode: FocusMode }): void {
+		if (isHiddenWindowMode(this.environmentMainService)) {
+			return; // focusing would show the window and activate the application
+		}
+
 		switch (options?.mode ?? FocusMode.Transfer) {
 			case FocusMode.Transfer:
 				this.doFocusWindow();
@@ -558,6 +575,10 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 	private joinNativeFullScreenTransition: DeferredPromise<boolean> | undefined = undefined;
 
 	toggleFullScreen(): void {
+		if (isHiddenWindowMode(this.environmentMainService)) {
+			return; // entering fullscreen would reveal the window (and switch Spaces on macOS)
+		}
+
 		this.setFullScreen(!this.isFullScreen, false);
 	}
 
@@ -739,6 +760,15 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 	private readonly jsCallStackCollector: Delayer<void>;
 	private readonly jsCallStackCollectorStopScheduler: RunOnceScheduler;
 
+	/**
+	 * How long an extension test window launched from the CLI may stay
+	 * unresponsive before the test run is failed. A window can stall
+	 * transiently, for example while a cold first launch in CI starts its
+	 * GPU process, and should not fail the run when it recovers.
+	 */
+	private static readonly EXTENSION_TEST_UNRESPONSIVE_GRACE_PERIOD = 60_000;
+	private readonly extensionTestUnresponsiveScheduler: RunOnceScheduler;
+
 	constructor(
 		config: IWindowCreationOptions,
 		@ILogService logService: ILogService,
@@ -776,6 +806,7 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 			const webPreferences: electron.WebPreferences = {
 				preload: FileAccess.asFileUri('vs/base/parts/sandbox/electron-browser/preload.js').fsPath,
 				additionalArguments: [`--vscode-window-config=${this.configObjectUrl.resource.toString()}`],
+				disableHtmlFullscreenWindowResize: true, // media previews expand in a dialog, not the native window
 				v8CacheOptions: this.environmentMainService.useCodeCache ? 'bypassHeatCheck' : 'none'
 			};
 			const options = instantiationService.invokeFunction(defaultBrowserWindowOptions, this.windowState, undefined, webPreferences);
@@ -813,6 +844,11 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 		}, samplePeriod));
 
 		//#endregion
+
+		this.extensionTestUnresponsiveScheduler = this._register(new RunOnceScheduler(() => {
+			this.logService.error(`CodeWindow: extension test window did not recover from unresponsive within ${CodeWindow.EXTENSION_TEST_UNRESPONSIVE_GRACE_PERIOD / 1000}s, exiting with code 1`);
+			this.lifecycleMainService.kill(1);
+		}, CodeWindow.EXTENSION_TEST_UNRESPONSIVE_GRACE_PERIOD));
 
 		// respect configured menu bar visibility
 		this.onConfigurationUpdated();
@@ -1000,9 +1036,18 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 
 				// If we run extension tests from CLI, we want to signal
 				// back this state to the test runner by exiting with a
-				// non-zero exit code.
+				// non-zero exit code. An unresponsive window may still
+				// recover, so only exit if it does not within a grace period.
 				if (this.isExtensionDevelopmentTestFromCli) {
-					this.lifecycleMainService.kill(1);
+					if (type === WindowError.UNRESPONSIVE) {
+						if (!this.extensionTestUnresponsiveScheduler.isScheduled()) {
+							this.logService.error(`CodeWindow: extension test window is unresponsive, exiting with code 1 unless it recovers within ${CodeWindow.EXTENSION_TEST_UNRESPONSIVE_GRACE_PERIOD / 1000}s`);
+							this.extensionTestUnresponsiveScheduler.schedule();
+						}
+					} else {
+						this.logService.error('CodeWindow: extension test window renderer process gone, exiting with code 1');
+						this.lifecycleMainService.kill(1);
+					}
 					return;
 				}
 
@@ -1085,6 +1130,7 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 				}
 				break;
 			case WindowError.RESPONSIVE:
+				this.extensionTestUnresponsiveScheduler.cancel();
 				this.stopCollectingJScallStacks();
 				break;
 		}
@@ -1453,7 +1499,8 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 				height: this.windowState.height || defaultState.height,
 				x: this.windowState.x || 0,
 				y: this.windowState.y || 0,
-				zoomLevel: this.customZoomLevel
+				zoomLevel: this.customZoomLevel,
+				alwaysOnTop: this._win.isAlwaysOnTop()
 			};
 		}
 
@@ -1490,6 +1537,7 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 		}
 
 		state.zoomLevel = this.customZoomLevel;
+		state.alwaysOnTop = this._win.isAlwaysOnTop();
 
 		return state;
 	}
@@ -1497,6 +1545,7 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 	private restoreWindowState(state?: IWindowState): [IWindowState, boolean? /* has multiple displays */] {
 		mark('code/willRestoreCodeWindowState');
 
+		const alwaysOnTop = state?.alwaysOnTop;
 		let hasMultipleDisplays = false;
 		if (state) {
 
@@ -1516,7 +1565,7 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 
 		mark('code/didRestoreCodeWindowState');
 
-		return [state || defaultWindowState(), hasMultipleDisplays];
+		return [{ ...(state || defaultWindowState()), alwaysOnTop }, hasMultipleDisplays];
 	}
 
 	getBounds(): electron.Rectangle {

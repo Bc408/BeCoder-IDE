@@ -2,6 +2,7 @@
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
+import { execFileSync } from 'child_process';
 import path from 'path';
 import fs from 'fs';
 
@@ -14,6 +15,14 @@ export function getVersion(repo: string): string | undefined {
 	let head: string;
 
 	try {
+		// Linked worktrees have a .git file, a private HEAD and shared refs. Let Git
+		// resolve them without walking up to a possibly unrelated parent checkout.
+		if (fs.statSync(git).isFile()) {
+			const commit = execFileSync('git', ['--git-dir=.git', 'rev-parse', '--verify', 'HEAD'], {
+				cwd: repo, encoding: 'utf8', stdio: 'pipe', windowsHide: true
+			}).trim();
+			return /^[0-9a-f]{40}$/i.test(commit) ? commit : undefined;
+		}
 		head = fs.readFileSync(headPath, 'utf8').trim();
 	} catch (e) {
 		return undefined;

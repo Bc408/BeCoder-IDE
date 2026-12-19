@@ -8,6 +8,7 @@ import { createReadStream, existsSync, readdirSync, readFileSync, statSync, writ
 import { tmpdir } from 'os';
 import { timeout } from '../../../../base/common/async.js';
 import { bufferToReadable, bufferToStream, streamToBuffer, streamToBufferReadableStream, VSBuffer, VSBufferReadable, VSBufferReadableStream } from '../../../../base/common/buffer.js';
+import { Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { FileAccess, Schemas } from '../../../../base/common/network.js';
 import { basename, dirname, join, posix } from '../../../../base/common/path.js';
@@ -19,6 +20,7 @@ import { flakySuite, getRandomTestPath } from '../../../../base/test/node/testUt
 import { etag, IFileAtomicReadOptions, FileOperation, FileOperationError, FileOperationEvent, FileOperationResult, FilePermission, FileSystemProviderCapabilities, hasFileAtomicReadCapability, hasOpenReadWriteCloseCapability, IFileStat, IFileStatWithMetadata, IReadFileOptions, IStat, NotModifiedSinceFileOperationError, TooLargeFileOperationError, IFileAtomicOptions } from '../../common/files.js';
 import { FileService } from '../../common/fileService.js';
 import { DiskFileSystemProvider } from '../../node/diskFileSystemProvider.js';
+import { NodeJSWatcher } from '../../node/watcher/nodejs/nodejsWatcher.js';
 import { NullLogService } from '../../../log/common/log.js';
 
 function getByName(root: IFileStat, name: string): IFileStat | undefined {
@@ -65,6 +67,7 @@ export class TestDiskFileSystemProvider extends DiskFileSystemProvider {
 			this._testCapabilities =
 				FileSystemProviderCapabilities.FileReadWrite |
 				FileSystemProviderCapabilities.FileOpenReadWriteClose |
+				FileSystemProviderCapabilities.FileExclusiveCreate |
 				FileSystemProviderCapabilities.FileReadStream |
 				FileSystemProviderCapabilities.Trash |
 				FileSystemProviderCapabilities.FileFolderCopy |
@@ -170,6 +173,28 @@ flakySuite('Disk File Service', function () {
 		disposables.clear();
 
 		return Promises.rm(testDir);
+	});
+
+	test('B1 迁移基础服务与桌面启动 - local same-named sources and native watches stay in their own roots', async function () {
+		this.timeout(10000);
+		const folders = ['训练 甲', '训练 乙'].map(folder => URI.file(join(testDir, folder, '算法 练习'.repeat(10))));
+		const files = folders.map(folder => joinPath(folder, 'main.cpp'));
+		await Promise.all(files.map((file, index) => service.writeFile(file, VSBuffer.fromString(`原文 ${index}`))));
+
+		const watcher = disposables.add(new NodeJSWatcher(undefined));
+		try {
+			await watcher.watch(folders.map((folder, index) => ({ path: folder.fsPath, recursive: false, excludes: [], correlationId: index + 1 })));
+			await Promise.all(Array.from(watcher.watchers, watcher => watcher.instance.ready));
+			assert.strictEqual(Array.from(watcher.watchers).length, 2);
+			for (const [index, file] of files.entries()) {
+				const changed = Event.toPromise(Event.filter(watcher.onDidChangeFile, events => events.some(event => event.resource.fsPath === file.fsPath)));
+				await service.writeFile(file, VSBuffer.fromString(`修订 ${index}`));
+				assert.deepStrictEqual((await changed).map(event => [event.resource.fsPath, event.cId]), [[file.fsPath, index + 1]]);
+				assert.strictEqual((await service.readFile(files[1 - index])).value.toString(), index === 0 ? '原文 1' : '修订 0');
+			}
+		} finally {
+			await watcher.stop();
+		}
 	});
 
 	test('createFolder', async () => {
@@ -995,6 +1020,23 @@ flakySuite('Disk File Service', function () {
 		assert.strictEqual(deleteEvent!.resource.fsPath, folderResource.fsPath);
 	});
 
+	for (const operation of ['move', 'copy'] as const) {
+		for (const targetScheme of [Schemas.file, testSchema]) {
+			for (const directory of [false, true]) {
+				test(`${operation} - missing source preserves existing ${directory ? 'folder' : 'file'} (${targetScheme})`, async () => {
+					const source = URI.file(join(testDir, 'missing'));
+					const target = URI.file(join(testDir, directory ? 'deep' : 'index.html')).with({ scheme: targetScheme });
+					const targetFile = directory ? join(target.fsPath, 'conway.js') : target.fsPath;
+					const contents = readFileSync(targetFile);
+
+					await assert.rejects(service[operation](source, target, true));
+
+					assert.deepStrictEqual(readFileSync(targetFile), contents);
+				});
+			}
+		}
+	}
+
 	test('copy', async () => {
 		await doTestCopy();
 	});
@@ -1024,7 +1066,7 @@ flakySuite('Disk File Service', function () {
 	});
 
 	function setCapabilities(provider: TestDiskFileSystemProvider, capabilities: FileSystemProviderCapabilities): void {
-		provider.capabilities = capabilities;
+		provider.capabilities = capabilities | FileSystemProviderCapabilities.FileExclusiveCreate;
 		if (isLinux) {
 			provider.capabilities |= FileSystemProviderCapabilities.PathCaseSensitive;
 		}
@@ -1565,6 +1607,28 @@ flakySuite('Disk File Service', function () {
 		const contents = await service.readFile(resource, { length });
 
 		assert.strictEqual(contents.value.byteLength, length);
+	}
+
+	test('readFile - length past the end (large) - buffered', async () => {
+		setCapabilities(fileProvider, FileSystemProviderCapabilities.FileOpenReadWriteClose);
+
+		return readLargeFileWithLengthPastTheEnd();
+	});
+
+	test('readFile - length past the end (large) - streamed', async () => {
+		setCapabilities(fileProvider, FileSystemProviderCapabilities.FileReadStream);
+
+		return readLargeFileWithLengthPastTheEnd();
+	});
+
+	async function readLargeFileWithLengthPastTheEnd() {
+		const resource = URI.file(join(testDir, 'lorem.txt'));
+		const { size } = await service.stat(resource);
+
+		// Reads fewer bytes than requested, but more than half of them
+		const contents = await service.readFile(resource, { position: size - 3000, length: 4000 });
+
+		assert.strictEqual(contents.value.byteLength, 3000);
 	}
 
 	test('readFile - FILE_IS_DIRECTORY', async () => {

@@ -18,7 +18,6 @@ import { DetailedLineRangeMapping, LineRangeMapping, RangeMapping } from '../../
 import { IDiffEditorModel, IDiffEditorViewModel } from '../../../common/editorCommon.js';
 import { ITextModel } from '../../../common/model.js';
 import { TextEditInfo } from '../../../common/model/bracketPairsTextModelPart/bracketPairsTree/beforeEditPositionMapper.js';
-import { combineTextEditInfos } from '../../../common/model/bracketPairsTextModelPart/bracketPairsTree/combineTextEditInfos.js';
 import { DiffEditorOptions } from './diffEditorOptions.js';
 import { optimizeSequenceDiffs } from '../../../common/diff/defaultLinesDiffComputer/heuristicSequenceOptimizations.js';
 import { isDefined } from '../../../../base/common/types.js';
@@ -279,34 +278,23 @@ export class DiffEditorViewModel extends Disposable implements IDiffEditorViewMo
 
 			this._isDiffUpToDate.set(false, undefined);
 
-			let originalTextEditInfos: TextEditInfo[] = [];
-			store.add(model.original.onDidChangeContent((e) => {
-				const edits = TextEditInfo.fromModelContentChanges(e.changes);
-				originalTextEditInfos = combineTextEditInfos(originalTextEditInfos, edits);
-			}));
-
-			let modifiedTextEditInfos: TextEditInfo[] = [];
-			store.add(model.modified.onDidChangeContent((e) => {
-				const edits = TextEditInfo.fromModelContentChanges(e.changes);
-				modifiedTextEditInfos = combineTextEditInfos(modifiedTextEditInfos, edits);
-			}));
+			const originalVersion = model.original.getVersionId();
+			const modifiedVersion = model.modified.getVersionId();
+			const computation = new CancellationTokenSource(this._cancellationTokenSource.token);
+			store.add(toDisposable(() => computation.dispose(true)));
 
 			let result = await documentDiffProvider.diffProvider.computeDiff(model.original, model.modified, {
 				ignoreTrimWhitespace: this._options.ignoreTrimWhitespace.read(reader),
 				maxComputationTimeMs: this._options.maxComputationTimeMs.read(reader),
 				computeMoves: this._options.showMoves.read(reader),
-			}, this._cancellationTokenSource.token).catch(rejectIfNotCanceled);
+			}, computation.token).catch(rejectIfNotCanceled);
 
-			if (!result || this._cancellationTokenSource.token.isCancellationRequested) {
-				return;
-			}
-			if (model.original.isDisposed() || model.modified.isDisposed()) {
-				// TODO@hediet fishy?
+			// Edits schedule a new computation. Never replay edits onto a worker result that may already include them.
+			if (!result || computation.token.isCancellationRequested || model.original.isDisposed() || model.modified.isDisposed()
+				|| originalVersion !== model.original.getVersionId() || modifiedVersion !== model.modified.getVersionId()) {
 				return;
 			}
 			result = normalizeDocumentDiff(result, model.original, model.modified);
-			result = applyOriginalEdits(result, originalTextEditInfos, model.original, model.modified) ?? result;
-			result = applyModifiedEdits(result, modifiedTextEditInfos, model.original, model.modified) ?? result;
 
 			transaction(tx => {
 				/** @description write diff result */

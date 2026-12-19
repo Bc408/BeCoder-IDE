@@ -213,7 +213,11 @@ export interface IDetachedXTermOptions {
 	capabilities?: ITerminalCapabilityStore & IDisposable;
 	readonly?: boolean;
 	processInfo: ITerminalProcessInfo;
+	/** Whether to disable shell integration activation timeout reporting. */
+	disableShellIntegrationReporting?: boolean;
 	disableOverviewRuler?: boolean;
+	/** The rows of scrollback to keep, overriding the `terminal.integrated.scrollback` setting. */
+	scrollback?: number;
 }
 
 /**
@@ -1074,8 +1078,9 @@ export interface ITerminalInstance extends IBaseTerminalInstance {
 	 * Immediately kills the terminal's current pty process and launches a new one to replace it.
 	 *
 	 * @param shell The new launch configuration.
+	 * @returns The launch error if reuse was rejected, superseded, or failed to start.
 	 */
-	reuseTerminal(shell: IShellLaunchConfig): Promise<void>;
+	reuseTerminal(shell: IShellLaunchConfig): Promise<ITerminalLaunchError | undefined>;
 
 	/**
 	 * Relaunches the terminal, killing it and reusing the launch config used initially. Any
@@ -1355,6 +1360,9 @@ export interface IDetachedXtermTerminal extends IXtermTerminal {
 	 * by the parser.
 	 */
 	write(data: string | Uint8Array, callback?: () => void): void;
+
+	/** Registers a handler for an OSC sequence, returning a disposable to remove it. */
+	registerOscHandler(ident: number, callback: (data: string) => boolean | Promise<boolean>): IDisposable;
 
 	/**
 	 * Resizes the terminal.

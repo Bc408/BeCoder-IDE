@@ -14,10 +14,9 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { ISharedProcessService } from '../../../../platform/ipc/electron-browser/services.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../browser/editor.js';
-import { IWorkbenchContribution, IWorkbenchContributionsRegistry, Extensions as WorkbenchExtensions } from '../../../common/contributions.js';
+import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { EditorExtensions, IEditorFactoryRegistry, IEditorSerializer } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
-import { LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';
 import { RuntimeExtensionsInput } from '../common/runtimeExtensionsInput.js';
 import { ExtensionHostProfileService } from './extensionProfileService.js';
 import { CleanUpExtensionsFolderAction, OpenExtensionsFolderAction } from './extensionsActions.js';
@@ -53,6 +52,8 @@ Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).registerEdit
 
 class ExtensionsContributions extends Disposable implements IWorkbenchContribution {
 
+	static readonly ID = 'workbench.contrib.extensions.nativeWorkbench';
+
 	constructor(
 		@IExtensionRecommendationNotificationService extensionRecommendationNotificationService: IExtensionRecommendationNotificationService,
 		@ISharedProcessService sharedProcessService: ISharedProcessService,
@@ -66,9 +67,8 @@ class ExtensionsContributions extends Disposable implements IWorkbenchContributi
 	}
 }
 
-const workbenchRegistry = Registry.as<IWorkbenchContributionsRegistry>(WorkbenchExtensions.Workbench);
-workbenchRegistry.registerWorkbenchContribution(ExtensionsContributions, LifecyclePhase.Restored);
-workbenchRegistry.registerWorkbenchContribution(ExtensionsAutoProfiler, LifecyclePhase.Eventually);
+registerWorkbenchContribution2(ExtensionsContributions.ID, ExtensionsContributions, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2(ExtensionsAutoProfiler.ID, ExtensionsAutoProfiler, WorkbenchPhase.Eventually);
 
 // Register Commands
 

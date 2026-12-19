@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { importAMDNodeModule } from '../../../../../../amdX.js';
 import { RunOnceScheduler } from '../../../../../../base/common/async.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
 import { setTimeout0 } from '../../../../../../base/common/platform.js';
@@ -19,7 +18,7 @@ import { TokenizationSupportWithLineLimit } from '../../tokenizationSupport/toke
 import type { StackDiff, StateStack, diffStateStacksRefEq } from 'vscode-textmate';
 import { ICreateGrammarResult } from '../../../common/TMGrammarFactory.js';
 import { StateDeltas } from './textMateTokenizationWorker.worker.js';
-import { Disposable } from '../../../../../../base/common/lifecycle.js';
+import { MutableDisposable } from '../../../../../../base/common/lifecycle.js';
 import { IFontTokenOption, serializeFontTokenOptions } from '../../../../../../editor/common/textModelEvents.js';
 import { AnnotationsUpdate, IAnnotationUpdate, ISerializedAnnotation } from '../../../../../../editor/common/model/tokens/annotations.js';
 import { OffsetRange } from '../../../../../../editor/common/core/ranges/offsetRange.js';
@@ -29,9 +28,11 @@ export interface TextMateModelTokenizerHost {
 	getOrCreateGrammar(languageId: string, encodedLanguageId: LanguageId): Promise<ICreateGrammarResult | null>;
 	setTokensAndStates(versionId: number, tokens: Uint8Array, fontTokens: ISerializedAnnotation<IFontTokenOption>[], stateDeltas: StateDeltas[]): void;
 	reportTokenizationTime(timeMs: number, languageId: string, sourceExtensionId: string | undefined, lineLength: number, isRandomSample: boolean): void;
+	getTextMateLib(): Promise<typeof import('vscode-textmate')>;
 }
 
 export class TextMateWorkerTokenizer extends MirrorTextModel {
+	private readonly _tokenizationSupport = new MutableDisposable<TokenizationSupportWithLineLimit>();
 	private _tokenizerWithStateStore: TokenizerWithStateStore<StateStack> | null = null;
 	private _isDisposed: boolean = false;
 	private readonly _maxTokenizationLineLength = observableValue(this, -1);
@@ -56,6 +57,8 @@ export class TextMateWorkerTokenizer extends MirrorTextModel {
 	public override dispose(): void {
 		this._isDisposed = true;
 		this._tokenizeDebouncer.dispose();
+		this._tokenizationSupport.dispose();
+		this._tokenizerWithStateStore = null;
 		super.dispose();
 	}
 
@@ -83,7 +86,11 @@ export class TextMateWorkerTokenizer extends MirrorTextModel {
 		}
 	}
 
+	private _tokenizationGeneration = 0;
+
 	private async _resetTokenization() {
+		const generation = ++this._tokenizationGeneration;
+		this._tokenizationSupport.clear();
 		this._tokenizerWithStateStore = null;
 
 		const languageId = this._languageId;
@@ -91,26 +98,22 @@ export class TextMateWorkerTokenizer extends MirrorTextModel {
 
 		const r = await this._host.getOrCreateGrammar(languageId, encodedLanguageId);
 
-		if (this._isDisposed || languageId !== this._languageId || encodedLanguageId !== this._encodedLanguageId || !r) {
+		if (this._isDisposed || generation !== this._tokenizationGeneration || languageId !== this._languageId || encodedLanguageId !== this._encodedLanguageId || !r) {
 			return;
 		}
 
-		if (r.grammar) {
-			const tokenizationSupport = new TokenizationSupportWithLineLimit(
-				this._encodedLanguageId,
-				new TextMateTokenizationSupport(r.grammar, r.initialState, false, undefined, () => false,
-					(timeMs, lineLength, isRandomSample) => {
-						this._host.reportTokenizationTime(timeMs, languageId, r.sourceExtensionId, lineLength, isRandomSample);
-					},
-					false
-				),
-				Disposable.None,
-				this._maxTokenizationLineLength
-			);
-			this._tokenizerWithStateStore = new TokenizerWithStateStore(this._lines.length, tokenizationSupport);
-		} else {
-			this._tokenizerWithStateStore = null;
+		if (!r.grammar) {
+			return;
 		}
+
+		const support = new TextMateTokenizationSupport(r.grammar, r.initialState, false, undefined, () => false,
+			(timeMs, lineLength, isRandomSample) => {
+				this._host.reportTokenizationTime(timeMs, languageId, r.sourceExtensionId, lineLength, isRandomSample);
+			},
+			false
+		);
+		this._tokenizationSupport.value = new TokenizationSupportWithLineLimit(this._encodedLanguageId, support, support, this._maxTokenizationLineLength);
+		this._tokenizerWithStateStore = new TokenizerWithStateStore(this._lines.length, this._tokenizationSupport.value);
 		this._tokenize();
 	}
 
@@ -120,7 +123,11 @@ export class TextMateWorkerTokenizer extends MirrorTextModel {
 		}
 
 		if (!this._diffStateStacksRefEqFn) {
-			const { diffStateStacksRefEq } = await importAMDNodeModule<typeof import('vscode-textmate')>('vscode-textmate', 'release/main.js');
+			const tokenizer = this._tokenizerWithStateStore;
+			const { diffStateStacksRefEq } = await this._host.getTextMateLib();
+			if (this._isDisposed || this._tokenizerWithStateStore !== tokenizer) {
+				return;
+			}
 			this._diffStateStacksRefEqFn = diffStateStacksRefEq;
 		}
 
@@ -177,7 +184,12 @@ export class TextMateWorkerTokenizer extends MirrorTextModel {
 			const deltaMs = new Date().getTime() - startTime;
 			if (deltaMs > 20) {
 				// yield to check for changes
-				setTimeout0(() => this._tokenize());
+				const tokenizer = this._tokenizerWithStateStore;
+				setTimeout0(() => {
+					if (tokenizer === this._tokenizerWithStateStore) {
+						this._tokenize();
+					}
+				});
 				return;
 			}
 		}

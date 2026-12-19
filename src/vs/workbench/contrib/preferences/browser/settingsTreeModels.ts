@@ -151,6 +151,7 @@ export class SettingsTreeSettingElement extends SettingsTreeElement {
 	 * Whether the setting is under a policy that blocks all changes.
 	 */
 	hasPolicyValue = false;
+	policyValueDescription: string | undefined;
 
 	tags?: Set<string>;
 	overriddenScopeList: string[] = [];
@@ -335,8 +336,11 @@ export class SettingsTreeSettingElement extends SettingsTreeElement {
 		// so we reset the default value source to the non-language-specific default value source for now.
 		this.defaultValueSource = this.setting.nonLanguageSpecificDefaultValueSource;
 
-		if (inspected.policyValue !== undefined) {
-			this.hasPolicyValue = true;
+		this.hasPolicyValue = inspected.policyValue !== undefined;
+		this.policyValueDescription = this.hasPolicyValue
+			? Registry.as<IConfigurationRegistry>(Extensions.Configuration).getConfigurationProperties()[this.setting.key]?.policyValueDescription?.(inspected.policyValue, inspected[targetSelector])
+			: undefined;
+		if (this.hasPolicyValue) {
 			isConfigured = false; // The user did not manually configure the setting themselves.
 			displayValue = inspected.policyValue;
 			this.scopeValue = inspected.policyValue;
@@ -614,7 +618,7 @@ export class SettingsTreeModel implements IDisposable {
 		if (tocEntry.settings) {
 			const settingChildren = tocEntry.settings.map(s => this.createSettingsTreeSettingElement(s, element));
 			for (const child of settingChildren) {
-				if (!child.setting.deprecationMessage) {
+				if (!child.setting.deprecationMessage || child.setting.deprecationMessageShowInSettings) {
 					children.push(child);
 				} else {
 					child.inspectSelf();
@@ -1023,7 +1027,7 @@ export class SearchResultModel extends SettingsTreeModel {
 		combinedFilterMatches = this.sortResults(combinedFilterMatches);
 		const result = {
 			filterMatches: combinedFilterMatches,
-			exactMatch: localResult.exactMatch // remote results should never have an exact match
+			exactMatch: localResult?.exactMatch ?? false // remote results should never have an exact match
 		};
 		this.cachedUniqueSearchResults.set(false, result);
 		return result;

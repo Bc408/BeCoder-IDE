@@ -6,7 +6,7 @@
 import { Emitter, Event } from '../../../base/common/event.js';
 import { combinedDisposable, Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
-import { IBrowserViewBounds, IBrowserViewState, IBrowserViewService, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, BrowserViewCommandId, IBrowserViewOwner, IBrowserViewInfo, IBrowserViewCreatedEvent, IBrowserViewOpenOptions, IBrowserViewCreateOptions, BrowserViewStorageScope, IBrowserViewWindowConfiguration, IBrowserDeviceProfile } from '../common/browserView.js';
+import { IBrowserViewBounds, IBrowserViewState, IBrowserViewService, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, BrowserViewCommandId, IBrowserViewOwner, IBrowserViewInfo, IBrowserViewCreatedEvent, IBrowserViewOpenOptions, IBrowserViewCreateOptions, IBrowserViewDialogResponse, BrowserViewStorageScope, IBrowserViewWindowConfiguration, IBrowserDeviceProfile } from '../common/browserView.js';
 import { clipboard, Menu, MenuItem } from 'electron';
 import { IEnvironmentMainService } from '../../environment/electron-main/environmentMainService.js';
 import { createDecorator, IInstantiationService } from '../../instantiation/common/instantiation.js';
@@ -54,6 +54,7 @@ const browserNetwork = new BrowserSessionNetwork();
 export const IBrowserViewMainService = createDecorator<IBrowserViewMainService>('browserViewMainService');
 
 export interface IBrowserViewMainService extends IBrowserViewService {
+	canRestartUnattended(): boolean;
 	readonly _serviceBrand: undefined;
 
 	tryGetBrowserView(id: string): BrowserView | undefined;
@@ -68,6 +69,15 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 	 */
 	static isBrowserViewWebContents(contents: Electron.WebContents): boolean {
 		return BrowserSession.isBrowserViewWebContents(contents);
+	}
+
+	canRestartUnattended(): boolean {
+		// Include hidden OJ operations that can outlive the last visible tab.
+		return this.browserViews.size === 0 && this.ojReads.size === 0 && this.atCoderRequests.size === 0 &&
+			this.atCoderAccountReads.size === 0 && this.atCoderRecordRequests.size === 0 && this.atCoderAttempts.size === 0 &&
+			this.luoguRequests.size === 0 && this.luoguCaptchas.size === 0 && this.luoguAttempts.size === 0 &&
+			this.lanqiaoRequests.size === 0 && this.codeforcesRequests.size === 0 && this.nowcoderRequests.size === 0 &&
+			![...this.nowcoderAttempts.values()].some(attempt => attempt.expires > Date.now());
 	}
 
 	private readonly browserViews = this._register(new DisposableMap<string, BrowserView>());
@@ -132,6 +142,9 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 
 	async getOrCreateBrowserView(id: string, options: IBrowserViewCreateOptions): Promise<IBrowserViewState> {
 		if (this.browserViews.has(id)) {
+			if (options.duplicateFrom !== undefined) {
+				throw new Error('Browser tab destination already exists');
+			}
 			// Note: options will be ignored if the view already exists.
 			const view = this.browserViews.get(id)!;
 			return view.getState();
@@ -142,6 +155,13 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			throw new Error(`Owner window with ID ${options.owner.mainWindowId} not found`);
 		}
 
+		const source = options.duplicateFrom === undefined ? undefined : this._getBrowserView(options.duplicateFrom);
+		if (source && (source.owner.mainWindowId !== options.owner.mainWindowId || source.webContents.isDestroyed()
+			|| source.session.storageScope !== options.sessionOptions.scope || source.getURL() !== (options.initialState?.url ?? '')
+			|| source.webContents.isLoadingMainFrame() || source.getState().lastError)) {
+			throw new Error('Browser tab source changed');
+		}
+
 		const browserSession = BrowserSession.getOrCreate(
 			this.instantiationService,
 			id,
@@ -149,6 +169,11 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			this.environmentMainService.workspaceStorageHome,
 			ownerWindow.openedWorkspace?.id
 		);
+
+		if (source && (source.session.storageScope === BrowserViewStorageScope.Ephemeral
+			? browserSession === source.session : browserSession !== source.session)) {
+			throw new Error('Browser tab session changed');
+		}
 
 		const view = this.createBrowserView(id, options.owner, browserSession);
 
@@ -158,7 +183,8 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 
 		return {
 			...view.getState(),
-			...options.initialState
+			...(source ? { url: source.getURL() } : options.initialState),
+			pendingDialog: view.dialogs.pendingDialog
 		};
 	}
 
@@ -242,6 +268,15 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 
 	onDynamicDidRequestPermission(id: string) {
 		return this._getBrowserView(id).onDidRequestPermission;
+	}
+
+	onDynamicDidChangeDialog(id: string) {
+		return this.tryGetBrowserView(id)?.dialogs.onDidChangeDialogForPresentation ?? Event.None;
+	}
+
+	async respondToDialog(id: string, requestId: string, response: IBrowserViewDialogResponse): Promise<void> {
+		const view = this.tryGetBrowserView(id);
+		view?.dialogs.respondToPresentation(requestId, response);
 	}
 
 	onDynamicDidChangePermissions(id: string) {
@@ -1184,10 +1219,16 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		const available = () => !contents.isDestroyed() && contents.getURL() === atCoderSubmitURL(expectedURL);
 		const deadline = Date.now() + 20000;
 		const controller = new AbortController();
-		const watch = view.onDidClose(() => controller.abort());
+		if (view.dialogs.pendingDialog) { throw new Error('atcoder-browser-verification-required'); }
+		const watch = combinedDisposable(
+			view.onDidClose(() => controller.abort()),
+			view.dialogs.onDidChangeDialog(dialog => {
+				if (dialog) { controller.abort(new Error('atcoder-browser-verification-required')); }
+			})
+		);
 		const timer = setTimeout(() => controller.abort(), 20000);
 		let stop!: () => void;
-		const stopped = new Promise<never>((_, reject) => { stop = () => reject(new Error('atcoder-form-timeout')); controller.signal.addEventListener('abort', stop, { once: true }); });
+		const stopped = new Promise<never>((_, reject) => { stop = () => reject(controller.signal.reason?.message === 'atcoder-browser-verification-required' ? controller.signal.reason : new Error('atcoder-form-timeout')); controller.signal.addEventListener('abort', stop, { once: true }); });
 		void stopped.catch(() => undefined);
 		this.ojReads.set(id, { windowId, operation: 'prepareAtCoder', cancel: () => controller.abort() });
 		try {

@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Button, ButtonWithDropdown } from '../../../../base/browser/ui/button/button.js';
+import { Button, ButtonWithDropdown, IButton } from '../../../../base/browser/ui/button/button.js';
 import { ActionRunner, IAction } from '../../../../base/common/actions.js';
 import { DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { IMenu, SubmenuItemAction } from '../../../../platform/actions/common/actions.js';
@@ -17,6 +17,8 @@ export class CommentFormActions implements IDisposable {
 	private _buttonElements: HTMLElement[] = [];
 	private readonly _toDispose = new DisposableStore();
 	private _actions: IAction[] = [];
+	private readonly _actionButtons = new Map<IAction, IButton>();
+	private _isEnabled = true;
 
 	constructor(
 		private readonly keybindingService: IKeybindingService,
@@ -33,7 +35,9 @@ export class CommentFormActions implements IDisposable {
 
 		this._buttonElements.forEach(b => b.remove());
 		this._buttonElements = [];
+		this._actionButtons.clear();
 
+		this._actions = [];
 		const groups = menu.getActions({ shouldForwardArgs: true });
 		let isPrimary: boolean = !hasOnlySecondaryActions;
 		for (const group of groups) {
@@ -66,11 +70,12 @@ export class CommentFormActions implements IDisposable {
 
 				isPrimary = false;
 				this._buttonElements.push(button.element);
+				this._actionButtons.set(action, button);
 
 				this._toDispose.add(button);
 				this._toDispose.add(button.onDidClick(() => this.actionHandler(action)));
 
-				button.enabled = action.enabled;
+				button.enabled = this._isEnabled && action.enabled;
 				button.label = action.label;
 				if ((this.maxActions !== undefined) && (this._buttonElements.length >= this.maxActions)) {
 					console.warn(`An extension has contributed more than the allowable number of actions to a comments menu.`);
@@ -80,8 +85,19 @@ export class CommentFormActions implements IDisposable {
 		}
 	}
 
+	/**
+	 * Disables all of the buttons and the default action, such as while one of the actions runs, or restores them to
+	 * the enablement of their actions.
+	 */
+	setEnabled(enabled: boolean): void {
+		this._isEnabled = enabled;
+		for (const [action, button] of this._actionButtons) {
+			button.enabled = enabled && action.enabled;
+		}
+	}
+
 	triggerDefaultAction() {
-		if (this._actions.length) {
+		if (this._isEnabled && this._actions.length) {
 			const lastAction = this._actions[0];
 
 			if (lastAction.enabled) {

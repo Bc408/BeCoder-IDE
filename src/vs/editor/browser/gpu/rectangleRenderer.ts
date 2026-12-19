@@ -4,9 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { getActiveWindow } from '../../../base/browser/dom.js';
-import { Event } from '../../../base/common/event.js';
-import { IReference, MutableDisposable } from '../../../base/common/lifecycle.js';
-import type { IObservable } from '../../../base/common/observable.js';
+import { IReference, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { type IObservable, runOnChange } from '../../../base/common/observable.js';
 import { EditorOption } from '../../common/config/editorOptions.js';
 import { ViewEventHandler } from '../../common/viewEventHandler.js';
 import type { ViewScrollChangedEvent } from '../../common/viewEvents.js';
@@ -42,7 +41,9 @@ export class RectangleRenderer extends ViewEventHandler {
 	private _scrollOffsetBindBuffer!: GPUBuffer;
 	private _scrollOffsetValueBuffer!: Float32Array;
 
-	private _initialized: boolean = false;
+	private _scrollDirty = true;
+	private _updateLayout?: () => void;
+	private _rebuildShapeBuffer?: () => void;
 
 	private readonly _shapeCollection: IObjectCollectionBuffer<RectangleRendererEntrySpec> = this._register(createObjectCollectionBuffer([
 		{ name: 'x' },
@@ -61,31 +62,20 @@ export class RectangleRenderer extends ViewEventHandler {
 		private readonly _devicePixelRatio: IObservable<number>,
 		private readonly _canvas: HTMLCanvasElement,
 		private readonly _ctx: GPUCanvasContext,
-		device: Promise<GPUDevice>,
 	) {
 		super();
 
 		this._context.addEventHandler(this);
-
-		this._initWebgpu(device);
+		this._register(toDisposable(() => this._context.removeEventHandler(this)));
 	}
 
-	private async _initWebgpu(device: Promise<GPUDevice>) {
+	initWebgpu(device: GPUDevice) {
 
 		// #region General
 
-		this._device = await device;
-
-		if (this._store.isDisposed) {
-			return;
-		}
+		this._device = device;
 
 		const presentationFormat = navigator.gpu.getPreferredCanvasFormat();
-		this._ctx.configure({
-			device: this._device,
-			format: presentationFormat,
-			alphaMode: 'premultiplied',
-		});
 
 		this._renderPassColorAttachment = {
 			view: null!, // Will be filled at render time
@@ -128,8 +118,13 @@ export class RectangleRenderer extends ViewEventHandler {
 				size: Info.BytesPerEntry,
 				usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
 			}, () => updateBufferValues())).object;
+			const invalidateLayout = () => {
+				this._updateLayout = () => this._device.queue.writeBuffer(layoutInfoUniformBuffer, 0, updateBufferValues());
+			};
+			this._register(runOnChange(this._contentLeft, invalidateLayout));
+			this._register(runOnChange(this._devicePixelRatio, invalidateLayout));
 			this._register(observeDevicePixelDimensions(this._canvas, getActiveWindow(), (w, h) => {
-				this._device.queue.writeBuffer(layoutInfoUniformBuffer, 0, updateBufferValues(w, h));
+				this._updateLayout = () => this._device.queue.writeBuffer(layoutInfoUniformBuffer, 0, updateBufferValues(w, h));
 			}));
 		}
 
@@ -153,11 +148,11 @@ export class RectangleRenderer extends ViewEventHandler {
 			});
 		};
 		this._shapeBindBuffer.value = createShapeBindBuffer();
-		this._register(Event.runAndSubscribe(this._shapeCollection.onDidChangeBuffer, () => {
-			this._shapeBindBuffer.value = createShapeBindBuffer();
-			if (this._pipeline) {
+		this._register(this._shapeCollection.onDidChangeBuffer(() => {
+			this._rebuildShapeBuffer = () => {
+				this._shapeBindBuffer.value = createShapeBindBuffer();
 				this._updateBindGroup(this._pipeline, layoutInfoUniformBuffer);
-			}
+			};
 		}));
 
 		// #endregion Storage buffers
@@ -224,8 +219,6 @@ export class RectangleRenderer extends ViewEventHandler {
 		this._updateBindGroup(this._pipeline, layoutInfoUniformBuffer);
 
 		// endregion Bind group
-
-		this._initialized = true;
 	}
 
 	private _updateBindGroup(pipeline: GPURenderPipeline, layoutInfoUniformBuffer: GPUBuffer) {
@@ -247,13 +240,18 @@ export class RectangleRenderer extends ViewEventHandler {
 	// #region Event handlers
 
 	public override onScrollChanged(e: ViewScrollChangedEvent): boolean {
-		if (this._device) {
+		this._scrollDirty = true;
+		return true;
+	}
+
+	private _updateScrollOffset(): void {
+		if (this._scrollDirty) {
+			this._scrollDirty = false;
 			const dpr = getActiveWindow().devicePixelRatio;
 			this._scrollOffsetValueBuffer[0] = this._context.viewLayout.getCurrentScrollLeft() * dpr;
 			this._scrollOffsetValueBuffer[1] = this._context.viewLayout.getCurrentScrollTop() * dpr;
 			this._device.queue.writeBuffer(this._scrollOffsetBindBuffer, 0, this._scrollOffsetValueBuffer as Float32Array<ArrayBuffer>);
 		}
-		return true;
 	}
 
 	// #endregion
@@ -270,10 +268,11 @@ export class RectangleRenderer extends ViewEventHandler {
 	}
 
 	draw(viewportData: ViewportData) {
-		if (!this._initialized) {
-			return;
-		}
-
+		this._updateScrollOffset();
+		this._updateLayout?.();
+		this._updateLayout = undefined;
+		this._rebuildShapeBuffer?.();
+		this._rebuildShapeBuffer = undefined;
 		this._update();
 
 		const encoder = this._device.createCommandEncoder({ label: 'Monaco rectangle renderer command encoder' });
@@ -286,7 +285,7 @@ export class RectangleRenderer extends ViewEventHandler {
 
 		// Only draw the content area
 		const contentLeft = Math.ceil(this._contentLeft.get() * this._devicePixelRatio.get());
-		pass.setScissorRect(contentLeft, 0, this._canvas.width - contentLeft, this._canvas.height);
+		pass.setScissorRect(Math.min(contentLeft, this._canvas.width), 0, Math.max(0, this._canvas.width - contentLeft), this._canvas.height);
 
 		pass.draw(quadVertices.length / 2, this._shapeCollection.entryCount);
 		pass.end();

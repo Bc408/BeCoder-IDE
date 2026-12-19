@@ -13,6 +13,8 @@ import { parse } from 'url';
 import { compileFunction, createContext } from 'vm';
 import type { ExtensionContext, Uri } from 'vscode';
 
+type Schema = { url: string; fileMatch?: string[] };
+
 type UrlMatcher = typeof import('../utils/urlMatch');
 type ClientMain = typeof import('../node/jsonClientMain');
 
@@ -20,7 +22,10 @@ export interface RequestOptions {
 	trustedDomains: Record<string, boolean>;
 	downloadEnabled?: boolean;
 	workspaceTrusted?: boolean;
-	schemas?: { url: string }[];
+	schemas?: Schema[];
+	workspaceSchemas?: Schema[];
+	workspaceFile?: string;
+	folders?: { uri: string; schemas?: Schema[] }[];
 	extensionSchemas?: string[];
 	cache?: boolean;
 	schemaResponse?: () => { content: string; etag?: string };
@@ -105,7 +110,12 @@ export async function createSchemaClient(transport: 'browser' | 'node', options:
 	const log = { info() { }, trace() { }, error() { }, dispose() { } };
 	const schema = '{"type":"object"}';
 
+	let updateConfiguration: () => Promise<void>;
+	let schemaSettings: Schema[] = [];
 	class LanguageClient {
+		constructor(_id: string, _name: string, _server: unknown, options: { middleware: { workspace: { didChangeConfiguration(): Promise<void> } } }) {
+			updateConfiguration = options.middleware.workspace.didChangeConfiguration;
+		}
 		registerProposedFeatures() { }
 		onRequest(type: MessageType, handler: (url: string) => Promise<string>) {
 			handlers.set(type.method, handler);
@@ -113,7 +123,12 @@ export async function createSchemaClient(transport: 'browser' | 'node', options:
 		}
 		async start() { }
 		async stop() { }
-		async sendNotification(type: MessageType, value: string | string[]) {
+		async sendNotification(type: MessageType, value: string | string[] | { settings: { json: { schemas: Schema[] } } }) {
+			if (typeof value !== 'string' && !Array.isArray(value)) {
+				assert.strictEqual(type.method, 'workspace/didChangeConfiguration');
+				schemaSettings = value.settings.json.schemas;
+				return;
+			}
 			if (type.method === 'json/schemaContent') {
 				schemaNotifications.push(typeof value === 'string' ? [value] : [...value]);
 			}
@@ -122,6 +137,7 @@ export async function createSchemaClient(transport: 'browser' | 'node', options:
 
 	const protocol = {
 		LanguageClient,
+		DidChangeConfigurationNotification: { type: new MessageType('workspace/didChangeConfiguration') },
 		RequestType: MessageType,
 		NotificationType: MessageType,
 		ResponseError,
@@ -150,7 +166,9 @@ export async function createSchemaClient(transport: 'browser' | 'node', options:
 			window: { createStatusBarItem: statusItem, createOutputChannel: () => log, showInformationMessage: async () => undefined },
 			workspace: {
 				isTrusted: options.workspaceTrusted ?? true,
-				getConfiguration: (section?: string) => ({
+				workspaceFile: options.workspaceFile ? Uri.parse(options.workspaceFile) : undefined,
+				workspaceFolders: options.folders?.map(folder => ({ uri: Uri.parse(folder.uri) })),
+				getConfiguration: (section?: string, resource?: Uri) => ({
 					get: (key: string) => {
 						switch (key) {
 							case 'json.schemaDownload.enable': return options.downloadEnabled ?? true;
@@ -158,7 +176,11 @@ export async function createSchemaClient(transport: 'browser' | 'node', options:
 							default: return undefined;
 						}
 					},
-					inspect: (key: string) => section === 'json' && key === 'schemas' ? { globalValue: options.schemas } : undefined
+					inspect: (key: string) => section === 'json' && key === 'schemas' ? {
+						globalValue: options.schemas,
+						workspaceValue: options.workspaceSchemas,
+						workspaceFolderValue: options.folders?.find(folder => Uri.parse(folder.uri).toString() === resource?.toString())?.schemas
+					} : undefined
 				}),
 				createFileSystemWatcher: () => ({
 					dispose() { }, onDidCreate: disposable, onDidChange: disposable, onDidDelete: disposable
@@ -256,6 +278,10 @@ export async function createSchemaClient(transport: 'browser' | 'node', options:
 		documents,
 		files,
 		schemaNotifications,
+		async getSchemaSettings() {
+			await updateConfiguration();
+			return structuredClone(schemaSettings);
+		},
 		async clearCache() {
 			const command = commands.get('json.clearCache');
 			assert.ok(command, 'The production client must register the cache-clear command');

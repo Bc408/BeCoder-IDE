@@ -11,6 +11,7 @@ import { memoize } from '../../../../../base/common/decorators.js';
 import { IFilesConfiguration, ExplorerFolderContext, FilesExplorerFocusedContext, ExplorerFocusedContext, ExplorerRootContext, ExplorerResourceReadonlyContext, ExplorerResourceCut, ExplorerResourceMoveableToTrash, ExplorerCompressedFocusContext, ExplorerCompressedFirstFocusContext, ExplorerCompressedLastFocusContext, ExplorerResourceAvailableEditorIdsContext, VIEW_ID, ExplorerResourceWritableContext, ViewHasSomeCollapsibleRootItemContext, FoldersViewVisibleContext, ExplorerResourceParentReadOnlyContext, ExplorerFindProviderActive } from '../../common/files.js';
 import { FileCopiedContext, NEW_FILE_COMMAND_ID, NEW_FOLDER_COMMAND_ID } from '../fileActions.js';
 import * as DOM from '../../../../../base/browser/dom.js';
+import { Sequencer } from '../../../../../base/common/async.js';
 import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
 import { isUntitledWorkspace, IWorkspace, IWorkspaceContextService, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
 import { IConfigurationService, IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
@@ -202,7 +203,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 	private viewHasSomeCollapsibleRootItem: IContextKey<boolean>;
 	private viewVisibleContextKey: IContextKey<boolean>;
 
-	private setTreeInputPromise: Promise<void> | undefined;
+	private readonly setTreeInputSequencer = new Sequencer();
 	private horizontalScrolling: boolean | undefined;
 
 	private dragHandler!: DelayedDragHandler;
@@ -332,7 +333,10 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 			setHeader();
 			this.updateWorkspaceTitleCase();
 		}));
-		this._register(this.contextService.onDidChangeWorkbenchState(() => this.updateWorkspaceTitleCase()));
+		this._register(this.contextService.onDidChangeWorkbenchState(() => {
+			setHeader();
+			this.updateWorkspaceTitleCase();
+		}));
 		this._register(this.labelService.onDidChangeFormatters(setHeader));
 		setHeader();
 	}
@@ -381,6 +385,9 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		this._register(this.editorService.onDidActiveEditorChange(() => {
 			this.selectActiveFile();
 		}));
+
+		// A folder and a saved workspace can share the same root but have different tree inputs.
+		this._register(this.contextService.onDidChangeWorkbenchState(() => this.setTreeInput()));
 
 		// Also handle configuration updates
 		this._register(this.configurationService.onDidChangeConfiguration(e => this.onConfigurationUpdated(e)));
@@ -560,7 +567,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 				}
 				return true;
 			},
-			autoExpandSingleChildren: true,
+			autoExpandCompressedChildren: true,
 			expandOnlyOnTwistieClick: (e: unknown) => {
 				if (e instanceof ExplorerItem) {
 					if (e.hasNests) {
@@ -832,14 +839,13 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		return DOM.getLargestChildWidth(parentNode, childNodes);
 	}
 
-	async setTreeInput(): Promise<void> {
-		if (!this.isBodyVisible()) {
-			return Promise.resolve(undefined);
-		}
+	setTreeInput(): Promise<void> {
+		return this.setTreeInputSequencer.queue(() => this.doSetTreeInput());
+	}
 
-		// Wait for the last execution to complete before executing
-		if (this.setTreeInputPromise) {
-			await this.setTreeInputPromise;
+	private async doSetTreeInput(): Promise<void> {
+		if (!this.isBodyVisible()) {
+			return;
 		}
 
 		const initialInputSetup = !this.tree.getInput();
@@ -864,7 +870,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		}
 
 		const previousInput = this.tree.getInput();
-		const promise = this.setTreeInputPromise = this.tree.setInput(input, viewState).then(async () => {
+		const promise = this.tree.setInput(input, viewState).then(async () => {
 			if (Array.isArray(input)) {
 				if (!viewState || previousInput instanceof ExplorerItem) {
 					// There is no view state for this workspace (we transitioned from a folder workspace?), expand up to five roots.
@@ -917,9 +923,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		}
 
 		// If something is refreshing the explorer, we must await it or else a selection race condition can occur
-		if (this.setTreeInputPromise) {
-			await this.setTreeInputPromise;
-		}
+		await this.setTreeInputSequencer.queue(() => Promise.resolve());
 
 		// Expand all stats in the parent chain.
 		let item: ExplorerItem | null = this.explorerService.findClosestRoot(resource);

@@ -23,12 +23,12 @@ if (process.argv[2] === '--host') {
 	let cancelTimer;
 	const program = mode === 'exit' || mode === 'transcript'
 		? 'process.stdout.write("OUT\\n");process.stderr.write("ERR\\n");process.exitCode=7;'
-		: mode === 'input' ? 'process.stdin.once("data", () => {process.stdout.write("INPUT_OK");process.exit(0);});'
+		: mode === 'input' ? 'require("node:readline").createInterface({ input: process.stdin, terminal: false }).once("line", text => { process.stdout.write("INPUT_OK=" + text, () => process.exit(0)); });'
 			: 'setInterval(() => {}, 1000);';
 	const session = new RunnerPtyProcess({
 		file: isGcc ? process.argv[4] : process.execPath,
 		args: isGcc ? (mode === 'gcc-fast' ? ['fast'] : []) : ['-e', program],
-		cwd: process.cwd(),
+		cwd: mode === 'connect-error' ? path.join(__filename, 'invalid-directory') : process.cwd(),
 		env: { SystemRoot: process.env.SystemRoot, PATH: [process.argv[5], path.join(process.env.SystemRoot, 'System32')].filter(Boolean).join(path.delimiter) },
 		cols: 80,
 		rows: 24,
@@ -45,7 +45,10 @@ if (process.argv[2] === '--host') {
 			}
 			if (mode === 'input') {
 				assert.strictEqual(exit.exitCode, 0);
-				assert.ok(output.includes('INPUT_OK'), output);
+				assert.ok(output.includes('INPUT_OK=张三'), output);
+			}
+			if (mode === 'connect-error') {
+				assert.ok(Number.isInteger(exit.exitCode) && exit.exitCode !== 0, JSON.stringify(exit));
 			}
 			console.log(JSON.stringify({ mode, exit, output, resources: process.getActiveResourcesInfo() }));
 			if (terminal) {
@@ -67,7 +70,8 @@ if (process.argv[2] === '--host') {
 		cancelTimer = setTimeout(() => session.kill(), 500);
 	}
 	if (mode === 'input') {
-		session.write('test\r');
+		assert.strictEqual(session.resize(100, 30), true);
+		assert.strictEqual(session.write('张三\r'), true);
 	}
 	if (mode === 'early-cancel') {
 		session.kill();
@@ -129,6 +133,7 @@ if (process.argv[2] === '--host') {
 		await probe('cancel');
 		await probe('input');
 		await probe('early-cancel');
+		await probe('connect-error');
 		await probe('transcript');
 	})().catch(error => { console.error(error); process.exitCode = 1; });
 }

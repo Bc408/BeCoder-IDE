@@ -27,7 +27,7 @@ import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uri
 import { IProgress, IProgressStep } from '../../../../platform/progress/common/progress.js';
 
 interface ITextFileEditorModelToRestore {
-	readonly source: URI;
+	readonly fileIndex: number;
 	readonly target: URI;
 	readonly snapshot?: ITextSnapshot;
 	readonly language?: {
@@ -192,7 +192,7 @@ export class TextFileEditorModelManager extends Disposable implements ITextFileE
 		if (e.operation === FileOperation.MOVE || e.operation === FileOperation.COPY) {
 			const modelsToRestore: ITextFileEditorModelToRestore[] = [];
 
-			for (const { source, target } of e.files) {
+			for (const [fileIndex, { source, target }] of e.files.entries()) {
 				if (source) {
 					if (this.uriIdentityService.extUri.isEqual(source, target)) {
 						continue; // ignore if resources are considered equal
@@ -225,7 +225,7 @@ export class TextFileEditorModelManager extends Disposable implements ITextFileE
 
 						const languageId = sourceModel.getLanguageId();
 						modelsToRestore.push({
-							source: sourceModelResource,
+							fileIndex,
 							target: targetModelResource,
 							language: languageId ? {
 								id: languageId,
@@ -243,26 +243,21 @@ export class TextFileEditorModelManager extends Disposable implements ITextFileE
 	}
 
 	private onDidFailWorkingCopyFileOperation(e: WorkingCopyFileEvent): void {
-
-		// Move / Copy: restore dirty flag on models to restore that were dirty
-		if ((e.operation === FileOperation.MOVE || e.operation === FileOperation.COPY)) {
-			const modelsToRestore = this.mapCorrelationIdToModelsToRestore.get(e.correlationId);
-			if (modelsToRestore) {
-				this.mapCorrelationIdToModelsToRestore.delete(e.correlationId);
-
-				modelsToRestore.forEach(model => {
-					// snapshot presence means this model used to be dirty and so we restore that
-					// flag. we do NOT have to restore the content because the model was only soft
-					// reverted and did not loose its original dirty contents.
-					if (model.snapshot) {
-						this.get(model.source)?.setDirty(true);
-					}
-				});
+		if (e.operation === FileOperation.MOVE || e.operation === FileOperation.COPY) {
+			// Soft revert kept the contents. Only restore the exact instances that
+			// were reverted, not a replacement opened at the same URI meanwhile.
+			for (const reverted of e.transferFailure?.reverted ?? []) {
+				const current = this.get(reverted.resource);
+				if (current === reverted) {
+					current.setDirty(true);
+				}
 			}
+
+			this.onDidRunWorkingCopyFileOperation(e, e.transferFailure?.completed ?? 0);
 		}
 	}
 
-	private onDidRunWorkingCopyFileOperation(e: WorkingCopyFileEvent): void {
+	private onDidRunWorkingCopyFileOperation(e: WorkingCopyFileEvent, completed = e.files.length): void {
 		switch (e.operation) {
 
 			// Create: Revert existing models
@@ -286,6 +281,9 @@ export class TextFileEditorModelManager extends Disposable implements ITextFileE
 						this.mapCorrelationIdToModelsToRestore.delete(e.correlationId);
 
 						await Promises.settled(modelsToRestore.map(async modelToRestore => {
+							if (modelToRestore.fileIndex >= completed) {
+								return;
+							}
 
 							// From this moment on, only operate on the canonical resource
 							// to fix a potential data loss issue:

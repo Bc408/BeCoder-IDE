@@ -5,14 +5,12 @@
 
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
-import { Registry } from '../../../../../../platform/registry/common/platform.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
-import { Extensions as WorkbenchExtensions, IWorkbenchContribution, IWorkbenchContributionsRegistry } from '../../../../../common/contributions.js';
+import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../../common/contributions.js';
 import { Memento } from '../../../../../common/memento.js';
 import { HAS_OPENED_NOTEBOOK } from '../../../common/notebookContextKeys.js';
 import { NotebookEditorInput } from '../../../common/notebookEditorInput.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
-import { LifecyclePhase } from '../../../../../services/lifecycle/common/lifecycle.js';
 
 const hasOpenedNotebookKey = 'hasOpenedNotebook';
 
@@ -21,6 +19,7 @@ interface INotebookGettingStartedMemento {
 }
 
 export class NotebookGettingStarted extends Disposable implements IWorkbenchContribution {
+	static readonly ID = 'workbench.contrib.notebookGettingStarted';
 
 	constructor(
 		@IEditorService editorService: IEditorService,
@@ -56,4 +55,4 @@ export class NotebookGettingStarted extends Disposable implements IWorkbenchCont
 	}
 }
 
-Registry.as<IWorkbenchContributionsRegistry>(WorkbenchExtensions.Workbench).registerWorkbenchContribution(NotebookGettingStarted, LifecyclePhase.Restored);
+registerWorkbenchContribution2(NotebookGettingStarted.ID, NotebookGettingStarted, WorkbenchPhase.AfterRestored);

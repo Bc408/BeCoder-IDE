@@ -14,12 +14,12 @@ import {
 	EXTENSION_INSTALL_SKIP_PUBLISHER_TRUST_CONTEXT,
 } from '../../../../platform/extensionManagement/common/extensionManagement.js';
 import { DidChangeProfileForServerEvent, DidUninstallExtensionOnServerEvent, IExtensionManagementServer, IExtensionManagementServerService, InstallExtensionOnServerEvent, IPublisherInfo, IResourceExtension, IWorkbenchExtensionManagementService, UninstallExtensionOnServerEvent } from './extensionManagement.js';
-import { ExtensionType, isLanguagePackExtension, IExtensionManifest, getWorkspaceSupportTypeMessage, TargetPlatform } from '../../../../platform/extensions/common/extensions.js';
+import { ExtensionIdentifier, ExtensionType, isLanguagePackExtension, IExtensionManifest, getWorkspaceSupportTypeMessage, TargetPlatform } from '../../../../platform/extensions/common/extensions.js';
 import { URI } from '../../../../base/common/uri.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
-import { areSameExtensions, computeTargetPlatform } from '../../../../platform/extensionManagement/common/extensionManagementUtil.js';
+import { areSameExtensions, computeTargetPlatform, getGalleryExtensionId } from '../../../../platform/extensionManagement/common/extensionManagementUtil.js';
 import { localize } from '../../../../nls.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
 import { Schemas } from '../../../../base/common/network.js';
@@ -44,7 +44,7 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../platfo
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IUserDataProfilesService } from '../../../../platform/userDataProfile/common/userDataProfile.js';
-import { createCommandUri, IMarkdownString, MarkdownString } from '../../../../base/common/htmlContent.js';
+import { createCommandUri, escapeUntrustedMarkdown, IMarkdownString, MarkdownString } from '../../../../base/common/htmlContent.js';
 import { verifiedPublisherIcon } from './extensionsIcons.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { IStringDictionary } from '../../../../base/common/collections.js';
@@ -54,6 +54,16 @@ const TrustedPublishersStorageKey = 'extensions.trustedPublishers';
 
 function isGalleryExtension(extension: IResourceExtension | IGalleryExtension): extension is IGalleryExtension {
 	return extension.type === 'gallery';
+}
+
+function checkResourceExtension(extension: IResourceExtension | ILocalExtension, expectedId: string, allowedExtensionsService: IAllowedExtensionsService): true | IMarkdownString {
+	const id = getGalleryExtensionId(extension.manifest.publisher, extension.manifest.name);
+	if (!ExtensionIdentifier.equals(id, extension.identifier.id) || !ExtensionIdentifier.equals(id, expectedId)) {
+		return new MarkdownString().appendText(localize('resourceExtensionIdentifierMismatch', "Cannot install the extension because its identifier does not match the selected extension."));
+	}
+	return extension.type === 'resource'
+		? allowedExtensionsService.isAllowed({ id, version: extension.manifest.version, publisherDisplayName: undefined })
+		: allowedExtensionsService.isAllowed({ ...extension, type: ExtensionType.User });
 }
 
 export class ExtensionManagementService extends CommontExtensionManagementService implements IWorkbenchExtensionManagementService {
@@ -352,7 +362,11 @@ export class ExtensionManagementService extends CommontExtensionManagementServic
 		return new MarkdownString().appendText(localize('cannot be installed', "Cannot install the '{0}' extension because it is not available in this setup.", gallery.displayName || gallery.name));
 	}
 
-	private async canInstallResourceExtension(extension: IResourceExtension): Promise<true | IMarkdownString> {
+	private canInstallResourceExtension(extension: IResourceExtension): true | IMarkdownString {
+		const allowed = checkResourceExtension(extension, extension.identifier.id, this.allowedExtensionsService);
+		if (allowed !== true) {
+			return allowed;
+		}
 		if (this.extensionManagementServerService.localExtensionManagementServer) {
 			return true;
 		}
@@ -511,18 +525,21 @@ export class ExtensionManagementService extends CommontExtensionManagementServic
 	}
 
 	async installResourceExtension(extension: IResourceExtension, installOptions: InstallOptions): Promise<ILocalExtension> {
-		if (!this.canInstallResourceExtension(extension)) {
-			throw new Error('This extension cannot be installed in the current workspace.');
+		const canInstall = this.canInstallResourceExtension(extension);
+		if (canInstall !== true) {
+			throw new Error(canInstall.value);
 		}
 		if (!installOptions.isWorkspaceScoped) {
 			return this.installFromLocation(extension.location);
 		}
 
-		this.logService.info(`Installing the extension ${extension.identifier.id} from ${extension.location.toString()} in workspace`);
+		const { identifier, location } = extension;
+		const id = identifier.id;
+		this.logService.info(`Installing the extension ${id} from ${location.toString()} in workspace`);
 		const server = this.getWorkspaceExtensionsServer();
 		this._onInstallExtension.fire({
-			identifier: extension.identifier,
-			source: extension.location,
+			identifier,
+			source: location,
 			server,
 			applicationScoped: false,
 			profileLocation: this.userDataProfileService.currentProfile.extensionsResource,
@@ -532,12 +549,12 @@ export class ExtensionManagementService extends CommontExtensionManagementServic
 		try {
 			await this.checkForWorkspaceTrust(extension.manifest, true);
 
-			const workspaceExtension = await this.workspaceExtensionManagementService.install(extension);
+			const workspaceExtension = await this.workspaceExtensionManagementService.install(location, id);
 
-			this.logService.info(`Successfully installed the extension ${workspaceExtension.identifier.id} from ${extension.location.toString()} in the workspace`);
+			this.logService.info(`Successfully installed the extension ${workspaceExtension.identifier.id} from ${location.toString()} in the workspace`);
 			this._onDidInstallExtensions.fire([{
 				identifier: workspaceExtension.identifier,
-				source: extension.location,
+				source: location,
 				operation: InstallOperation.Install,
 				applicationScoped: false,
 				profileLocation: this.userDataProfileService.currentProfile.extensionsResource,
@@ -546,10 +563,10 @@ export class ExtensionManagementService extends CommontExtensionManagementServic
 			}]);
 			return workspaceExtension;
 		} catch (error) {
-			this.logService.error(`Failed to install the extension ${extension.identifier.id} from ${extension.location.toString()} in the workspace`, getErrorMessage(error));
+			this.logService.error(`Failed to install the extension ${id} from ${location.toString()} in the workspace`, getErrorMessage(error));
 			this._onDidInstallExtensions.fire([{
-				identifier: extension.identifier,
-				source: extension.location,
+				identifier,
+				source: location,
 				operation: InstallOperation.Install,
 				applicationScoped: false,
 				profileLocation: this.userDataProfileService.currentProfile.extensionsResource,
@@ -798,7 +815,13 @@ export class ExtensionManagementService extends CommontExtensionManagementServic
 		};
 
 		const getPublisherLink = ({ publisherDisplayName, publisherLink }: { publisherDisplayName: string; publisherLink?: string }) => {
-			return publisherLink ? `[${publisherDisplayName}](${publisherLink})` : publisherDisplayName;
+			const label = escapeUntrustedMarkdown(publisherDisplayName);
+			return publisherLink ? `[${label}](${publisherLink})` : label;
+		};
+
+		const getExtensionLink = ({ displayName, detailsLink }: IGalleryExtension) => {
+			const label = escapeUntrustedMarkdown(displayName);
+			return detailsLink ? `[${label}](${detailsLink})` : label;
 		};
 
 		const unverifiedLink = 'https://aka.ms/vscode-verify-publisher';
@@ -809,13 +832,13 @@ export class ExtensionManagementService extends CommontExtensionManagementServic
 				? localize('checkTwoTrustedPublishersTitle', "Do you trust publishers \"{0}\" and \"{1}\"?", allPublishers[0].publisherDisplayName, allPublishers[1].publisherDisplayName)
 				: localize('checkAllTrustedPublishersTitle', "Do you trust the publisher \"{0}\" and {1} others?", allPublishers[0].publisherDisplayName, allPublishers.length - 1);
 
-		const customMessage = new MarkdownString('', { supportThemeIcons: true, isTrusted: true });
+		const customMessage = new MarkdownString('', { supportThemeIcons: true, isTrusted: { enabledCommands: ['extension.open'] } });
 
 		if (untrustedExtensions.length === 1) {
 			const extension = untrustedExtensions[0];
 			const manifest = untrustedExtensionManifests[0];
 			if (otherUntrustedPublishers.length) {
-				customMessage.appendMarkdown(localize('extension published by message', "The extension {0} is published by {1}.", `[${extension.displayName}](${extension.detailsLink})`, getPublisherLink(extension)));
+				customMessage.appendMarkdown(localize('extension published by message', "The extension {0} is published by {1}.", getExtensionLink(extension), getPublisherLink(extension)));
 				customMessage.appendMarkdown('&nbsp;');
 				const commandUri = createCommandUri('extension.open', extension.identifier.id, manifest.extensionPack?.length ? 'extensionPack' : 'dependencies').toString();
 				if (otherUntrustedPublishers.length === 1) {
@@ -826,7 +849,7 @@ export class ExtensionManagementService extends CommontExtensionManagementServic
 				customMessage.appendMarkdown('&nbsp;');
 				customMessage.appendMarkdown(localize('firstTimeInstallingMessage', "This is the first time you're installing extensions from these publishers."));
 			} else {
-				customMessage.appendMarkdown(localize('message1', "The extension {0} is published by {1}. This is the first extension you're installing from this publisher.", `[${extension.displayName}](${extension.detailsLink})`, getPublisherLink(extension)));
+				customMessage.appendMarkdown(localize('message1', "The extension {0} is published by {1}. This is the first extension you're installing from this publisher.", getExtensionLink(extension), getPublisherLink(extension)));
 			}
 		} else {
 			customMessage.appendMarkdown(localize('multiInstallMessage', "This is the first time you're installing extensions from publishers {0} and {1}.", getPublisherLink(allPublishers[0]), getPublisherLink(allPublishers[allPublishers.length - 1])));
@@ -835,7 +858,7 @@ export class ExtensionManagementService extends CommontExtensionManagementServic
 		if (verifiedPublishers.length || unverfiiedPublishers.length === 1) {
 			for (const publisher of verifiedPublishers) {
 				customMessage.appendText('\n');
-				const publisherVerifiedMessage = localize('verifiedPublisherWithName', "{0} has verified ownership of {1}.", getPublisherLink(publisher), `[$(link-external) ${URI.parse(publisher.publisherDomain!.link).authority}](${publisher.publisherDomain!.link})`);
+				const publisherVerifiedMessage = localize('verifiedPublisherWithName', "{0} has verified ownership of {1}.", getPublisherLink(publisher), `[$(link-external) ${escapeUntrustedMarkdown(URI.parse(publisher.publisherDomain!.link).authority)}](${publisher.publisherDomain!.link})`);
 				customMessage.appendMarkdown(`$(${verifiedPublisherIcon.id})&nbsp;${publisherVerifiedMessage}`);
 			}
 			if (unverfiiedPublishers.length) {
@@ -1069,7 +1092,7 @@ export class ExtensionManagementService extends CommontExtensionManagementServic
 		}
 
 		// Check if the extension is allowed by publisher or extension id
-		if (this.allowedExtensionsService.allowedExtensionsConfigValue && this.allowedExtensionsService.isAllowed(extension)) {
+		if (this.allowedExtensionsService.allowedExtensionsConfigValue && this.allowedExtensionsService.isAllowed(extension) === true) {
 			return true;
 		}
 
@@ -1134,6 +1157,7 @@ class WorkspaceExtensionsManagementService extends Disposable {
 		@IExtensionsScannerService private readonly extensionsScannerService: IExtensionsScannerService,
 		@IStorageService private readonly storageService: IStorageService,
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
+		@IAllowedExtensionsService private readonly allowedExtensionsService: IAllowedExtensionsService,
 		@ITelemetryService private readonly telemetryService: ITelemetryService,
 	) {
 		super();
@@ -1191,24 +1215,18 @@ class WorkspaceExtensionsManagementService extends Disposable {
 	}
 
 	private async checkExtensionsValidity(extensions: ILocalExtension[]): Promise<void> {
+		const rescanned = await Promise.all(extensions.map(extension => this.scanWorkspaceExtension(extension.location)));
 		const validExtensions: ILocalExtension[] = [];
-		await Promise.all(extensions.map(async extension => {
-			const newExtension = await this.scanWorkspaceExtension(extension.location);
-			if (newExtension?.isValid) {
-				validExtensions.push(newExtension);
-			}
-		}));
-
-		let changed = false;
-		for (const extension of validExtensions) {
-			const index = this.extensions.findIndex(e => this.uriIdentityService.extUri.isEqual(e.location, extension.location));
-			if (index !== -1) {
-				changed = true;
+		for (const [i, extension] of rescanned.entries()) {
+			const original = extensions[i];
+			const index = this.extensions.indexOf(original);
+			if (index !== -1 && extension?.isValid && checkResourceExtension(extension, original.identifier.id, this.allowedExtensionsService) === true) {
 				this.extensions.splice(index, 1, extension);
+				validExtensions.push(extension);
 			}
 		}
 
-		if (changed) {
+		if (validExtensions.length) {
 			this.saveWorkspaceExtensions();
 			this._onDidChangeInvalidExtensions.fire(validExtensions);
 		}
@@ -1219,15 +1237,21 @@ class WorkspaceExtensionsManagementService extends Disposable {
 		return this.extensions.filter(e => includeInvalid || e.isValid);
 	}
 
-	async install(extension: IResourceExtension): Promise<ILocalExtension> {
+	async install(location: URI, expectedId: string): Promise<ILocalExtension> {
 		await this.initializePromise;
 
-		const workspaceExtension = await this.scanWorkspaceExtension(extension.location);
+		const workspaceExtension = await this.scanWorkspaceExtension(location);
 		if (!workspaceExtension) {
 			throw new Error('Cannot install the extension as it does not exist.');
 		}
 
-		const existingExtensionIndex = this.extensions.findIndex(e => areSameExtensions(e.identifier, extension.identifier));
+		// The directory may have changed while the workspace trust prompt was open.
+		const allowed = checkResourceExtension(workspaceExtension, expectedId, this.allowedExtensionsService);
+		if (allowed !== true) {
+			throw new Error(allowed.value);
+		}
+
+		const existingExtensionIndex = this.extensions.findIndex(e => ExtensionIdentifier.equals(e.identifier.id, expectedId));
 		if (existingExtensionIndex === -1) {
 			this.extensions.push(workspaceExtension);
 		} else {

@@ -1,7 +1,7 @@
 {
 	"nameShort": "BeCoder",
 	"nameLong": "BeCoder",
-	"extensionApiVersion": "1.140.0",
+	"extensionApiVersion": "1.150.0",
 	"applicationName": "becoder",
 	"dataFolderName": ".becoder",
 	"sharedDataFolderName": ".becoder-shared",
@@ -38,6 +38,8 @@
 		"becoder.gcc-diagnostics",
 		"becoder.cph",
 		"becoder.beacon",
+		"becoder.oj-connect",
+		"becoder.notebook",
 		"becoder.one-monokai",
 		"llvm-vs-code-extensions.vscode-clangd",
 		"adpyke.codesnap",

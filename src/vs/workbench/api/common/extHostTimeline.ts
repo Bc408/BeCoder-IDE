@@ -3,36 +3,160 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import * as vscode from 'vscode';
+import type * as vscode from 'vscode';
 import { UriComponents, URI } from '../../../base/common/uri.js';
 import { createDecorator } from '../../../platform/instantiation/common/instantiation.js';
 import { ExtHostTimelineShape, MainThreadTimelineShape, IMainContext, MainContext } from './extHost.protocol.js';
-import { Timeline, TimelineItem, TimelineOptions, TimelineProvider } from '../../contrib/timeline/common/timeline.js';
+import { createTimelineActionContext, Timeline, TimelineItem, TimelineOptions, TimelineTriggerKind } from '../../contrib/timeline/common/timeline.js';
 import { IDisposable, toDisposable, DisposableStore } from '../../../base/common/lifecycle.js';
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { CommandsConverter, ExtHostCommands } from './extHostCommands.js';
-import { ThemeIcon, MarkdownString as MarkdownStringType } from './extHostTypes.js';
+import { ThemeColor, ThemeIcon, MarkdownString as MarkdownStringType, TimelineItem as TimelineItemType, TimelineTriggerKind as TimelineTriggerKindType } from './extHostTypes.js';
 import { MarkdownString } from './extHostTypeConverters.js';
-import { ExtensionIdentifier } from '../../../platform/extensions/common/extensions.js';
+import { ExtensionIdentifier, IExtensionDescription } from '../../../platform/extensions/common/extensions.js';
 import { MarshalledId } from '../../../base/common/marshallingIds.js';
 import { isString } from '../../../base/common/types.js';
-import { isProposedApiEnabled } from '../../services/extensions/common/extensions.js';
+import { generateUuid } from '../../../base/common/uuid.js';
+import { onUnexpectedExternalError } from '../../../base/common/errors.js';
+import { Dto, Proxied } from '../../services/extensions/common/proxyIdentifier.js';
 
 export interface IExtHostTimeline extends ExtHostTimelineShape {
 	readonly _serviceBrand: undefined;
-	$getTimeline(id: string, uri: UriComponents, options: vscode.TimelineOptions, token: vscode.CancellationToken): Promise<Timeline | undefined>;
+	$getTimeline(id: string, uri: UriComponents | undefined, options: TimelineOptions, token: vscode.CancellationToken): Promise<Timeline | undefined>;
 }
 
 export const IExtHostTimeline = createDecorator<IExtHostTimeline>('IExtHostTimeline');
 
+/**
+ * The argument the Timeline view passes to commands for a timeline item.
+ */
+type TimelineActionContext = Dto<ReturnType<typeof createTimelineActionContext>>;
+
+function isTimelineActionContext(arg: unknown): arg is TimelineActionContext {
+	return !!arg && typeof arg === 'object' && (arg as TimelineActionContext).$mid === MarshalledId.TimelineActionContext;
+}
+
+/**
+ * A registered timeline or workspace timeline provider and the items it returned, which are passed to commands.
+ */
+class TimelineProviderRegistration implements IDisposable {
+	readonly registrationId = generateUuid();
+	private readonly _itemsByUri = new Map<string | undefined, Map<string, vscode.TimelineItem>>();
+	private readonly _commandDisposables = new DisposableStore();
+	private _disposed = false;
+
+	constructor(
+		readonly id: string,
+		readonly extension: ExtensionIdentifier,
+		private readonly _provide: (uri: URI | undefined, options: vscode.TimelineOptions, token: CancellationToken) => vscode.ProviderResult<vscode.Timeline>,
+		private readonly _commandConverter: CommandsConverter,
+	) { }
+
+	async provideTimeline(uri: URI | undefined, options: TimelineOptions, token: CancellationToken): Promise<Timeline | undefined> {
+		if (token.isCancellationRequested || this._disposed) {
+			return undefined;
+		}
+
+		if (options.resetCache) {
+			this._commandDisposables.clear();
+
+			// For now, only allow the caching of a single Uri
+			this._itemsByUri.clear();
+		}
+
+		const result = await this._provide(uri, {
+			cursor: options.cursor,
+			limit: options.limit,
+			triggerKind: options.triggerKind === TimelineTriggerKind.Invoke ? TimelineTriggerKindType.Invoke : TimelineTriggerKindType.Automatic,
+		}, token);
+		if (token.isCancellationRequested || this._disposed || result === undefined || result === null) {
+			return undefined;
+		}
+
+		let items: Map<string, vscode.TimelineItem> | undefined;
+		if (options.cacheResults) {
+			const uriKey = uri?.toString();
+			items = this._itemsByUri.get(uriKey);
+			if (items === undefined) {
+				items = new Map();
+				this._itemsByUri.set(uriKey, items);
+			}
+		}
+
+		return {
+			source: this.id,
+			cursor: result.cursor,
+			items: result.items.map(item => this._convertItem(item, items))
+		};
+	}
+
+	getItem(uri: URI | undefined, handle: string): vscode.TimelineItem | undefined {
+		return this._itemsByUri.get(uri?.toString())?.get(handle);
+	}
+
+	private _convertItem(item: vscode.TimelineItem, items: Map<string, vscode.TimelineItem> | undefined): TimelineItem {
+		const handle = `${this.id}|${item.id ?? item.timestamp}`;
+		items?.set(handle, item);
+
+		let icon;
+		let iconDark;
+		let themeIcon;
+		const iconPath = item.iconPath;
+		if (iconPath) {
+			if (iconPath instanceof ThemeIcon) {
+				themeIcon = { id: iconPath.id, color: iconPath.color };
+			}
+			else if (URI.isUri(iconPath)) {
+				icon = iconPath;
+				iconDark = iconPath;
+			}
+			else {
+				({ light: icon, dark: iconDark } = iconPath as { light: URI; dark: URI });
+			}
+		}
+
+		let tooltip;
+		if (MarkdownStringType.isMarkdownString(item.tooltip)) {
+			tooltip = MarkdownString.from(item.tooltip);
+		}
+		else if (isString(item.tooltip)) {
+			tooltip = item.tooltip;
+		}
+
+		return {
+			handle,
+			registrationId: this.registrationId,
+			source: this.id,
+			id: item.id ?? undefined,
+			label: item.label,
+			description: item.description,
+			tooltip,
+			timestamp: item.timestamp,
+			accessibilityInformation: item.accessibilityInformation,
+			icon,
+			iconDark,
+			singleIcon: URI.isUri(iconPath) || undefined,
+			themeIcon,
+			command: item.command ? this._commandConverter.toInternal(item.command, this._commandDisposables) : undefined,
+			contextValue: item.contextValue,
+			resourceUri: item.resourceUri,
+		};
+	}
+
+	dispose(): void {
+		this._disposed = true;
+		this._itemsByUri.clear();
+		this._commandDisposables.dispose();
+	}
+}
+
 export class ExtHostTimeline implements IExtHostTimeline {
 	declare readonly _serviceBrand: undefined;
 
-	private _proxy: MainThreadTimelineShape;
+	private readonly _proxy: Proxied<MainThreadTimelineShape>;
 
-	private _providers = new Map<string, { provider: TimelineProvider; extension: ExtensionIdentifier }>();
-
-	private _itemsBySourceAndUriMap = new Map<string, Map<string | undefined, Map<string, vscode.TimelineItem>>>();
+	private readonly _providers = new Map<string, TimelineProviderRegistration>();
+	private readonly _workspaceProviders = new Map<string, TimelineProviderRegistration>();
 
 	constructor(
 		mainContext: IMainContext,
@@ -42,177 +166,130 @@ export class ExtHostTimeline implements IExtHostTimeline {
 
 		commands.registerArgumentProcessor({
 			processArgument: (arg, extension) => {
-				if (arg && arg.$mid === MarshalledId.TimelineActionContext) {
-					if (this._providers.get(arg.source) && extension && isProposedApiEnabled(extension, 'timeline')) {
-						const uri = arg.uri === undefined ? undefined : URI.revive(arg.uri);
-						return this._itemsBySourceAndUriMap.get(arg.source)?.get(getUriKey(uri))?.get(arg.handle);
-					} else {
-						return undefined;
-					}
+				if (isTimelineActionContext(arg)) {
+					return this._resolveItem(arg, extension);
 				}
+
+				// The items selected in the Timeline view
+				if (Array.isArray(arg) && arg.length > 0 && arg.every(isTimelineActionContext)) {
+					const items = arg.map(context => this._resolveItem(context, extension)).filter(item => item !== undefined);
+					return items.length > 0 ? items : undefined;
+				}
+
 				return arg;
 			}
 		});
 	}
 
-	async $getTimeline(id: string, uri: UriComponents, options: vscode.TimelineOptions, token: vscode.CancellationToken): Promise<Timeline | undefined> {
-		const item = this._providers.get(id);
-		return item?.provider.provideTimeline(URI.revive(uri), options, token);
+	async $getTimeline(id: string, uri: UriComponents | undefined, options: TimelineOptions, token: vscode.CancellationToken): Promise<Timeline | undefined> {
+		const registration = uri === undefined ? this._workspaceProviders.get(id) : this._providers.get(id);
+		return registration?.provideTimeline(URI.revive(uri), options, token);
 	}
 
-	registerTimelineProvider(scheme: string | string[], provider: vscode.TimelineProvider, extensionId: ExtensionIdentifier, commandConverter: CommandsConverter): IDisposable {
-		const timelineDisposables = new DisposableStore();
+	registerTimelineProvider(id: string, label: string, scheme: string | readonly string[], provider: vscode.TimelineProvider, extension: ExtensionIdentifier, commandConverter: CommandsConverter): IDisposable {
+		this._checkId(id, extension, this._providers, this._workspaceProviders);
 
-		const convertTimelineItem = this.convertTimelineItem(provider.id, commandConverter, timelineDisposables).bind(this);
+		const registration = new TimelineProviderRegistration(id, extension, (uri, options, token) => uri ? provider.provideTimeline(uri, options, token) : undefined, commandConverter);
+		const onDidChange = provider.onDidChangeTimeline?.(e => {
+			const uris = e === undefined ? undefined : Array.isArray(e) ? e : [e];
+			this._proxy.$emitTimelineChangeEvent(id, uris);
+		});
 
-		let disposable: IDisposable | undefined;
-		if (provider.onDidChange) {
-			disposable = provider.onDidChange(e => this._proxy.$emitTimelineChangeEvent({ uri: undefined, reset: true, ...e, id: provider.id }), this);
-		}
-
-		const itemsBySourceAndUriMap = this._itemsBySourceAndUriMap;
-		return this.registerTimelineProviderCore({
-			...provider,
-			scheme: scheme,
-			onDidChange: undefined,
-			async provideTimeline(uri: URI, options: TimelineOptions, token: CancellationToken) {
-				if (options?.resetCache) {
-					timelineDisposables.clear();
-
-					// For now, only allow the caching of a single Uri
-					// itemsBySourceAndUriMap.get(provider.id)?.get(getUriKey(uri))?.clear();
-					itemsBySourceAndUriMap.get(provider.id)?.clear();
-				}
-
-				const result = await provider.provideTimeline(uri, options, token);
-				if (result === undefined || result === null) {
-					return undefined;
-				}
-
-				// TODO: Should we bother converting all the data if we aren't caching? Meaning it is being requested by an extension?
-
-				const convertItem = convertTimelineItem(uri, options);
-				return {
-					...result,
-					source: provider.id,
-					items: result.items.map(convertItem)
-				};
-			},
-			dispose() {
-				for (const sourceMap of itemsBySourceAndUriMap.values()) {
-					sourceMap.get(provider.id)?.clear();
-				}
-
-				disposable?.dispose();
-				timelineDisposables.dispose();
-			}
-		}, extensionId);
+		return this._register(this._providers, registration, onDidChange,
+			() => this._proxy.$registerTimelineProvider({ id, label, scheme }, extension.value),
+			() => this._proxy.$unregisterTimelineProvider(id));
 	}
 
-	private convertTimelineItem(source: string, commandConverter: CommandsConverter, disposables: DisposableStore) {
-		return (uri: URI, options?: TimelineOptions) => {
-			let items: Map<string, vscode.TimelineItem> | undefined;
-			if (options?.cacheResults) {
-				let itemsByUri = this._itemsBySourceAndUriMap.get(source);
-				if (itemsByUri === undefined) {
-					itemsByUri = new Map();
-					this._itemsBySourceAndUriMap.set(source, itemsByUri);
-				}
+	registerWorkspaceTimelineProvider(id: string, label: string, provider: vscode.WorkspaceTimelineProvider, extension: ExtensionIdentifier, commandConverter: CommandsConverter): IDisposable {
+		this._checkId(id, extension, this._workspaceProviders, this._providers);
 
-				const uriKey = getUriKey(uri);
-				items = itemsByUri.get(uriKey);
-				if (items === undefined) {
-					items = new Map();
-					itemsByUri.set(uriKey, items);
-				}
+		const registration = new TimelineProviderRegistration(id, extension, (_uri, options, token) => provider.provideWorkspaceTimeline(options, token), commandConverter);
+		const onDidChange = provider.onDidChangeWorkspaceTimeline?.(() => this._proxy.$emitWorkspaceTimelineChangeEvent(id));
+
+		return this._register(this._workspaceProviders, registration, onDidChange,
+			() => this._proxy.$registerWorkspaceTimelineProvider({ id, label }, extension.value),
+			() => this._proxy.$unregisterWorkspaceTimelineProvider(id));
+	}
+
+	private _register(providers: Map<string, TimelineProviderRegistration>, registration: TimelineProviderRegistration, onDidChange: IDisposable | undefined, register: () => Promise<void>, unregister: () => void): IDisposable {
+		providers.set(registration.id, registration);
+		const release = () => {
+			if (providers.get(registration.id) !== registration) {
+				return false;
 			}
-
-			return (item: vscode.TimelineItem): TimelineItem => {
-				const { iconPath, ...props } = item;
-
-				const handle = `${source}|${item.id ?? item.timestamp}`;
-				items?.set(handle, item);
-
-				let icon;
-				let iconDark;
-				let themeIcon;
-				if (item.iconPath) {
-					if (iconPath instanceof ThemeIcon) {
-						themeIcon = { id: iconPath.id, color: iconPath.color };
-					}
-					else if (URI.isUri(iconPath)) {
-						icon = iconPath;
-						iconDark = iconPath;
-					}
-					else {
-						({ light: icon, dark: iconDark } = iconPath as { light: URI; dark: URI });
-					}
-				}
-
-				let tooltip;
-				if (MarkdownStringType.isMarkdownString(props.tooltip)) {
-					tooltip = MarkdownString.from(props.tooltip);
-				}
-				else if (isString(props.tooltip)) {
-					tooltip = props.tooltip;
-				}
-				// TODO @jkearl, remove once migration complete.
-				// eslint-disable-next-line local/code-no-any-casts
-				else if (MarkdownStringType.isMarkdownString((props as any).detail)) {
-					console.warn('Using deprecated TimelineItem.detail, migrate to TimelineItem.tooltip');
-					// eslint-disable-next-line local/code-no-any-casts
-					tooltip = MarkdownString.from((props as any).detail);
-				}
-				// eslint-disable-next-line local/code-no-any-casts
-				else if (isString((props as any).detail)) {
-					console.warn('Using deprecated TimelineItem.detail, migrate to TimelineItem.tooltip');
-					// eslint-disable-next-line local/code-no-any-casts
-					tooltip = (props as any).detail;
-				}
-
-				return {
-					...props,
-					id: props.id ?? undefined,
-					handle: handle,
-					source: source,
-					command: item.command ? commandConverter.toInternal(item.command, disposables) : undefined,
-					icon: icon,
-					iconDark: iconDark,
-					themeIcon: themeIcon,
-					tooltip,
-					accessibilityInformation: item.accessibilityInformation
-				};
-			};
+			providers.delete(registration.id);
+			onDidChange?.dispose();
+			registration.dispose();
+			return true;
 		};
+		try {
+			register().catch(error => {
+				// Another host or a built-in may own the id. Never unregister that provider.
+				release();
+				onUnexpectedExternalError(error);
+			});
+		} catch (error) {
+			release();
+			throw error;
+		}
+		return toDisposable(() => {
+			if (release()) {
+				unregister();
+			}
+		});
 	}
 
-	private registerTimelineProviderCore(provider: TimelineProvider, extension: ExtensionIdentifier): IDisposable {
-		// console.log(`ExtHostTimeline#registerTimelineProvider: id=${provider.id}`);
+	/**
+	 * Ids must be unique per kind of provider, and a timeline and a workspace timeline provider may only share an id when they come from the same extension.
+	 */
+	private _checkId(id: string, extension: ExtensionIdentifier, sameKind: Map<string, TimelineProviderRegistration>, otherKind: Map<string, TimelineProviderRegistration>): void {
+		const other = otherKind.get(id);
+		if (sameKind.has(id) || (other && !ExtensionIdentifier.equals(other.extension, extension))) {
+			throw new Error(`Timeline Provider ${id} already exists.`);
+		}
+	}
 
-		const existing = this._providers.get(provider.id);
-		if (existing) {
-			throw new Error(`Timeline Provider ${provider.id} already exists.`);
+	private _resolveItem(context: TimelineActionContext, extension: IExtensionDescription | undefined): vscode.TimelineItem | undefined {
+		if (!extension) {
+			return undefined;
 		}
 
-		this._proxy.$registerTimelineProvider({
-			id: provider.id,
-			label: provider.label,
-			scheme: provider.scheme
-		});
-		this._providers.set(provider.id, { provider, extension });
+		const uri = URI.revive(context.uri);
+		const registration = uri === undefined ? this._workspaceProviders.get(context.source) : this._providers.get(context.source);
+		if (registration && ExtensionIdentifier.equals(registration.extension, extension.identifier)) {
+			// A command retained from a retired host must not resolve the new registration's object.
+			return context.registrationId === registration.registrationId ? registration.getItem(uri, context.handle) : undefined;
+		}
 
-		return toDisposable(() => {
-			for (const sourceMap of this._itemsBySourceAndUriMap.values()) {
-				sourceMap.get(provider.id)?.clear();
-			}
-
-			this._providers.delete(provider.id);
-			this._proxy.$unregisterTimelineProvider(provider.id);
-			provider.dispose();
-		});
+		return context.item && toReadonlyCopy(context.item);
 	}
 }
 
-function getUriKey(uri: URI | undefined): string | undefined {
-	return uri?.toString();
+/** Restores public API values from the workbench snapshot, never a provider's command or private fields. */
+function toReadonlyCopy(item: TimelineActionContext['item']): vscode.TimelineItem {
+	const copy: vscode.TimelineItem = new TimelineItemType('', item.timestamp);
+	copy.label = item.label;
+	copy.id = item.id;
+	if (item.themeIcon) {
+		const color = item.themeIcon.color;
+		copy.iconPath = Object.freeze(new ThemeIcon(item.themeIcon.id, color && Object.freeze(new ThemeColor(color.id))));
+	} else {
+		const light = URI.revive(item.icon);
+		const dark = URI.revive(item.iconDark);
+		copy.iconPath = light && dark ? Object.freeze({ light, dark }) : light ?? dark;
+	}
+	copy.description = item.description;
+	if (typeof item.tooltip === 'object') {
+		const tooltip = MarkdownString.to(item.tooltip);
+		if (typeof tooltip.isTrusted === 'object') {
+			tooltip.isTrusted = Object.freeze({ enabledCommands: Object.freeze([...tooltip.isTrusted.enabledCommands]) });
+		}
+		copy.tooltip = tooltip;
+	} else {
+		copy.tooltip = item.tooltip;
+	}
+	copy.resourceUri = URI.revive(item.resourceUri);
+	copy.contextValue = item.contextValue;
+	copy.accessibilityInformation = item.accessibilityInformation && Object.freeze({ ...item.accessibilityInformation });
+	return Object.freeze(copy);
 }

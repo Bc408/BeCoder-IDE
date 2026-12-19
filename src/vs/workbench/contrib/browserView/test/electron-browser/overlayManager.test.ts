@@ -36,6 +36,21 @@ suite('BrowserOverlayManager', () => {
 		elements = [];
 	});
 
+	test('F3a 分离网页遮挡与变暗: removes a nested overlay with its wrapper', async () => {
+		const container = addElement('browser-container', { position: 'fixed', inset: '0' });
+		const wrapper = addElement('wrapper', {});
+		let changes = 0;
+		store.add(manager.onDidChangeOverlayState(() => changes++));
+		addElement('monaco-menu-container', { position: 'fixed', inset: '0', zIndex: '2000' }, wrapper);
+		await new Promise(resolve => mainWindow.requestAnimationFrame(resolve));
+		assert.deepStrictEqual(manager.getOverlappingOverlays(container).map(o => o.type), [BrowserOverlayType.Menu]);
+		changes = 0;
+		wrapper.remove();
+		await new Promise(resolve => mainWindow.requestAnimationFrame(resolve));
+		assert.ok(changes > 0);
+		assert.deepStrictEqual(manager.getOverlappingOverlays(container), []);
+	});
+
 	test('detects a modal overlay covering the browser container', () => {
 		const browserContainer = addElement('browser-container', {
 			position: 'absolute', left: '0px', top: '0px', width: '300px', height: '300px'

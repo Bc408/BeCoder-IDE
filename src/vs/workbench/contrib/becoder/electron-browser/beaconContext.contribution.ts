@@ -3,6 +3,7 @@
  *  Licensed under the GPL-3.0-or-later license. See LICENSE in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { IUnattendedRestartService } from '../../../services/lifecycle/common/unattendedRestart.js';
 import { localize } from '../../../../nls.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { mainWindow } from '../../../../base/browser/window.js';
@@ -80,11 +81,15 @@ export class BeaconContextContribution extends Disposable implements IWorkbenchC
 		@IExtensionService extensions: IExtensionService,
 		@ILifecycleService lifecycle: ILifecycleService,
 		@ILogService log: ILogService,
+		@IUnattendedRestartService unattendedRestartService: IUnattendedRestartService,
 		@INotificationService notifications: INotificationService
 	) {
 		super();
 		this._register({ dispose: () => { pageProvider?.dispose(); pageProvider = undefined; } });
 		const service = ProxyChannel.toService<IBeaconContextService>(mainProcess.getChannel(beaconContextChannel));
+		this._register(unattendedRestartService.registerParticipant({
+			check: async () => await service.canRestartUnattended(mainWindow.vscodeWindowId) === true ? undefined : 'becoder.activity'
+		}));
 		this._register(service.onDidChange(id => {
 			if ((id === 0 || id === mainWindow.vscodeWindowId) && CommandsRegistry.getCommand('_becoder.beacon.contextChanged')) {
 				void commands.executeCommand('_becoder.beacon.contextChanged').catch(error => log.error('Beacon context update', error));

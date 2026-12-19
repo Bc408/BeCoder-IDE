@@ -126,6 +126,11 @@ export interface IMergeGroupOptions {
 	 * they are in the source group.
 	 */
 	readonly preserveExistingIndex?: boolean;
+
+	/**
+	 * Set this to not move focus to the moved editors.
+	 */
+	readonly preserveFocus?: boolean;
 }
 
 export interface ICloseEditorOptions {
@@ -332,6 +337,9 @@ export interface IEditorGroupsContainer {
 	 */
 	readonly partOptions: IEditorPartOptions;
 
+	/** Splitting is supported unless the active editor part opts out. */
+	readonly supportsSplitting?: boolean;
+
 	/**
 	 * Enforce container options temporarily.
 	 */
@@ -381,8 +389,12 @@ export interface IEditorGroupsContainer {
 
 	/**
 	 * Applies the provided layout by either moving existing groups or creating new groups.
+	 * When the layout has fewer groups, the editors of the other groups move into the last group
+	 * that remains: if one of them cannot move, the groups stay as they are and the user is told why.
+	 *
+	 * @returns whether the layout applied, when reported by the container.
 	 */
-	applyLayout(layout: EditorGroupLayout): void;
+	applyLayout(layout: EditorGroupLayout): boolean | void;
 
 	/**
 	 * Returns an editor layout of the container.
@@ -523,16 +535,24 @@ export interface IEditorPart extends IEditorGroupsContainer {
 export interface IAuxiliaryEditorPart extends IEditorPart {
 
 	/**
+	 * Fired right before the part closes.
+	 */
+	readonly onWillClose: Event<void>;
+
+	/**
 	 * Close this auxiliary editor part after moving all
 	 * dirty editors of all groups back to the main editor
 	 * part.
 	 *
 	 * @returns `false` if an editor could not be moved back.
 	 */
-	close(): boolean;
+	close(options?: { preserveFocus?: boolean }): boolean;
 }
 
 export interface IModalEditorPart extends IEditorPart {
+
+	/** Move keyboard focus from a hosted editor back to the modal toolbar. */
+	focusToolbar(): void;
 
 	/**
 	 * Modal container of the editor part.
@@ -621,6 +641,11 @@ export interface IEditorWorkingSet {
 }
 
 export interface IEditorWorkingSetOptions {
+
+	/**
+	 * Keeps the focus where it is: focus outside of the editor parts is not touched,
+	 * and focus inside of an editor part moves to the new active editor.
+	 */
 	readonly preserveFocus?: boolean;
 }
 

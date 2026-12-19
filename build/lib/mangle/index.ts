@@ -318,6 +318,7 @@ const skippedExportMangledFiles = [
 		buildfile.workerLocalFileSearch,
 		buildfile.workerProfileAnalysis,
 		buildfile.workerOutputLinks,
+		buildfile.workerImageEncoder,
 		buildfile.workerBackgroundTokenization,
 		buildfile.workbenchDesktop,
 		buildfile.workbenchWeb,

@@ -3,6 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { WebviewUnattendedRestartParticipant } from './webviewUnattendedRestart.js';
+import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { getActiveElement } from '../../../../base/browser/dom.js';
 import { MultiCommand, RedoCommand, SelectAllCommand, UndoCommand } from '../../../../editor/browser/editorExtensions.js';
 import { CopyAction, CutAction, PasteAction } from '../../../../editor/contrib/clipboard/browser/clipboard.js';
@@ -88,3 +90,5 @@ if (PasteAction) {
 
 // Register webview find accessibility help
 AccessibleViewRegistry.register(new WebviewFindAccessibilityHelp());
+
+registerWorkbenchContribution2(WebviewUnattendedRestartParticipant.ID, WebviewUnattendedRestartParticipant, WorkbenchPhase.AfterRestored);

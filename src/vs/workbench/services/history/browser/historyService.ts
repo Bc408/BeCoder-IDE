@@ -28,7 +28,7 @@ import { addDisposableListener, EventType, EventHelper, WindowIdleValue } from '
 import { IWorkspacesService } from '../../../../platform/workspaces/common/workspaces.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
-import { ResourceGlobMatcher } from '../../../common/resources.js';
+import { ExcludeResourceGlobMatcher } from '../../../common/resources.js';
 import { IPathService } from '../../path/common/pathService.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ILifecycleService, LifecyclePhase } from '../../lifecycle/common/lifecycle.js';
@@ -854,13 +854,14 @@ export class HistoryService extends Disposable implements IHistoryService {
 	private static readonly MAX_HISTORY_ITEMS = 200;
 	private static readonly HISTORY_STORAGE_KEY = 'history.entries';
 
+	private historyCleared = false;
 	private history: Array<EditorInput | IResourceEditorInput> | undefined = undefined;
 
 	private readonly editorHistoryListeners = this._register(new DisposableMap<EditorInput, DisposableStore>());
 
 	private readonly resourceExcludeMatcher = this._register(new WindowIdleValue(mainWindow, () => {
 		const matcher = this._register(this.instantiationService.createInstance(
-			ResourceGlobMatcher,
+			ExcludeResourceGlobMatcher,
 			root => getExcludes(root ? this.configurationService.getValue<ISearchConfiguration>({ resource: root }) : this.configurationService.getValue<ISearchConfiguration>()) || Object.create(null),
 			event => event.affectsConfiguration(FILES_EXCLUDE_CONFIG) || event.affectsConfiguration(SEARCH_EXCLUDE_CONFIG)
 		));
@@ -1034,6 +1035,7 @@ export class HistoryService extends Disposable implements IHistoryService {
 	}
 
 	clearRecentlyOpened(): void {
+		this.historyCleared = true;
 		this.history = [];
 
 		this.editorHistoryListeners.clearAndDisposeAll();
@@ -1060,7 +1062,10 @@ export class HistoryService extends Disposable implements IHistoryService {
 				(async () => {
 					await this.editorGroupService.whenReady;
 
-					this.loadHistory();
+					// An explicit clear during startup supersedes the pending restore.
+					if (!this.historyCleared && !this._store.isDisposed) {
+						this.loadHistory();
+					}
 				})();
 			}
 		}
@@ -1133,7 +1138,7 @@ export class HistoryService extends Disposable implements IHistoryService {
 			try {
 				const entriesParsed: ISerializedEditorHistoryEntry[] = JSON.parse(entriesRaw);
 				for (const entryParsed of entriesParsed) {
-					if (!entryParsed.editor || !entryParsed.editor.resource) {
+					if (!entryParsed?.editor?.resource) {
 						continue; // unexpected data format
 					}
 

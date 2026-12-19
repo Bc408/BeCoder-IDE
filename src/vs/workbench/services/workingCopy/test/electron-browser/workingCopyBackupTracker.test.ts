@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { IUnattendedRestartService } from '../../../lifecycle/common/unattendedRestart.js';
 import assert from 'assert';
 import { isMacintosh, isWindows } from '../../../../../base/common/platform.js';
 import { join } from '../../../../../base/common/path.js';
@@ -61,11 +62,12 @@ suite('WorkingCopyBackupTracker (native)', function () {
 			@INativeHostService nativeHostService: INativeHostService,
 			@ILogService logService: ILogService,
 			@IEditorService editorService: IEditorService,
+			@IUnattendedRestartService unattendedRestartService: IUnattendedRestartService,
 			@IEnvironmentService environmentService: IEnvironmentService,
 			@IProgressService progressService: IProgressService,
 			@IWorkingCopyEditorService workingCopyEditorService: IWorkingCopyEditorService,
 		) {
-			super(workingCopyBackupService, filesConfigurationService, workingCopyService, lifecycleService, fileDialogService, dialogService, contextService, nativeHostService, logService, environmentService, progressService, workingCopyEditorService, editorService);
+			super(workingCopyBackupService, filesConfigurationService, workingCopyService, lifecycleService, fileDialogService, dialogService, contextService, nativeHostService, logService, environmentService, progressService, workingCopyEditorService, editorService, unattendedRestartService);
 		}
 
 		protected override getBackupScheduleDelay(): number {

@@ -18,6 +18,7 @@ export const workerLanguageDetection = createModuleDescription('vs/workbench/ser
 export const workerLocalFileSearch = createModuleDescription('vs/workbench/services/search/worker/localFileSearchMain');
 export const workerProfileAnalysis = createModuleDescription('vs/platform/profiling/electron-browser/profileAnalysisWorkerMain');
 export const workerOutputLinks = createModuleDescription('vs/workbench/contrib/output/common/outputLinkComputerMain');
+export const workerImageEncoder = createModuleDescription('vs/workbench/contrib/mediaPreview/browser/imageEncoderWorkerMain');
 export const workerBackgroundTokenization = createModuleDescription('vs/workbench/services/textMate/browser/backgroundTokenization/worker/textMateTokenizationWorker.workerMain');
 
 	export const workbenchDesktop = [
@@ -61,6 +62,7 @@ const buildfile = {
 	workerLocalFileSearch,
 	workerProfileAnalysis,
 	workerOutputLinks,
+	workerImageEncoder,
 	workerBackgroundTokenization,
 	workbenchDesktop,
 	workbenchWeb,

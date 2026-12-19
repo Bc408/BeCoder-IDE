@@ -3,8 +3,9 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { AppResourcePath, FileAccess, nodeModulesAsarPath, nodeModulesPath } from '../../../../../base/common/network.js';
+import { Emitter } from '../../../../../base/common/event.js';
+import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { AppResourcePath, FileAccess, nodeModulesAsarUnpackedPath, nodeModulesPath } from '../../../../../base/common/network.js';
 import { IObservable } from '../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../base/common/platform.js';
 import { URI, UriComponents } from '../../../../../base/common/uri.js';
@@ -20,6 +21,7 @@ import { ICreateData, StateDeltas, TextMateTokenizationWorker } from './worker/t
 import { TextMateWorkerHost } from './worker/textMateWorkerHost.js';
 import { TextMateWorkerTokenizerController } from './textMateWorkerTokenizerController.js';
 import { IValidGrammarDefinition } from '../../common/TMScopeRegistry.js';
+import { getTextMateWasmUri } from '../textMateWasm.js';
 import type { IRawTheme } from 'vscode-textmate';
 import { WebWorkerDescriptor } from '../../../../../platform/webWorker/browser/webWorkerDescriptor.js';
 import { IWebWorkerService } from '../../../../../platform/webWorker/browser/webWorkerService.js';
@@ -30,7 +32,8 @@ import { IFontTokenOption } from '../../../../../editor/common/textModelEvents.j
 export class ThreadedBackgroundTokenizerFactory implements IDisposable {
 	private static _reportedMismatchingTokens = false;
 
-	private _workerProxyPromise: Promise<Proxied<TextMateTokenizationWorker> | null> | null = null;
+	private _textMateLib: typeof import('vscode-textmate') | undefined;
+	private _initializing: Emitter<void> | undefined;
 	private _worker: IWebWorkerClient<TextMateTokenizationWorker> | null = null;
 	private _workerProxy: Proxied<TextMateTokenizationWorker> | null = null;
 	private readonly _workerTokenizerControllers = new Map</* backgroundTokenizerId */number, TextMateWorkerTokenizerController>();
@@ -58,39 +61,47 @@ export class ThreadedBackgroundTokenizerFactory implements IDisposable {
 
 	// Will be recreated after worker is disposed (because tokenizer is re-registered when languages change)
 	public createBackgroundTokenizer(textModel: ITextModel, tokenStore: IBackgroundTokenizationStore, maxTokenizationLineLength: IObservable<number>): IBackgroundTokenizer | undefined {
-		// fallback to default sync background tokenizer
-		if (!this._shouldTokenizeAsync() || textModel.isTooLargeForSyncing()) { return undefined; }
+		const textMateLib = this._textMateLib;
+		if ((!this._workerProxy && !this._initializing) || !textMateLib || !this._shouldTokenizeAsync() || textModel.isTooLargeForSyncing()) {
+			return undefined;
+		}
 
+		let current: TextMateWorkerTokenizerController | undefined;
 		const store = new DisposableStore();
-		const controllerContainer = this._getWorkerProxy().then((workerProxy) => {
-			if (store.isDisposed || !workerProxy) { return undefined; }
-
-			const controllerContainer = { controller: undefined as undefined | TextMateWorkerTokenizerController, worker: this._worker };
+		const attach = () => {
+			if (store.isDisposed || textModel.isDisposed()) {
+				return;
+			}
+			const workerProxy = this._workerProxy;
+			if (!workerProxy) {
+				// A pending JS worker failed. Recreate this model's tokenizer with the default background tokenizer.
+				textModel.tokenization.resetTokenization();
+				return;
+			}
 			store.add(keepAliveWhenAttached(textModel, () => {
-				const controller = new TextMateWorkerTokenizerController(textModel, workerProxy, this._languageService.languageIdCodec, tokenStore, this._configurationService, maxTokenizationLineLength);
-				controllerContainer.controller = controller;
+				if (workerProxy !== this._workerProxy) {
+					return Disposable.None;
+				}
+				const controller = current = new TextMateWorkerTokenizerController(textModel, workerProxy, this._languageService.languageIdCodec, tokenStore, this._configurationService, maxTokenizationLineLength, textMateLib);
 				this._workerTokenizerControllers.set(controller.controllerId, controller);
 				return toDisposable(() => {
-					controllerContainer.controller = undefined;
+					current = undefined;
 					this._workerTokenizerControllers.delete(controller.controllerId);
 					controller.dispose();
 				});
 			}));
-			return controllerContainer;
-		});
+		};
+		if (this._initializing) {
+			// The controller starts from the latest snapshot. Requests made before attachment are obsolete.
+			store.add(this._initializing.event(attach));
+		} else {
+			attach();
+		}
 
 		return {
-			dispose() {
-				store.dispose();
-			},
-			requestTokens: async (startLineNumber, endLineNumberExclusive) => {
-				const container = await controllerContainer;
-
-				// If there is no controller, the model has been detached in the meantime.
-				// Only request the proxy object if the worker is the same!
-				if (container?.controller && container.worker === this._worker) {
-					container.controller.requestTokens(startLineNumber, endLineNumberExclusive);
-				}
+			dispose: () => store.dispose(),
+			requestTokens: (startLineNumber, endLineNumberExclusive) => {
+				current?.requestTokens(startLineNumber, endLineNumberExclusive);
 			},
 			reportMismatchingTokens: (lineNumber) => {
 				if (ThreadedBackgroundTokenizerFactory._reportedMismatchingTokens) {
@@ -121,16 +132,37 @@ export class ThreadedBackgroundTokenizerFactory implements IDisposable {
 		}
 	}
 
-	private _getWorkerProxy(): Promise<Proxied<TextMateTokenizationWorker> | null> {
-		if (!this._workerProxyPromise) {
-			this._workerProxyPromise = this._createWorkerProxy();
-		}
-		return this._workerProxyPromise;
+	public setTextMateLib(lib: typeof import('vscode-textmate')): void {
+		this._textMateLib = lib;
 	}
 
-	private async _createWorkerProxy(): Promise<Proxied<TextMateTokenizationWorker> | null> {
+	public async prepare(useWasm: boolean): Promise<void> {
+		this._disposeWorker();
+		if (!this._shouldTokenizeAsync()) {
+			return;
+		}
+		const initializing = this._initializing = new Emitter<void>();
+		try {
+			await this._createWorkerProxy(useWasm);
+		} catch (error) {
+			if (this._initializing === initializing) {
+				this._worker?.dispose();
+				this._worker = null;
+				this._workerProxy = null;
+			}
+			throw error;
+		} finally {
+			if (this._initializing === initializing) {
+				this._initializing = undefined;
+				initializing.fire();
+				initializing.dispose();
+			}
+		}
+	}
+
+	private async _createWorkerProxy(useWasm: boolean): Promise<void> {
 		const onigurumaModuleLocation: AppResourcePath = `${nodeModulesPath}/vscode-oniguruma`;
-		const onigurumaModuleLocationAsar: AppResourcePath = `${nodeModulesAsarPath}/vscode-oniguruma`;
+		const onigurumaModuleLocationAsar: AppResourcePath = `${nodeModulesAsarUnpackedPath}/vscode-oniguruma`;
 
 		const useAsar = this._environmentService.isBuilt && !isWeb;
 		const onigurumaLocation: AppResourcePath = useAsar ? onigurumaModuleLocationAsar : onigurumaModuleLocation;
@@ -139,6 +171,7 @@ export class ThreadedBackgroundTokenizerFactory implements IDisposable {
 		const createData: ICreateData = {
 			grammarDefinitions: this._grammarDefinitions,
 			onigurumaWASMUri: FileAccess.asBrowserUri(onigurumaWASM).toString(true),
+			textMateWasmUri: useWasm ? getTextMateWasmUri(this._environmentService.isBuilt) : undefined,
 		};
 		const worker = this._worker = this._webWorkerService.createWorkerClient<TextMateTokenizationWorker>(
 			new WebWorkerDescriptor({
@@ -156,7 +189,7 @@ export class ThreadedBackgroundTokenizerFactory implements IDisposable {
 				// When a model detaches, it is removed synchronously from the map.
 				// However, the worker might still be sending tokens for that model,
 				// so we ignore the event when there is no controller.
-				if (controller) {
+				if (this._worker === worker && controller) {
 					controller.setTokensAndStates(controllerId, versionId, tokens, fontTokens, lineEndStateDeltas);
 				}
 			},
@@ -168,16 +201,17 @@ export class ThreadedBackgroundTokenizerFactory implements IDisposable {
 
 		if (this._worker !== worker) {
 			// disposed in the meantime
-			return null;
+			return;
 		}
 		this._workerProxy = worker.proxy;
 		if (this._currentTheme && this._currentTokenColorMap) {
 			this._workerProxy.$acceptTheme(this._currentTheme, this._currentTokenColorMap);
 		}
-		return worker.proxy;
 	}
 
 	private _disposeWorker(): void {
+		this._initializing?.dispose();
+		this._initializing = undefined;
 		for (const controller of this._workerTokenizerControllers.values()) {
 			controller.dispose();
 		}
@@ -188,7 +222,7 @@ export class ThreadedBackgroundTokenizerFactory implements IDisposable {
 			this._worker = null;
 		}
 		this._workerProxy = null;
-		this._workerProxyPromise = null;
+		this._textMateLib = undefined;
 	}
 }
 

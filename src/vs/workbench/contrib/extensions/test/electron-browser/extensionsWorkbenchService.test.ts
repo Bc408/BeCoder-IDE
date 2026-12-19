@@ -5,8 +5,12 @@
 
 import * as sinon from 'sinon';
 import assert from 'assert';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/virtualScheduling/index.js';
+import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
+import '../../browser/extensions.contribution.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
-import { ExtensionState, AutoCheckUpdatesConfigurationKey, AutoUpdateConfigurationKey, AutoUpdateDelayConfigurationKey, ExtensionRuntimeActionType, AutoUpdateConfigurationValue } from '../../common/extensions.js';
+import { ExtensionState, AutoCheckUpdatesConfigurationKey, AutoUpdateConfigurationKey, AutoUpdateDelayConfigurationKey, ExtensionRuntimeActionType, AutoUpdateConfigurationValue, IExtensionsWorkbenchService } from '../../common/extensions.js';
 import { ExtensionsWorkbenchService } from '../../browser/extensionsWorkbenchService.js';
 import {
 	IExtensionManagementService, IExtensionGalleryService, ILocalExtension, IGalleryExtension,
@@ -40,7 +44,6 @@ import { TestContextService, TestProductService } from '../../../../test/common/
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { ILifecycleService } from '../../../../services/lifecycle/common/lifecycle.js';
 import { TestLifecycleService } from '../../../../test/browser/workbenchTestServices.js';
-import { Schemas as ProductSchemas } from '../../../../../base/common/network.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { platform } from '../../../../../base/common/platform.js';
@@ -58,8 +61,6 @@ import { toUserDataProfile } from '../../../../../platform/userDataProfile/commo
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IMeteredConnectionService } from '../../../../../platform/meteredConnection/common/meteredConnection.js';
 import { ExtensionGalleryManifestStatus, IExtensionGalleryManifestService } from '../../../../../platform/extensionManagement/common/extensionGalleryManifest.js';
-
-const Schemas = { ...ProductSchemas, vscodeRemote: 'test-remote' };
 
 suite('ExtensionsWorkbenchServiceTest', () => {
 
@@ -382,6 +383,23 @@ suite('ExtensionsWorkbenchServiceTest', () => {
 		});
 	});
 
+	test('test gallery queries do not wait for installed extension synchronization', async () => {
+		const local = aLocalExtension('background-sync', { version: '1.0.0' });
+		const gallery = aGalleryExtension(local.manifest.name, { version: '2.0.0' });
+		const compatibility = new DeferredPromise<boolean>();
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
+		instantiationService.stubPromise(IExtensionGalleryService, 'query', aPage(gallery));
+		instantiationService.stub(IExtensionGalleryService, 'isExtensionCompatible', () => compatibility.p);
+		testObject = await aWorkbenchService();
+
+		const page = await testObject.queryGallery(CancellationToken.None);
+		assert.strictEqual(page.firstPage[0].identifier.id, local.identifier.id);
+
+		compatibility.complete(true);
+		await timeout(0);
+		assert.strictEqual(testObject.local[0].gallery?.version, gallery.version);
+	});
+
 	test('test extension state computation', async () => {
 		const gallery = aGalleryExtension('gallery1');
 		testObject = await aWorkbenchService();
@@ -495,6 +513,31 @@ suite('ExtensionsWorkbenchServiceTest', () => {
 		assert.strictEqual(testObject.isAutoUpdateDelayed(testObject.local[0]), false);
 	});
 
+	test('test delayed auto update does not reschedule the marketplace update check', () => runWithFakedTimers({ useFakeTimers: true, startTime: 1000 * 60 * 60 * 3 }, async () => {
+		const local = aLocalExtension('a', { version: '1.0.1' });
+		const gallery = aGalleryExtension(local.manifest.name, {
+			identifier: local.identifier,
+			version: '1.0.2',
+			lastUpdated: Date.now() - (1000 * 60 * 60)
+		});
+		let updateCheckCount = 0;
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
+		instantiationService.stub(IExtensionGalleryService, 'getExtensions', async () => {
+			updateCheckCount++;
+			return [gallery];
+		});
+
+		testObject = await aWorkbenchService();
+		await testObject.checkForUpdates();
+		await timeout(1001);
+		const updateCheckCountBeforeQuarantineExpires = updateCheckCount;
+
+		await timeout(1000 * 60 * 60);
+
+		assert.strictEqual(updateCheckCount, updateCheckCountBeforeQuarantineExpires);
+		testObject.dispose();
+	}));
+
 	test('test getAutoUpdateValue normalizes legacy and migrated values', async () => {
 		const expected = new Map<unknown, AutoUpdateConfigurationValue>([
 			['on', 'on'],
@@ -546,6 +589,71 @@ suite('ExtensionsWorkbenchServiceTest', () => {
 
 		await Event.toPromise(Event.filter(testObject.onChange, e => !!e?.gallery));
 		assert.equal(await testObject.canInstall(target), true);
+	});
+
+	suite('installExtension waits for installed inventory', () => {
+		for (const { name, version, preRelease, disabled } of [
+			{ name: 'newer pre-release', version: '1.26.54', preRelease: true, disabled: false },
+			{ name: 'newer release', version: '1.26.54', preRelease: false, disabled: false },
+			{ name: 'same release', version: '1.26.53', preRelease: false, disabled: false },
+			{ name: 'older release', version: '1.26.52', preRelease: false, disabled: false },
+			{ name: 'disabled pre-release', version: '1.26.54', preRelease: true, disabled: true },
+			{ name: 'missing extension', version: undefined, preRelease: false, disabled: false }
+		]) {
+			test(name, async () => {
+				const gallery = aGalleryExtension('a', { version: '1.26.53' }, { isPreReleaseVersion: false });
+				const local = version ? aLocalExtension('a', { version }, {
+					isPreReleaseVersion: preRelease, preRelease, installedTimestamp: 1000
+				}) : undefined;
+				const inventory = new DeferredPromise<ILocalExtension[]>();
+				instantiationService.stub(IExtensionManagementService, 'getInstalled', async () => [...await inventory.p]);
+				instantiationService.stubPromise(IExtensionGalleryService, 'getExtensions', [gallery]);
+				instantiationService.stub(IProgressService, {
+					withProgress: (_options, task) => task({ report() { } })
+				});
+				const installFromGallery = sinon.spy(async (extension: IGalleryExtension) => {
+					const installed = aLocalExtension(extension.name, { version: extension.version }, {
+						isPreReleaseVersion: extension.properties.isPreReleaseVersion, installedTimestamp: 2000
+					});
+					didInstallEvent.fire([{
+						identifier: installed.identifier, source: extension, local: installed,
+						operation: InstallOperation.Install, profileLocation: null!
+					}]);
+					return installed;
+				});
+				instantiationService.stub(IWorkbenchExtensionManagementService, 'installFromGallery', installFromGallery);
+				instantiationService.stub(IWorkbenchExtensionManagementService, 'updateFromGallery', installFromGallery);
+				if (local && disabled) {
+					await instantiationService.get(IWorkbenchExtensionEnablementService).setEnablement([local], EnablementState.DisabledGlobally);
+				}
+				testObject = disposableStore.add(instantiationService.createInstance(ExtensionsWorkbenchService));
+				instantiationService.stub(IExtensionsWorkbenchService, testObject);
+				const install = sinon.spy(testObject, 'install');
+				const command = CommandsRegistry.getCommand('workbench.extensions.installExtension');
+				assert.ok(command);
+
+				const pending = instantiationService.invokeFunction(command.handler, gallery.identifier.id, { enable: true });
+				const installedBeforeInventoryLoaded = install.called;
+				await inventory.complete(local ? [local] : []);
+				await pending;
+
+				assert.deepStrictEqual({
+					installedBeforeInventoryLoaded,
+					installCount: installFromGallery.callCount,
+					version: testObject.local[0].version,
+					preRelease: testObject.local[0].local?.isPreReleaseVersion,
+					installedTimestamp: testObject.local[0].local?.installedTimestamp,
+					enablement: testObject.local[0].enablementState
+				}, {
+					installedBeforeInventoryLoaded: false,
+					installCount: local ? 0 : 1,
+					version: version ?? gallery.version,
+					preRelease,
+					installedTimestamp: local ? 1000 : 2000,
+					enablement: EnablementState.EnabledGlobally
+				});
+			});
+		}
 	});
 
 	test('test onchange event is triggered while installing', async () => {
@@ -1229,356 +1337,146 @@ suite('ExtensionsWorkbenchServiceTest', () => {
 		assert.strictEqual(actual[0].enablementState, EnablementState.DisabledGlobally);
 	});
 
-	test('Test local ui extension is chosen if it exists only in local server', async () => {
-		// multi server setup
-		const extensionKind: ExtensionKind[] = ['ui'];
-		const localExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`) });
-
-		const extensionManagementServerService = aMultiExtensionManagementServerService(instantiationService, createExtensionManagementService([localExtension]), createExtensionManagementService([]));
-		instantiationService.stub(IExtensionManagementServerService, extensionManagementServerService);
-		instantiationService.stub(IWorkbenchExtensionEnablementService, disposableStore.add(new TestExtensionEnablementService(instantiationService)));
-		testObject = await aWorkbenchService();
-
-		const actual = await testObject.queryLocal();
-
-		assert.strictEqual(actual.length, 1);
-		assert.strictEqual(actual[0].local, localExtension);
-	});
-
-	test('Test local workspace extension is chosen if it exists only in local server', async () => {
-		// multi server setup
-		const extensionKind: ExtensionKind[] = ['workspace'];
-		const localExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`) });
-
-		const extensionManagementServerService = aMultiExtensionManagementServerService(instantiationService, createExtensionManagementService([localExtension]), createExtensionManagementService([]));
-		instantiationService.stub(IExtensionManagementServerService, extensionManagementServerService);
-		instantiationService.stub(IWorkbenchExtensionEnablementService, disposableStore.add(new TestExtensionEnablementService(instantiationService)));
-		testObject = await aWorkbenchService();
-
-		const actual = await testObject.queryLocal();
-
-		assert.strictEqual(actual.length, 1);
-		assert.strictEqual(actual[0].local, localExtension);
-	});
-
-	test('Test local web extension is chosen if it exists only in local server', async () => {
-		// multi server setup
-		const extensionKind: ExtensionKind[] = ['web'];
-		const localExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`) });
-
-		const extensionManagementServerService = aMultiExtensionManagementServerService(instantiationService, createExtensionManagementService([localExtension]), createExtensionManagementService([]));
-		instantiationService.stub(IExtensionManagementServerService, extensionManagementServerService);
-		instantiationService.stub(IWorkbenchExtensionEnablementService, disposableStore.add(new TestExtensionEnablementService(instantiationService)));
-		testObject = await aWorkbenchService();
-
-		const actual = await testObject.queryLocal();
-
-		assert.strictEqual(actual.length, 1);
-		assert.strictEqual(actual[0].local, localExtension);
-	});
-
-	test('Test local ui,workspace extension is chosen if it exists only in local server', async () => {
-		// multi server setup
-		const extensionKind: ExtensionKind[] = ['ui', 'workspace'];
-		const localExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`) });
-
-		const extensionManagementServerService = aMultiExtensionManagementServerService(instantiationService, createExtensionManagementService([localExtension]), createExtensionManagementService([]));
-		instantiationService.stub(IExtensionManagementServerService, extensionManagementServerService);
-		instantiationService.stub(IWorkbenchExtensionEnablementService, disposableStore.add(new TestExtensionEnablementService(instantiationService)));
-		testObject = await aWorkbenchService();
-
-		const actual = await testObject.queryLocal();
-
-		assert.strictEqual(actual.length, 1);
-		assert.strictEqual(actual[0].local, localExtension);
-	});
-
-	test('Test local workspace,ui extension is chosen if it exists only in local server', async () => {
-		// multi server setup
-		const extensionKind: ExtensionKind[] = ['workspace', 'ui'];
-		const localExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`) });
-
-		const extensionManagementServerService = aMultiExtensionManagementServerService(instantiationService, createExtensionManagementService([localExtension]), createExtensionManagementService([]));
-		instantiationService.stub(IExtensionManagementServerService, extensionManagementServerService);
-		instantiationService.stub(IWorkbenchExtensionEnablementService, disposableStore.add(new TestExtensionEnablementService(instantiationService)));
-		testObject = await aWorkbenchService();
-
-		const actual = await testObject.queryLocal();
-
-		assert.strictEqual(actual.length, 1);
-		assert.strictEqual(actual[0].local, localExtension);
-	});
-
-	test('Test local ui,workspace,web extension is chosen if it exists only in local server', async () => {
-		// multi server setup
-		const extensionKind: ExtensionKind[] = ['ui', 'workspace', 'web'];
-		const localExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`) });
-
-		const extensionManagementServerService = aMultiExtensionManagementServerService(instantiationService, createExtensionManagementService([localExtension]), createExtensionManagementService([]));
-		instantiationService.stub(IExtensionManagementServerService, extensionManagementServerService);
-		instantiationService.stub(IWorkbenchExtensionEnablementService, disposableStore.add(new TestExtensionEnablementService(instantiationService)));
-		testObject = await aWorkbenchService();
-
-		const actual = await testObject.queryLocal();
-
-		assert.strictEqual(actual.length, 1);
-		assert.strictEqual(actual[0].local, localExtension);
-	});
-
-	test('Test local ui,web,workspace extension is chosen if it exists only in local server', async () => {
-		// multi server setup
-		const extensionKind: ExtensionKind[] = ['ui', 'web', 'workspace'];
-		const localExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`) });
-
-		const extensionManagementServerService = aMultiExtensionManagementServerService(instantiationService, createExtensionManagementService([localExtension]), createExtensionManagementService([]));
-		instantiationService.stub(IExtensionManagementServerService, extensionManagementServerService);
-		instantiationService.stub(IWorkbenchExtensionEnablementService, disposableStore.add(new TestExtensionEnablementService(instantiationService)));
-		testObject = await aWorkbenchService();
-
-		const actual = await testObject.queryLocal();
-
-		assert.strictEqual(actual.length, 1);
-		assert.strictEqual(actual[0].local, localExtension);
-	});
-
-	test('Test local web,ui,workspace extension is chosen if it exists only in local server', async () => {
-		// multi server setup
-		const extensionKind: ExtensionKind[] = ['web', 'ui', 'workspace'];
-		const localExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`) });
-
-		const extensionManagementServerService = aMultiExtensionManagementServerService(instantiationService, createExtensionManagementService([localExtension]), createExtensionManagementService([]));
-		instantiationService.stub(IExtensionManagementServerService, extensionManagementServerService);
-		instantiationService.stub(IWorkbenchExtensionEnablementService, disposableStore.add(new TestExtensionEnablementService(instantiationService)));
-		testObject = await aWorkbenchService();
-
-		const actual = await testObject.queryLocal();
-
-		assert.strictEqual(actual.length, 1);
-		assert.strictEqual(actual[0].local, localExtension);
-	});
-
-	test('Test local web,workspace,ui extension is chosen if it exists only in local server', async () => {
-		// multi server setup
-		const extensionKind: ExtensionKind[] = ['web', 'workspace', 'ui'];
-		const localExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`) });
-
-		const extensionManagementServerService = aMultiExtensionManagementServerService(instantiationService, createExtensionManagementService([localExtension]), createExtensionManagementService([]));
-		instantiationService.stub(IExtensionManagementServerService, extensionManagementServerService);
-		instantiationService.stub(IWorkbenchExtensionEnablementService, disposableStore.add(new TestExtensionEnablementService(instantiationService)));
-		testObject = await aWorkbenchService();
-
-		const actual = await testObject.queryLocal();
-
-		assert.strictEqual(actual.length, 1);
-		assert.strictEqual(actual[0].local, localExtension);
-	});
-
-	test('Test local workspace,web,ui extension is chosen if it exists only in local server', async () => {
-		// multi server setup
-		const extensionKind: ExtensionKind[] = ['workspace', 'web', 'ui'];
-		const localExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`) });
-
-		const extensionManagementServerService = aMultiExtensionManagementServerService(instantiationService, createExtensionManagementService([localExtension]), createExtensionManagementService([]));
-		instantiationService.stub(IExtensionManagementServerService, extensionManagementServerService);
-		instantiationService.stub(IWorkbenchExtensionEnablementService, disposableStore.add(new TestExtensionEnablementService(instantiationService)));
-		testObject = await aWorkbenchService();
-
-		const actual = await testObject.queryLocal();
-
-		assert.strictEqual(actual.length, 1);
-		assert.strictEqual(actual[0].local, localExtension);
-	});
-
-	test('Test local workspace,ui,web extension is chosen if it exists only in local server', async () => {
-		// multi server setup
-		const extensionKind: ExtensionKind[] = ['workspace', 'ui', 'web'];
-		const localExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`) });
-
-		const extensionManagementServerService = aMultiExtensionManagementServerService(instantiationService, createExtensionManagementService([localExtension]), createExtensionManagementService([]));
-		instantiationService.stub(IExtensionManagementServerService, extensionManagementServerService);
-		instantiationService.stub(IWorkbenchExtensionEnablementService, disposableStore.add(new TestExtensionEnablementService(instantiationService)));
-		testObject = await aWorkbenchService();
-
-		const actual = await testObject.queryLocal();
-
-		assert.strictEqual(actual.length, 1);
-		assert.strictEqual(actual[0].local, localExtension);
-	});
-
-	test('Test local UI extension is chosen if it exists in both servers', async () => {
-		// multi server setup
-		const extensionKind: ExtensionKind[] = ['ui'];
-		const localExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`) });
-		const remoteExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`).with({ scheme: Schemas.vscodeRemote }) });
-
-		const extensionManagementServerService = aMultiExtensionManagementServerService(instantiationService, createExtensionManagementService([localExtension]), createExtensionManagementService([remoteExtension]));
-		instantiationService.stub(IExtensionManagementServerService, extensionManagementServerService);
-		instantiationService.stub(IWorkbenchExtensionEnablementService, disposableStore.add(new TestExtensionEnablementService(instantiationService)));
-		testObject = await aWorkbenchService();
-
-		const actual = await testObject.queryLocal();
-
-		assert.strictEqual(actual.length, 1);
-		assert.strictEqual(actual[0].local, localExtension);
-	});
-
-	test('Test local ui,workspace extension is chosen if it exists in both servers', async () => {
-		// multi server setup
-		const extensionKind: ExtensionKind[] = ['ui', 'workspace'];
-		const localExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`) });
-		const remoteExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`).with({ scheme: Schemas.vscodeRemote }) });
-
-		const extensionManagementServerService = aMultiExtensionManagementServerService(instantiationService, createExtensionManagementService([localExtension]), createExtensionManagementService([remoteExtension]));
-		instantiationService.stub(IExtensionManagementServerService, extensionManagementServerService);
-		instantiationService.stub(IWorkbenchExtensionEnablementService, disposableStore.add(new TestExtensionEnablementService(instantiationService)));
-		testObject = await aWorkbenchService();
-
-		const actual = await testObject.queryLocal();
-
-		assert.strictEqual(actual.length, 1);
-		assert.strictEqual(actual[0].local, localExtension);
-	});
-
-	test('Test remote workspace extension is chosen if it exists in remote server', async () => {
-		// multi server setup
-		const extensionKind: ExtensionKind[] = ['workspace'];
-		const remoteExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`).with({ scheme: Schemas.vscodeRemote }) });
-
-		const extensionManagementServerService = aMultiExtensionManagementServerService(instantiationService, createExtensionManagementService(), createExtensionManagementService([remoteExtension]));
-		instantiationService.stub(IExtensionManagementServerService, extensionManagementServerService);
-		instantiationService.stub(IWorkbenchExtensionEnablementService, disposableStore.add(new TestExtensionEnablementService(instantiationService)));
-		testObject = await aWorkbenchService();
-
-		const actual = await testObject.queryLocal();
-
-		assert.strictEqual(actual.length, 1);
-		assert.strictEqual(actual[0].local, remoteExtension);
-	});
-
-	test('Test remote workspace extension is chosen if it exists in both servers', async () => {
-		// multi server setup
-		const extensionKind: ExtensionKind[] = ['workspace'];
-		const localExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`) });
-		const remoteExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`).with({ scheme: Schemas.vscodeRemote }) });
-
-		const extensionManagementServerService = aMultiExtensionManagementServerService(instantiationService, createExtensionManagementService([localExtension]), createExtensionManagementService([remoteExtension]));
-		instantiationService.stub(IExtensionManagementServerService, extensionManagementServerService);
-		instantiationService.stub(IWorkbenchExtensionEnablementService, disposableStore.add(new TestExtensionEnablementService(instantiationService)));
-		testObject = await aWorkbenchService();
-
-		const actual = await testObject.queryLocal();
-
-		assert.strictEqual(actual.length, 1);
-		assert.strictEqual(actual[0].local, remoteExtension);
-	});
-
-	test('Test remote workspace extension is chosen if it exists in both servers and local is disabled', async () => {
-		// multi server setup
-		const extensionKind: ExtensionKind[] = ['workspace'];
-		const localExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`) });
-		const remoteExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`).with({ scheme: Schemas.vscodeRemote }) });
-
-		const extensionManagementServerService = aMultiExtensionManagementServerService(instantiationService, createExtensionManagementService([localExtension]), createExtensionManagementService([remoteExtension]));
-		instantiationService.stub(IExtensionManagementServerService, extensionManagementServerService);
-		instantiationService.stub(IWorkbenchExtensionEnablementService, disposableStore.add(new TestExtensionEnablementService(instantiationService)));
-		await instantiationService.get(IWorkbenchExtensionEnablementService).setEnablement([remoteExtension], EnablementState.DisabledGlobally);
-		testObject = await aWorkbenchService();
-
-		const actual = await testObject.queryLocal();
-
-		assert.strictEqual(actual.length, 1);
-		assert.strictEqual(actual[0].local, remoteExtension);
-		assert.strictEqual(actual[0].enablementState, EnablementState.DisabledGlobally);
-	});
-
-	test('Test remote workspace extension is chosen if it exists in both servers and remote is disabled in workspace', async () => {
-		// multi server setup
-		const extensionKind: ExtensionKind[] = ['workspace'];
-		const localExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`) });
-		const remoteExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`).with({ scheme: Schemas.vscodeRemote }) });
-
-		const extensionManagementServerService = aMultiExtensionManagementServerService(instantiationService, createExtensionManagementService([localExtension]), createExtensionManagementService([remoteExtension]));
-		instantiationService.stub(IExtensionManagementServerService, extensionManagementServerService);
-		instantiationService.stub(IWorkbenchExtensionEnablementService, disposableStore.add(new TestExtensionEnablementService(instantiationService)));
-		await instantiationService.get(IWorkbenchExtensionEnablementService).setEnablement([remoteExtension], EnablementState.DisabledWorkspace);
-		testObject = await aWorkbenchService();
-
-		const actual = await testObject.queryLocal();
-
-		assert.strictEqual(actual.length, 1);
-		assert.strictEqual(actual[0].local, remoteExtension);
-		assert.strictEqual(actual[0].enablementState, EnablementState.DisabledWorkspace);
-	});
-
-	test('Test local ui, workspace extension is chosen if it exists in both servers and local is disabled', async () => {
-		// multi server setup
-		const extensionKind: ExtensionKind[] = ['ui', 'workspace'];
-		const localExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`) });
-		const remoteExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`).with({ scheme: Schemas.vscodeRemote }) });
-
-		const extensionManagementServerService = aMultiExtensionManagementServerService(instantiationService, createExtensionManagementService([localExtension]), createExtensionManagementService([remoteExtension]));
-		instantiationService.stub(IExtensionManagementServerService, extensionManagementServerService);
-		instantiationService.stub(IWorkbenchExtensionEnablementService, disposableStore.add(new TestExtensionEnablementService(instantiationService)));
-		await instantiationService.get(IWorkbenchExtensionEnablementService).setEnablement([localExtension], EnablementState.DisabledGlobally);
-		testObject = await aWorkbenchService();
-
-		const actual = await testObject.queryLocal();
-
-		assert.strictEqual(actual.length, 1);
-		assert.strictEqual(actual[0].local, localExtension);
-		assert.strictEqual(actual[0].enablementState, EnablementState.DisabledGlobally);
-	});
-
-	test('Test local ui, workspace extension is chosen if it exists in both servers and local is disabled in workspace', async () => {
-		// multi server setup
-		const extensionKind: ExtensionKind[] = ['ui', 'workspace'];
-		const localExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`) });
-		const remoteExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`).with({ scheme: Schemas.vscodeRemote }) });
-
-		const extensionManagementServerService = aMultiExtensionManagementServerService(instantiationService, createExtensionManagementService([localExtension]), createExtensionManagementService([remoteExtension]));
-		instantiationService.stub(IExtensionManagementServerService, extensionManagementServerService);
-		instantiationService.stub(IWorkbenchExtensionEnablementService, disposableStore.add(new TestExtensionEnablementService(instantiationService)));
-		await instantiationService.get(IWorkbenchExtensionEnablementService).setEnablement([localExtension], EnablementState.DisabledWorkspace);
-		testObject = await aWorkbenchService();
-
-		const actual = await testObject.queryLocal();
-
-		assert.strictEqual(actual.length, 1);
-		assert.strictEqual(actual[0].local, localExtension);
-		assert.strictEqual(actual[0].enablementState, EnablementState.DisabledWorkspace);
-	});
-
-	test('Test local web extension is chosen if it exists in both servers', async () => {
-		// multi server setup
-		const extensionKind: ExtensionKind[] = ['web'];
-		const localExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`) });
-		const remoteExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`).with({ scheme: Schemas.vscodeRemote }) });
-
-		const extensionManagementServerService = aMultiExtensionManagementServerService(instantiationService, createExtensionManagementService([localExtension]), createExtensionManagementService([remoteExtension]));
-		instantiationService.stub(IExtensionManagementServerService, extensionManagementServerService);
-		instantiationService.stub(IWorkbenchExtensionEnablementService, disposableStore.add(new TestExtensionEnablementService(instantiationService)));
-		testObject = await aWorkbenchService();
-
-		const actual = await testObject.queryLocal();
-
-		assert.strictEqual(actual.length, 1);
-		assert.strictEqual(actual[0].local, localExtension);
-	});
-
-	test('Test remote web extension is chosen if it exists only in remote', async () => {
-		// multi server setup
-		const extensionKind: ExtensionKind[] = ['web'];
-		const remoteExtension = aLocalExtension('a', { extensionKind }, { location: URI.file(`pub.a`).with({ scheme: Schemas.vscodeRemote }) });
-
-		const extensionManagementServerService = aMultiExtensionManagementServerService(instantiationService, createExtensionManagementService([]), createExtensionManagementService([remoteExtension]));
-		instantiationService.stub(IExtensionManagementServerService, extensionManagementServerService);
-		instantiationService.stub(IWorkbenchExtensionEnablementService, disposableStore.add(new TestExtensionEnablementService(instantiationService)));
-		testObject = await aWorkbenchService();
-
-		const actual = await testObject.queryLocal();
-
-		assert.strictEqual(actual.length, 1);
-		assert.strictEqual(actual[0].local, remoteExtension);
+	// Desktop process and web worker extensions share a single local installation inventory.
+	for (const extensionKind of [
+		['ui'],
+		['workspace'],
+		['web'],
+		['ui', 'workspace'],
+		['workspace', 'ui'],
+		['ui', 'workspace', 'web'],
+		['ui', 'web', 'workspace'],
+		['web', 'ui', 'workspace'],
+		['web', 'workspace', 'ui'],
+		['workspace', 'web', 'ui'],
+		['workspace', 'ui', 'web'],
+	] satisfies ExtensionKind[][]) {
+		test(`Test local ${extensionKind.join(',')} extension is chosen if it exists only in local server`, async () => {
+			const localExtension = aLocalExtension('a', manifestForKinds(extensionKind));
+			instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [localExtension]);
+			testObject = await aWorkbenchService();
+
+			const actual = await testObject.queryLocal();
+
+			assert.strictEqual(actual.length, 1);
+			assert.strictEqual(actual[0].local, localExtension);
+			assert.strictEqual(actual[0].enablementState, EnablementState.EnabledGlobally);
+		});
+	}
+
+	const disablementScopes = [
+		['globally', EnablementState.DisabledGlobally],
+		['in workspace', EnablementState.DisabledWorkspace]
+	] as const;
+	for (const [scope, disabled] of disablementScopes) {
+		test(`Test local workspace extension can be disabled ${scope} and re-enabled on desktop`, async () => {
+			const localExtension = aLocalExtension('a', { extensionKind: ['workspace'], main: './main.js' });
+			instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [localExtension]);
+			testObject = await aWorkbenchService();
+
+			await testObject.setEnablement(testObject.local[0], disabled);
+			const actual = await testObject.queryLocal();
+			assert.strictEqual(actual.length, 1);
+			assert.strictEqual(actual[0].local, localExtension);
+			assert.strictEqual(actual[0].enablementState, disabled);
+
+			await testObject.setEnablement(actual[0], EnablementState.EnabledGlobally);
+			assert.strictEqual(testObject.local[0].local, localExtension);
+			assert.strictEqual(testObject.local[0].enablementState, EnablementState.EnabledGlobally);
+		});
+	}
+
+	suite('Optional web extension management server', () => {
+		for (const [extensionKind, primary, enablement] of [
+			[['ui'], 'local', EnablementState.EnabledGlobally],
+			[['ui', 'workspace'], 'local', EnablementState.EnabledGlobally],
+			[['workspace'], 'local', EnablementState.DisabledByExtensionKind],
+			[['web'], 'web', EnablementState.EnabledGlobally],
+			// Desktop ignores 'web' in manifest.extensionKind; either order still declares a UI extension.
+			[['ui', 'web'], 'local', EnablementState.EnabledGlobally],
+			[['web', 'ui'], 'local', EnablementState.EnabledGlobally]
+		] as const) {
+			test(`Test ${extensionKind.join(',')} extension prefers the ${primary} server when installed on both`, async () => {
+				const manifest = manifestForKinds(extensionKind);
+				const localExtension = aLocalExtension('a', manifest);
+				const webExtension = aLocalExtension('a', manifest, { location: URI.parse('web:/pub.a') });
+				const webServer = setupLocalAndWebServers([localExtension], [webExtension]);
+				testObject = await aWorkbenchService();
+
+				const actual = await testObject.queryLocal();
+				assert.strictEqual(testObject.installed.length, 2);
+				assert.strictEqual(actual.length, 1);
+				assert.strictEqual(actual[0].local, primary === 'web' ? webExtension : localExtension);
+				assert.strictEqual(actual[0].enablementState, enablement);
+				const webInventory = await testObject.queryLocal(webServer);
+				assert.strictEqual(webInventory.length, 1);
+				assert.strictEqual(webInventory[0].local, webExtension);
+				assert.strictEqual(webInventory[0].enablementState, primary === 'web' ? EnablementState.EnabledGlobally : EnablementState.DisabledByExtensionKind);
+			});
+		}
+
+		test('Test a declarative extension prefers the local server when both copies are enabled', async () => {
+			const localExtension = aLocalExtension('a');
+			const webExtension = aLocalExtension('a', {}, { location: URI.parse('web:/pub.a') });
+			setupLocalAndWebServers([localExtension], [webExtension]);
+			testObject = await aWorkbenchService();
+
+			const actual = await testObject.queryLocal();
+			assert.deepStrictEqual(testObject.installed.map(extension => extension.enablementState), [EnablementState.EnabledGlobally, EnablementState.EnabledGlobally]);
+			assert.strictEqual(actual.length, 1);
+			assert.strictEqual(actual[0].local, localExtension);
+		});
+
+		for (const [scope, disabled] of disablementScopes) {
+			test(`Test local ui,workspace extension stays selected when disabled ${scope} with both servers`, async () => {
+				const manifest = { extensionKind: ['ui', 'workspace'], main: './main.js' };
+				const localExtension = aLocalExtension('a', manifest);
+				const webExtension = aLocalExtension('a', manifest, { location: URI.parse('web:/pub.a') });
+				setupLocalAndWebServers([localExtension], [webExtension]);
+				await instantiationService.get(IWorkbenchExtensionEnablementService).setEnablement([localExtension], disabled);
+				testObject = await aWorkbenchService();
+
+				const actual = await testObject.queryLocal();
+				assert.strictEqual(testObject.installed.length, 2);
+				assert.strictEqual(actual.length, 1);
+				assert.strictEqual(actual[0].local, localExtension);
+				assert.strictEqual(actual[0].enablementState, disabled);
+			});
+		}
+
+		test('Test a workspace extension installed only on the web server is visible but incompatible', async () => {
+			const webExtension = aLocalExtension('a', { extensionKind: ['workspace'], main: './main.js' }, { location: URI.parse('web:/pub.a') });
+			setupLocalAndWebServers([], [webExtension]);
+			testObject = await aWorkbenchService();
+
+			const actual = await testObject.queryLocal();
+			assert.strictEqual(actual.length, 1);
+			assert.strictEqual(actual[0].local, webExtension);
+			assert.strictEqual(actual[0].enablementState, EnablementState.DisabledByExtensionKind);
+		});
+
+		test('Test a web extension installed only on the web server is selected and enabled', async () => {
+			const webExtension = aLocalExtension('a', { extensionKind: ['web'], browser: './browser.js' }, { location: URI.parse('web:/pub.a') });
+			setupLocalAndWebServers([], [webExtension]);
+			testObject = await aWorkbenchService();
+
+			const actual = await testObject.queryLocal();
+			assert.strictEqual(actual.length, 1);
+			assert.strictEqual(actual[0].local, webExtension);
+			assert.strictEqual(actual[0].enablementState, EnablementState.EnabledGlobally);
+		});
+
+		test('Test a web extension falls back to the local record if the web inventory is empty', async () => {
+			const localExtension = aLocalExtension('a', { extensionKind: ['web'], browser: './browser.js' });
+			const webServer = setupLocalAndWebServers([localExtension], []);
+			testObject = await aWorkbenchService();
+
+			const actual = await testObject.queryLocal();
+			assert.strictEqual((await testObject.queryLocal(webServer)).length, 0);
+			assert.strictEqual(actual.length, 1);
+			assert.strictEqual(actual[0].local, localExtension);
+			assert.strictEqual(actual[0].enablementState, EnablementState.DisabledByExtensionKind);
+		});
 	});
 
 	test('Test disable autoupdate for extension when auto update is enabled for all', async () => {
@@ -1861,18 +1759,28 @@ suite('ExtensionsWorkbenchServiceTest', () => {
 		return { firstPage: objects, total: objects.length, pageSize: objects.length, getPage: () => null! };
 	}
 
-	function aMultiExtensionManagementServerService(instantiationService: TestInstantiationService, localExtensionManagementService?: IProfileAwareExtensionManagementService, remoteExtensionManagementService?: IProfileAwareExtensionManagementService): IExtensionManagementServerService {
-		const localExtensionManagementServer: IExtensionManagementServer = {
-			id: 'vscode-local',
+	function manifestForKinds(extensionKind: readonly ExtensionKind[]) {
+		return {
+			extensionKind,
+			main: extensionKind.some(kind => kind !== 'web') ? './main.js' : undefined,
+			browser: extensionKind.includes('web') ? './browser.js' : undefined
+		};
+	}
+
+	function setupLocalAndWebServers(local: ILocalExtension[], web: ILocalExtension[]): IExtensionManagementServer {
+		const localServer: IExtensionManagementServer = {
+			id: 'local',
 			label: 'local',
-			extensionManagementService: localExtensionManagementService || createExtensionManagementService(),
+			extensionManagementService: createExtensionManagementService(local),
 		};
-		const remoteExtensionManagementServer: IExtensionManagementServer = {
-			id: 'vscode-remote',
-			label: 'remote',
-			extensionManagementService: remoteExtensionManagementService || createExtensionManagementService(),
+		const webServer: IExtensionManagementServer = {
+			id: 'web',
+			label: 'web',
+			extensionManagementService: createExtensionManagementService(web),
 		};
-		return anExtensionManagementServerService(localExtensionManagementServer, remoteExtensionManagementServer, null);
+		instantiationService.stub(IExtensionManagementServerService, anExtensionManagementServerService(localServer, null, webServer));
+		instantiationService.stub(IWorkbenchExtensionEnablementService, disposableStore.add(new TestExtensionEnablementService(instantiationService)));
+		return webServer;
 	}
 
 	function createExtensionManagementService(installed: ILocalExtension[] = []): IProfileAwareExtensionManagementService {

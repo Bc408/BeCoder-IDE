@@ -16,6 +16,7 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import { DEFAULT_SCROLLBAR_SIZE, setGlobalDefaultScrollbarSize } from '../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { COMPACT_NOTIFICATION_ROW_HEIGHT, DEFAULT_NOTIFICATION_ROW_HEIGHT, setNotificationRowHeight } from '../../../browser/parts/notifications/notificationsViewer.js';
 import { DEFAULT_PANE_HEADER_SIZE, setGlobalPaneHeaderSize } from '../../../../base/browser/ui/splitview/paneview.js';
+import { registerEdgeScrollbar } from './edgeScrollbar.js';
 import { CONNECTED_EDITOR_TABS_CLASS } from '../../../browser/parts/editor/editor.js';
 
 /** Reduced scrollbar size (px) applied when Modern UI is on. */
@@ -36,9 +37,12 @@ import './media/padding.css';
 import './media/paneHeaders.css';
 import './media/roundedCorners.css';
 import './media/sashHandles.css';
+import './sidebarColors.js';
 import './media/shadows.css';
 import './media/statusBar.css';
+import './media/suggestWidget.css';
 import './media/tabs.css';
+import './media/connectedPaneTabs.css';
 import './connectedEditorTabs.js';
 import './media/titlebar.css';
 import '../../../services/themes/browser/modernTabColorCustomizations.js';
@@ -161,7 +165,9 @@ export class ModernUIContribution extends Disposable implements IWorkbenchContri
 
 		// Apply the current selection to windows opened after startup (e.g.
 		// auxiliary windows). Subsequent config changes are handled by `update()`.
-		this._register(this.layoutService.onDidAddContainer(({ container }) => {
+		this._register(registerEdgeScrollbar(this.layoutService.mainContainer));
+		this._register(this.layoutService.onDidAddContainer(({ container, disposables }) => {
+			disposables.add(registerEdgeScrollbar(container));
 			const enabled = this.isEnabled();
 			this.applyTo(container, enabled, enabled && this.isCompact(), enabled && this.useUppercaseViewHeaders());
 		}));

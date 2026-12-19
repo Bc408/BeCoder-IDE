@@ -4,14 +4,20 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { screen, WebContentsView, webContents } from 'electron';
-import { Disposable } from '../../../base/common/lifecycle.js';
+import { RunOnceScheduler } from '../../../base/common/async.js';
+import { generateUuid } from '../../../base/common/uuid.js';
+import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
-import { IBrowserViewBounds, IBrowserViewDevToolsStateEvent, IBrowserViewFocusEvent, IBrowserViewKeyDownEvent, IBrowserViewState, IBrowserViewNavigationEvent, IBrowserViewLoadingEvent, IBrowserViewLoadError, IBrowserViewTitleChangeEvent, IBrowserViewFaviconChangeEvent, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, IBrowserViewFindInPageResult, IBrowserViewVisibilityEvent, browserViewIsolatedWorldId, browserZoomFactors, browserZoomDefaultIndex, IBrowserViewOwner, IBrowserViewOpenOptions, IBrowserViewPermissionRequestEvent, IBrowserViewAppearance } from '../common/browserView.js';
+import { IBrowserViewBounds, IBrowserViewDevToolsStateEvent, IBrowserViewFocusEvent, IBrowserViewKeyDownEvent, IBrowserViewState, IBrowserViewNavigationEvent, IBrowserViewLoadingEvent, IBrowserViewLoadError, IBrowserViewTitleChangeEvent, IBrowserViewFaviconChangeEvent, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, IBrowserViewFindInPageResult, IBrowserViewVisibilityEvent, browserViewIsolatedWorldId, browserZoomFactors, browserZoomDefaultIndex, IBrowserViewOwner, IBrowserViewOpenOptions, IBrowserViewPermissionRequestEvent, IBrowserViewAppearance, getBrowserViewAuthenticationOrigin } from '../common/browserView.js';
 import { BrowserViewEmulator } from './browserViewEmulator.js';
 import { IWindowsMainService } from '../../windows/electron-main/windows.js';
 import { ICodeWindow, LoadReason } from '../../window/electron-main/window.js';
 import { IAuxiliaryWindowsMainService } from '../../auxiliaryWindow/electron-main/auxiliaryWindows.js';
+import { BrowserViewReportedFocus } from '../common/browserViewFocus.js';
+import { BrowserViewFavicon } from './browserViewFavicon.js';
+import { BrowserViewDialogs } from './browserViewDialogs.js';
+import { getPermissionOrigin } from './browserSessionPermissions.js';
 import { BrowserViewDebugger } from './browserViewDebugger.js';
 import { ILogService } from '../../log/common/log.js';
 import { BrowserSession } from './browserSession.js';
@@ -38,7 +44,12 @@ export class BrowserView extends Disposable {
 	private _faviconRequestVersion = 0;
 
 	private _lastScreenshot: VSBuffer | undefined = undefined;
-	private _lastFavicon: string | undefined = undefined;
+	private readonly _favicon: BrowserViewFavicon;
+	private _screenshotVersion = 0;
+	private readonly _dialogProbeToken = generateUuid();
+	readonly dialogs = this._register(new BrowserViewDialogs());
+	private readonly _reportedFocus: BrowserViewReportedFocus;
+	private readonly _hostWindowFocusListeners = this._register(new MutableDisposable<DisposableStore>());
 	private _lastError: IBrowserViewLoadError | undefined = undefined;
 	private _lastUserGestureTimestamp: number = -Infinity;
 	private _browserZoomIndex: number = browserZoomDefaultIndex;
@@ -219,7 +230,9 @@ export class BrowserView extends Disposable {
 			this.dispose();
 		});
 
-		this.debugger = new BrowserViewDebugger(this, this.logService);
+		this._favicon = new BrowserViewFavicon(this.webContents.getURL(), favicon => this._onDidChangeFavicon.fire({ favicon }));
+		this.debugger = new BrowserViewDebugger(this);
+		this._registerDialogs();
 		this.emulator = this._register(new BrowserViewEmulator(this, this.logService));
 
 		this._register(this.session.permissions.onDidRequestPermission(e => {
@@ -246,7 +259,140 @@ export class BrowserView extends Disposable {
 			this._onDidChangePermissions.fire(this.session.permissions.serialize());
 		}));
 
+		this._reportedFocus = new BrowserViewReportedFocus(this._view.webContents.isFocused(), !!this._hostWindow?.isFocused(), focused => this._onDidChangeFocus.fire({ focused }));
+		this._trackHostWindowFocus();
 		this.setupEventListeners();
+	}
+
+	/** Follows whether the window that hosts the view has focus, which the view's page does not tell when another window is activated. */
+	private _trackHostWindowFocus(): void {
+		const win = this._hostWindow;
+		if (!win) {
+			this._hostWindowFocusListeners.clear();
+			return;
+		}
+		const store = new DisposableStore();
+		const onFocus = () => this._reportedFocus.setWindowFocused(true);
+		const onBlur = () => this._reportedFocus.setWindowFocused(false);
+		win.on('focus', onFocus);
+		win.on('blur', onBlur);
+		store.add(toDisposable(() => {
+			win.off('focus', onFocus);
+			win.off('blur', onBlur);
+		}));
+		this._hostWindowFocusListeners.value = store;
+		this._reportedFocus.setWindowFocused(win.isFocused());
+	}
+
+	private _registerDialogs(): void {
+		const contents = this.webContents;
+		let navigationOrigin: string | undefined;
+		const reset = () => {
+			navigationOrigin = undefined;
+			this.dialogs.settleAll();
+		};
+		contents.on('did-start-navigation', event => {
+			if (event.isMainFrame && !event.isSameDocument) {
+				reset();
+				navigationOrigin = URL.parse(event.url)?.origin;
+			}
+		});
+		contents.on('did-redirect-navigation', event => {
+			if (event.isMainFrame) {
+				navigationOrigin = URL.parse(event.url)?.origin;
+				this.dialogs.cancelInvalid();
+			}
+		});
+		contents.on('did-navigate', () => {
+			navigationOrigin = undefined;
+			this.dialogs.cancelInvalid();
+		});
+		contents.on('render-process-gone', reset);
+		contents.on('did-stop-loading', () => {
+			navigationOrigin = undefined;
+			this.dialogs.cancelInvalid();
+		});
+		contents.on('login', (event, details, authInfo, callback) => {
+			if (authInfo.isProxy) {
+				return;
+			}
+			event.preventDefault();
+			const origin = getBrowserViewAuthenticationOrigin(details.url, contents.mainFrame.origin, navigationOrigin);
+			// The visible host subscribes separately: the native page stays hidden on home until commit.
+			if (!origin || authInfo.scheme.toLowerCase() !== 'basic') {
+				callback();
+				return;
+			}
+			if (origin.startsWith('http:')) {
+				// Only show the reason. The network request is cancelled immediately.
+				this.dialogs.request({ type: 'login', origin }, () => { });
+				callback();
+				return;
+			}
+			this.dialogs.request({ type: 'login', origin }, response => {
+				if (response.accept) {
+					callback(response.username, response.password);
+				} else {
+					callback();
+				}
+			}, () => !this._isDisposed && !contents.isDestroyed()
+				&& getBrowserViewAuthenticationOrigin(details.url, contents.mainFrame.origin, navigationOrigin) === origin);
+		});
+
+		// Replace Electron's native message boxes with the same per-tab queue as sign-in.
+		contents.removeAllListeners('-run-dialog');
+		contents.removeAllListeners('-cancel-dialogs');
+		contents.ipc.on('vscode:browserView:dialogProbe', event => {
+			event.returnValue = this._dialogProbeToken;
+		});
+		(contents as NodeJS.EventEmitter).on('-run-dialog', (info: { frame: Electron.WebFrameMain; dialogType: 'alert' | 'confirm' | 'prompt'; messageText: string; defaultPromptText?: string }, callback: (accept: boolean, text: string) => void) => {
+			if (info.dialogType === 'confirm' && info.messageText === this._dialogProbeToken) {
+				callback(true, '');
+				return;
+			}
+			void this.debugger.enableFrameEvents().catch(error => this.logService.error('Failed to watch browser dialog frame', error));
+			const isValid = () => !!info.frame && !info.frame.isDestroyed() && !info.frame.detached;
+			if (!isValid()) {
+				callback(false, '');
+				return;
+			}
+			this.dialogs.request({
+				type: info.dialogType, origin: getPermissionOrigin(info.frame.url, info.frame.origin), message: info.messageText, defaultPrompt: info.defaultPromptText,
+			}, response => {
+				if (isValid()) {
+					callback(response.accept, response.promptText ?? '');
+				}
+			}, isValid);
+		});
+		(contents as NodeJS.EventEmitter).on('-cancel-dialogs', () => this.dialogs.settleJavaScriptDialogs());
+		// CDP reports detachment before Electron marks the WebFrameMain as disposed.
+		const cancelDetachedDialogs = this._register(new RunOnceScheduler(() => this.dialogs.cancelInvalid(), 0));
+		this._register(this.debugger.onDidDetachFrame(() => cancelDetachedDialogs.schedule()));
+		contents.ipc.on('vscode:browserView:prompt', (event, message, defaultPrompt) => {
+			const frame = event.senderFrame;
+			if (!frame || frame.isDestroyed() || frame.detached || typeof message !== 'string' || typeof defaultPrompt !== 'string') {
+				event.returnValue = null;
+				return;
+			}
+			void this.debugger.enableFrameEvents().catch(error => this.logService.error('Failed to watch browser dialog frame', error));
+			this.dialogs.request({ type: 'prompt', origin: getPermissionOrigin(frame.url, frame.origin), message, defaultPrompt }, response => {
+				event.returnValue = response.accept ? response.promptText ?? '' : null;
+			}, () => !frame.isDestroyed() && !frame.detached);
+		});
+		this._register(this.debugger.registerCommandInterceptor((method, params, session) => {
+			if (session?.targetId !== this.debugger.targetId) {
+				return undefined;
+			}
+			if (method === 'Page.handleJavaScriptDialog') {
+				const pending = this.dialogs.pendingDialog;
+				if (!pending || pending.type === 'login') {
+					return undefined;
+				}
+				const response = params as { accept: boolean; promptText?: string };
+				return this.dialogs.respond(pending.requestId, response) ? Promise.resolve({}) : Promise.reject(new Error('The dialog is no longer pending'));
+			}
+			return undefined;
+		}));
 	}
 
 	private setupEventListeners(): void {
@@ -298,9 +444,9 @@ export class BrowserView extends Disposable {
 				try {
 					const favicon = await request;
 					if (!isCurrent()) { return; }
-					this._lastFavicon = favicon;
-					this._onDidChangeFavicon.fire({ favicon: this._lastFavicon });
-					this._currentHistoryHandle?.update({ favicon: this._lastFavicon });
+					if (this._favicon.update(favicon) && isCurrent()) {
+						this._currentHistoryHandle?.update({ favicon });
+					}
 					// On success, stop searching
 					return;
 				} catch (e) {
@@ -310,21 +456,11 @@ export class BrowserView extends Disposable {
 			}
 
 			// If we searched all favicons and none worked, clear the favicon
-			if (isCurrent() && this._lastFavicon) {
-				this._lastFavicon = undefined;
-				this._onDidChangeFavicon.fire({ favicon: this._lastFavicon });
+			if (isCurrent() && this._favicon.value && this._favicon.update(undefined) && isCurrent()) {
 				this._currentHistoryHandle?.update({ favicon: null });
 			}
 		});
-		webContents.on('will-navigate', (event) => {
-			this._faviconRequestVersion++;
-			// URL.parse (vs `new URL`) tolerates about:/blob:/empty strings without throwing.
-			const host = URL.parse(event.url)?.host;
-			const currHost = URL.parse(this.webContents.getURL())?.host;
-			if (host !== currHost) {
-				this._lastFavicon = undefined;
-			}
-		});
+		webContents.on('will-navigate', () => this._faviconRequestVersion++);
 
 		// Title events
 		webContents.on('page-title-updated', (_event, title) => {
@@ -333,6 +469,10 @@ export class BrowserView extends Disposable {
 		});
 
 		const fireNavigationEvent = (url: string) => {
+			this._faviconRequestVersion++;
+			this._favicon.didNavigate(url);
+			this._screenshotVersion++;
+			this._lastScreenshot = undefined;
 			this._onDidNavigate.fire({
 				url,
 				title: webContents.getTitle(),
@@ -365,6 +505,10 @@ export class BrowserView extends Disposable {
 					return;
 				}
 
+				this._faviconRequestVersion++;
+				this._favicon.didFailLoad(validatedURL);
+				this._screenshotVersion++;
+				this._lastScreenshot = undefined;
 				this._lastError = {
 					url: validatedURL,
 					errorCode,
@@ -408,7 +552,6 @@ export class BrowserView extends Disposable {
 		});
 
 		webContents.on('did-navigate', () => {
-			this._faviconRequestVersion++;
 			// Chromium resets the zoom factor to its per-origin default (100%) when
 			// navigating to a new document. Re-apply our stored zoom to override it.
 			this._consoleLogs.length = 0; // Clear console logs on navigation since they are per-page
@@ -427,11 +570,11 @@ export class BrowserView extends Disposable {
 
 		// Focus events
 		webContents.on('focus', () => {
-			this._onDidChangeFocus.fire({ focused: true });
+			this._reportedFocus.setViewFocused(true);
 		});
 
 		webContents.on('blur', () => {
-			this._onDidChangeFocus.fire({ focused: false });
+			this._reportedFocus.setViewFocused(false);
 		});
 
 		const onCommandKeydown = (_event: unknown, keyEvent: IBrowserViewKeyDownEvent) => {
@@ -563,7 +706,7 @@ export class BrowserView extends Disposable {
 		this._currentHistoryHandle = this.session.history.add(
 			url,
 			webContents.getTitle(),
-			this._lastFavicon,
+			this._favicon.value,
 			userInitiated,
 		);
 	}
@@ -585,11 +728,12 @@ export class BrowserView extends Disposable {
 			canGoBack: webContents.navigationHistory.canGoBack(),
 			canGoForward: webContents.navigationHistory.canGoForward(),
 			loading: webContents.isLoading(),
-			focused: webContents.isFocused(),
+			focused: this._reportedFocus.focused,
+			pendingDialog: this.dialogs.pendingDialog,
 			visible: this._view.getVisible(),
 			isDevToolsOpen: webContents.isDevToolsOpened(),
 			lastScreenshot: this._lastScreenshot,
-			lastFavicon: this._lastFavicon,
+			lastFavicon: this._favicon.value,
 			lastError: this._lastError,
 			certificateError: this.session.trust.getCertificateError(url),
 			storageScope: this.session.storageScope,
@@ -616,6 +760,7 @@ export class BrowserView extends Disposable {
 			if (newWindow) {
 				this._currentWindow?.win?.contentView.removeChildView(this._view);
 				this._currentWindow = newWindow;
+				this._trackHostWindowFocus();
 				newWindow.win?.contentView.addChildView(this._view);
 			}
 		}
@@ -744,6 +889,7 @@ export class BrowserView extends Disposable {
 	 * Capture a screenshot of this view
 	 */
 	async captureScreenshot(options?: IBrowserViewCaptureScreenshotOptions): Promise<VSBuffer> {
+		const version = ++this._screenshotVersion;
 		if (!this._view.getVisible()) {
 			// This ensures the webContents rendering pipeline is ready so background tabs can be captured too.
 			this._view.setVisible(true);
@@ -798,7 +944,7 @@ export class BrowserView extends Disposable {
 		const buffer = format === 'png' ? image.toPNG() : image.toJPEG(quality);
 		const screenshot = VSBuffer.wrap(buffer);
 		// Only update _lastScreenshot if capturing the full view
-		if (!options?.screenRect) {
+		if (!this._isDisposed && version === this._screenshotVersion && !options?.screenRect && !options?.pageRect) {
 			this._lastScreenshot = screenshot;
 		}
 		return screenshot;
@@ -888,7 +1034,7 @@ export class BrowserView extends Disposable {
 	 */
 	async focus(force?: boolean): Promise<void> {
 		// By default, only focus the view if its window is already focused.
-		if (!force && !this._currentWindow?.win?.isFocused()) {
+		if (this._isDisposed || !this._view.getVisible() || (!force && !this._hostWindow?.isFocused())) {
 			return;
 		}
 		this._view.webContents.focus();
@@ -993,6 +1139,7 @@ export class BrowserView extends Disposable {
 			return;
 		}
 		this._isDisposed = true;
+		this.dialogs.settleAll();
 		this._faviconRequestVersion++;
 		this._faviconRequestCache.clear();
 
@@ -1000,7 +1147,7 @@ export class BrowserView extends Disposable {
 		this.debugger.dispose();
 
 		// Remove from parent window (guard against already-destroyed window)
-		const currentWin = this._currentWindow?.win;
+		const currentWin = this._hostWindow;
 		if (currentWin && !currentWin.isDestroyed()) {
 			currentWin.contentView.removeChildView(this._view);
 		}

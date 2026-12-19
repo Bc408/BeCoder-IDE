@@ -22,6 +22,7 @@ import { DiffComputer, IChange } from '../diff/legacyLinesDiffComputer.js';
 import { ILinesDiffComputer, ILinesDiffComputerOptions } from '../diff/linesDiffComputer.js';
 import { DetailedLineRangeMapping } from '../diff/rangeMapping.js';
 import { linesDiffComputers } from '../diff/linesDiffComputers.js';
+import { resolveLinesDiffComputerWithFallback } from '../diff/linesDiffWithFallback.js';
 import { IDocumentDiffProviderOptions } from '../diff/documentDiffProvider.js';
 import { BugIndicatingError } from '../../../base/common/errors.js';
 import { computeDefaultDocumentColors } from '../languages/defaultDocumentColorsComputer.js';
@@ -121,26 +122,20 @@ export class EditorWorker implements IDisposable, IWorkerTextModelSyncChannelSer
 
 	// ---- BEGIN diff --------------------------------------------------------------------------
 
-	public async $computeDiff(originalUrl: string, modifiedUrl: string, options: IDocumentDiffProviderOptions, algorithm: DiffAlgorithmName): Promise<IDiffComputationResult | null> {
+	public async $computeDiff(originalUrl: string, modifiedUrl: string, options: IDocumentDiffProviderOptions, algorithm: DiffAlgorithmName, verify: boolean = false): Promise<IDiffComputationResult | null> {
 		const original = this._getModel(originalUrl);
 		const modified = this._getModel(modifiedUrl);
 		if (!original || !modified) {
 			return null;
 		}
 
-		const diffAlgorithm = await resolveLinesDiffComputer(algorithm);
-		const result = EditorWorker.computeDiff(original, modified, options, diffAlgorithm);
-		return result;
-	}
-
-	private static computeDiff(originalTextModel: ICommonModel | ITextModel, modifiedTextModel: ICommonModel | ITextModel, options: IDocumentDiffProviderOptions, diffAlgorithm: ILinesDiffComputer): IDiffComputationResult {
-
-		const originalLines = originalTextModel.getLinesContent();
-		const modifiedLines = modifiedTextModel.getLinesContent();
-
-		const result = diffAlgorithm.computeDiff(originalLines, modifiedLines, options);
-
-		const identical = (result.changes.length > 0 ? false : this._modelsAreIdentical(originalTextModel, modifiedTextModel));
+		const compute = await resolveLinesDiffComputerWithFallback(algorithm, resolveLinesDiffComputer);
+		// A model may have been closed and another opened under the same URI while the backend loaded.
+		if (original !== this._getModel(originalUrl) || modified !== this._getModel(modifiedUrl)) {
+			return null;
+		}
+		const { result, validity, fallback } = compute(original.getLinesContent(), modified.getLinesContent(), options, verify);
+		const identical = result.changes.length === 0 && EditorWorker._modelsAreIdentical(original, modified);
 
 		function getLineChanges(changes: readonly DetailedLineRangeMapping[]): ILineChange[] {
 			return changes.map(m => ([m.original.startLineNumber, m.original.endLineNumberExclusive, m.modified.startLineNumber, m.modified.endLineNumberExclusive, m.innerChanges?.map(m => [
@@ -158,6 +153,8 @@ export class EditorWorker implements IDisposable, IWorkerTextModelSyncChannelSer
 		return {
 			identical,
 			quitEarly: result.hitTimeout,
+			validity,
+			fallback,
 			changes: getLineChanges(result.changes),
 			moves: result.moves.map(m => ([
 				m.lineRangeMapping.original.startLineNumber,
@@ -549,7 +546,7 @@ function resolveLinesDiffComputer(algorithm: DiffAlgorithmName): ILinesDiffCompu
  * @internal
 */
 export async function computeStringDiff(original: string, modified: string, options: { maxComputationTimeMs: number }, algorithm: DiffAlgorithmName): Promise<StringEdit> {
-	const diffAlgorithm = await resolveLinesDiffComputer(algorithm);
+	const compute = await resolveLinesDiffComputerWithFallback(algorithm, resolveLinesDiffComputer);
 
 	ensureDependenciesAreSet();
 
@@ -558,7 +555,7 @@ export async function computeStringDiff(original: string, modified: string, opti
 	const modifiedText = new StringText(modified);
 	const modifiedLines = modifiedText.getLines();
 
-	const result = diffAlgorithm.computeDiff(originalLines, modifiedLines, { ignoreTrimWhitespace: false, maxComputationTimeMs: options.maxComputationTimeMs, computeMoves: false, extendToSubwords: false });
+	const { result } = compute(originalLines, modifiedLines, { ignoreTrimWhitespace: false, maxComputationTimeMs: options.maxComputationTimeMs, computeMoves: false, extendToSubwords: false }, algorithm === 'advanced-wasm' || algorithm === 'advanced-external');
 
 	const textEdit = DetailedLineRangeMapping.toTextEdit(result.changes, modifiedText);
 	const strEdit = originalText.getTransformer().getStringEdit(textEdit);

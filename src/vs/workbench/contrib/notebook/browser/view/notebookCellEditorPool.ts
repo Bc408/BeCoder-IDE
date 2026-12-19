@@ -63,7 +63,7 @@ export class NotebookCellEditorPool extends Disposable {
 			},
 			allowVariableLineHeights: false,
 		}, {
-			contributions: this.notebookEditor.creationOptions.cellEditorContributions
+			contributions: this.notebookEditor.creationOptions.cellEditorContributions,
 		}));
 		editorOptions.dispose();
 		this._isInitialized = true;

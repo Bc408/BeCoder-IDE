@@ -19,6 +19,7 @@ export enum BrowserViewCommandId {
 	Open = `${commandPrefix}.open`,
 	OpenFile = `${commandPrefix}.openFile`,
 	NewTab = `${commandPrefix}.newTab`,
+	DuplicateTab = `${commandPrefix}.duplicateTab`,
 	QuickOpen = `${commandPrefix}.quickOpen`,
 	OpenOrList = `${commandPrefix}.openOrList`,
 	CloseAll = `${commandPrefix}.closeAll`,
@@ -182,6 +183,8 @@ export interface IBrowserViewCreatedEvent {
 }
 
 export interface IBrowserViewCreateOptions {
+	/** Only duplicate the original tab if the location, window and session still match. */
+	readonly duplicateFrom?: string;
 	readonly owner: IBrowserViewOwner;
 	readonly sessionOptions: IBrowserSessionOptions;
 	readonly initialState?: Partial<IBrowserViewState>;
@@ -210,8 +213,37 @@ export interface IBrowserViewState {
 	storageScope: BrowserViewStorageScope;
 	storageKeys: IBrowserViewStorageKeys;
 	permissions: ISerializedBrowserPermissionsSnapshot;
+	pendingDialog?: IBrowserViewDialog;
 	browserZoomIndex: number;
 	device: IBrowserDeviceProfile | undefined;
+}
+
+/**
+ * Only the current top-level origin or a pending main-frame navigation may request website sign-in.
+ * This is stricter than Chrome, which only blocks cross-origin images.
+ */
+export function getBrowserViewAuthenticationOrigin(url: string, mainFrameOrigin: string, navigationOrigin: string | undefined): string | undefined {
+	const target = URL.parse(url);
+	if (!target || (target.protocol !== 'https:' && target.protocol !== 'http:')) {
+		return undefined;
+	}
+	const origin = target.origin;
+	return origin && origin !== 'null' && (origin === mainFrameOrigin || origin === navigationOrigin) ? origin : undefined;
+}
+
+export interface IBrowserViewDialog {
+	readonly requestId: string;
+	readonly type: 'login' | 'alert' | 'confirm' | 'prompt';
+	readonly origin: string;
+	readonly message?: string;
+	readonly defaultPrompt?: string;
+}
+
+export interface IBrowserViewDialogResponse {
+	readonly accept: boolean;
+	readonly username?: string;
+	readonly password?: string;
+	readonly promptText?: string;
 }
 
 export interface IBrowserViewNavigationEvent {
@@ -400,6 +432,9 @@ export interface IBrowserViewService {
 	onDynamicDidClose(id: string): Event<void>;
 	onDynamicDidChangeDeviceEmulation(id: string): Event<IBrowserDeviceProfile | undefined>;
 	onDynamicDidRequestPermission(id: string): Event<IBrowserViewPermissionRequestEvent>;
+	/** Subscribe while the host is visible. Receives the live request, then changes. Hiding expires its answer ID. */
+	onDynamicDidChangeDialog(id: string): Event<IBrowserViewDialog | undefined>;
+	respondToDialog(id: string, requestId: string, response: IBrowserViewDialogResponse): Promise<void>;
 	onDynamicDidChangePermissions(id: string): Event<ISerializedBrowserPermissionsSnapshot>;
 
 	/**

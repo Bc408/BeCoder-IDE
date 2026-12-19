@@ -12,6 +12,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IFileService, FileOperation, IFileStatWithMetadata } from '../../../../platform/files/common/files.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
 import { IWorkingCopyService } from './workingCopyService.js';
 import { IWorkingCopy } from './workingCopy.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
@@ -67,6 +68,15 @@ export interface WorkingCopyFileEvent extends IWaitUntil {
 	 * The array of source/target pair of files involved in given operation.
 	 */
 	readonly files: readonly SourceTargetPair[];
+
+	/**
+	 * On a failed move or copy, the leading file pairs already transferred and the
+	 * working copies soft-reverted for the interrupted pair. Later pairs are untouched.
+	 */
+	readonly transferFailure?: {
+		readonly completed: number;
+		readonly reverted: readonly IWorkingCopy[];
+	};
 }
 
 export interface IWorkingCopyFileOperationParticipant {
@@ -140,6 +150,18 @@ export interface IMoveOperation {
 }
 
 export interface ICopyOperation extends IMoveOperation { }
+
+/**
+ * Rejection of a cancelled move or copy. Operations run in order, so the
+ * `completed` results belong to the leading operations that were performed
+ * before the cancellation.
+ */
+export class WorkingCopyFileOperationCancellationError extends CancellationError {
+
+	constructor(readonly completed: readonly IFileStatWithMetadata[]) {
+		super();
+	}
+}
 
 /**
  * Returns the working copies for a given resource.
@@ -244,6 +266,10 @@ export interface IWorkingCopyFileService {
 	 *
 	 * Working copy owners can listen to the `onWillRunWorkingCopyFileOperation` and
 	 * `onDidRunWorkingCopyFileOperation` events to participate.
+	 *
+	 * Operations run in order. When the token is cancelled, the remaining operations are
+	 * skipped and the returned promise rejects with a `WorkingCopyFileOperationCancellationError`
+	 * that contains the results of the operations that completed.
 	 */
 	move(operations: IMoveOperation[], token: CancellationToken, undoInfo?: IFileOperationUndoRedoInfo): Promise<readonly IFileStatWithMetadata[]>;
 
@@ -253,6 +279,10 @@ export interface IWorkingCopyFileService {
 	 *
 	 * Working copy owners can listen to the `onWillRunWorkingCopyFileOperation` and
 	 * `onDidRunWorkingCopyFileOperation` events to participate.
+	 *
+	 * Operations run in order. When the token is cancelled, the remaining operations are
+	 * skipped and the returned promise rejects with a `WorkingCopyFileOperationCancellationError`
+	 * that contains the results of the operations that completed.
 	 */
 	copy(operations: ICopyOperation[], token: CancellationToken, undoInfo?: IFileOperationUndoRedoInfo): Promise<readonly IFileStatWithMetadata[]>;
 
@@ -414,28 +444,41 @@ export class WorkingCopyFileService extends Disposable implements IWorkingCopyFi
 		const event = { correlationId: this.correlationIds++, operation: move ? FileOperation.MOVE : FileOperation.COPY, files };
 		await this._onWillRunWorkingCopyFileOperation.fireAsync(event, CancellationToken.None /* intentional: we currently only forward cancellation to participants */);
 
+		let reverted: readonly IWorkingCopy[] = [];
 		try {
 			for (const { file: { source, target }, overwrite } of operations) {
+				if (token.isCancellationRequested) {
+					throw new CancellationError();
+				}
+
 				// if source and target are not equal, handle dirty working copies
 				// depending on the operation:
 				// - move: revert both source and target (if any)
 				// - copy: revert target (if any)
 				if (!this.uriIdentityService.extUri.isEqual(source, target)) {
-					const dirtyWorkingCopies = (move ? [...this.getDirty(source), ...this.getDirty(target)] : this.getDirty(target));
-					await Promises.settled(dirtyWorkingCopies.map(dirtyWorkingCopy => dirtyWorkingCopy.revert({ soft: true })));
+					reverted = move ? [...this.getDirty(source), ...this.getDirty(target)] : this.getDirty(target);
+					await Promises.settled(reverted.map(dirtyWorkingCopy => dirtyWorkingCopy.revert({ soft: true })));
 				}
 
 				// now we can rename the source to target via file operation
 				if (move) {
-					stats.push(await this.fileService.move(source, target, overwrite));
+					stats.push(await this.fileService.move(source, target, overwrite, undefined, token));
 				} else {
-					stats.push(await this.fileService.copy(source, target, overwrite));
+					stats.push(await this.fileService.copy(source, target, overwrite, token));
 				}
+				reverted = [];
 			}
 		} catch (error) {
 
-			// error event
-			await this._onDidFailWorkingCopyFileOperation.fireAsync(event, CancellationToken.None /* intentional: we currently only forward cancellation to participants */);
+			const cancelled = token.isCancellationRequested && isCancellationError(error);
+
+			// Keep one terminal event for the batch. Owners must finish restoring the
+			// published prefix even if the next transfer failed or was cancelled.
+			await this._onDidFailWorkingCopyFileOperation.fireAsync({ ...event, transferFailure: { completed: stats.length, reverted } }, CancellationToken.None);
+
+			if (cancelled) {
+				throw new WorkingCopyFileOperationCancellationError(stats);
+			}
 
 			throw error;
 		}

@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { IInstantiationService, createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
@@ -48,22 +49,32 @@ export class WorkerBasedDocumentDiffProvider implements IDocumentDiffProvider, I
 	private diffAlgorithm: DiffAlgorithmName | IDocumentDiffProvider = 'advanced';
 	private diffAlgorithmOnDidChangeSubscription: IDisposable | undefined = undefined;
 
+	private requestId = 0;
+	private disposed = false;
+	private static readonly maxVerifiedLineCount = 50_000;
 	private static readonly diffCache = new Map<string, { result: IDocumentDiff; context: string }>();
 
 	constructor(
 		options: IWorkerBasedDocumentDiffProviderOptions,
 		@IEditorWorkerService private readonly editorWorkerService: IEditorWorkerService,
 		@ITelemetryService private readonly telemetryService: ITelemetryService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) {
 		this.setOptions(options);
 	}
 
 	public dispose(): void {
+		this.disposed = true;
 		this.diffAlgorithmOnDidChangeSubscription?.dispose();
 		this.onDidChangeEventEmitter.dispose();
 	}
 
 	async computeDiff(original: ITextModel, modified: ITextModel, options: IDocumentDiffProviderOptions, cancellationToken: CancellationToken): Promise<IDocumentDiff> {
+		const requestId = ++this.requestId;
+		const cancelled = { changes: [], identical: false, quitEarly: true, moves: [] };
+		if (this.disposed || cancellationToken.isCancellationRequested) {
+			return cancelled;
+		}
 		if (typeof this.diffAlgorithm !== 'string') {
 			return this.diffAlgorithm.computeDiff(original, modified, options, cancellationToken);
 		}
@@ -108,15 +119,18 @@ export class WorkerBasedDocumentDiffProvider implements IDocumentDiffProvider, I
 			};
 		}
 
+		const algorithm = this.diffAlgorithm;
+		const originalVersion = original.getVersionId();
+		const modifiedVersion = modified.getVersionId();
 		const uriKey = JSON.stringify([original.uri.toString(), modified.uri.toString()]);
-		const context = JSON.stringify([original.id, modified.id, original.getAlternativeVersionId(), modified.getAlternativeVersionId(), JSON.stringify(options)]);
+		const context = JSON.stringify([original.id, modified.id, originalVersion, modifiedVersion, algorithm, options]);
 		const c = WorkerBasedDocumentDiffProvider.diffCache.get(uriKey);
 		if (c && c.context === context) {
 			return c.result;
 		}
 
 		const sw = StopWatch.create();
-		const result = await this.editorWorkerService.computeDiff(original.uri, modified.uri, options, this.diffAlgorithm);
+		const result = await this.editorWorkerService.computeDiff(original.uri, modified.uri, options, algorithm, this._shouldVerify(original, modified));
 		const timeMs = sw.elapsed();
 
 		this.telemetryService.publicLog2<{
@@ -137,27 +151,35 @@ export class WorkerBasedDocumentDiffProvider implements IDocumentDiffProvider, I
 			detectedMoves: options.computeMoves ? (result?.moves.length ?? 0) : -1,
 		});
 
-		if (cancellationToken.isCancellationRequested) {
-			// Text models might be disposed!
-			return {
-				changes: [],
-				identical: false,
-				quitEarly: true,
-				moves: [],
-			};
+		if (this.disposed || cancellationToken.isCancellationRequested || requestId !== this.requestId
+			|| original.isDisposed() || modified.isDisposed()
+			|| originalVersion !== original.getVersionId() || modifiedVersion !== modified.getVersionId()) {
+			return cancelled;
 		}
 
 		if (!result) {
 			throw new Error('no diff result available');
 		}
 
+		// A later request should get a chance to use the selected backend again.
+		if (result.fallback || result.quitEarly) {
+			return result;
+		}
+		WorkerBasedDocumentDiffProvider.diffCache.delete(uriKey);
 		// max 10 items in cache
-		if (WorkerBasedDocumentDiffProvider.diffCache.size > 10) {
+		if (WorkerBasedDocumentDiffProvider.diffCache.size >= 10) {
 			WorkerBasedDocumentDiffProvider.diffCache.delete(WorkerBasedDocumentDiffProvider.diffCache.keys().next().value!);
 		}
 
 		WorkerBasedDocumentDiffProvider.diffCache.set(uriKey, { result, context });
 		return result;
+	}
+
+	private _shouldVerify(original: ITextModel, modified: ITextModel): boolean {
+		const sampleRate = this.configurationService.getValue<number>('diffEditor.experimental.verifyDiffSampleRate') ?? 0;
+		return Math.random() < sampleRate
+			&& original.getLineCount() <= WorkerBasedDocumentDiffProvider.maxVerifiedLineCount
+			&& modified.getLineCount() <= WorkerBasedDocumentDiffProvider.maxVerifiedLineCount;
 	}
 
 	public setOptions(newOptions: IWorkerBasedDocumentDiffProviderOptions): void {
@@ -175,6 +197,7 @@ export class WorkerBasedDocumentDiffProvider implements IDocumentDiffProvider, I
 			}
 		}
 		if (didChange) {
+			this.requestId++;
 			this.onDidChangeEventEmitter.fire();
 		}
 	}

@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { URI } from '../../../../base/common/uri.js';
 import { Event, Emitter } from '../../../../base/common/event.js';
 import { ResourceMap } from '../../../../base/common/map.js';
@@ -131,10 +132,11 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 
 		this.workspaceConfiguration = this._register(new WorkspaceConfiguration(configurationCache, fileService, uriIdentityService, logService));
 		this._register(this.workspaceConfiguration.onDidUpdateConfiguration(fromCache => {
-			this.onWorkspaceConfigurationChanged(fromCache).then(() => {
+			this.workspaceEditingQueue.queue(async () => {
+				await this.onWorkspaceConfigurationChanged(fromCache);
 				this.workspace.initialized = this.workspaceConfiguration.initialized;
 				this.checkAndMarkWorkspaceComplete(fromCache);
-			});
+			}).catch(onUnexpectedError);
 		}));
 
 		this._register(this.defaultConfiguration.onDidChangeConfiguration(({ properties, defaults }) => this.onDefaultConfigurationChanged(defaults, properties)));
@@ -438,26 +440,31 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		if (this.isWorkspaceTrusted !== trusted) {
 			this.isWorkspaceTrusted = trusted;
 			const data = this._configuration.toData();
+			const keys: string[] = [];
 			const folderConfigurationModels: (ConfigurationModel | undefined)[] = [];
 			for (const folder of this.workspace.folders) {
 				const folderConfiguration = this.cachedFolderConfigs.get(folder.uri);
 				let configurationModel: ConfigurationModel | undefined;
 				if (folderConfiguration) {
 					configurationModel = folderConfiguration.updateWorkspaceTrust(this.isWorkspaceTrusted);
+					keys.push(...this.getChangedKeys(this._configuration.folderConfigurations.get(folder.uri), configurationModel));
 					this._configuration.updateFolderConfiguration(folder.uri, configurationModel);
 				}
 				folderConfigurationModels.push(configurationModel);
 			}
 			if (this.getWorkbenchState() === WorkbenchState.FOLDER) {
 				if (folderConfigurationModels[0]) {
+					keys.push(...this.getChangedKeys(this._configuration.workspaceConfiguration, folderConfigurationModels[0]));
 					this._configuration.updateWorkspaceConfiguration(folderConfigurationModels[0]);
 				}
-			} else {
-				this._configuration.updateWorkspaceConfiguration(this.workspaceConfiguration.updateWorkspaceTrust(this.isWorkspaceTrusted));
+			} else if (this.getWorkbenchState() === WorkbenchState.WORKSPACE) {
+				// Only a workspace has settings of a workspace file: one the window no longer shows must not bring them back
+				const workspaceConfigurationModel = this.workspaceConfiguration.updateWorkspaceTrust(this.isWorkspaceTrusted);
+				keys.push(...this.getChangedKeys(this._configuration.workspaceConfiguration, workspaceConfigurationModel));
+				this._configuration.updateWorkspaceConfiguration(workspaceConfigurationModel);
 			}
 			this.updateRestrictedSettings();
 
-			let keys: string[] = [];
 			if (this.restrictedSettings.userLocal) {
 				keys.push(...this.restrictedSettings.userLocal);
 			}
@@ -465,11 +472,18 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 				keys.push(...this.restrictedSettings.workspace);
 			}
 			this.restrictedSettings.workspaceFolder?.forEach((value) => keys.push(...value));
-			keys = distinct(keys);
-			if (keys.length) {
-				this.triggerConfigurationChange({ keys, overrides: [] }, { data, workspace: this.workspace }, ConfigurationTarget.WORKSPACE);
+			const changedKeys = distinct(keys);
+			if (changedKeys.length) {
+				this.triggerConfigurationChange({ keys: changedKeys, overrides: [] }, { data, workspace: this.workspace }, ConfigurationTarget.WORKSPACE);
 			}
 		}
+	}
+
+	private getChangedKeys(from: ConfigurationModel | undefined, to: ConfigurationModel): string[] {
+		const fromKeys = from?.keys ?? [];
+		const fromKeySet = new Set(fromKeys);
+		const toKeySet = new Set(to.keys);
+		return [...to.keys.filter(key => !fromKeySet.has(key)), ...fromKeys.filter(key => !toKeySet.has(key))];
 	}
 
 	acquireInstantiationService(instantiationService: IInstantiationService): void {
@@ -723,7 +737,10 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 					this._configuration.updateFolderConfiguration(this.workspace.folders[0].uri, folderConfiguration.reparse());
 				}
 			} else {
-				this._configuration.updateWorkspaceConfiguration(this.workspaceConfiguration.reparseWorkspaceSettings());
+				if (this.getWorkbenchState() === WorkbenchState.WORKSPACE) {
+					// Only a workspace has settings of a workspace file: one the window no longer shows must not bring them back
+					this._configuration.updateWorkspaceConfiguration(this.workspaceConfiguration.reparseWorkspaceSettings());
+				}
 				for (const folder of this.workspace.folders) {
 					const folderConfiguration = this.cachedFolderConfigs.get(folder.uri);
 					if (folderConfiguration) {
@@ -924,8 +941,17 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		})]);
 	}
 
-	private async validateWorkspaceFoldersAndReload(fromCache: boolean): Promise<void> {
-		const validWorkspaceFolders = await this.toValidWorkspaceFolders(this.workspace.folders);
+	private validateWorkspaceFoldersAndReload(fromCache: boolean): Promise<void> {
+		return this.workspaceEditingQueue.queue(() => this.doValidateWorkspaceFoldersAndReload(fromCache));
+	}
+
+	private async doValidateWorkspaceFoldersAndReload(fromCache: boolean): Promise<void> {
+		const folders = this.workspace.folders;
+		const validWorkspaceFolders = await this.toValidWorkspaceFolders(folders);
+		if (folders !== this.workspace.folders) {
+			// Folders changed (e.g. a folder location switch) while validating; the result is stale
+			return;
+		}
 		const { removed } = this.compareFolders(this.workspace.folders, validWorkspaceFolders);
 		if (removed.length) {
 			await this.updateWorkspaceConfiguration(validWorkspaceFolders, this.workspaceConfiguration.getConfiguration(), fromCache);

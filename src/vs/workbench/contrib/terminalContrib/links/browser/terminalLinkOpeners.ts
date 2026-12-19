@@ -18,17 +18,41 @@ import { osPathModule, updateLinkWithRelativeCwd } from './terminalLinkHelpers.j
 import { getTerminalLinkType } from './terminalLocalLinkDetector.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ITerminalCapabilityStore, TerminalCapability } from '../../../../../platform/terminal/common/capabilities/capabilities.js';
+import { IEditorGroup, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { QueryBuilder } from '../../../../services/search/common/queryBuilder.js';
 import { ISearchService } from '../../../../services/search/common/search.js';
-import { detectLinks, getLinkSuffix } from './terminalLinkParsing.js';
+import { detectLinks, getLinkSuffix, ILinkSuffix } from './terminalLinkParsing.js';
 import { ITerminalLogService } from '../../../../../platform/terminal/common/terminal.js';
+
+function getSuffixSelection(suffix: ILinkSuffix | null | undefined): ITextEditorSelection | undefined {
+	return suffix?.row === undefined ? undefined : {
+		startLineNumber: suffix.row,
+		startColumn: suffix.col ?? 1,
+		endLineNumber: suffix.rowEnd,
+		endColumn: suffix.colEnd
+	};
+}
 
 export class TerminalLocalFileLinkOpener implements ITerminalLinkOpener {
 	constructor(
 		@IEditorService private readonly _editorService: IEditorService,
+		@IEditorGroupsService private readonly _editorGroupsService: IEditorGroupsService,
 	) {
+	}
+
+	/**
+	 * The group a file opens in: the active one, unless that is in a part other than the main part of its window, such as a
+	 * part that holds terminals beside a window's main part, where it opens in the main part instead.
+	 */
+	private _getTargetGroup(): IEditorGroup | undefined {
+		const activePart = this._editorGroupsService.getPart(this._editorGroupsService.activeGroup);
+		if (activePart === this._editorGroupsService.activeModalEditorPart) {
+			return undefined;
+		}
+		const mainPart = this._editorGroupsService.parts.find(part => part.windowId === activePart.windowId);
+		return mainPart !== activePart ? mainPart?.activeGroup : undefined;
 	}
 
 	async open(link: ITerminalSimpleLink): Promise<void> {
@@ -36,19 +60,24 @@ export class TerminalLocalFileLinkOpener implements ITerminalLinkOpener {
 			throw new Error('Tried to open file link without a resolved URI');
 		}
 		const linkSuffix = link.parsedLink ? link.parsedLink.suffix : getLinkSuffix(link.text);
-		let selection: ITextEditorSelection | undefined = link.selection;
-		if (!selection) {
-			selection = linkSuffix?.row === undefined ? undefined : {
-				startLineNumber: linkSuffix.row ?? 1,
-				startColumn: linkSuffix.col ?? 1,
-				endLineNumber: linkSuffix.rowEnd,
-				endColumn: linkSuffix.colEnd
-			};
-		}
+		const selection = link.selection ?? getSuffixSelection(linkSuffix);
 		await this._editorService.openEditor({
 			resource: link.uri,
 			options: { pinned: true, selection, revealIfOpened: true }
-		});
+		}, this._getRevealGroup(link.uri, this._getTargetGroup()));
+	}
+
+	/**
+	 * The group of `target`'s window that shows `resource` already, as the editor service would reveal it without a target,
+	 * else `target`.
+	 */
+	private _getRevealGroup(resource: URI, target: IEditorGroup | undefined): IEditorGroup | number | undefined {
+		if (!target) {
+			return undefined;
+		}
+		const windowId = this._editorGroupsService.getPart(target).windowId;
+		const opened = this._editorService.findEditors(resource).find(({ groupId }) => this._editorGroupsService.getGroup(groupId)?.windowId === windowId);
+		return opened?.groupId ?? target;
 	}
 }
 
@@ -291,7 +320,7 @@ export class TerminalUrlLinkOpener implements ITerminalLinkOpener {
 		}
 		// It's important to use the raw string value here to avoid converting pre-encoded values
 		// from the URL like `%2B` -> `+`.
-		this._openerService.open(link.text, {
+		await this._openerService.open(link.text, {
 			allowContributedOpeners: true,
 			openExternal: true
 		});
@@ -324,13 +353,12 @@ export class TerminalUrlLinkOpener implements ITerminalLinkOpener {
 					await this._localFolderOutsideWorkspaceOpener.open(link);
 					return;
 				case TerminalBuiltinLinkType.Url:
-					await this.open(link);
-					return;
+					break;
 			}
 		} catch (error) {
 			this._logService.warn('Open file via native file explorer');
 		}
-		this._openerService.open(link.text, {
+		await this._openerService.open(link.text, {
 			allowContributedOpeners: true,
 			openExternal: true
 		});

@@ -71,12 +71,15 @@ export class BrowserViewEmulator extends Disposable {
 	}
 
 	async setDevice(device: IBrowserDeviceProfile | undefined): Promise<void> {
+		if (this._store.isDisposed || this.browser.webContents.isDestroyed()) {
+			return;
+		}
 		const prev = this._device;
 		this._device = device;
 
-		const nextUA = device?.userAgent;
-		if (prev?.userAgent !== nextUA) {
-			this.browser.webContents.setUserAgent(nextUA ?? this._defaultUserAgent);
+		const nextUA = device?.userAgent || this._defaultUserAgent;
+		if ((prev?.userAgent || this._defaultUserAgent) !== nextUA) {
+			this.browser.webContents.setUserAgent(nextUA);
 		}
 
 		if (prev && !device && this.isSafeToApplyEmulation()) {
@@ -149,7 +152,7 @@ export class BrowserViewEmulator extends Disposable {
 	}
 
 	private isSafeToApplyEmulation(): boolean {
-		return !this.browser.webContents.isDestroyed() && !!this.browser.webContents.getURL();
+		return !this._store.isDisposed && !this.browser.webContents.isDestroyed() && !!this.browser.webContents.getURL();
 	}
 
 	private async _applyTouchAndMedia(): Promise<void> {
@@ -160,10 +163,10 @@ export class BrowserViewEmulator extends Disposable {
 		const mobile = !!this._device?.mobile;
 		try {
 			await this.browser.debugger.sendCommandRaw('Emulation.setTouchEmulationEnabled', { enabled: mobile, maxTouchPoints: mobile ? 5 : 1 });
-			if (this.device !== device) { return; } // Bail if device changed while we were awaiting
+			if (this.device !== device || !this.isSafeToApplyEmulation()) { return; }
 
 			await this._applyMedia();
-			if (this.device !== device) { return; } // Bail if device changed while we were awaiting
+			if (this.device !== device || !this.isSafeToApplyEmulation()) { return; }
 
 			await this.browser.debugger.sendCommandRaw('Emulation.setEmitTouchEventsForMouse', { enabled: mobile });
 		} catch (err) {
@@ -172,7 +175,7 @@ export class BrowserViewEmulator extends Disposable {
 	}
 
 	private async _applyMedia(): Promise<void> {
-		if (this.browser.webContents.isDestroyed()) {
+		if (this._store.isDisposed || this.browser.webContents.isDestroyed()) {
 			return;
 		}
 		// Keep theme and device preferences in one command: either update replaces
@@ -185,7 +188,7 @@ export class BrowserViewEmulator extends Disposable {
 			features.push({ name: 'pointer', value: this._device.mobile ? 'coarse' : 'fine' });
 		}
 		await this.browser.debugger.sendCommandRaw('Emulation.setEmulatedMedia', { features });
-		if (this._colorScheme && !this.browser.webContents.isDestroyed()) {
+		if (this._colorScheme && !this._store.isDisposed && !this.browser.webContents.isDestroyed()) {
 			// Let Chromium recolor light pages while respecting their color-scheme declarations.
 			// Read the latest preference after awaiting: a newer theme may already be in flight.
 			await this.browser.debugger.sendCommandRaw('Emulation.setAutoDarkModeOverride', { enabled: this._colorScheme === 'dark' });

@@ -7,7 +7,7 @@ import { CommandsRegistry } from '../../../../platform/commands/common/commands.
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { KeybindingsRegistry, KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { KeyChord, KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
-import { INotificationViewItem, isNotificationViewItem, NotificationsModel, NotificationsPosition, NotificationsSettings } from '../../../common/notifications.js';
+import { ChoiceAction, INotificationViewItem, isNotificationViewItem, NotificationsModel, NotificationsPosition, NotificationsSettings } from '../../../common/notifications.js';
 import { Action2, MenuRegistry, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { IListService, WorkbenchList } from '../../../../platform/list/browser/listService.js';
@@ -17,7 +17,7 @@ import { INotificationService, INotificationSourceFilter, NotificationsFilter } 
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { ActionRunner, IAction, WorkbenchActionExecutedEvent, WorkbenchActionExecutedClassification } from '../../../../base/common/actions.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
-import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { AccessibilitySignal, IAccessibilitySignalService } from '../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -91,10 +91,11 @@ export function getNotificationFromContext(listService: IListService, context?: 
 	return undefined;
 }
 
-export function registerNotificationCommands(center: INotificationsCenterController, toasts: INotificationsToastController, model: NotificationsModel): void {
+export function registerNotificationCommands(center: INotificationsCenterController, toasts: INotificationsToastController, model: NotificationsModel): IDisposable {
+	const registrations = new DisposableStore();
 
-	// Show Notifications Cneter
-	KeybindingsRegistry.registerCommandAndKeybindingRule({
+	// Show Notifications Center
+	registrations.add(KeybindingsRegistry.registerCommandAndKeybindingRule({
 		id: SHOW_NOTIFICATIONS_CENTER,
 		weight: KeybindingWeight.WorkbenchContrib,
 		primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyN),
@@ -102,29 +103,29 @@ export function registerNotificationCommands(center: INotificationsCenterControl
 			toasts.hide();
 			center.show();
 		}
-	});
+	}));
 
 	// Hide Notifications Center
-	KeybindingsRegistry.registerCommandAndKeybindingRule({
+	registrations.add(KeybindingsRegistry.registerCommandAndKeybindingRule({
 		id: HIDE_NOTIFICATIONS_CENTER,
 		weight: KeybindingWeight.WorkbenchContrib + 50,
 		when: NotificationsCenterVisibleContext,
 		primary: KeyCode.Escape,
 		handler: () => center.hide()
-	});
+	}));
 
 	// Toggle Notifications Center
-	CommandsRegistry.registerCommand(TOGGLE_NOTIFICATIONS_CENTER, () => {
+	registrations.add(CommandsRegistry.registerCommand(TOGGLE_NOTIFICATIONS_CENTER, () => {
 		if (center.isVisible) {
 			center.hide();
 		} else {
 			toasts.hide();
 			center.show();
 		}
-	});
+	}));
 
 	// Clear Notification
-	KeybindingsRegistry.registerCommandAndKeybindingRule({
+	registrations.add(KeybindingsRegistry.registerCommandAndKeybindingRule({
 		id: CLEAR_NOTIFICATION,
 		weight: KeybindingWeight.WorkbenchContrib,
 		when: NotificationFocusedContext,
@@ -140,10 +141,10 @@ export function registerNotificationCommands(center: INotificationsCenterControl
 				accessibilitySignalService.playSignal(AccessibilitySignal.clear);
 			}
 		}
-	});
+	}));
 
 	// Expand Notification
-	KeybindingsRegistry.registerCommandAndKeybindingRule({
+	registrations.add(KeybindingsRegistry.registerCommandAndKeybindingRule({
 		id: EXPAND_NOTIFICATION,
 		weight: KeybindingWeight.WorkbenchContrib,
 		when: NotificationFocusedContext,
@@ -152,32 +153,34 @@ export function registerNotificationCommands(center: INotificationsCenterControl
 			const notification = getNotificationFromContext(accessor.get(IListService), args);
 			notification?.expand();
 		}
-	});
+	}));
 
 	// Accept Primary Action
-	KeybindingsRegistry.registerCommandAndKeybindingRule({
+	registrations.add(KeybindingsRegistry.registerCommandAndKeybindingRule({
 		id: ACCEPT_PRIMARY_ACTION_NOTIFICATION,
 		weight: KeybindingWeight.WorkbenchContrib + 1,
 		when: ContextKeyExpr.and(CONTEXT_ACCESSIBILITY_MODE_ENABLED, ContextKeyExpr.or(NotificationFocusedContext, NotificationsToastsVisibleContext)),
 		primary: KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyA,
 		handler: (accessor) => {
-			const actionRunner = accessor.get(IInstantiationService).createInstance(NotificationActionRunner);
 			const notification = getNotificationFromContext(accessor.get(IListService)) || model.notifications.at(0);
 			if (!notification) {
 				return;
 			}
 			const primaryAction = notification.actions?.primary ? notification.actions.primary.at(0) : undefined;
-			if (!primaryAction) {
+			if (!primaryAction?.enabled) {
 				return;
 			}
-			actionRunner.run(primaryAction, notification);
-			notification.close();
-			actionRunner.dispose();
+			const actionRunner = accessor.get(IInstantiationService).createInstance(NotificationActionRunner);
+			const result = actionRunner.run(primaryAction, notification);
+			if (!(primaryAction instanceof ChoiceAction) || !primaryAction.keepOpen) {
+				notification.close();
+			}
+			return result.finally(() => actionRunner.dispose());
 		}
-	});
+	}));
 
 	// Collapse Notification
-	KeybindingsRegistry.registerCommandAndKeybindingRule({
+	registrations.add(KeybindingsRegistry.registerCommandAndKeybindingRule({
 		id: COLLAPSE_NOTIFICATION,
 		weight: KeybindingWeight.WorkbenchContrib,
 		when: NotificationFocusedContext,
@@ -186,10 +189,10 @@ export function registerNotificationCommands(center: INotificationsCenterControl
 			const notification = getNotificationFromContext(accessor.get(IListService), args);
 			notification?.collapse();
 		}
-	});
+	}));
 
 	// Toggle Notification
-	KeybindingsRegistry.registerCommandAndKeybindingRule({
+	registrations.add(KeybindingsRegistry.registerCommandAndKeybindingRule({
 		id: TOGGLE_NOTIFICATION,
 		weight: KeybindingWeight.WorkbenchContrib,
 		when: NotificationFocusedContext,
@@ -199,32 +202,32 @@ export function registerNotificationCommands(center: INotificationsCenterControl
 			const notification = getNotificationFromContext(accessor.get(IListService));
 			notification?.toggle();
 		}
-	});
+	}));
 
 	// Hide Toasts
-	CommandsRegistry.registerCommand(HIDE_NOTIFICATION_TOAST, accessor => {
+	registrations.add(CommandsRegistry.registerCommand(HIDE_NOTIFICATION_TOAST, accessor => {
 		toasts.hide();
-	});
+	}));
 
-	KeybindingsRegistry.registerKeybindingRule({
+	registrations.add(KeybindingsRegistry.registerKeybindingRule({
 		id: HIDE_NOTIFICATION_TOAST,
 		weight: KeybindingWeight.WorkbenchContrib - 50, // lower when not focused (e.g. let editor suggest win over this command)
 		when: NotificationsToastsVisibleContext,
 		primary: KeyCode.Escape
-	});
+	}));
 
-	KeybindingsRegistry.registerKeybindingRule({
+	registrations.add(KeybindingsRegistry.registerKeybindingRule({
 		id: HIDE_NOTIFICATION_TOAST,
 		weight: KeybindingWeight.WorkbenchContrib + 100, // higher when focused
 		when: ContextKeyExpr.and(NotificationsToastsVisibleContext, NotificationFocusedContext),
 		primary: KeyCode.Escape
-	});
+	}));
 
 	// Focus Toasts
-	CommandsRegistry.registerCommand(FOCUS_NOTIFICATION_TOAST, () => toasts.focus());
+	registrations.add(CommandsRegistry.registerCommand(FOCUS_NOTIFICATION_TOAST, () => toasts.focus()));
 
 	// Focus Next Toast
-	KeybindingsRegistry.registerCommandAndKeybindingRule({
+	registrations.add(KeybindingsRegistry.registerCommandAndKeybindingRule({
 		id: FOCUS_NEXT_NOTIFICATION_TOAST,
 		weight: KeybindingWeight.WorkbenchContrib,
 		when: ContextKeyExpr.and(NotificationFocusedContext, NotificationsToastsVisibleContext),
@@ -232,10 +235,10 @@ export function registerNotificationCommands(center: INotificationsCenterControl
 		handler: () => {
 			toasts.focusNext();
 		}
-	});
+	}));
 
 	// Focus Previous Toast
-	KeybindingsRegistry.registerCommandAndKeybindingRule({
+	registrations.add(KeybindingsRegistry.registerCommandAndKeybindingRule({
 		id: FOCUS_PREVIOUS_NOTIFICATION_TOAST,
 		weight: KeybindingWeight.WorkbenchContrib,
 		when: ContextKeyExpr.and(NotificationFocusedContext, NotificationsToastsVisibleContext),
@@ -243,10 +246,10 @@ export function registerNotificationCommands(center: INotificationsCenterControl
 		handler: () => {
 			toasts.focusPrevious();
 		}
-	});
+	}));
 
 	// Focus First Toast
-	KeybindingsRegistry.registerCommandAndKeybindingRule({
+	registrations.add(KeybindingsRegistry.registerCommandAndKeybindingRule({
 		id: FOCUS_FIRST_NOTIFICATION_TOAST,
 		weight: KeybindingWeight.WorkbenchContrib,
 		when: ContextKeyExpr.and(NotificationFocusedContext, NotificationsToastsVisibleContext),
@@ -255,10 +258,10 @@ export function registerNotificationCommands(center: INotificationsCenterControl
 		handler: () => {
 			toasts.focusFirst();
 		}
-	});
+	}));
 
 	// Focus Last Toast
-	KeybindingsRegistry.registerCommandAndKeybindingRule({
+	registrations.add(KeybindingsRegistry.registerCommandAndKeybindingRule({
 		id: FOCUS_LAST_NOTIFICATION_TOAST,
 		weight: KeybindingWeight.WorkbenchContrib,
 		when: ContextKeyExpr.and(NotificationFocusedContext, NotificationsToastsVisibleContext),
@@ -267,20 +270,20 @@ export function registerNotificationCommands(center: INotificationsCenterControl
 		handler: () => {
 			toasts.focusLast();
 		}
-	});
+	}));
 
 	// Clear All Notifications
-	CommandsRegistry.registerCommand(CLEAR_ALL_NOTIFICATIONS, () => center.clearAll());
+	registrations.add(CommandsRegistry.registerCommand(CLEAR_ALL_NOTIFICATIONS, () => center.clearAll()));
 
 	// Toggle Do Not Disturb Mode
-	CommandsRegistry.registerCommand(TOGGLE_DO_NOT_DISTURB_MODE, accessor => {
+	registrations.add(CommandsRegistry.registerCommand(TOGGLE_DO_NOT_DISTURB_MODE, accessor => {
 		const notificationService = accessor.get(INotificationService);
 
 		notificationService.setFilter(notificationService.getFilter() === NotificationsFilter.ERROR ? NotificationsFilter.OFF : NotificationsFilter.ERROR);
-	});
+	}));
 
 	// Configure Do Not Disturb by Source
-	CommandsRegistry.registerCommand(TOGGLE_DO_NOT_DISTURB_MODE_BY_SOURCE, accessor => {
+	registrations.add(CommandsRegistry.registerCommand(TOGGLE_DO_NOT_DISTURB_MODE_BY_SOURCE, accessor => {
 		const notificationService = accessor.get(INotificationService);
 		const quickInputService = accessor.get(IQuickInputService);
 
@@ -315,20 +318,20 @@ export function registerNotificationCommands(center: INotificationsCenterControl
 		}));
 
 		disposables.add(picker.onDidHide(() => disposables.dispose()));
-	});
+	}));
 
 	// Commands for Command Palette
 	const category = localize2('notifications', 'Notifications');
-	MenuRegistry.appendMenuItem(MenuId.CommandPalette, { command: { id: SHOW_NOTIFICATIONS_CENTER, title: localize2('showNotifications', 'Show Notifications'), category } });
-	MenuRegistry.appendMenuItem(MenuId.CommandPalette, { command: { id: HIDE_NOTIFICATIONS_CENTER, title: localize2('hideNotifications', 'Hide Notifications'), category }, when: NotificationsCenterVisibleContext });
-	MenuRegistry.appendMenuItem(MenuId.CommandPalette, { command: { id: CLEAR_ALL_NOTIFICATIONS, title: localize2('clearAllNotifications', 'Clear All Notifications'), category } });
-	MenuRegistry.appendMenuItem(MenuId.CommandPalette, { command: { id: ACCEPT_PRIMARY_ACTION_NOTIFICATION, title: localize2('acceptNotificationPrimaryAction', 'Accept Notification Primary Action'), category } });
-	MenuRegistry.appendMenuItem(MenuId.CommandPalette, { command: { id: TOGGLE_DO_NOT_DISTURB_MODE, title: localize2('toggleDoNotDisturbMode', 'Toggle Do Not Disturb Mode'), category } });
-	MenuRegistry.appendMenuItem(MenuId.CommandPalette, { command: { id: TOGGLE_DO_NOT_DISTURB_MODE_BY_SOURCE, title: localize2('toggleDoNotDisturbModeBySource', 'Toggle Do Not Disturb Mode By Source...'), category } });
-	MenuRegistry.appendMenuItem(MenuId.CommandPalette, { command: { id: FOCUS_NOTIFICATION_TOAST, title: localize2('focusNotificationToasts', 'Focus Notification Toast'), category }, when: NotificationsToastsVisibleContext });
+	registrations.add(MenuRegistry.appendMenuItem(MenuId.CommandPalette, { command: { id: SHOW_NOTIFICATIONS_CENTER, title: localize2('showNotifications', 'Show Notifications'), category } }));
+	registrations.add(MenuRegistry.appendMenuItem(MenuId.CommandPalette, { command: { id: HIDE_NOTIFICATIONS_CENTER, title: localize2('hideNotifications', 'Hide Notifications'), category }, when: NotificationsCenterVisibleContext }));
+	registrations.add(MenuRegistry.appendMenuItem(MenuId.CommandPalette, { command: { id: CLEAR_ALL_NOTIFICATIONS, title: localize2('clearAllNotifications', 'Clear All Notifications'), category } }));
+	registrations.add(MenuRegistry.appendMenuItem(MenuId.CommandPalette, { command: { id: ACCEPT_PRIMARY_ACTION_NOTIFICATION, title: localize2('acceptNotificationPrimaryAction', 'Accept Notification Primary Action'), category } }));
+	registrations.add(MenuRegistry.appendMenuItem(MenuId.CommandPalette, { command: { id: TOGGLE_DO_NOT_DISTURB_MODE, title: localize2('toggleDoNotDisturbMode', 'Toggle Do Not Disturb Mode'), category } }));
+	registrations.add(MenuRegistry.appendMenuItem(MenuId.CommandPalette, { command: { id: TOGGLE_DO_NOT_DISTURB_MODE_BY_SOURCE, title: localize2('toggleDoNotDisturbModeBySource', 'Toggle Do Not Disturb Mode By Source...'), category } }));
+	registrations.add(MenuRegistry.appendMenuItem(MenuId.CommandPalette, { command: { id: FOCUS_NOTIFICATION_TOAST, title: localize2('focusNotificationToasts', 'Focus Notification Toast'), category }, when: NotificationsToastsVisibleContext }));
 
 	// Bell icon in the title bar (when notifications are positioned at top-right)
-	MenuRegistry.appendMenuItem(MenuId.TitleBar, {
+	registrations.add(MenuRegistry.appendMenuItem(MenuId.TitleBar, {
 		command: {
 			id: TOGGLE_NOTIFICATIONS_CENTER,
 			title: localize('toggleNotifications', "Toggle Notifications"),
@@ -340,7 +343,8 @@ export function registerNotificationCommands(center: INotificationsCenterControl
 			ContextKeyExpr.equals(`config.${NotificationsSettings.NOTIFICATIONS_POSITION}`, NotificationsPosition.TOP_RIGHT),
 			ContextKeyExpr.equals(`config.${NotificationsSettings.NOTIFICATIONS_BUTTON}`, true)
 		)
-	});
+	}));
+	return registrations;
 }
 
 // Notification Position Actions

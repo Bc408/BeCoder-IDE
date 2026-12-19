@@ -29,6 +29,7 @@ import { IProductService } from '../../../product/common/productService.js';
 import { SaveStrategy, StateService } from '../../../state/node/stateService.js';
 import { UriIdentityService } from '../../../uriIdentity/common/uriIdentityService.js';
 import { UserDataProfilesMainService } from '../../../userDataProfile/electron-main/userDataProfile.js';
+import { ICodeWindow } from '../../../window/electron-main/window.js';
 import { IRawFileWorkspaceFolder, IRawUriWorkspaceFolder, WORKSPACE_EXTENSION } from '../../../workspace/common/workspace.js';
 import { IStoredWorkspace, IStoredWorkspaceFolder, IWorkspaceFolderCreationData, rewriteWorkspaceFileForNewLocation } from '../../common/workspaces.js';
 import { WorkspacesManagementMainService } from '../../electron-main/workspacesManagementMainService.js';
@@ -36,6 +37,7 @@ import { WorkspacesManagementMainService } from '../../electron-main/workspacesM
 flakySuite('WorkspacesManagementMainService', () => {
 
 	class TestDialogMainService implements IDialogMainService {
+		hasOpenDialogs(): boolean { return false; }
 
 		declare readonly _serviceBrand: undefined;
 
@@ -54,9 +56,15 @@ flakySuite('WorkspacesManagementMainService', () => {
 
 		isHotExitEnabled(): boolean { throw new Error('Method not implemented.'); }
 		getEmptyWindowBackups(): IEmptyWindowBackupInfo[] { throw new Error('Method not implemented.'); }
+		migrate: (() => Promise<string>) | undefined;
 		registerWorkspaceBackup(workspaceInfo: IWorkspaceBackupInfo): string;
 		registerWorkspaceBackup(workspaceInfo: IWorkspaceBackupInfo, migrateFrom: string): Promise<string>;
-		registerWorkspaceBackup(workspaceInfo: unknown, migrateFrom?: unknown): string | Promise<string> { throw new Error('Method not implemented.'); }
+		registerWorkspaceBackup(workspaceInfo: unknown, migrateFrom?: unknown): string | Promise<string> {
+			if (this.migrate && migrateFrom) {
+				return this.migrate();
+			}
+			throw new Error('Method not implemented.');
+		}
 		registerFolderBackup(folder: IFolderBackupInfo): string { throw new Error('Method not implemented.'); }
 		registerEmptyWindowBackup(empty: IEmptyWindowBackupInfo): string { throw new Error('Method not implemented.'); }
 		async getDirtyWorkspaces(): Promise<(IWorkspaceBackupInfo | IFolderBackupInfo)[]> { return []; }
@@ -87,6 +95,7 @@ flakySuite('WorkspacesManagementMainService', () => {
 	let untitledWorkspacesHomePath: string;
 	let environmentMainService: EnvironmentMainService;
 	let service: WorkspacesManagementMainService;
+	let backupService: TestBackupMainService;
 
 	const cwd = process.cwd();
 	const tmpDir = os.tmpdir();
@@ -110,7 +119,8 @@ flakySuite('WorkspacesManagementMainService', () => {
 
 		const logService = new NullLogService();
 		const fileService = new FileService(logService);
-		service = new WorkspacesManagementMainService(environmentMainService, logService, new UserDataProfilesMainService(new StateService(SaveStrategy.DELAYED, environmentMainService, logService, fileService), new UriIdentityService(fileService), environmentMainService, fileService, logService), new TestBackupMainService(), new TestDialogMainService());
+		backupService = new TestBackupMainService();
+		service = new WorkspacesManagementMainService(environmentMainService, logService, new UserDataProfilesMainService(new StateService(SaveStrategy.DELAYED, environmentMainService, logService, fileService), new UriIdentityService(fileService), environmentMainService, fileService, logService), backupService, new TestDialogMainService());
 
 		return fs.promises.mkdir(untitledWorkspacesHomePath, { recursive: true });
 	});
@@ -135,6 +145,43 @@ flakySuite('WorkspacesManagementMainService', () => {
 
 	function assertEqualURI(u1: URI, u2: URI): void {
 		assert.strictEqual(u1.toString(), u2.toString());
+	}
+
+	for (const failure of ['migration', 'cleanup']) {
+		test(`B1 backup - ${failure} failure keeps the untitled window on the committed side of the transition`, async () => {
+			const previous = await createUntitledWorkspace([testDir]);
+			const target = URI.file(path.join(testDir, 'next.code-workspace'));
+			const config = { workspace: previous, backupPath: path.join(testDir, 'previous') };
+			const window = { win: {}, isReady: true, config, get openedWorkspace() { return config.workspace; }, focus: () => { } } as unknown as ICodeWindow;
+			const nextBackup = path.join(testDir, 'next');
+			const entered: string[] = [];
+			disposables.add(service.onDidEnterWorkspace(event => entered.push(event.workspace.id)));
+			backupService.migrate = async () => {
+				if (failure === 'migration') {
+					throw new Error('migration failed');
+				}
+				return nextBackup;
+			};
+			let cleanup: string | undefined;
+			service.deleteUntitledWorkspace = async workspace => {
+				cleanup = workspace.id;
+				throw new Error('cleanup failed');
+			};
+			if (failure === 'migration') {
+				await assert.rejects(service.enterWorkspace(window, [], target), /migration failed/);
+				assert.deepStrictEqual(config, { workspace: previous, backupPath: path.join(testDir, 'previous') });
+				assert.strictEqual(cleanup, undefined);
+				assert.ok(fs.existsSync(previous.configPath.fsPath));
+				assert.deepStrictEqual(entered, []);
+			} else {
+				const result = await service.enterWorkspace(window, [], target);
+				const expected = { workspace: await service.getWorkspaceIdentifier(target), backupPath: nextBackup };
+				assert.deepStrictEqual(result, expected);
+				assert.deepStrictEqual(config, expected);
+				assert.strictEqual(cleanup, previous.id);
+				assert.deepStrictEqual(entered, [expected.workspace.id]);
+			}
+		});
 	}
 
 	test('createWorkspace (folders)', async () => {
@@ -358,5 +405,5 @@ flakySuite('WorkspacesManagementMainService', () => {
 		assert.strictEqual(0, untitled.length);
 	});
 
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 });

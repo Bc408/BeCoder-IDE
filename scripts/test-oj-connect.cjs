@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 // Same-version Electron, intercepted private session. No live OJ account or traffic.
-// eslint-disable-next-line local/code-no-new-javascript-files -- Standalone Electron fixture runs directly without TypeScript compilation.
+// Standalone Electron fixture runs directly without TypeScript compilation.
 const { app, BrowserWindow, session } = require('electron');
 const path = require('path');
 const assert = require('assert/strict');

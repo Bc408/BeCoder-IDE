@@ -11,10 +11,12 @@
  *
  * It forwards workbench keybindings while leaving native editing shortcuts to
  * the page, and exposes selected text inside Electron's isolated world for the
- * browser find widget. It does not expose helpers to the page's main world.
+ * browser find widget. Only the replacement for the native prompt is page-facing.
  */
 function init() {
 	const { contextBridge, ipcRenderer } = require('electron');
+	let dialogProbeToken: string | undefined;
+	const nativeConfirm = window.confirm;
 
 	// Integrated Browser does not support passkeys. Advertise that before site
 	// scripts probe support, rather than starting conditional WebAuthn and then
@@ -73,6 +75,10 @@ function init() {
 			return;
 		}
 
+		if (event.key === 'Insert' || event.key === 'Help') {
+			return;
+		}
+
 		const isMac = navigator.platform.indexOf('Mac') >= 0;
 		if (event.altKey && !event.ctrlKey && !event.metaKey) {
 			if (isMac || /^Numpad\d+$/.test(event.code)) {
@@ -86,7 +92,11 @@ function init() {
 
 		const ctrlCmd = isMac ? event.metaKey : event.ctrlKey;
 		if (ctrlCmd && !event.altKey) {
-			const key = event.key.toLowerCase();
+			let key = event.key.toLowerCase();
+			// Prefer remapped Latin letters, falling back to the physical key for non-Latin layouts.
+			if (!/^[a-z]$/.test(key) && /^Key[A-Z]$/.test(event.code)) {
+				key = event.code.slice(3).toLowerCase();
+			}
 			const keySetsToCheck = [
 				nativeCtrlCmdKeybindings[isMac ? 'mac' : 'nonMac'].always,
 				nativeCtrlCmdKeybindings[isMac ? 'mac' : 'nonMac'][event.shiftKey ? 'withShift' : 'noShift'],
@@ -112,6 +122,21 @@ function init() {
 			metaKey: event.metaKey,
 			repeat: event.repeat
 		});
+	});
+
+	// Electron's own prompt throws. Still let Blink decide whether a modal is allowed in this frame.
+	const pagePrompt = (message = '', defaultValue = ''): string | null => {
+		dialogProbeToken ??= ipcRenderer.sendSync('vscode:browserView:dialogProbe');
+		if (!dialogProbeToken || !nativeConfirm(dialogProbeToken)) {
+			return null;
+		}
+		return ipcRenderer.sendSync('vscode:browserView:prompt', String(message), String(defaultValue));
+	};
+	contextBridge.exposeInMainWorld('__vscode_helpers', { prompt: pagePrompt });
+	contextBridge.executeInMainWorld({
+		func: () => {
+			window.prompt = (window as typeof window & { __vscode_helpers: { prompt: typeof pagePrompt } }).__vscode_helpers.prompt;
+		}
 	});
 
 	const isolatedHelpers = {

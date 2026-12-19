@@ -6,7 +6,7 @@
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { IDisposable } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
-import { IEditorOptions, ITextEditorSelection } from '../../editor/common/editor.js';
+import { IEditorOptions, ITextEditorSelection, ViewColumn } from '../../editor/common/editor.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 
 export const IOpenerService = createDecorator<IOpenerService>('openerService');
@@ -45,11 +45,17 @@ export type OpenExternalOptions = {
 	readonly allowTunneling?: boolean;
 	/**
 	 * Allows contributed external URI openers. These openers are tried before validators,
-	 * which validate the resolved URI only when falling back to the default external opener.
+	 * which validate the resolved URI when falling back to the default external opener.
+	 * A built-in browser can request the same validation before consuming a link.
 	 */
 	readonly allowContributedOpeners?: boolean | string;
 	readonly fromWorkspace?: boolean;
 	readonly skipValidation?: boolean;
+	/**
+	 * The window the link was activated in, such as the window of a web page that opens it. Contributed external openers
+	 * open in that window, rather than in the window that appears to have focus.
+	 */
+	readonly sourceWindowId?: number;
 };
 
 export type OpenOptions = OpenInternalOptions & OpenExternalOptions;
@@ -64,8 +70,18 @@ export interface IOpener {
 	open(resource: URI | string, options?: OpenInternalOptions | OpenExternalOptions): Promise<boolean>;
 }
 
+export interface IExternalUriOpenContext {
+	readonly sourceUri: URI;
+	/** The URL before resolution or port forwarding, preserving its original encoding when opened as a string. */
+	readonly sourceHref: string;
+	readonly viewColumn?: ViewColumn;
+	/** The window the link was activated in; see {@link OpenExternalOptions.sourceWindowId}. */
+	readonly sourceWindowId?: number;
+}
+
 export interface IExternalOpener {
-	openExternal(href: string, ctx: { sourceUri: URI; preferredOpenerId?: string }, token: CancellationToken): Promise<boolean>;
+	/** The dispatcher may validate a built-in browser choice without changing extension opener ordering. */
+	openExternal(href: string, ctx: IExternalUriOpenContext & { preferredOpenerId?: string }, token: CancellationToken, validate?: () => Promise<boolean>): Promise<boolean>;
 	dispose?(): void;
 }
 

@@ -8,7 +8,7 @@ import { IWorkspaceEditingService } from '../common/workspaceEditing.js';
 import { URI } from '../../../../base/common/uri.js';
 import { hasWorkspaceFileExtension, isUntitledWorkspace, isWorkspaceIdentifier, IWorkspaceContextService, toWorkspaceIdentifier } from '../../../../platform/workspace/common/workspace.js';
 import { IJSONEditingService } from '../../configuration/common/jsonEditing.js';
-import { IWorkspacesService } from '../../../../platform/workspaces/common/workspaces.js';
+import { IEnterWorkspaceResult, IWorkspacesService } from '../../../../platform/workspaces/common/workspaces.js';
 import { WorkspaceService } from '../../configuration/browser/configurationService.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { IExtensionService } from '../../extensions/common/extensions.js';
@@ -180,21 +180,48 @@ export class NativeWorkspaceEditingService extends AbstractWorkspaceEditingServi
 			return;
 		}
 
-		const oldWorkspace = toWorkspaceIdentifier(this.contextService.getWorkspace());
-		const result = await this.doEnterWorkspace(workspaceUri);
-		if (result) {
+		try {
+			const oldWorkspace = toWorkspaceIdentifier(this.contextService.getWorkspace());
+			const enterWorkspace = async () => {
+				let result: IEnterWorkspaceResult | undefined;
+				try {
+					result = await this.doEnterWorkspace(workspaceUri);
+				} finally {
+					// doEnterWorkspace initializes the new configuration before asking the main
+					// process to migrate. A refused migration still owns the previous backup root.
+					if (!result && this.contextService.getWorkspace().id !== oldWorkspace.id) {
+						try {
+							await this.configurationService.initialize(oldWorkspace);
+						} catch (restoreError) {
+							this.logService.error(restoreError);
+						}
+					}
+				}
+				if (result) {
+					// The main process already moved the backups, even if storage migration fails.
+					if (this.workingCopyBackupService instanceof WorkingCopyBackupService) {
+						const newBackupWorkspaceHome = result.backupPath ? URI.file(result.backupPath).with({ scheme: this.environmentService.userRoamingDataHome.scheme }) : undefined;
+						this.workingCopyBackupService.reinitialize(newBackupWorkspaceHome);
+					}
+					await this.storageService.switch(result.workspace, true /* preserve data */);
+				}
 
-			// Migrate storage to new workspace
-			await this.storageService.switch(result.workspace, true /* preserve data */);
-
-			// Reinitialize backup service
-			if (this.workingCopyBackupService instanceof WorkingCopyBackupService) {
-				const newBackupWorkspaceHome = result.backupPath ? URI.file(result.backupPath).with({ scheme: this.environmentService.userRoamingDataHome.scheme }) : undefined;
-				this.workingCopyBackupService.reinitialize(newBackupWorkspaceHome);
+				return result;
+			};
+			const result = this.workingCopyBackupService instanceof WorkingCopyBackupService
+				? await this.workingCopyBackupService.withBackupPathTransition(enterWorkspace)
+				: await enterWorkspace();
+			if (result) {
+				// Fire event to allow participants to join
+				await this.fireDidEnterWorkspace(oldWorkspace, result.workspace);
 			}
-
-			// Fire event to allow participants to join
-			await this.fireDidEnterWorkspace(oldWorkspace, result.workspace);
+		} catch (error) {
+			try {
+				await this.extensionService.startExtensionHosts();
+			} catch (restartError) {
+				this.logService.error(restartError);
+			}
+			throw error;
 		}
 
 		// Restart the extension host: entering a workspace means a new location for

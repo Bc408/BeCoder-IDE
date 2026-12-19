@@ -39,15 +39,15 @@ const { browserProblem } = require(path.join(oj, 'browserProblem.js'));
 function sharedHost(sources: SourcePreparationApi, cph?: { inspectSourceAssociation(uri: string, phase: AssociationPhase): Promise<Inspection> }) {
 	const assertAssociation = async (uri: string, ref: { site: string; nativeId: string }, operation: 'get' | 'import' | 'submit', phase: AssociationPhase) => {
 		const source = fileURLToPath(uri);
-		const record = cph ? await cph.inspectSourceAssociation(uri, phase) : await new ProblemStore(path.dirname(source)).inspectExact(source, phase);
+		const record = cph ? await cph.inspectSourceAssociation(uri, phase) : await new ProblemStore(path.dirname(source)).inspectExact(source, phase).then(result =>
+			result.kind === 'valid' ? { kind: result.kind, local: result.problem.local, url: result.problem.url } : result);
 		if (record.kind === 'missing') { return; }
 		if (record.kind !== 'valid') {
 			if (operation !== 'get') { throw new Error('Local CPH sample data is unavailable.'); }
 			return;
 		}
-		const association = 'problem' in record ? record.problem : record;
-		if (association.local) { return; }
-		const linked = browserProblem(association.url);
+		if (record.local) { return; }
+		const linked = browserProblem(record.url);
 		if (!linked) {
 			if (operation !== 'get') { throw new Error('Cannot verify the associated problem.'); }
 			return;

@@ -33,6 +33,7 @@ import { ITextMateTokenizationService } from './textMateTokenizationFeature.js';
 import { TextMateTokenizationSupport } from './tokenizationSupport/textMateTokenizationSupport.js';
 import { TokenizationSupportWithLineLimit } from './tokenizationSupport/tokenizationSupportWithLineLimit.js';
 import { ThreadedBackgroundTokenizerFactory } from './backgroundTokenization/threadedBackgroundTokenizerFactory.js';
+import { createTextMateWasmOnigLib, getTextMateWasm, selectTextMateBackend } from './textMateWasm.js';
 import { TMGrammarFactory, missingTMGrammarErrorMessage } from '../common/TMGrammarFactory.js';
 import { ITMSyntaxExtensionPoint, grammarsExtPoint } from '../common/TMGrammars.js';
 import { IValidEmbeddedLanguagesMap, IValidGrammarDefinition, IValidTokenTypeMap } from '../common/TMScopeRegistry.js';
@@ -53,11 +54,13 @@ export class TextMateTokenizationFeature extends Disposable implements ITextMate
 
 	private _grammarDefinitions: IValidGrammarDefinition[] | null;
 	private _grammarFactory: TMGrammarFactory | null;
+	private _grammarFactoryPromise: Promise<TMGrammarFactory | undefined> | undefined;
 	private readonly _tokenizersRegistrations;
 	private _currentTheme: IRawTheme | null;
 	private _currentTokenColorMap: string[] | null;
 	private _currentTokenFontMap: IFontTokenOptions[] | null;
 	private readonly _threadedBackgroundTokenizerFactory;
+	private readonly _useTextMateWasm: boolean;
 
 	constructor(
 		@ILanguageService private readonly _languageService: ILanguageService,
@@ -82,17 +85,18 @@ export class TextMateTokenizationFeature extends Disposable implements ITextMate
 		this._currentTheme = null;
 		this._currentTokenColorMap = null;
 		this._currentTokenFontMap = null;
-		this._threadedBackgroundTokenizerFactory = this._instantiationService.createInstance(
+		this._useTextMateWasm = this._configurationService.getValue<boolean>('editor.textMateWebAssembly') === true;
+		this._threadedBackgroundTokenizerFactory = this._register(this._instantiationService.createInstance(
 			ThreadedBackgroundTokenizerFactory,
 			(timeMs, languageId, sourceExtensionId, lineLength, isRandomSample) => this._reportTokenizationTime(timeMs, languageId, sourceExtensionId, lineLength, true, isRandomSample),
 			() => this.getAsyncTokenizationEnabled(),
-		);
+		));
 		this._vscodeOniguruma = null;
 
 		this._styleElement = domStylesheets.createStyleSheet();
 		this._styleElement.className = 'vscode-tokens-styles';
 
-		grammarsExtPoint.setHandler((extensions) => this._handleGrammarsExtPoint(extensions));
+		this._register(grammarsExtPoint.setHandler((extensions) => this._handleGrammarsExtPoint(extensions)));
 
 		this._updateTheme(this._themeService.getColorTheme(), true);
 		this._register(this._themeService.onDidColorThemeChange(() => {
@@ -114,6 +118,7 @@ export class TextMateTokenizationFeature extends Disposable implements ITextMate
 
 	private _handleGrammarsExtPoint(extensions: readonly IExtensionPointUser<ITMSyntaxExtensionPoint[]>[]): void {
 		this._grammarDefinitions = null;
+		this._grammarFactoryPromise = undefined;
 		if (this._grammarFactory) {
 			this._grammarFactory.dispose();
 			this._grammarFactory = null;
@@ -121,6 +126,7 @@ export class TextMateTokenizationFeature extends Disposable implements ITextMate
 		this._tokenizersRegistrations.clear();
 
 		this._grammarDefinitions = [];
+		this._threadedBackgroundTokenizerFactory.setGrammarDefinitions(this._grammarDefinitions);
 		for (const extension of extensions) {
 			const grammars = extension.value;
 			for (const grammar of grammars) {
@@ -135,8 +141,6 @@ export class TextMateTokenizationFeature extends Disposable implements ITextMate
 				}
 			}
 		}
-
-		this._threadedBackgroundTokenizerFactory.setGrammarDefinitions(this._grammarDefinitions);
 
 		for (const createdMode of this._createdModes) {
 			TokenizationRegistry.getOrCreate(createdMode);
@@ -257,27 +261,60 @@ export class TextMateTokenizationFeature extends Disposable implements ITextMate
 		// Check if extension point is ready
 		return !!this._grammarDefinitions;
 	}
-	private async _getOrCreateGrammarFactory(): Promise<TMGrammarFactory> {
-		if (this._grammarFactory) {
-			return this._grammarFactory;
+
+	public override dispose(): void {
+		this._grammarDefinitions = null;
+		this._grammarFactoryPromise = undefined;
+		this._grammarFactory?.dispose();
+		this._grammarFactory = null;
+		super.dispose();
+	}
+
+	private _getOrCreateGrammarFactory(): Promise<TMGrammarFactory | undefined> {
+		if (!this._grammarDefinitions) {
+			return Promise.resolve(undefined);
 		}
-
-		const [vscodeTextmate, vscodeOniguruma] = await Promise.all([importAMDNodeModule<typeof import('vscode-textmate')>('vscode-textmate', 'release/main.js'), this._getVSCodeOniguruma()]);
-		const onigLib: Promise<IOnigLib> = Promise.resolve({
-			createOnigScanner: (sources: string[]) => vscodeOniguruma.createOnigScanner(sources),
-			createOnigString: (str: string) => vscodeOniguruma.createOnigString(str)
-		});
-
-		// Avoid duplicate instantiations
-		if (this._grammarFactory) {
-			return this._grammarFactory;
+		if (!this._grammarFactoryPromise) {
+			const definitions = this._grammarDefinitions;
+			this._grammarFactoryPromise = this._initializeGrammarFactory(definitions).catch(error => {
+				if (this._grammarDefinitions !== definitions) {
+					return undefined;
+				}
+				// Let a later language request recover from a transient Oniguruma load failure.
+				this._grammarFactoryPromise = undefined;
+				throw error;
+			});
 		}
+		return this._grammarFactoryPromise;
+	}
 
+	private async _initializeGrammarFactory(definitions: IValidGrammarDefinition[]): Promise<TMGrammarFactory | undefined> {
+		const isCurrent = () => this._grammarDefinitions === definitions;
+		const backend = await selectTextMateBackend(this._useTextMateWasm, async useWasm => {
+			if (useWasm) {
+				return { vscodeTextmate: await getTextMateWasm(this._environmentService.isBuilt), onigLib: createTextMateWasmOnigLib() };
+			}
+			const [vscodeTextmate, vscodeOniguruma] = await Promise.all([
+				importAMDNodeModule<typeof import('vscode-textmate')>('vscode-textmate', 'release/main.js'),
+				this._getVSCodeOniguruma()
+			]);
+			const onigLib: Promise<IOnigLib> = Promise.resolve({
+				createOnigScanner: (sources: string[]) => vscodeOniguruma.createOnigScanner(sources),
+				createOnigString: (str: string) => vscodeOniguruma.createOnigString(str)
+			});
+			return { vscodeTextmate, onigLib };
+		}, wasm => this._threadedBackgroundTokenizerFactory.prepare(wasm), isCurrent,
+			error => this._logService.warn('[TextMate] Falling back to JavaScript tokenization', error));
+		if (!backend || !isCurrent()) {
+			return undefined;
+		}
+		const { vscodeTextmate, onigLib } = backend;
+		this._threadedBackgroundTokenizerFactory.setTextMateLib(vscodeTextmate);
 		this._grammarFactory = new TMGrammarFactory({
 			logTrace: (msg: string) => this._logService.trace(msg),
 			logError: (msg: string, err: unknown) => this._logService.error(msg, err),
 			readFile: (resource: URI) => this._extensionResourceLoaderService.readExtensionResource(resource)
-		}, this._grammarDefinitions || [], vscodeTextmate, onigLib);
+		}, definitions, vscodeTextmate, onigLib);
 
 		this._updateTheme(this._themeService.getColorTheme(), true);
 
@@ -294,12 +331,12 @@ export class TextMateTokenizationFeature extends Disposable implements ITextMate
 
 		try {
 			const grammarFactory = await this._getOrCreateGrammarFactory();
-			if (!grammarFactory.has(languageId)) {
+			if (!grammarFactory || grammarFactory !== this._grammarFactory || !grammarFactory.has(languageId)) {
 				return null;
 			}
 			const encodedLanguageId = this._languageService.languageIdCodec.encodeLanguageId(languageId);
 			const r = await grammarFactory.createGrammar(languageId, encodedLanguageId);
-			if (!r.grammar) {
+			if (grammarFactory !== this._grammarFactory || !r.grammar) {
 				return null;
 			}
 			const maxTokenizationLineLength = observableConfigValue<number>(
@@ -313,7 +350,7 @@ export class TextMateTokenizationFeature extends Disposable implements ITextMate
 				r.grammar,
 				r.initialState,
 				r.containsEmbeddedLanguages,
-				(textModel, tokenStore) => this._threadedBackgroundTokenizerFactory.createBackgroundTokenizer(textModel, tokenStore, maxTokenizationLineLength),
+				(textModel, tokenStore) => grammarFactory === this._grammarFactory ? this._threadedBackgroundTokenizerFactory.createBackgroundTokenizer(textModel, tokenStore, maxTokenizationLineLength) : undefined,
 				() => this.getAsyncTokenizationVerification(),
 				(timeMs, lineLength, isRandomSample) => {
 					this._reportTokenizationTime(timeMs, languageId, r.sourceExtensionId, lineLength, false, isRandomSample);
@@ -366,12 +403,12 @@ export class TextMateTokenizationFeature extends Disposable implements ITextMate
 			return null;
 		}
 		const grammarFactory = await this._getOrCreateGrammarFactory();
-		if (!grammarFactory.has(languageId)) {
+		if (!grammarFactory || grammarFactory !== this._grammarFactory || !grammarFactory.has(languageId)) {
 			return null;
 		}
 		const encodedLanguageId = this._languageService.languageIdCodec.encodeLanguageId(languageId);
 		const { grammar } = await grammarFactory.createGrammar(languageId, encodedLanguageId);
-		return grammar;
+		return grammarFactory === this._grammarFactory ? grammar : null;
 	}
 
 	private _vscodeOniguruma: Promise<typeof import('vscode-oniguruma')> | null;

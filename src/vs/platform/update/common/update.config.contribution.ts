@@ -3,7 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { isWeb, isWindows } from '../../../base/common/platform.js';
+import { isUnattendedRestartSupported, RESTART_WHEN_IDLE_SETTING } from './update.js';
+import { isWeb, isWindows, OS } from '../../../base/common/platform.js';
 import { PolicyCategory } from '../../../base/common/policy.js';
 import { localize } from '../../../nls.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../configuration/common/configurationRegistry.js';
@@ -71,6 +72,13 @@ configurationRegistry.registerConfigurations(product.updateUrl ? [{
 			title: localize('enableWindowsBackgroundUpdatesTitle', "Enable Background Updates"),
 			description: localize('enableWindowsBackgroundUpdates', "Enable to download and install new BeCoder versions in the background."),
 			included: isWindows && !isWeb
+		},
+		[RESTART_WHEN_IDLE_SETTING]: {
+			type: 'boolean',
+			default: false,
+			scope: ConfigurationScope.APPLICATION,
+			included: !isWeb && isUnattendedRestartSupported(OS),
+			description: localize('restartWhenIdle', "Restart automatically to apply a downloaded update after the screen has been locked for a minute while on power, only if all windows can be restored. Only supported on macOS.")
 		},
 		'update.showReleaseNotes': {
 			type: 'boolean',

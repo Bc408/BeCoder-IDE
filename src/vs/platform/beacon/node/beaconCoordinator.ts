@@ -180,6 +180,16 @@ export class BeaconCoordinator {
 		try { return await result; } finally { if (write) { context.writes--; } }
 	}
 
+	/** Inspect only existing in-memory ownership. A readiness probe must not refresh or release a workspace. */
+	canRestartUnattended(id: number): boolean {
+		const context = this.windows.get(id);
+		if (!context || this.disposed || !this.callbacks.getSelection(id)) {
+			return false;
+		}
+		const state = this.snapshot(context);
+		return !state.busy && !state.collectionPending;
+	}
+
 	async getContext(id: number): Promise<IBeaconContext> {
 		return this.serial(id, false, async context => { await this.refresh(context); return this.snapshot(context); });
 	}

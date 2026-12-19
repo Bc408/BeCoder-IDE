@@ -58,7 +58,7 @@ import { ContentHoverController } from '../../../../editor/contrib/hover/browser
 import { ReplEditorInput } from './replEditorInput.js';
 import { ReplInputHintContentWidget } from '../../interactive/browser/replInputHintContentWidget.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
-import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
+import { ReplEditorControl } from '../../notebook/browser/replEditorControl.js';
 import { localize } from '../../../../nls.js';
 import { NotebookViewModel } from '../../notebook/browser/viewModel/notebookViewModelImpl.js';
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
@@ -763,11 +763,4 @@ export class ReplEditor extends EditorPane implements IEditorPaneWithScrolling {
 			this._codeEditorWidget :
 			this._notebookWidget.value.activeCodeEditor;
 	}
-}
-
-export type ReplEditorControl = { activeCodeEditor: ICodeEditor | undefined; notebookEditor: NotebookEditorWidget | undefined };
-
-export function isReplEditorControl(control: unknown): control is ReplEditorControl {
-	const candidate = control as ReplEditorControl;
-	return candidate?.activeCodeEditor instanceof CodeEditorWidget && candidate?.notebookEditor instanceof NotebookEditorWidget;
 }

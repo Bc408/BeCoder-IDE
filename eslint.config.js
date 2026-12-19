@@ -164,6 +164,9 @@ export default defineConfig(
 			'src/vs/platform/browserView/{common,node,electron-main}/ojStatementCache*.ts',
 			'src/vs/platform/browserView/test/{node,electron-main}/ojStatementCache*.test.ts',
 			'scripts/test-toolbar-hover.mts',
+			'scripts/test-becoder-extension-api.mts',
+			'scripts/test-becoder-native.cts',
+			'src/vs/platform/native/test/electron-main/gpuCompositingState.test.ts',
 			'build/lib/test/becoderLicenseLayout.test.ts',
 			'extensions/danielpinto8zz6.c-cpp-compile-run/src/{beaconEvidence,compilationSnapshot,notebookProcess,executionResults,runRecordAdapter}.ts',
 			'extensions/danielpinto8zz6.c-cpp-compile-run/test/{beaconEvidence,compilationSnapshot,notebookProcess}.test.ts',
@@ -305,6 +308,17 @@ export default defineConfig(
 		],
 		rules: {
 			'header/header': ['error', 'block', { pattern: '^(?=[\\s\\S]*Copyright \\(c\\))(?=[\\s\\S]*GPL-3\\.0-or-later)[\\s\\S]*$' }]
+		}
+	},
+	{
+		// BeCoder's shared hover widgets and their standalone build scripts are MIT licensed.
+		files: [
+			'extensions/becoder.cph/build-webview.mjs',
+			'extensions/becoder.shared/{browser/hover.ts,eslint.config.mjs,test/hovers.browser.test.mjs}',
+			'extensions/mathematic.vscode-pdf/{assets/hover.ts,build.mjs}',
+		],
+		rules: {
+			'header/header': ['error', 'block', { pattern: '^(?=[\\s\\S]*Copyright \\(c\\) BeCoder contributors\\.)(?=[\\s\\S]*Licensed under (?:the )?MIT(?: License)?\\.)[\\s\\S]*$' }]
 		}
 	},
 	{

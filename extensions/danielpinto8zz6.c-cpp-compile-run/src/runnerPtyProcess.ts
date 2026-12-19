@@ -29,46 +29,60 @@ export type RunnerPtyProcessCallbacks = {
 	readonly onExit: (exit: RunnerPtyExit) => void;
 };
 
-// node-pty 1.2.0-beta.15 defers Windows operations until the first output,
-// even after the input/output pipes are connected. A silent program must
-// accept input and cancellation too. Keep this compatibility seam separate
-// from the session and do not modify installed/generated dependency files.
-const defaultDependencies: RunnerPtyProcessDependencies = {
-	spawn: (file, args, options) => {
-		if (process.platform === 'win32' && require('node-pty/package.json').version !== '1.2.0-beta.15') {
-			throw new Error('Runner ConPTY compatibility must be reviewed for this node-pty version.');
-		}
-		const pty = spawn(file, args, options);
-		if (process.platform === 'win32') {
-			const windowsPty = pty as IPty & {
-				_socket: { once(event: string, callback: () => void): void };
-				_isReady: boolean;
-				_deferreds: Array<{ run(): void }>;
-				_agent: { _conoutSocketWorker: { dispose(): void } };
-			};
-			if ((options as IWindowsPtyForkOptions | undefined)?.useConptyDll) {
-				// beta.15 waits for another data event after kill to dispose its
-				// worker. Natural EOF has no next event and otherwise leaks it.
-				windowsPty._socket.once('close', () => windowsPty._agent._conoutSocketWorker.dispose());
-			}
-			windowsPty._socket.once('ready_datapipe', () => {
-				if (typeof windowsPty._isReady !== 'boolean' || !Array.isArray(windowsPty._deferreds)) {
-					throw new Error('Unexpected node-pty readiness state.');
-				}
-				if (windowsPty._isReady) {
-					return;
-				}
-				windowsPty._isReady = true;
-				const pending = windowsPty._deferreds;
-				windowsPty._deferreds = [];
-				for (const operation of pending) {
-					operation.run();
-				}
-			});
-		}
-		return pty;
+// node-pty 1.2.0-beta.19 waits for first output before running deferred
+// operations. A silent program may need input or cancellation to produce any.
+// Keep the private Windows contract and its version check together.
+function spawnRunnerPty(file: string, args: string[], options: IWindowsPtyForkOptions, killRequested: () => boolean): IPty {
+	if (process.platform !== 'win32') {
+		return spawn(file, args, options);
 	}
-};
+	if (require('node-pty/package.json').version !== '1.2.0-beta.19') {
+		throw new Error('Runner ConPTY compatibility must be reviewed for this node-pty version.');
+	}
+	const pty = spawn(file, args, options) as IPty & {
+		_socket: NodeJS.EventEmitter;
+		_isReady: boolean;
+		_deferreds: Array<{ run(): void }>;
+		_agent: { exitCode?: number; _conoutSocketWorker: { _isDisposed: boolean; dispose(): void } };
+	};
+	const worker = pty._agent?._conoutSocketWorker;
+	if (typeof pty._socket?.once !== 'function' || typeof pty._socket?.off !== 'function' ||
+		typeof pty._isReady !== 'boolean' || !Array.isArray(pty._deferreds) ||
+		typeof worker?._isDisposed !== 'boolean' || typeof worker.dispose !== 'function') {
+		pty.kill();
+		throw new Error('Unexpected node-pty readiness state.');
+	}
+	const onConnected = () => {
+		if (pty._isReady) {
+			return;
+		}
+		pty._isReady = true;
+		const pending = pty._deferreds;
+		pty._deferreds = [];
+		if (pty._agent.exitCode !== undefined) {
+			// A fast process can exit before the pipe connects. Drop stale input
+			// and resizes, but still honour a previously deferred native teardown.
+			if (killRequested()) {
+				pty.kill();
+			}
+			return;
+		}
+		for (const operation of pending) {
+			operation.run();
+		}
+	};
+	pty._socket.once('ready_datapipe', onConnected);
+	pty._socket.once('close', () => {
+		// Failed connections never fire ready_datapipe. The agent disposes its
+		// own worker on failure, but natural EOF may have no final data event.
+		pty._socket.off('ready_datapipe', onConnected);
+		pty._deferreds = [];
+		if (options.useConptyDll && !worker._isDisposed) {
+			worker.dispose();
+		}
+	});
+	return pty;
+}
 
 /**
  * Owns one user-program ConPTY session. The owner must dispose it after the
@@ -84,7 +98,7 @@ export class RunnerPtyProcess implements IDisposable {
 	constructor(
 		options: RunnerPtySpawnOptions,
 		callbacks: RunnerPtyProcessCallbacks,
-		dependencies: RunnerPtyProcessDependencies = defaultDependencies
+		dependencies?: RunnerPtyProcessDependencies
 	) {
 		const env = { ...options.env };
 		for (const key of Object.keys(env)) {
@@ -106,11 +120,17 @@ export class RunnerPtyProcess implements IDisposable {
 			conptyInheritCursor: options.inheritCursor ?? false,
 			name: env.TERM ?? 'BeCoder Runner'
 		};
-		this.pty = dependencies.spawn(options.file, [...options.args], forkOptions);
+		this.pty = dependencies
+			? dependencies.spawn(options.file, [...options.args], forkOptions)
+			: spawnRunnerPty(options.file, [...options.args], forkOptions, () => this.killRequested);
 		this.subscriptions.push(
-			this.pty.onData(callbacks.onData),
+			this.pty.onData(data => {
+				if (!this.disposed && !this.exited) {
+					callbacks.onData(data);
+				}
+			}),
 			this.pty.onExit(exit => {
-				if (this.exited) {
+				if (this.disposed || this.exited) {
 					return;
 				}
 				this.exited = true;

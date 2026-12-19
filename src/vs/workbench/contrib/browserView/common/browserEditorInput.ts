@@ -168,6 +168,14 @@ export class BrowserEditorInput extends EditorInput {
 		return this._model ? this._model.url : this._initialData.url;
 	}
 
+	/** A lazy web address or an in-flight navigation is not a committed document. */
+	get duplicateUrl(): string | undefined {
+		if (!this._model || this._navigating || this._model.loading || this._model.error || this.isDisposed()) {
+			return undefined;
+		}
+		return this._model.url;
+	}
+
 	get canReuseAsHome(): boolean {
 		// The committed URL can still be blank while a website navigation is pending.
 		return isBrowserHomeUrl(this.url) && !this._navigating && !this._model?.loading;

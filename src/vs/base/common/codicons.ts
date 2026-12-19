@@ -19,6 +19,7 @@ export function getAllCodicons(): ThemeIcon[] {
  * These mappings should be moved into the mapping file in the vscode-codicons repo at some point.
  */
 export const codiconsDerived = {
+	sessionInProgress: register('session-in-progress', 0xec77),
 	dialogError: register('dialog-error', 'error'),
 	dialogWarning: register('dialog-warning', 'warning'),
 	dialogInfo: register('dialog-info', 'info'),

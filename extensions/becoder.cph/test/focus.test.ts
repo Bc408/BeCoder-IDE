@@ -37,7 +37,7 @@ async function setup(t: TestContext, language = 'en') {
 	let draftTests: unknown;
 	let runStarted!: () => void;
 	const started = new Promise<void>(resolve => { runStarted = resolve; });
-	const translations = JSON.parse(fs.readFileSync(path.resolve('extensions/becoder.cph/l10n/bundle.l10n.zh-cn.json'), 'utf8')) as Record<string, string>;
+	const translations = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../l10n/bundle.l10n.zh-cn.json'), 'utf8')) as Record<string, string>;
 	const api = {
 		workspace: { isTrusted: true, textDocuments: sources.map(source => ({ uri: { scheme: 'file', fsPath: source }, getText: () => fs.readFileSync(source, 'utf8').replace(/^\uFEFF/, '') })), getConfiguration: () => ({ get: (_key: string, fallback: unknown) => fallback }),
 			openTextDocument: async (uri: any) => ({ getText: () => fs.readFileSync(uri.fsPath, 'utf8'), save: async () => true }) },

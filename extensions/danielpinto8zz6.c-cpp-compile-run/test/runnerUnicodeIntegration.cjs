@@ -92,7 +92,7 @@ if (process.argv[2] !== '--host') {
 					const result = await executor.execute({
 						source: { path: file, name: 'silent.cpp', directory: root, executablePath: executable, language: 'cpp' },
 						compilerPath: path.resolve(path.dirname(process.argv[4]), 'g++.exe'), inputHelperPath: path.resolve(process.argv[3]),
-						settings: { cStandard: 'c17', cppStandard: 'c++20', cFlags: [], cppFlags: [] },
+						settings: { cStandard: 'c17', cppStandard: 'c++20', cFlags: [], cppFlags: ['-DDEBUG'] },
 						ptyDimensions: { cols, rows: 16 }, requestStartedAt: Date.now(), panelReadyMs: 0, saveMs: 0
 					}, {
 						write: text => terminal.write(text),
@@ -102,7 +102,7 @@ if (process.argv[2] !== '--host') {
 					await new Promise(resolve => terminal.write('', resolve));
 					const bannerLines = cols === 40 ? ['===== Compilation Successful, Running ==', '==='] : [banner];
 					const lines = Array.from({ length: 4 + bannerLines.length }, (_, i) => terminal.buffer.active.getLine(i).translateToString(true));
-					assert.strictEqual(result.status, 'completed');
+					assert.strictEqual(result.status, 'completed', JSON.stringify({ result, lines }));
 					assert.deepStrictEqual(lines, ['BC> run silent.cpp', ...bannerLines, '5', '6', '88: 88']);
 					assert.strictEqual(finalizePublishedExecutable(result, executable).executableRemoved, true);
 					console.log(JSON.stringify({ silent: true, cols, lines }));

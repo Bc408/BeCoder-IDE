@@ -52,6 +52,13 @@ suite('ExtHostWorkspace', function () {
 		assert.strictEqual(actual, expected);
 	}
 
+	test('ordinary workspaces are not agent-managed across folder changes', () => {
+		const workspace = createExtHostWorkspace(new TestRPCProtocol(), { id: 'foo', folders: [], name: 'Test' }, new NullLogService());
+		assert.strictEqual(workspace.isAgentManaged, false);
+		workspace.$acceptWorkspaceData({ id: 'foo', folders: [aWorkspaceFolderData(URI.file('/Coding'), 0)], name: 'Test' });
+		assert.strictEqual(workspace.isAgentManaged, false);
+	});
+
 	test('asRelativePath', () => {
 
 		const ws = createExtHostWorkspace(new TestRPCProtocol(), { id: 'foo', folders: [aWorkspaceFolderData(URI.file('/Coding/Applications/NewsWoWBot'), 0)], name: 'Test' }, new NullLogService());

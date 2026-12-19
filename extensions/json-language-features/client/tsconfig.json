@@ -11,15 +11,11 @@
 		"skipLibCheck": true,
 		"types": [
 			"node"
-		],
-		"typeRoots": [
-			"../node_modules/@types"
 		]
 	},
 	"include": [
 		"src/**/*",
 		"../../../src/vscode-dts/vscode.d.ts",
-		"../../../src/vscode-dts/vscode.proposed.languageStatus.d.ts",
 		"../../../src/vscode-dts/vscode.proposed.extensionsAny.d.ts"
 	]
 }

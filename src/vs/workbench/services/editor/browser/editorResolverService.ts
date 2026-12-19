@@ -4,19 +4,23 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { distinct, insert } from '../../../../base/common/arrays.js';
+import { VSBuffer } from '../../../../base/common/buffer.js';
 import { PauseableEmitter } from '../../../../base/common/event.js';
 import * as glob from '../../../../base/common/glob.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { basename, extname } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
+import { IModelService } from '../../../../editor/common/services/model.js';
 import { localize } from '../../../../nls.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { EditorActivation, EditorResolution, IEditorOptions } from '../../../../platform/editor/common/editor.js';
+import { ByteSize, FileOperationResult, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
+import { INotificationService, NotificationPriority, Severity } from '../../../../platform/notification/common/notification.js';
 import { IKeyMods, IQuickInputService, IQuickPickItem, IQuickPickSeparator, QuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
@@ -59,6 +63,8 @@ function normalizeRegisteredEditorInfo(editorInfo: RegisteredEditorRegistrationI
 		label: editorInfo.label,
 		detail: editorInfo.detail,
 		priority: toRegisteredEditorPriorityInfo(editorInfo.priority),
+		when: editorInfo.when,
+		maxFileSize: editorInfo.maxFileSize,
 	};
 }
 
@@ -91,12 +97,14 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		@IEditorGroupsService private readonly editorGroupService: IEditorGroupsService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
-		@IQuickInputService private readonly quickInputService: IQuickInputService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@IStorageService private readonly storageService: IStorageService,
 		@IExtensionService private readonly extensionService: IExtensionService,
 		@ILogService private readonly logService: ILogService,
-		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService
+		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
+		@IModelService private readonly modelService: IModelService,
+		@IFileService private readonly fileService: IFileService,
+		@IContextKeyService private readonly contextKeyService: IContextKeyService,
 	) {
 		super();
 		// Read in the cache on statup
@@ -161,6 +169,8 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		const editorAssociationType = isResourceDiffEditorInput(untypedEditor) ? EditorAssociationType.DiffEditor : isResourceMergeEditorInput(untypedEditor) ? EditorAssociationType.MergeEditor : EditorAssociationType.Editor;
 		if (this.cache && resource && (this.resourceMatchesCache(resource) || this.resourceMatchesUserAssociation(resource, editorAssociationType))) {
 			await this.extensionService.whenInstalledExtensionsRegistered();
+			// Editors contributed by extensions may have been registered while waiting
+			this._flattenedEditors = this._flattenEditorsMap();
 		}
 
 		// Undefined resource -> untilted. Other malformed URI's are unresolvable
@@ -212,6 +222,29 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 			}
 		}
 
+		const maxFileSize = selectedEditor.editorInfo.maxFileSize;
+		if (maxFileSize !== undefined && untypedEditor.options?.override === undefined) {
+			const resources = isResourceDiffEditorInput(untypedEditor)
+				? [untypedEditor.original.resource, untypedEditor.modified.resource]
+				: [resource];
+			for (const candidate of resources) {
+				if (candidate && await this.isLargerThan(candidate, maxFileSize)) {
+					const editorLabel = selectedEditor.editorInfo.label;
+					selectedEditor = this.getEditor(resource, DEFAULT_EDITOR_ASSOCIATION.id, editorAssociationType).editor;
+					if (!selectedEditor) {
+						return ResolvedStatus.NONE;
+					}
+					conflictingDefault = false;
+					this.notificationService.notify({
+						severity: Severity.Info,
+						message: localize('editorResolver.largeFileFallback', "Opened this file in the Text Editor because it is larger than {0}, the limit for the {1}. Use Reopen Editor With to open it in the {1} anyway.", ByteSize.formatSize(maxFileSize), editorLabel),
+						priority: NotificationPriority.SILENT,
+					});
+					break;
+				}
+			}
+		}
+
 		// If no override we take the selected editor id so that matches works with the isActive check
 		untypedEditor.options = { override: selectedEditor.editorInfo.id, ...untypedEditor.options };
 
@@ -233,6 +266,40 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 			return { ...input, group };
 		}
 		return ResolvedStatus.ABORT;
+	}
+
+	private isEditorAvailable(editorInfo: RegisteredEditorInfo): boolean {
+		return !editorInfo.when || this.contextKeyService.contextMatchesRules(editorInfo.when);
+	}
+
+	/** Whether the editor with the given id is registered, but its `when` condition does not hold. */
+	private isUnavailableEditor(editorId: string): boolean {
+		const editor = this._registeredEditors.find(editor => editor.editorInfo.id === editorId);
+		return !!editor && !this.isEditorAvailable(editor.editorInfo);
+	}
+
+	private async isLargerThan(resource: URI, maxFileSize: number): Promise<boolean> {
+		const model = this.modelService.getModel(resource);
+		if (model) {
+			// A UTF-8 encoding has at least as many bytes as the text has UTF-16 code units.
+			if (model.getValueLength() > maxFileSize) {
+				return true;
+			}
+			return VSBuffer.fromString(model.getValue()).byteLength > maxFileSize;
+		}
+		if (!await this.fileService.canHandleResource(resource)) {
+			return false;
+		}
+		try {
+			const stat = await this.fileService.stat(resource);
+			return stat.size !== undefined && stat.size > maxFileSize;
+		} catch (error) {
+			if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
+				throw error;
+			}
+			this.logService.trace('Editor size check: file does not exist yet', resource.toString());
+			return false;
+		}
 	}
 
 	private async doResolveSideBySideEditor(editor: IResourceSideBySideEditorInput, preferredGroup: PreferredGroup | undefined): Promise<ResolvedEditor> {
@@ -267,6 +334,13 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		editorFactoryObject: EditorInputFactoryObject
 	): IDisposable {
 		const registeredEditorInfo = normalizeRegisteredEditorInfo(editorInfo);
+		if (registeredEditorInfo.when) {
+			const canSupportResource = options.canSupportResource;
+			options = {
+				...options,
+				canSupportResource: resource => this.isEditorAvailable(registeredEditorInfo) && (canSupportResource?.(resource) ?? true),
+			};
+		}
 		let registeredEditor = this._editors.get(globPattern);
 		if (registeredEditor === undefined) {
 			registeredEditor = new Map<string, RegisteredEditors>();
@@ -678,9 +752,13 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		}
 
 		// All
-		const editors = resourceOrOptions?.excludeExclusiveEditors
+		let editors = resourceOrOptions?.excludeExclusiveEditors
 			? this._registeredEditors.filter(editor => editor.editorInfo.priority.editor !== RegisteredEditorPriority.exclusive)
 			: this._registeredEditors;
+		editors = editors.filter(editor => this.isEditorAvailable(editor.editorInfo));
+		if (resourceOrOptions?.isDiffEditor) {
+			editors = editors.filter(editor => !!editor.editorFactoryObject.createDiffEditorInput);
+		}
 		return distinct(editors.map(editor => editor.editorInfo), editor => editor.id);
 	}
 
@@ -718,15 +796,19 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		// We only want minPriority+ if no user defined setting is found, else we won't resolve an editor
 		const minPriority = exclusiveOnly ? RegisteredEditorPriority.exclusive : RegisteredEditorPriority.builtin;
 		let possibleEditors = editors.filter(editor => priorityToRank(this.getEffectivePriority(editor.editorInfo, associationType)) >= priorityToRank(minPriority) && editor.editorInfo.id !== DEFAULT_EDITOR_ASSOCIATION.id);
+		// An association with an unavailable editor falls back to the text editor rather than to another default editor
+		const configuredViewType = associationsFromSetting[0] && this.isUnavailableEditor(associationsFromSetting[0].viewType)
+			? DEFAULT_EDITOR_ASSOCIATION.id
+			: associationsFromSetting[0]?.viewType;
 		if (possibleEditors.length === 0) {
 			const association = !exclusiveOnly ? associationsFromSetting[0] : undefined;
-			const editor = association ? this.findEditor(resource, associationType, editors, association.viewType) : undefined;
+			const editor = association && configuredViewType ? this.findEditor(resource, associationType, editors, configuredViewType) : undefined;
 			return editor && association
 				? { editor, source: EditorSelectionSource.UserAssociation, association, conflictingDefault: false }
 				: { editor: undefined, source: EditorSelectionSource.None, conflictingDefault: false };
 		}
 		// If the editor is exclusive we use that, else use the user setting, else we check canSupportResource, else take the viewtype of first possible editor
-		const configuredEditor = associationsFromSetting[0] ? this.findEditor(resource, associationType, editors, associationsFromSetting[0].viewType) : undefined;
+		const configuredEditor = configuredViewType ? this.findEditor(resource, associationType, editors, configuredViewType) : undefined;
 		const exclusiveEditor = this.getEffectivePriority(possibleEditors[0].editorInfo, associationType) === RegisteredEditorPriority.exclusive ? possibleEditors[0] : undefined;
 		if (configuredEditor && !exclusiveEditor) {
 			return {
@@ -982,10 +1064,7 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		const currentEditor = this.editorGroupService.activeGroup.findEditors(resource).at(0);
 		// If untitled, we want all registered editors
 		let registeredEditors = resource.scheme === Schemas.untitled
-			? this._registeredEditors
-				.filter(editor => editor.editorInfo.priority.editor !== RegisteredEditorPriority.exclusive)
-				.filter(editor => associationType !== EditorAssociationType.DiffEditor || !!editor.editorFactoryObject.createDiffEditorInput)
-				.map(editor => editor.editorInfo)
+			? this.getEditors({ excludeExclusiveEditors: true, isDiffEditor: associationType === EditorAssociationType.DiffEditor })
 			: this.getEditorMatches(resource, { isDiffEditor: associationType === EditorAssociationType.DiffEditor }).matches.map(match => match.editor);
 		// We don't want duplicate Id entries
 		registeredEditors = distinct(registeredEditors, editor => editor.id);
@@ -1080,7 +1159,8 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 
 		// Create the editor picker
 		const disposables = new DisposableStore();
-		const editorPicker = disposables.add(this.quickInputService.createQuickPick<IQuickPickItem>({ useSeparators: true }));
+		const quickInputService = this.instantiationService.invokeFunction(accessor => accessor.get(IQuickInputService));
+		const editorPicker = disposables.add(quickInputService.createQuickPick<IQuickPickItem>({ useSeparators: true }));
 		const placeHolderMessage = showDefaultPicker ?
 			(updateSettingType === EditorAssociationType.DiffEditor ?
 				localize('promptOpenWith.updateDefaultDiffPlaceHolder', "Select new default editor (diff only) for '{0}'", defaultRule.associationPattern) :

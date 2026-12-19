@@ -90,11 +90,11 @@ export class BrowserOverlayManager extends Disposable implements IBrowserOverlay
 
 	private readonly _overlayCollections = new Map<string, { type: BrowserOverlayType; collection: HTMLCollectionOf<Element> }>();
 	private _overlayRectangles = new WeakMap<HTMLElement, IDomNodePagePosition>();
-	private _elementObservers = new WeakMap<HTMLElement, MutationObserver>();
+	private _elementObservers = new Map<HTMLElement, MutationObserver>();
 	private _structuralObserver: MutationObserver;
 	private _observerIsConnected: boolean = false;
 	private _shadowRootHostCollection: HTMLCollectionOf<Element>;
-	private _shadowRootObservers = new WeakMap<ShadowRoot, MutationObserver>();
+	private _shadowRootObservers = new Map<ShadowRoot, MutationObserver>();
 	private _shadowRootOverlayCache = new WeakMap<ShadowRoot, Array<{ element: HTMLElement; type: BrowserOverlayType }>>();
 
 	constructor(
@@ -118,38 +118,7 @@ export class BrowserOverlayManager extends Disposable implements IBrowserOverlay
 		this._shadowRootHostCollection = this.targetWindow.document.getElementsByClassName('shadow-root-host');
 
 		// Setup structural observer to watch for element additions/removals
-		this._structuralObserver = new targetWindow.MutationObserver((mutations) => {
-			let didRemove = false;
-			for (const mutation of mutations) {
-				for (const node of mutation.removedNodes) {
-					// Clean up element observers
-					if (this._elementObservers.has(node as HTMLElement)) {
-						const observer = this._elementObservers.get(node as HTMLElement);
-						observer?.disconnect();
-						this._elementObservers.delete(node as HTMLElement);
-						didRemove = true;
-					}
-
-					if (this._overlayRectangles.delete(node as HTMLElement)) {
-						didRemove = true;
-					}
-
-					// Clean up shadow root observers when shadow-root-host elements are removed
-					const hostElement = node as HTMLElement;
-					if (hostElement.shadowRoot) {
-						const shadowRoot = hostElement.shadowRoot;
-						const observer = this._shadowRootObservers.get(shadowRoot);
-						if (observer) {
-							observer.disconnect();
-							this._shadowRootObservers.delete(shadowRoot);
-							this._shadowRootOverlayCache.delete(shadowRoot);
-							didRemove = true;
-						}
-					}
-				}
-			}
-			this.updateTrackedElements(didRemove);
-		});
+		this._structuralObserver = new targetWindow.MutationObserver(() => this.updateTrackedElements());
 	}
 
 	private *overlays(): Iterable<{ element: HTMLElement; type: BrowserOverlayType }> {
@@ -185,6 +154,24 @@ export class BrowserOverlayManager extends Disposable implements IBrowserOverlay
 	}
 
 	private updateTrackedElements(shouldEmit = false): void {
+		// A mutation can remove an entire subtree, including shadow hosts and menus.
+		for (const [root, observer] of this._shadowRootObservers) {
+			if (!this.targetWindow.document.contains(root.host)) {
+				observer.disconnect();
+				this._shadowRootObservers.delete(root);
+				this._shadowRootOverlayCache.delete(root);
+				shouldEmit = true;
+			}
+		}
+		for (const [element, observer] of this._elementObservers) {
+			if (!element.isConnected || element.ownerDocument !== this.targetWindow.document) {
+				observer.disconnect();
+				this._elementObservers.delete(element);
+				this._overlayRectangles.delete(element);
+				shouldEmit = true;
+			}
+		}
+
 		// Track shadow roots using live collection
 		for (const host of this._shadowRootHostCollection) {
 			const hostElement = host as HTMLElement;
@@ -194,7 +181,7 @@ export class BrowserOverlayManager extends Disposable implements IBrowserOverlay
 				const observer = new this.targetWindow.MutationObserver(() => {
 					// Clear element cache when shadow root structure changes
 					this._shadowRootOverlayCache.delete(shadowRoot);
-					this._onDidChangeOverlayState.fire();
+					this.updateTrackedElements(true);
 				});
 
 				observer.observe(shadowRoot, {
@@ -221,7 +208,7 @@ export class BrowserOverlayManager extends Disposable implements IBrowserOverlay
 					this._onDidChangeOverlayState.fire();
 				});
 
-				// Store the observer in the WeakMap
+				// Track the observer until the overlay is removed
 				this._elementObservers.set(overlay.element, observer);
 
 				// Start observing this element
@@ -314,23 +301,16 @@ export class BrowserOverlayManager extends Disposable implements IBrowserOverlay
 	}
 
 	private stopTrackingElements(): void {
-		// Disconnect all element observers
-		for (const overlay of this.overlays()) {
-			const observer = this._elementObservers.get(overlay.element);
-			observer?.disconnect();
+		for (const observer of this._elementObservers.values()) {
+			observer.disconnect();
 		}
-
-		// Disconnect all shadow root observers
-		for (const hostElement of this._shadowRootHostCollection) {
-			const shadowRoot = (hostElement as HTMLElement).shadowRoot;
-			const shadowObserver = this._shadowRootObservers.get(shadowRoot!);
-			shadowObserver?.disconnect();
+		for (const observer of this._shadowRootObservers.values()) {
+			observer.disconnect();
 		}
-
-		this._shadowRootObservers = new WeakMap();
+		this._shadowRootObservers.clear();
+		this._elementObservers.clear();
 		this._shadowRootOverlayCache = new WeakMap();
 		this._overlayRectangles = new WeakMap();
-		this._elementObservers = new WeakMap();
 	}
 
 	override dispose(): void {

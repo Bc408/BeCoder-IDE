@@ -9,6 +9,7 @@ import { UTF8_BOM_CHARACTER } from '../../../../base/common/strings.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { Position } from '../../../common/core/position.js';
 import { Range } from '../../../common/core/range.js';
+import { Selection } from '../../../common/core/selection.js';
 import { PLAINTEXT_LANGUAGE_ID } from '../../../common/languages/modesRegistry.js';
 import { EndOfLinePreference } from '../../../common/model.js';
 import { TextModel, createTextBuffer } from '../../../common/model/textModel.js';
@@ -171,6 +172,25 @@ suite('TextModelData.fromString', () => {
 suite('Editor Model - TextModel', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('multi-cursor edits preserve Chinese text, surrogate pairs and CRLF across undo and redo', async () => {
+		const original = '甲😀\r\n乙😀';
+		const model = createTextModel(original);
+		try {
+			const before = [new Selection(1, 2, 1, 2), new Selection(2, 2, 2, 2)];
+			const after = model.pushEditOperations(before, before.map(range => ({ range, text: '中文' })), edits =>
+				edits.map(edit => Selection.fromPositions(edit.range.getEndPosition())));
+			assert.deepStrictEqual(after, [new Selection(1, 4, 1, 4), new Selection(2, 4, 2, 4)]);
+			const modified = '甲中文😀\r\n乙中文😀';
+			assert.strictEqual(model.getValue(), modified);
+			await model.undo();
+			assert.strictEqual(model.getValue(), original);
+			await model.redo();
+			assert.strictEqual(model.getValue(), modified);
+		} finally {
+			model.dispose();
+		}
+	});
 
 	test('TextModel does not use events internally', () => {
 		// Make sure that all model parts receive text model events explicitly

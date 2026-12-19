@@ -547,7 +547,23 @@
 			"project": "vscode-workbench"
 		},
 		{
-			"name": "vs/workbench/contrib/replNotebook",
+			"name": "vs/workbench/contrib/mediaPreview",
+			"project": "vscode-workbench"
+		},
+		{
+			"name": "vs/workbench/contrib/opener",
+			"project": "vscode-workbench"
+		},
+		{
+			"name": "vs/workbench/contrib/imageCarousel",
+			"project": "vscode-workbench"
+		},
+		{
+			"name": "vs/workbench/contrib/modernUI",
+			"project": "vscode-workbench"
+		},
+		{
+			"name": "vs/workbench/services/dataChannel",
 			"project": "vscode-workbench"
 		},
 		{

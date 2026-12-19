@@ -4,21 +4,24 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { ITreeNode } from '../../../../../base/browser/ui/tree/tree.js';
+import { mainWindow } from '../../../../../base/browser/window.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite, toResource } from '../../../../../base/test/common/utils.js';
 import { ExplorerItem } from '../../common/explorerModel.js';
 import { ExplorerView, getContext, shouldPreserveWorkspaceNameCase } from '../../browser/views/explorerView.js';
 import { listInvalidItemForeground } from '../../../../../platform/theme/common/colorRegistry.js';
 import { CompressedNavigationController, ExplorerDataSource, ExplorerFindProvider, FileDragAndDrop, FilesFilter, FilesRenderer, FileSorter, ICompressedNavigationController } from '../../browser/views/explorerViewer.js';
-
 import * as dom from '../../../../../base/browser/dom.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { provideDecorations } from '../../browser/views/explorerDecorationsProvider.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { NullFilesConfigurationService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
+import { NullFilesConfigurationService, TestContextService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
 import { TestEnvironmentService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { IWorkspace, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
+import { IWorkspace, IWorkspaceContextService, IWorkspaceFoldersChangeEvent, toWorkspaceFolder, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
 import { joinPath } from '../../../../../base/common/resources.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { FuzzyScore } from '../../../../../base/common/filters.js';
@@ -27,15 +30,59 @@ import { TestClipboardService } from '../../../../../platform/clipboard/test/com
 import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { WorkbenchCompressibleAsyncDataTree } from '../../../../../platform/list/browser/listService.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
-import { IViewDescriptorService, ViewContainerLocation } from '../../../../common/views.js';
+import { IViewContainerModel, IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
 import { IEditorResolverService } from '../../../../services/editor/common/editorResolverService.js';
 import { IExplorerService } from '../../browser/files.js';
-import { ResourceLabels } from '../../../../browser/labels.js';
+import { DEFAULT_LABELS_CONTAINER, ResourceLabels } from '../../../../browser/labels.js';
 import { hasKey } from '../../../../../base/common/types.js';
+import { Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
+import { LabelService } from '../../../../services/label/common/labelService.js';
+import '../../browser/media/explorerviewlet.css';
 
 class TestExplorerView extends ExplorerView {
+	lastTreeInput: Promise<void> | undefined;
+
 	renderForTesting(container: HTMLElement): void {
 		this.renderBody(container);
+	}
+
+	renderHeaderForTesting(container: HTMLElement): void {
+		this.renderHeader(container);
+	}
+
+	override setTreeInput(): Promise<void> {
+		return this.lastTreeInput = super.setTreeInput();
+	}
+}
+
+class SwitchingContextService extends TestContextService {
+	state: WorkbenchState | undefined;
+	switchedWorkspace: IWorkspace | undefined;
+
+	constructor(readonly stateChange: Emitter<WorkbenchState>, readonly foldersChange: Emitter<IWorkspaceFoldersChangeEvent>) {
+		super();
+	}
+
+	override get onDidChangeWorkbenchState(): Event<WorkbenchState> {
+		return this.stateChange.event;
+	}
+
+	override get onDidChangeWorkspaceFolders(): Event<IWorkspaceFoldersChangeEvent> {
+		return this.foldersChange.event;
+	}
+
+	override getWorkbenchState(): WorkbenchState {
+		return this.state ?? super.getWorkbenchState();
+	}
+
+	override getWorkspace(): IWorkspace {
+		return this.switchedWorkspace ?? super.getWorkspace();
+	}
+
+	switchState(state: WorkbenchState, workspace?: IWorkspace): void {
+		this.state = state;
+		this.switchedWorkspace = workspace;
+		this.stateChange.fire(state);
 	}
 }
 
@@ -52,6 +99,91 @@ suite('Files - ExplorerView', () => {
 	function createStat(this: any, path: string, name: string, isFolder: boolean, hasChildren: boolean, size: number, mtime: number, isSymLink = false, isUnknown = false): ExplorerItem {
 		return new ExplorerItem(toResource.call(this, path), fileService, configService, NullFilesConfigurationService, undefined, isFolder, isSymLink, false, false, name, mtime, isUnknown);
 	}
+
+	function renderRenameInput() {
+		const finished: { value: string; success: boolean }[] = [];
+		const instantiationService = workbenchInstantiationService(undefined, ds);
+		instantiationService.stub(IExplorerService, {
+			getEditableData: () => ({ validationMessage: () => null, onFinish: async (value, success) => { finished.push({ value, success }); } }),
+		});
+		const labels = ds.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
+		const container = dom.append(document.body, $('.show-file-icons.explorer-folders-view'));
+		ds.add(toDisposable(() => container.remove()));
+		container.style.width = '300px';
+		const stylesheet = dom.append(container, $('style'));
+		stylesheet.textContent = '.show-file-icons .monaco-file-icon { --file-icon-display: inline-block; }';
+		const renderer = ds.add(instantiationService.createInstance(FilesRenderer, container, labels, undefined!, () => { }));
+		const templateDisposables = ds.add(new DisposableStore());
+		const template = {
+			templateDisposables,
+			elementDisposables: templateDisposables.add(new DisposableStore()),
+			label: templateDisposables.add(labels.create(container)),
+			container,
+			contribs: [],
+		};
+		const parent = new ExplorerItem(URI.file('/project'), fileService, configService, NullFilesConfigurationService, undefined, true);
+		const stat = new ExplorerItem(URI.file('/project/file.csv'), fileService, configService, NullFilesConfigurationService, parent, false, false, false, false, 'file.csv');
+		const node = new class extends mock<ITreeNode<ExplorerItem, FuzzyScore>>() { override readonly element = stat; };
+		renderer.renderElement(node, 0, template);
+		const edited = container.querySelector<HTMLElement>('.explorer-item-edited')!;
+		const input = edited.querySelector<HTMLInputElement>('input')!;
+		return { container, edited, input, stylesheet, templateDisposables, finished };
+	}
+
+	for (const key of ['Enter', 'Escape']) {
+		test(`rename handles ${key} once without triggering a tree action`, async () => {
+			const { container, input, finished } = renderRenameInput();
+			const bubbled: string[] = [];
+			ds.add(dom.addDisposableListener(container, dom.EventType.KEY_DOWN, event => bubbled.push(event.key)));
+			assert.deepStrictEqual([input.selectionStart, input.selectionEnd], [0, 4]);
+			input.value = 'changed.cpp';
+			input.dispatchEvent(new mainWindow.Event('input', { bubbles: true }));
+			const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+			Object.defineProperty(event, 'keyCode', { get: () => key === 'Enter' ? 13 : 27 });
+			input.dispatchEvent(event);
+			await timeout(0);
+			assert.deepStrictEqual({ finished, bubbled, removed: !input.isConnected }, {
+				finished: [{ value: 'changed.cpp', success: key === 'Enter' }], bubbled: [], removed: true,
+			});
+		});
+	}
+
+	test('disposing a rename field during blur does not commit the name', async () => {
+		const { input, templateDisposables, finished } = renderRenameInput();
+		input.blur();
+		templateDisposables.dispose();
+		await timeout(0);
+		assert.deepStrictEqual(finished, []);
+	});
+
+	test('renaming keeps masked and legacy file icons and a full-width input', async () => {
+		const { edited, input, stylesheet, templateDisposables } = renderRenameInput();
+		const icon = edited.querySelector<HTMLElement>('.monaco-file-icon')!;
+		const label = edited.querySelector<HTMLElement>('.monaco-icon-label-container')!;
+		const snapshot = () => ({
+			icon: mainWindow.getComputedStyle(icon).display,
+			legacyIcon: mainWindow.getComputedStyle(edited, '::before').content,
+			label: mainWindow.getComputedStyle(label).display,
+			inputWidth: input.getBoundingClientRect().width > 250,
+			extension: edited.classList.contains('svg-ext-file-icon'),
+		});
+		const before = snapshot();
+		input.value = 'file.svg';
+		input.dispatchEvent(new mainWindow.Event('input', { bubbles: true }));
+		const after = snapshot();
+		stylesheet.textContent = '.show-file-icons .file-icon::before { content: "x"; }';
+		const legacy = snapshot();
+		stylesheet.textContent = '.show-file-icons .monaco-file-icon { --file-icon-display: inline-block; }';
+		const restored = snapshot();
+		assert.deepStrictEqual([before, after, legacy, restored], [
+			{ icon: 'block', legacyIcon: 'none', label: 'none', inputWidth: true, extension: false },
+			{ icon: 'block', legacyIcon: 'none', label: 'none', inputWidth: true, extension: true },
+			{ icon: 'none', legacyIcon: '"x"', label: 'none', inputWidth: true, extension: true },
+			{ icon: 'block', legacyIcon: 'none', label: 'none', inputWidth: true, extension: true },
+		]);
+		templateDisposables.dispose();
+		await timeout(0);
+	});
 
 	test('getContext', async function () {
 		const d = new Date().getTime();
@@ -80,6 +212,8 @@ suite('Files - ExplorerView', () => {
 		let target: ExplorerItem;
 		let opened: ExplorerItem[];
 		let controllers: Map<ExplorerItem, ICompressedNavigationController[]>;
+		let refreshGate: DeferredPromise<void> | undefined;
+		let contextService: SwitchingContextService;
 
 		setup(async () => {
 			const createItem = (path: string, isDirectory = false) => new ExplorerItem(URI.file(path), fileService, configService, NullFilesConfigurationService, undefined, isDirectory);
@@ -96,6 +230,7 @@ suite('Files - ExplorerView', () => {
 			menuShown = ds.add(new Emitter<void>());
 			opened = [];
 			controllers = new Map();
+			refreshGate = undefined;
 
 			const instantiationService = workbenchInstantiationService({
 				configurationService: () => new TestConfigurationService({ explorer: { autoReveal: false, compactFolders: false } }),
@@ -103,11 +238,16 @@ suite('Files - ExplorerView', () => {
 			instantiationService.stub(IViewDescriptorService, {
 				onDidChangeLocation: Event.None,
 				getViewLocationById: () => ViewContainerLocation.Sidebar,
+				getViewDescriptorById: () => null,
+				getViewContainerByViewId: () => new class extends mock<ViewContainer>() { override id = 'testExplorerContainer'; },
+				getViewContainerModel: () => new class extends mock<IViewContainerModel>() { override onDidChangeContainerInfo = Event.None; },
+				getDefaultContainerById: () => null,
 			});
 			instantiationService.stub(IExplorerService, {
 				roots: [root],
 				registerView: () => { },
 				findClosest: () => root,
+				findClosestRoot: () => root,
 				isEditable: () => false,
 				getEditable: () => undefined,
 			});
@@ -123,6 +263,9 @@ suite('Files - ExplorerView', () => {
 				getEditors: () => [],
 			});
 			instantiationService.stub(IOpenerService, {});
+			contextService = new SwitchingContextService(ds.add(new Emitter<WorkbenchState>()), ds.add(new Emitter<IWorkspaceFoldersChangeEvent>()));
+			instantiationService.stub(IWorkspaceContextService, contextService);
+			instantiationService.stub(ILabelService, ds.add(instantiationService.createInstance(LabelService)));
 
 			view = ds.add(instantiationService.createInstance(TestExplorerView, {
 				id: 'testExplorerContextMenu',
@@ -151,7 +294,10 @@ suite('Files - ExplorerView', () => {
 				}],
 				{
 					hasChildren: item => Array.isArray(item) || item.children.size > 0,
-					getChildren: item => Array.isArray(item) ? item : [...item.children.values()],
+					getChildren: async item => {
+						await refreshGate?.p;
+						return Array.isArray(item) ? item : [...item.children.values()];
+					},
 				},
 				{
 					compressionEnabled: false,
@@ -180,6 +326,91 @@ suite('Files - ExplorerView', () => {
 				dispose: () => { },
 			});
 			view.renderForTesting(container);
+		});
+
+		test('shows the roots or the single folder when only the workbench state changes, as when a window shows another workspace of the same folder', async () => {
+			view.setVisible(true);
+			contextService.state = WorkbenchState.FOLDER;
+			await view.setTreeInput();
+			const inputs = () => {
+				const input = tree.getInput();
+				return Array.isArray(input) ? input.map(item => item.resource.path) : input?.resource.path;
+			};
+			const folderWindow = inputs();
+			contextService.switchState(WorkbenchState.WORKSPACE);
+			await view.lastTreeInput;
+			const inWorkspace = inputs();
+			contextService.switchState(WorkbenchState.FOLDER);
+			await view.lastTreeInput;
+			assert.deepStrictEqual({ folderWindow, inWorkspace, afterLeaving: inputs() }, { folderWindow: '/workspace', inWorkspace: ['/workspace'], afterLeaving: '/workspace' });
+		});
+
+		test('shows the folder name in the header after switching between a saved workspace and its folder', () => {
+			const header = dom.append(document.body, $('.explorer-header-test'));
+			ds.add(toDisposable(() => header.remove()));
+			const folderWorkspace = new Workspace('folder', [toWorkspaceFolder(URI.file('/workspace'))]);
+			const savedWorkspace = new Workspace('practice', [toWorkspaceFolder(URI.file('/workspace'))], URI.file('/work/practice.code-workspace'));
+			contextService.switchState(WorkbenchState.FOLDER, folderWorkspace);
+			view.renderHeaderForTesting(header);
+			const title = () => {
+				const element = header.querySelector('.title');
+				assert.strictEqual(element?.getAttribute('aria-label'), `Explorer Section: ${element?.textContent}`);
+				return element?.textContent;
+			};
+			const folderWindow = title();
+			contextService.switchState(WorkbenchState.WORKSPACE, savedWorkspace);
+			const inWorkspace = title();
+			contextService.switchState(WorkbenchState.FOLDER, folderWorkspace);
+			assert.deepStrictEqual({ folderWindow, inWorkspace, afterLeaving: title() }, { folderWindow: 'workspace', inWorkspace: 'practice (Workspace)', afterLeaving: 'workspace' });
+		});
+
+		test('waits for a newly queued tree refresh before selecting a folder', async () => {
+			view.setVisible(true);
+			await view.setTreeInput();
+			tree.setFocus([target]);
+			tree.setSelection([target]);
+			refreshGate = new DeferredPromise<void>();
+			const refresh = view.setTreeInput();
+			let selected = false;
+			const selection = view.selectResource(folder.resource, 'force').then(() => { selected = true; });
+			await timeout(0);
+			const selectedBeforeRefresh = selected;
+			await refreshGate.complete();
+			await Promise.all([refresh, selection]);
+			assert.deepStrictEqual({
+				selectedBeforeRefresh,
+				focus: tree.getFocus().map(item => item.resource),
+				selection: tree.getSelection().map(item => item.resource),
+			}, {
+				selectedBeforeRefresh: false,
+				focus: [folder.resource],
+				selection: [folder.resource],
+			});
+		});
+
+		test('preserves folder selection after reopening a hidden Explorer', async () => {
+			view.setVisible(true);
+			await view.setTreeInput();
+			tree.setFocus([target]);
+			tree.setSelection([target]);
+			view.setVisible(false);
+			refreshGate = new DeferredPromise<void>();
+			view.setVisible(true);
+			let selected = false;
+			const selection = view.selectResource(folder.resource, 'force').then(() => { selected = true; });
+			await timeout(0);
+			const selectedBeforeRefresh = selected;
+			await refreshGate.complete();
+			await selection;
+			assert.deepStrictEqual({
+				selectedBeforeRefresh,
+				focus: tree.getFocus().map(item => item.resource),
+				selection: tree.getSelection().map(item => item.resource),
+			}, {
+				selectedBeforeRefresh: false,
+				focus: [folder.resource],
+				selection: [folder.resource],
+			});
 		});
 
 		function getContextMenuTarget(item: ExplorerItem | null): HTMLElement {

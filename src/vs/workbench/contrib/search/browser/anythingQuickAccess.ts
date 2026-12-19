@@ -55,6 +55,13 @@ import { IContextKeyService } from '../../../../platform/contextkey/common/conte
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { ICustomEditorLabelService } from '../../../services/editor/common/customEditorLabelService.js';
+import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
+import { decodeKeybinding } from '../../../../base/common/keybindings.js';
+import { OS } from '../../../../base/common/platform.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { IEditorGroup, IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
+import { integratedBrowserOpenerId } from '../../externalUriOpener/common/configuration.js';
+import { IExternalUriOpenerService, ILinkHandler } from '../../externalUriOpener/common/externalUriOpenerService.js';
 
 export interface IAnythingQuickPickItem extends IPickerQuickAccessItem, IQuickPickItemWithResource {
 	readonly editor?: EditorInput | IResourceEditorInput;
@@ -108,6 +115,9 @@ export class AnythingQuickAccessProvider extends PickerQuickAccessProvider<IAnyt
 	private static SYMBOL_PICKS_MERGE_DELAY = 200; // allow some time to merge fast and slow picks to reduce flickering
 
 	private readonly pickState: IAnythingPickState;
+	private linkSourceGroup: Pick<IEditorGroup, 'id' | 'windowId'> | undefined;
+	private linkRequest = 0;
+	private showingLink = false;
 
 	get defaultFilterValue(): DefaultQuickAccessFilterValue | undefined {
 		if (this.configuration.preserveInput) {
@@ -137,7 +147,10 @@ export class AnythingQuickAccessProvider extends PickerQuickAccessProvider<IAnyt
 		@IKeybindingService private readonly keybindingService: IKeybindingService,
 		@IContextKeyService private readonly contextKeyService: IContextKeyService,
 		@ILogService private readonly logService: ILogService,
-		@ICustomEditorLabelService private readonly customEditorLabelService: ICustomEditorLabelService
+		@ICustomEditorLabelService private readonly customEditorLabelService: ICustomEditorLabelService,
+		@IExternalUriOpenerService private readonly externalUriOpenerService: IExternalUriOpenerService,
+		@IEditorGroupsService private readonly editorGroupsService: IEditorGroupsService,
+		@INotificationService private readonly notificationService: INotificationService
 	) {
 		super(AnythingQuickAccessProvider.PREFIX, {
 			canAcceptInBackground: true,
@@ -221,6 +234,13 @@ export class AnythingQuickAccessProvider extends PickerQuickAccessProvider<IAnyt
 
 		// Update the pick state for this run
 		this.pickState.set(picker);
+		this.linkRequest++;
+		this.showingLink = false;
+		this.linkSourceGroup = undefined;
+		if (this.supportsLinks(runOptions)) {
+			const { id, windowId } = this.editorGroupsService.activeGroup;
+			this.linkSourceGroup = { id, windowId };
+		}
 
 		// Add editor decorations for active editor symbol picks
 		const editorDecorationsDisposable = disposables.add(new MutableDisposable());
@@ -242,6 +262,7 @@ export class AnythingQuickAccessProvider extends PickerQuickAccessProvider<IAnyt
 		// could mean the user clicked into the editor directly.
 		disposables.add(Event.once(picker.onDidHide)(({ reason }) => {
 			if (reason === QuickInputHideReason.Gesture) {
+				this.linkRequest++;
 				this.pickState.editorViewState.restore();
 			}
 		}));
@@ -276,6 +297,23 @@ export class AnythingQuickAccessProvider extends PickerQuickAccessProvider<IAnyt
 	}
 
 	protected _getPicks(originalFilter: string, disposables: DisposableStore, token: CancellationToken, runOptions?: AnythingQuickAccessProviderRunOptions): Picks<IAnythingQuickPickItem> | Promise<Picks<IAnythingQuickPickItem>> | FastAndSlowPicks<IAnythingQuickPickItem> | null {
+
+		// A localhost port or a URL fragment is not a file range. Drop stale rows before awaiting providers.
+		const request = ++this.linkRequest;
+		const wasLink = this.showingLink;
+		this.showingLink = this.supportsLinks(runOptions) && /^https?:\/\//i.test(originalFilter);
+		if (this.showingLink || wasLink) {
+			this.pickState.lastOriginalFilter = undefined;
+			this.pickState.lastFilter = undefined;
+			this.pickState.lastRange = undefined;
+			this.pickState.lastGlobalPicks = undefined;
+			if (this.pickState.picker) {
+				this.pickState.picker.items = [];
+			}
+			if (this.showingLink) {
+				return this.getLinkPicks(originalFilter, token, request);
+			}
+		}
 
 		// Find a suitable range from the pattern looking for ":", "#" or ","
 		// unless we have the `@` editor symbol character inside the filter
@@ -339,6 +377,86 @@ export class AnythingQuickAccessProvider extends PickerQuickAccessProvider<IAnyt
 			disposables,
 			token
 		);
+	}
+
+	private supportsLinks(options?: AnythingQuickAccessProviderRunOptions): boolean {
+		return !this.pickState.isQuickNavigating && !options?.handleAccept && !options?.filter && !options?.additionPicks;
+	}
+
+	private async getLinkPicks(href: string, token: CancellationToken, request: number): Promise<Picks<IAnythingQuickPickItem>> {
+		// URL parsing is only for validation. Never use its normalized representation to navigate.
+		if (/\s|\\/.test(href) || !/^https?:\/\/[^/?#]/i.test(href) || !URL.canParse(href)) {
+			return [{ label: localize('invalidQuickOpenLink', "Invalid Link") }];
+		}
+
+		const source = this.linkSourceGroup ?? this.editorGroupsService.activeGroup;
+		const handlers = await this.externalUriOpenerService.getLinkHandlers(href, token).catch(error => {
+			if (!token.isCancellationRequested) {
+				this.logService.error(error);
+			}
+			return [];
+		});
+		if (token.isCancellationRequested || request !== this.linkRequest) {
+			return [];
+		}
+
+		const integrated = handlers.find(handler => handler.id === integratedBrowserOpenerId);
+		if (!integrated) {
+			return [{ label: localize('quickOpenBrowserUnavailable', "The integrated browser is unavailable.") }];
+		}
+		// This preference belongs to Quick Open alone. Keep the configured order of the other handlers.
+		const choices = [integrated, ...handlers.filter(handler => handler.id !== integratedBrowserOpenerId)];
+		let accepted = false;
+		const open = async (handler: ILinkHandler, openToSide: boolean): Promise<void> => {
+			// Quick Access cancels on dismissal without a selection; a regular accept only disposes the picker.
+			if (token.isCancellationRequested || request !== this.linkRequest || accepted) {
+				return;
+			}
+			accepted = true;
+			try {
+				if (openToSide) {
+					await this.pickState.editorViewState.restore();
+					if (token.isCancellationRequested || request !== this.linkRequest) {
+						return;
+					}
+					const group = this.editorGroupsService.getGroup(source.id);
+					if (!group || group.windowId !== source.windowId) {
+						this.notificationService.warn(localize('quickOpenSourceClosed', "The original editor group is no longer available."));
+						return;
+					}
+					this.editorGroupsService.activateGroup(group);
+				}
+				if (!await handler.open({ fromUserGesture: true, openToSide, sourceWindowId: source.windowId })) {
+					this.notificationService.warn(localize('quickOpenLinkNotOpened', "The link could not be opened. It may be unsupported or opening it was canceled."));
+				}
+			} catch (error) {
+				this.notificationService.error(error);
+			}
+		};
+
+		const openToSideKeybinding = this.keybindingService.resolveKeybinding(decodeKeybinding(KeyMod.Alt | KeyCode.Enter, OS)!).at(0)?.getLabel();
+		const openToSideButton: IQuickInputButton = {
+			iconClass: ThemeIcon.asClassName(this.configuration.openSideBySideDirection === 'right' ? Codicon.splitHorizontal : Codicon.splitVertical),
+			tooltip: this.configuration.openSideBySideDirection === 'right'
+				? localize({ key: 'openLinkToSide', comment: ['{0} is a keyboard shortcut, such as Alt+Enter'] }, "Open to the Side ({0})", openToSideKeybinding)
+				: localize({ key: 'openLinkToBottom', comment: ['{0} is a keyboard shortcut, such as Alt+Enter'] }, "Open to the Bottom ({0})", openToSideKeybinding)
+		};
+		const items = choices.map((handler): IAnythingQuickPickItem => {
+			const isDefault = handler === integrated;
+			const split = isDefault && !!this.editorGroupsService.supportsSplitting;
+			return {
+				id: handler.id,
+				label: `$(link-external) ${handler.label}`,
+				description: isDefault ? localize('openQuickOpenLinkDefault', "Default") : undefined,
+				buttons: split ? [openToSideButton] : undefined,
+				accept: keyMods => open(handler, split && keyMods.alt),
+				trigger: split ? async () => {
+					await open(handler, true);
+					return TriggerAction.CLOSE_PICKER;
+				} : undefined
+			};
+		});
+		return { items, active: items[0] };
 	}
 
 	private doGetPicks(

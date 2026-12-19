@@ -6,6 +6,7 @@ import * as vscode from 'vscode';
 import { MermaidEditorManager } from './editorManager';
 import { configSection, injectMermaidConfig } from './markdownMermaid/config';
 import { extendMarkdownItWithMermaid } from './markdownMermaid/markdownIt';
+import { MermaidCodeBlockEditorProvider, mermaidCodeBlockEditorProviderId } from './markdownEditor/mermaidCodeBlockEditorProvider';
 import { MermaidCommandContext, MermaidWebviewManager } from './webviewManager';
 import type MarkdownIt from 'markdown-it';
 
@@ -14,6 +15,10 @@ export function activate(context: vscode.ExtensionContext) {
 
 	const editorManager = new MermaidEditorManager(context.extensionUri, webviewManager);
 	context.subscriptions.push(editorManager);
+
+
+	const codeBlockEditorProvider = new MermaidCodeBlockEditorProvider(context.extensionUri);
+	context.subscriptions.push(codeBlockEditorProvider);
 
 	// Register commands
 	context.subscriptions.push(
@@ -66,6 +71,11 @@ export function activate(context: vscode.ExtensionContext) {
 			});
 			md.use(injectMermaidConfig);
 			return md;
-		}
+		},
+		markdownCodeBlockEditors: {
+			apiV1: {
+				getProvider: (id: string) => id === mermaidCodeBlockEditorProviderId ? codeBlockEditorProvider : undefined,
+			},
+		},
 	};
 }

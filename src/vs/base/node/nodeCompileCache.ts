@@ -174,10 +174,11 @@ export function markNodeCompileCacheReady(log?: (message: string) => void): void
 }
 
 export async function waitForNodeCompileCacheReady(): Promise<void> {
+	const { Promises } = await import('./pfs.js');
 	const pendingKinds = new Set(nodeCompileCacheKinds);
 	while (pendingKinds.size > 0) {
 		for (const kind of pendingKinds) {
-			if (fs.existsSync(getNodeCompileCacheReadyMarkerPath(kind))) {
+			if (await Promises.exists(getNodeCompileCacheReadyMarkerPath(kind))) {
 				pendingKinds.delete(kind);
 			}
 		}

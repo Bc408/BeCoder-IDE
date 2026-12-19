@@ -415,6 +415,7 @@ export class MainThreadTerminalService extends Disposable implements MainThreadT
 	$setEnvironmentVariableCollection(extensionIdentifier: string, persistent: boolean, collection: ISerializableEnvironmentVariableCollection | undefined, descriptionMap: ISerializableEnvironmentDescriptionMap): void {
 		if (collection) {
 			const translatedCollection = {
+				remoteAuthority: null,
 				persistent,
 				map: deserializeEnvironmentVariableCollection(collection),
 				descriptionMap: deserializeEnvironmentDescriptionMap(descriptionMap)

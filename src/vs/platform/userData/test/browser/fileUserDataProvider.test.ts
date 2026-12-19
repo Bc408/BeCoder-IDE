@@ -70,6 +70,76 @@ suite('FileUserDataProvider', () => {
 		assert.strictEqual(exists, false);
 	});
 
+	test('does not advertise or emulate atomic rename for unsupported backing providers', async () => {
+		assert.strictEqual(fileUserDataProvider.capabilities & FileSystemProviderCapabilities.FileAtomicRename, 0);
+		await assert.rejects(async () => fileUserDataProvider.renameFileAtomic(
+			joinPath(environmentService.userRoamingDataHome, 'source'),
+			joinPath(environmentService.userRoamingDataHome, 'target'),
+			{ overwrite: true }
+		), /Atomic rename not supported/);
+	});
+
+	test('forwards strict realpath to the backing provider and retains the user data scheme', async () => {
+		const provider = disposables.add(new class extends InMemoryFileSystemProvider {
+			override get capabilities(): FileSystemProviderCapabilities {
+				return super.capabilities | FileSystemProviderCapabilities.FileRealpath;
+			}
+			async realpath(resource: URI, options?: { strict?: boolean }): Promise<string> {
+				assert.strictEqual(resource.scheme, ROOT.scheme);
+				assert.deepStrictEqual(options, { strict: true });
+				return '/resolved/settings.json';
+			}
+		}());
+		const identityService = disposables.add(new UriIdentityService(testObject));
+		const wrapper = disposables.add(new FileUserDataProvider(ROOT.scheme, provider, 'realpath-user-data', userDataProfilesService, identityService, new NullLogService()));
+		disposables.add(testObject.registerProvider('realpath-user-data', wrapper));
+		const source = URI.parse('realpath-user-data:/link/settings.json');
+		assert.strictEqual((await testObject.realpath(source, { strict: true }))?.toString(), source.with({ path: '/resolved/settings.json' }).toString());
+		assert.strictEqual(await testObject.realpath(userDataProfilesService.defaultProfile.settingsResource), undefined);
+	});
+
+	test('passes the read cancellation token to the backing file system', async () => {
+		const provider = disposables.add(new class extends InMemoryFileSystemProvider {
+			override async readFile(resource: URI, _options?: unknown, token?: CancellationToken): Promise<Uint8Array> {
+				assert.strictEqual(resource.scheme, ROOT.scheme);
+				assert.strictEqual(token, CancellationToken.Cancelled);
+				return new Uint8Array();
+			}
+		}());
+		const identityService = disposables.add(new UriIdentityService(testObject));
+		const wrapper = disposables.add(new FileUserDataProvider(ROOT.scheme, provider, Schemas.vscodeUserData, userDataProfilesService, identityService, new NullLogService()));
+		await wrapper.readFile(userDataProfilesService.defaultProfile.settingsResource, undefined, CancellationToken.Cancelled);
+	});
+
+	test('forwards atomic rename with translated user-data URIs', async () => {
+		const nativeScheme = 'atomic-native-test';
+		const userScheme = 'atomic-user-data-test';
+		const nativeProvider = disposables.add(new class extends InMemoryFileSystemProvider {
+			renamed: string[] = [];
+			override get capabilities(): FileSystemProviderCapabilities {
+				return super.capabilities | FileSystemProviderCapabilities.FileAtomicRename;
+			}
+			async renameFileAtomic(from: URI, to: URI, options: { overwrite: boolean }): Promise<void> {
+				this.renamed = [from.scheme, to.scheme];
+				return super.rename(from, to, options);
+			}
+		}());
+		disposables.add(testObject.registerProvider(nativeScheme, nativeProvider));
+		const identityService = disposables.add(new UriIdentityService(testObject));
+		const wrapper = disposables.add(new FileUserDataProvider(nativeScheme, nativeProvider, userScheme, userDataProfilesService, identityService, new NullLogService()));
+		disposables.add(testObject.registerProvider(userScheme, wrapper));
+		const source = joinPath(ROOT.with({ scheme: userScheme }), 'source');
+		const target = joinPath(ROOT.with({ scheme: userScheme }), 'target');
+		await testObject.writeFile(source, VSBuffer.fromString('new'));
+		await testObject.writeFile(target, VSBuffer.fromString('old'));
+		await testObject.move(source, target, true, { atomic: true });
+		assert.deepStrictEqual({
+			renamed: nativeProvider.renamed,
+			content: (await testObject.readFile(target)).value.toString(),
+			sourceExists: await testObject.exists(source),
+		}, { renamed: [nativeScheme, nativeScheme], content: 'new', sourceExists: false });
+	});
+
 	test('read file throws error if not exist', async () => {
 		try {
 			await testObject.readFile(userDataProfilesService.defaultProfile.settingsResource);

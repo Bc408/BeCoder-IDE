@@ -70,71 +70,31 @@ suite('SettingsChangeRelauncher', () => {
 		disposables.clear();
 	});
 
-	test('prompts to restart when chat.agentHost.claudeAgent.enabled changes', async () => {
-		confirmResult = true;
-		await changeSetting(
-			'chat.agentHost.claudeAgent.enabled',
-			() => ({ chat: { agentHost: { claudeAgent: { enabled: true } } } }),
-			c => c.chat.agentHost.claudeAgent.enabled = false);
+	for (const confirmed of [true, false]) {
+		test(`restarts only after confirmation for a changed workbench setting (confirmed: ${confirmed})`, async () => {
+			confirmResult = confirmed;
+			await changeSetting(
+				'workbench.enableExperiments',
+				() => ({ workbench: { enableExperiments: true } }),
+				c => c.workbench.enableExperiments = false);
 
-		assert.strictEqual(confirmCount, 1, 'should prompt to restart');
-		assert.strictEqual(restartCount, 1, 'should restart when confirmed');
-	});
+			assert.deepStrictEqual([confirmCount, restartCount], [1, confirmed ? 1 : 0]);
+		});
+	}
 
-	test('does not prompt to restart when chat.agentHost.codexAgent.enabled changes', async () => {
-		confirmResult = true;
-		await changeSetting(
-			'chat.agentHost.codexAgent.enabled',
-			() => ({ chat: { agentHost: { codexAgent: { enabled: true } } } }),
-			c => c.chat.agentHost.codexAgent.enabled = false);
-
-		assert.strictEqual(confirmCount, 0, 'should not prompt to restart');
-		assert.strictEqual(restartCount, 0, 'should not restart');
-	});
-
-	test('does not prompt to restart when chat.agentHost.byokModels.enabled changes', async () => {
-		confirmResult = true;
-		await changeSetting(
-			'chat.agentHost.byokModels.enabled',
-			() => ({ chat: { agentHost: { byokModels: { enabled: true } } } }),
-			c => c.chat.agentHost.byokModels.enabled = false);
-
-		assert.strictEqual(confirmCount, 0, 'should not prompt to restart');
-		assert.strictEqual(restartCount, 0, 'should not restart');
-	});
-
-	test('prompts to restart when chat.editor.codex.preferAgentHost changes', async () => {
-		confirmResult = true;
-		await changeSetting(
-			'chat.editor.codex.preferAgentHost',
-			() => ({ chat: { editor: { codex: { preferAgentHost: true } } } }),
-			c => c.chat.editor.codex.preferAgentHost = false);
-
-		assert.strictEqual(confirmCount, 1, 'should prompt to restart');
-		assert.strictEqual(restartCount, 1, 'should restart when confirmed');
-	});
-
-	test('does not restart when the confirmation is declined', async () => {
-		confirmResult = false;
-		await changeSetting(
-			'chat.agentHost.claudeAgent.enabled',
-			() => ({ chat: { agentHost: { claudeAgent: { enabled: true } } } }),
-			c => c.chat.agentHost.claudeAgent.enabled = false);
-
-		assert.strictEqual(confirmCount, 1, 'should prompt to restart');
-		assert.strictEqual(restartCount, 0, 'should not restart when declined');
+	test('does not prompt for ordinary editor changes', async () => {
+		await changeSetting('editor.fontSize', () => ({ editor: { fontSize: 14 } }), c => c.editor.fontSize = 16);
+		assert.deepStrictEqual([confirmCount, restartCount], [0, 0]);
 	});
 
 	test('does not prompt when only the default value changes', async () => {
-		confirmResult = true;
 		await changeSetting(
-			'chat.agentHost.claudeAgent.enabled',
-			() => ({ chat: { agentHost: { claudeAgent: { enabled: true } } } }),
-			c => c.chat.agentHost.claudeAgent.enabled = false,
+			'workbench.enableExperiments',
+			() => ({ workbench: { enableExperiments: true } }),
+			c => c.workbench.enableExperiments = false,
 			ConfigurationTarget.DEFAULT);
 
-		assert.strictEqual(confirmCount, 0, 'should not prompt for default changes');
-		assert.strictEqual(restartCount, 0);
+		assert.deepStrictEqual([confirmCount, restartCount], [0, 0]);
 	});
 
 	ensureNoDisposablesAreLeakedInTestSuite();

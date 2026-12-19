@@ -148,6 +148,9 @@ sourceMapSupport.install({
  * This is useful for fixtures where we want consistent behavior without persisted state.
  */
 class NullStorageService implements IStorageService {
+	async readApplicationSharedValue(): Promise<string | undefined> { return undefined; }
+	async compareAndSwapApplicationSharedValue(): Promise<{ swapped: boolean; currentValue: string | undefined }> { return { swapped: false, currentValue: undefined }; }
+
 
 	declare readonly _serviceBrand: undefined;
 

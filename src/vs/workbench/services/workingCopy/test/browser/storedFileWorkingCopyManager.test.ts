@@ -13,7 +13,10 @@ import { bufferToStream, VSBuffer } from '../../../../../base/common/buffer.js';
 import { FileChangesEvent, FileChangeType, FileOperationError, FileOperationResult } from '../../../../../platform/files/common/files.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { TestStoredFileWorkingCopyModel, TestStoredFileWorkingCopyModelFactory } from './storedFileWorkingCopy.test.js';
-import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { CancellationError } from '../../../../../base/common/errors.js';
+import { createFileStat } from '../../../../test/common/workbenchTestServices.js';
+import { WorkingCopyFileOperationCancellationError } from '../../common/workingCopyFileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { isWeb } from '../../../../../base/common/platform.js';
@@ -577,6 +580,80 @@ suite('StoredFileWorkingCopyManager', () => {
 		const targetWorkingCopy = await manager.resolve(target);
 		assert.strictEqual(targetWorkingCopy.isDirty(), true);
 		assert.strictEqual(targetWorkingCopy.model?.contents, 'hello move or copy');
+	}
+
+	test('a late cancellation during recovery does not mask a failed overwrite', async () => {
+		const cts = disposables.add(new CancellationTokenSource());
+		const file = { source: URI.file('/draft.cpp'), target: URI.file('/existing.cpp') };
+		const target = disposables.add(await accessor.textFileService.files.resolve(file.target));
+		target.textEditorModel!.setValue('unsaved');
+		const error = new Error('copy failed');
+		accessor.fileService.copy = async () => { throw error; };
+		disposables.add(accessor.workingCopyFileService.onDidFailWorkingCopyFileOperation(() => cts.cancel()));
+
+		const failure = await accessor.workingCopyFileService.copy([{ file, overwrite: true }], cts.token).catch((reason: unknown) => reason);
+		assert.strictEqual(failure, error);
+		assert.deepStrictEqual([target.isDirty(), target.textEditorModel?.getValue()], [true, 'unsaved']);
+	});
+
+	for (const operation of ['move', 'copy'] as const) {
+		for (const interruption of ['cancel during overwrite', 'cancel between folders', 'fail during overwrite'] as const) {
+			test(`${operation}: ${interruption} keeps unsaved text and stored copies at their actual locations`, async () => {
+				const cts = disposables.add(new CancellationTokenSource());
+				const files = accessor.textFileService.files;
+				disposables.add(files.onDidCreate(model => disposables.add(model)));
+				const first = { source: URI.file('/source'), target: URI.file('/moved') };
+				const second = { source: URI.file('/other'), target: URI.file('/existing') };
+				const error = new Error('transfer failed');
+
+				// A single folder operation can cover many snapshots, even of different types.
+				for (const folder of [first.source, second.source, second.target]) {
+					const text = await files.resolve(URI.joinPath(folder, 'nested', 'a.cpp'));
+					text.textEditorModel!.setValue(`text ${folder.path}`);
+					const stored = await manager.resolve(URI.joinPath(folder, 'notes.bcnb'));
+					stored.model!.updateContents(`notes ${folder.path}`);
+				}
+
+				const extraText = await files.resolve(URI.file('/source/b.cpp'));
+				extraText.textEditorModel!.setValue('second draft');
+				const extraStored = await manager.resolve(URI.file('/source/nested/other.bcnb'));
+				extraStored.model!.updateContents('second note');
+
+				accessor.fileService[operation] = async (source, target) => {
+					if (source === first.source) {
+						if (interruption === 'cancel between folders') {
+							cts.cancel();
+						}
+						return createFileStat(target, false, false, true);
+					}
+					if (interruption === 'cancel during overwrite') {
+						cts.cancel();
+						throw new CancellationError();
+					}
+					throw error;
+				};
+				const transfer = accessor.workingCopyFileService[operation]([{ file: first }, { file: second, overwrite: true }], cts.token);
+				const failure = await transfer.catch((reason: unknown) => reason);
+				if (interruption === 'fail during overwrite') {
+					assert.strictEqual(failure, error);
+				} else {
+					assert.ok(failure instanceof WorkingCopyFileOperationCancellationError);
+					assert.deepStrictEqual(failure.completed.map(stat => stat.resource.path), ['/moved']);
+				}
+
+				function state(folder: URI) {
+					const text = files.get(URI.joinPath(folder, 'nested', 'a.cpp'));
+					const stored = manager.get(URI.joinPath(folder, 'notes.bcnb'));
+					return [text?.isDirty(), text?.textEditorModel?.getValue(), stored?.isDirty(), stored?.model?.contents];
+				}
+				assert.deepStrictEqual(state(second.target), [true, 'text /existing', true, 'notes /existing']);
+				assert.deepStrictEqual(state(second.source), [true, 'text /other', true, 'notes /other']);
+				assert.deepStrictEqual(state(first.target), [true, 'text /source', true, 'notes /source']);
+				assert.strictEqual(files.get(URI.file('/moved/b.cpp'))?.textEditorModel?.getValue(), 'second draft');
+				assert.strictEqual(manager.get(URI.file('/moved/nested/other.bcnb'))?.model?.contents, 'second note');
+				assert.deepStrictEqual(state(first.source), [operation === 'copy', 'text /source', operation === 'copy', 'notes /source']);
+			});
+		}
 	}
 
 	test('working copy file event handling: delete', async () => {

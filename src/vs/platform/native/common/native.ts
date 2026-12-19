@@ -249,6 +249,7 @@ export interface ICommonNativeHostService {
 	readonly onDidUnlockScreen: Event<void>;
 
 	readonly onDidChangeColorScheme: Event<IColorScheme>;
+	readonly onDidChangeGPUCompositing: Event<boolean>;
 
 	readonly onDidChangePassword: Event<{ readonly service: string; readonly account: string }>;
 
@@ -329,6 +330,7 @@ export interface ICommonNativeHostService {
 
 	getMediaAccessStatus(mediaType: 'microphone' | 'camera' | 'screen'): Promise<'not-determined' | 'granted' | 'denied' | 'restricted' | 'unknown'>;
 
+	isGPUCompositingEnabled(): Promise<boolean>;
 	isAdmin(): Promise<boolean>;
 	writeElevated(source: URI, target: URI, options?: { unlock?: boolean }): Promise<void>;
 	isRunningUnderARM64Translation(): Promise<boolean>;
@@ -359,6 +361,7 @@ export interface ICommonNativeHostService {
 	readClipboardBuffer(format: string): Promise<VSBuffer>;
 	hasClipboard(format: string, type?: 'selection' | 'clipboard'): Promise<boolean>;
 	readImage(): Promise<Uint8Array>;
+	writeImage(data: VSBuffer): Promise<void>;
 
 	// macOS Touchbar
 	newWindowTab(): Promise<void>;

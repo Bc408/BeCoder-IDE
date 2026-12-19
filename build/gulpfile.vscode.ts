@@ -57,6 +57,7 @@ const vscodeEntryPoints = [
 	buildfile.workerLocalFileSearch,
 	buildfile.workerProfileAnalysis,
 	buildfile.workerOutputLinks,
+	buildfile.workerImageEncoder,
 	buildfile.workerBackgroundTokenization,
 	buildfile.workbenchDesktop,
 	buildfile.code
@@ -651,6 +652,14 @@ function stageBeCoderWindowsToolchainTask(destinationFolderName: string, platfor
 	};
 }
 
+// The desktop AMD loader uses product.commit to select node_modules.asar.
+// Fail before removing a previous stage instead of producing a broken application.
+async function checkDesktopCommit(): Promise<void> {
+	if (!commit || !/^[0-9a-f]{40}$/i.test(commit)) {
+		throw new Error('Desktop packaging requires a Git checkout with a valid HEAD or a 40-character BUILD_SOURCEVERSION commit.');
+	}
+}
+
 const buildRoot = path.dirname(root);
 
 const BUILD_TARGETS = [
@@ -673,6 +682,7 @@ BUILD_TARGETS.forEach(buildTarget => {
 		const destinationFolderName = `VSCode${dashed(platform)}${dashed(arch)}`;
 
 		const packageTasks: task.Task[] = [
+			checkDesktopCommit,
 			compileNativeExtensionsBuildTask,
 			util.rimraf(path.join(buildRoot, destinationFolderName)),
 			packageTask(platform, arch, sourceFolderName, destinationFolderName, opts)

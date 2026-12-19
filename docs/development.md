@@ -16,7 +16,7 @@ C/C++ 编辑与导航先读[当前能力说明](../extensions/llvm-vs-code-exten
 
 ## 准备环境
 
-在 Windows 上使用 PowerShell，安装与 [.nvmrc](../.nvmrc) 一致的 Node.js（当前为 24.17.0）。原生模块编译需要 Python 与 Visual Studio C++ 构建工具；Electron 目标由 [.npmrc](../.npmrc) 固定，不随意切换为系统 Node ABI。
+在 Windows 上使用 PowerShell，安装与 [.nvmrc](../.nvmrc) 一致的 Node.js（当前为 24.22.3，使用 npm 11）。原生模块编译需要 Python 与 Visual Studio C++ 构建工具；Electron 目标由 [.npmrc](../.npmrc) 固定，不随意切换为系统 Node ABI。
 
 ```powershell
 npm ci

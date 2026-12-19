@@ -22,7 +22,7 @@ import { IThemeService } from '../../../../platform/theme/common/themeService.js
 import { IAuxiliaryWindowOpenOptions, IAuxiliaryWindowService } from '../../../services/auxiliaryWindow/browser/auxiliaryWindowService.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { ContextKeyValue, IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
-import { getActiveElement, IDimension, isAncestor, isHTMLElement } from '../../../../base/browser/dom.js';
+import { getActiveElement, IDimension, isAncestor, isAncestorOfActiveElement, isHTMLElement } from '../../../../base/browser/dom.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { DeepPartial } from '../../../../base/common/types.js';
@@ -30,6 +30,8 @@ import { IStatusbarService } from '../../../services/statusbar/browser/statusbar
 import { mainWindow } from '../../../../base/browser/window.js';
 import { IModalEditorPartOptions } from '../../../../platform/editor/common/editor.js';
 import { EditorPartModalVisibleContext } from '../../../common/contextkeys.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+import { IEditorTransferVeto, showEditorTransferVeto } from './editorTransferVeto.js';
 
 interface IEditorPartsUIState {
 	readonly auxiliary: IAuxiliaryEditorPartState[];
@@ -77,7 +79,8 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 		@IStorageService private readonly storageService: IStorageService,
 		@IThemeService themeService: IThemeService,
 		@IAuxiliaryWindowService private readonly auxiliaryWindowService: IAuxiliaryWindowService,
-		@IContextKeyService private readonly contextKeyService: IContextKeyService
+		@IContextKeyService private readonly contextKeyService: IContextKeyService,
+		@IDialogService private readonly dialogService: IDialogService
 	) {
 		super('workbench.editorParts', themeService, storageService);
 		this.modalEditorVisibleContext = EditorPartModalVisibleContext.bindTo(this.contextKeyService);
@@ -361,23 +364,31 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 	//#region Helpers
 
 	protected override getPartByDocument(document: Document): EditorPart {
-		// Multiple editor parts can share the same document because
+		// Multiple editor parts can share the same document, for example
 		// the main part and a modal part both live in the main window.
 
-		const mruParts = this.mostRecentActiveParts;
-		const mruDocumentParts = mruParts.filter(part => part.element?.ownerDocument === document);
-		if (mruDocumentParts.length > 1) {
-			// First try to find the part that has the currently focused element, which is the most likely candidate to be the active part for that document.
+		const documentParts = this.parts.filter(part => part.element?.ownerDocument === document);
+		if (documentParts.length > 1) {
+
+			// The closest part that contains the focused element
 			const activeElement = getActiveElement();
-			for (const part of mruDocumentParts) {
+			let focusedPart: EditorPart | undefined;
+			let focusedContainer: HTMLElement | undefined;
+			for (const part of documentParts) {
 				const container = part.getContainer();
-				if (container && isAncestor(activeElement, container)) {
-					return part;
+				if (container && isAncestor(activeElement, container) && (!focusedContainer || isAncestor(container, focusedContainer))) {
+					focusedPart = part;
+					focusedContainer = container;
 				}
 			}
 
-			// Pick the part that was set active last for that document
-			return mruDocumentParts[0];
+			if (focusedPart) {
+				return focusedPart;
+			}
+
+			// Otherwise, such as with focus in a quick input or a dialog,
+			// the part that was active last
+			return this.mostRecentActiveParts.find(part => documentParts.includes(part)) ?? documentParts[0];
 		}
 
 		return super.getPartByDocument(document);
@@ -389,6 +400,26 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 		if (this._parts.size > 1) {
 			if (isHTMLElement(groupOrElement)) {
 				const element = groupOrElement;
+
+				// Several parts can share a document, so prefer the closest part containing the element.
+				// The root container itself keeps resolving to the active part of the document.
+				let closestPart: EditorPart | undefined;
+				let closestContainer: HTMLElement | undefined;
+				for (const part of this._parts) {
+					const container = part.getContainer();
+					if (!container || !isAncestor(element, container) || container === element) {
+						continue;
+					}
+
+					if (!closestContainer || isAncestor(container, closestContainer)) {
+						closestPart = part;
+						closestContainer = container;
+					}
+				}
+
+				if (closestPart) {
+					return closestPart;
+				}
 
 				return this.getPartByDocument(element.ownerDocument);
 			} else {
@@ -558,7 +589,7 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 		}
 	}
 
-	private async applyState(state: IEditorPartsUIState | 'empty'): Promise<boolean> {
+	private async applyState(state: IEditorPartsUIState | 'empty', options?: IEditorWorkingSetOptions): Promise<boolean> {
 
 		// Before closing windows, try to close as many editors as
 		// possible, but skip over those that would trigger a dialog
@@ -574,7 +605,7 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 				await group.closeAllEditors({ excludeConfirming: true, force: true });
 			}
 
-			const closed = (part as unknown as IAuxiliaryEditorPart).close(); // will move remaining editors to main part
+			const closed = (part as unknown as IAuxiliaryEditorPart).close({ preserveFocus: options?.preserveFocus }); // will move remaining editors to main part
 			if (!closed) {
 				return false; // this indicates that closing was vetoed
 			}
@@ -639,22 +670,41 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 			return false;
 		}
 
+		// Applying removes the editors in place, so focus that is inside of an editor
+		// part would be lost: it is recovered afterwards if it ended up lost or still in an editor.
+		const isEditorFocus = () => this.parts.some(part => {
+			const container = part.getContainer();
+			return !!container && isAncestorOfActiveElement(container);
+		});
+
+		const hadEditorFocus = isEditorFocus();
+
 		// Apply state: begin with auxiliary windows first because it helps to keep
 		// editors around that need confirmation by moving them into the main part.
 		// Also, in rare cases, the auxiliary part may not be able to apply the state
 		// for certain editors that cannot move to the main part.
-		const applied = await this.applyState(workingSetState === 'empty' ? workingSetState : workingSetState.auxiliary);
+		const applied = await this.applyState(workingSetState === 'empty' ? workingSetState : workingSetState.auxiliary, options);
 		if (!applied) {
 			return false;
 		}
 		await this.mainPart.applyState(workingSetState === 'empty' ? workingSetState : workingSetState.main, options);
 
-		// Restore Focus unless instructed otherwise
-		if (!options?.preserveFocus) {
+		// Recover focus only if focus was in the editor area when switching.
+		if (!options?.preserveFocus || hadEditorFocus) {
 			const mostRecentActivePart = this.mostRecentActiveParts.at(0);
 			if (mostRecentActivePart) {
 				await mostRecentActivePart.whenReady;
-				mostRecentActivePart.activeGroup.focus();
+
+				// The editors of the new state open without being awaited: focus can only reach
+				// the active editor once it is there.
+				await mostRecentActivePart.activeGroup.whenRestored;
+
+				// With preserved focus, only recover focus that is lost or still in an editor
+				// part: the user may have moved it elsewhere while the state was applied.
+				const activeElement = getActiveElement();
+				if (!options?.preserveFocus || !activeElement || activeElement === activeElement.ownerDocument.body || isEditorFocus()) {
+					mostRecentActivePart.activeGroup.focus();
+				}
 			}
 		}
 
@@ -706,6 +756,10 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 	//#endregion
 
 	//#region Group Management
+
+	get supportsSplitting(): boolean {
+		return this.activePart.supportsSplitting;
+	}
 
 	get activeGroup(): IEditorGroupView {
 		return this.activePart.activeGroup;
@@ -798,8 +852,8 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 		return this.getPart(group).restoreGroup(group);
 	}
 
-	applyLayout(layout: EditorGroupLayout): void {
-		this.activePart.applyLayout(layout);
+	applyLayout(layout: EditorGroupLayout): boolean {
+		return this.activePart.applyLayout(layout);
 	}
 
 	getLayout(): EditorGroupLayout {
@@ -889,21 +943,31 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 	//#region Editor Group Context Key Handling
 
 	private readonly globalContextKeys = new Map<string, IContextKey<ContextKeyValue>>();
-	private readonly scopedContextKeys = new Map<GroupIdentifier, Map<string, IContextKey<ContextKeyValue>>>();
+	/**
+	 * The context keys bound to each group's scoped context key service. Keyed by the group as well as its id: restoring
+	 * a state can create a group with the id of a group that is still being removed.
+	 */
+	private readonly scopedContextKeys = new Map<GroupIdentifier, { readonly group: IEditorGroupView; readonly keys: Map<string, IContextKey<ContextKeyValue>> }>();
 
 	private registerGroupsContextKeyListeners(): void {
 		this._register(this.onDidChangeActiveGroup(() => this.updateGlobalContextKeys()));
 		this.groups.forEach(group => this.registerGroupContextKeyProvidersListeners(group));
 		this._register(this.onDidAddGroup(group => this.registerGroupContextKeyProvidersListeners(group)));
 		this._register(this.onDidRemoveGroup(group => {
-			this.scopedContextKeys.delete(group.id);
-			this.registeredContextKeys.delete(group.id);
-			this.contextKeyProviderDisposables.deleteAndDispose(group.id);
+			// Unless a group with its id already took its place.
+			if (this.scopedContextKeys.get(group.id)?.group === group) {
+				this.scopedContextKeys.delete(group.id);
+				this.registeredContextKeys.delete(group.id);
+			}
+			if (this.contextKeyProviderGroups.get(group.id) === group) {
+				this.contextKeyProviderGroups.delete(group.id);
+				this.contextKeyProviderDisposables.deleteAndDispose(group.id);
+			}
 		}));
 	}
 
 	private updateGlobalContextKeys(): void {
-		const activeGroupScopedContextKeys = this.scopedContextKeys.get(this.activeGroup.id);
+		const activeGroupScopedContextKeys = this.scopedContextKeys.get(this.activeGroup.id)?.keys;
 		if (!activeGroupScopedContextKeys) {
 			return;
 		}
@@ -918,6 +982,10 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 		}
 	}
 
+	showTransferVeto(veto: IEditorTransferVeto): void {
+		showEditorTransferVeto(this.dialogService, veto);
+	}
+
 	bind<T extends ContextKeyValue>(contextKey: RawContextKey<T>, group: IEditorGroupView): IContextKey<T> {
 
 		// Ensure we only bind to the same context key once globaly
@@ -928,15 +996,11 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 		}
 
 		// Ensure we only bind to the same context key once per group
-		let groupScopedContextKeys = this.scopedContextKeys.get(group.id);
-		if (!groupScopedContextKeys) {
-			groupScopedContextKeys = new Map<string, IContextKey<ContextKeyValue>>();
-			this.scopedContextKeys.set(group.id, groupScopedContextKeys);
-		}
-		let scopedContextKey = groupScopedContextKeys.get(contextKey.key);
+		const groupScopedContextKeys = this.ensureScopedContextKeys(group);
+		let scopedContextKey = groupScopedContextKeys.keys.get(contextKey.key);
 		if (!scopedContextKey) {
 			scopedContextKey = contextKey.bindTo(group.scopedContextKeyService);
-			groupScopedContextKeys.set(contextKey.key, scopedContextKey);
+			groupScopedContextKeys.keys.set(contextKey.key, scopedContextKey);
 		}
 
 		const that = this;
@@ -957,6 +1021,19 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 				scopedContextKey.reset();
 			},
 		};
+	}
+
+	private ensureScopedContextKeys(group: IEditorGroupView): { readonly group: IEditorGroupView; readonly keys: Map<string, IContextKey<ContextKeyValue>> } {
+		let groupScopedContextKeys = this.scopedContextKeys.get(group.id);
+		if (groupScopedContextKeys?.group !== group) {
+			groupScopedContextKeys = { group, keys: new Map<string, IContextKey<ContextKeyValue>>() };
+			this.scopedContextKeys.set(group.id, groupScopedContextKeys);
+
+			// Provider bindings of a replaced owner point to its disposed scope
+			this.registeredContextKeys.delete(group.id);
+		}
+
+		return groupScopedContextKeys;
 	}
 
 	private readonly contextKeyProviders = new Map<string, IEditorGroupContextKeyProvider<ContextKeyValue>>();
@@ -983,7 +1060,7 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 			onDidChange?.dispose();
 
 			this.globalContextKeys.delete(provider.contextKey.key);
-			this.scopedContextKeys.forEach(scopedContextKeys => scopedContextKeys.delete(provider.contextKey.key));
+			this.scopedContextKeys.forEach(scopedContextKeys => scopedContextKeys.keys.delete(provider.contextKey.key));
 
 			this.contextKeyProviders.delete(provider.contextKey.key);
 			this.registeredContextKeys.forEach(registeredContextKeys => registeredContextKeys.delete(provider.contextKey.key));
@@ -991,6 +1068,7 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 	}
 
 	private readonly contextKeyProviderDisposables = this._register(new DisposableMap<GroupIdentifier, IDisposable>());
+	private readonly contextKeyProviderGroups = new Map<GroupIdentifier, IEditorGroupView>();
 	private registerGroupContextKeyProvidersListeners(group: IEditorGroupView): void {
 
 		// Update context keys from providers for the group when its active editor changes
@@ -1001,6 +1079,7 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 		});
 
 		this.contextKeyProviderDisposables.set(group.id, disposable);
+		this.contextKeyProviderGroups.set(group.id, group);
 	}
 
 	private updateRegisteredContextKey<T extends ContextKeyValue>(group: IEditorGroupView, provider: IEditorGroupContextKeyProvider<T>): void {
@@ -1009,6 +1088,7 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 		// If the providers context key has not yet been bound
 		// to the group, do so now.
 
+		this.ensureScopedContextKeys(group);
 		let groupRegisteredContextKeys = this.registeredContextKeys.get(group.id);
 		if (!groupRegisteredContextKeys) {
 			groupRegisteredContextKeys = new Map<string, IContextKey>();

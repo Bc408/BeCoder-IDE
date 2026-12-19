@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, dispose, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
@@ -40,8 +41,12 @@ import { mainWindow } from '../../../../base/browser/window.js';
 import { shouldUseEnvironmentVariableCollection } from '../../../../platform/terminal/common/terminalEnvironment.js';
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
 import { BugIndicatingError } from '../../../../base/common/errors.js';
-import type { MaybePromise } from '../../../../base/common/async.js';
-import { isString } from '../../../../base/common/types.js';
+import { DeferredPromise, disposableTimeout, type MaybePromise } from '../../../../base/common/async.js';
+import { toErrorMessage } from '../../../../base/common/errorMessage.js';
+import { hasKey, isString } from '../../../../base/common/types.js';
+import { IHostService } from '../../../services/host/browser/host.js';
+import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
+import { assertTaskWorkspaceTrust } from '../../tasks/common/taskSystem.js';
 
 const enum ProcessConstants {
 	/**
@@ -54,11 +59,6 @@ const enum ProcessConstants {
 	LatencyMeasuringInterval = 1000,
 }
 
-const enum ProcessType {
-	Process,
-	PsuedoTerminal
-}
-
 /**
  * Holds all state related to the creation and management of terminal processes.
  *
@@ -69,7 +69,8 @@ const enum ProcessType {
  */
 export class TerminalProcessManager extends Disposable implements ITerminalProcessManager {
 	processState: ProcessState = ProcessState.Uninitialized;
-	ptyProcessReady: Promise<void>;
+	private _ready = new DeferredPromise<void>();
+	get ptyProcessReady(): Promise<void> { return this._ready.p; }
 	shellProcessId: number | undefined;
 	os: OperatingSystem | undefined;
 	userHome: string | undefined;
@@ -81,8 +82,6 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 
 	private _isDisposed: boolean = false;
 	private _process: ITerminalChildProcess | null = null;
-	private _processType: ProcessType = ProcessType.Process;
-	private _preLaunchInputQueue: string[] = [];
 	private _initialCwd: string | undefined;
 	private _extEnvironmentVariableCollection: IMergedEnvironmentVariableCollection | undefined;
 	private readonly _environmentVariableCollectionListener = this._register(new MutableDisposable<IDisposable>());
@@ -93,6 +92,7 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 	private _ptyListenersAttached: boolean = false;
 	private _dataFilter: SeamlessRelaunchDataFilter;
 	private _processListeners?: IDisposable[];
+	private _isLiveAttachment = false;
 	private _isDisconnected: boolean = false;
 
 	private _processTraits: IProcessReadyEvent | undefined;
@@ -116,7 +116,7 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 	readonly onProcessReplayComplete = this._onProcessReplayComplete.event;
 	private readonly _onDidChangeProperty = this._register(new Emitter<IProcessProperty>());
 	readonly onDidChangeProperty = this._onDidChangeProperty.event;
-	private readonly _onEnvironmentVariableInfoChange = this._register(new Emitter<IEnvironmentVariableInfo>());
+	private readonly _onEnvironmentVariableInfoChange = this._register(new Emitter<IEnvironmentVariableInfo | undefined>());
 	readonly onEnvironmentVariableInfoChanged = this._onEnvironmentVariableInfoChange.event;
 	private readonly _onProcessExit = this._register(new Emitter<number | undefined>());
 	readonly onProcessExit = this._onProcessExit.event;
@@ -131,6 +131,9 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 	get reconnectionProperties(): IReconnectionProperties | undefined { return this._shellLaunchConfig?.attachPersistentProcess?.reconnectionProperties || this._shellLaunchConfig?.reconnectionProperties || undefined; }
 	get extEnvironmentVariableCollection(): IMergedEnvironmentVariableCollection | undefined { return this._extEnvironmentVariableCollection; }
 	get processTraits(): IProcessReadyEvent | undefined { return this._processTraits; }
+
+	private _parentWindowId: number | undefined;
+	private _parentWindowHandle: VSBuffer | undefined;
 
 	constructor(
 		private readonly _instanceId: number,
@@ -152,11 +155,12 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 		@INotificationService private readonly _notificationService: INotificationService,
 		@IAccessibilityService private readonly _accessibilityService: IAccessibilityService,
-		@ITerminalService private readonly _terminalService: ITerminalService
+		@ITerminalService private readonly _terminalService: ITerminalService,
+		@IHostService private readonly _hostService: IHostService,
+		@IWorkspaceTrustManagementService private readonly _workspaceTrustManagementService: IWorkspaceTrustManagementService
 	) {
 		super();
 		this._cwdWorkspaceFolder = terminalEnvironment.getWorkspaceForTerminal(cwd, this._workspaceContextService, this._historyService);
-		this.ptyProcessReady = this._createPtyProcessReadyPromise();
 		this._ackDataBufferer = new AckDataBufferer(e => this._process?.acknowledgeDataEvent(e));
 		this._dataFilter = this._register(this._instantiationService.createInstance(SeamlessRelaunchDataFilter));
 		this._register(this._dataFilter.onProcessData(ev => {
@@ -173,7 +177,7 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 		}));
 		if (environmentVariableCollections) {
 			this._extEnvironmentVariableCollection = new MergedEnvironmentVariableCollection(environmentVariableCollections);
-			this._environmentVariableCollectionListener.value = this._environmentVariableService.onDidChangeCollections(newCollection => this._onEnvironmentVariableCollectionChange(newCollection));
+			this._environmentVariableCollectionListener.value = this._environmentVariableService.onDidChangeCollections(() => this._onEnvironmentVariableCollectionChange());
 			this.environmentVariableInfo = this._instantiationService.createInstance(EnvironmentVariableInfoChangesActive, this._extEnvironmentVariableCollection);
 			this._onEnvironmentVariableInfoChange.fire(this.environmentVariableInfo);
 		}
@@ -193,36 +197,33 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 
 	override dispose(immediate: boolean = false): void {
 		this._isDisposed = true;
-		if (this._process) {
-			// If the process was still connected this dispose came from
-			// within VS Code, not the process, so mark the process as
-			// killed by the user.
+		this._ready.complete();
+		const process = this._clearProcess();
+		if (process) {
 			this._setProcessState(ProcessState.KilledByUser);
-			this._process.shutdown(immediate);
-			this._process = null;
-		}
-		if (this._processListeners) {
-			dispose(this._processListeners);
-			this._processListeners = undefined;
+			process.shutdown(immediate);
 		}
 		super.dispose();
 	}
 
-	private _createPtyProcessReadyPromise(): Promise<void> {
-
-		return new Promise<void>(c => {
-			const listener = Event.once(this.onProcessReady)(() => {
-				this._logService.debug(`Terminal process ready (shellProcessId: ${this.shellProcessId})`);
-				this._store.delete(listener);
-				c(undefined);
-			});
-			this._store.add(listener);
-		});
+	private _clearProcess(): ITerminalChildProcess | null {
+		const process = this._process;
+		this._process = null;
+		if (this._processListeners) {
+			dispose(this._processListeners);
+			this._processListeners = undefined;
+		}
+		this._dataFilter.disconnect();
+		return process;
 	}
 
 	async detachFromProcess(forcePersist?: boolean): Promise<void> {
-		await this._process?.detach?.(forcePersist);
-		this._process = null;
+		const process = this._clearProcess();
+		// Invalidate pending allocations as well as listeners of an attached child.
+		this._ready.complete();
+		this._ready = new DeferredPromise<void>();
+		this._ready.complete();
+		await process?.detach?.(forcePersist);
 	}
 
 	async createProcess(
@@ -231,19 +232,77 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 		rows: number,
 		reset: boolean = true
 	): Promise<ITerminalLaunchError | ITerminalLaunchResult | undefined> {
+		if (this._isDisposed) {
+			return undefined;
+		}
+		// Preserve subscribers waiting for the very first launch. Every subsequent
+		// launch, including a direct create, owns a distinct readiness promise.
+		if (this._shellLaunchConfig || this._ready.isSettled) {
+			this._ready.complete();
+			this._ready = new DeferredPromise<void>();
+		}
+		const ready = this._ready;
+		const isCurrent = () => !this._isDisposed && this._ready === ready;
+		const previous = this._clearProcess();
+		if (previous) {
+			previous.shutdown(false);
+		}
+		this.shellProcessId = undefined;
+		this._processTraits = undefined;
+		this._hasChildProcesses = false;
+		this.processReadyTimestamp = 0;
+		let result: ITerminalLaunchError | ITerminalLaunchResult | undefined;
+		try {
+			result = await this._createProcess(shellLaunchConfig, cols, rows, reset, isCurrent);
+		} catch (error) {
+			if (!isCurrent()) {
+				return undefined;
+			}
+			this._logService.warn('Terminal launch failed', error);
+			result = { message: toErrorMessage(error) };
+		}
+		if (!isCurrent()) {
+			return undefined;
+		}
+		if (result && hasKey(result, { message: true })) {
+			const process = this._clearProcess();
+			ready.complete();
+			this._setProcessState(ProcessState.KilledDuringLaunch);
+			if (process) {
+				if (this._isLiveAttachment) {
+					await process.detach?.();
+				} else {
+					process.shutdown(false);
+				}
+			}
+		}
+		return isCurrent() ? result : undefined;
+	}
+
+	private async _createProcess(
+		shellLaunchConfig: IShellLaunchConfig,
+		cols: number,
+		rows: number,
+		reset: boolean,
+		isLaunchCurrent: () => boolean
+	): Promise<ITerminalLaunchError | ITerminalLaunchResult | undefined> {
+		const ready = this._ready;
 		this._shellLaunchConfig = shellLaunchConfig;
 		this._dimensions.cols = cols;
 		this._dimensions.rows = rows;
 
 		let newProcess: ITerminalChildProcess | undefined;
+		let isLiveAttachment = false;
 
 		if (shellLaunchConfig.customPtyImplementation) {
-			this._processType = ProcessType.PsuedoTerminal;
 			newProcess = shellLaunchConfig.customPtyImplementation(this._instanceId, cols, rows);
 		} else {
 			const backend = await this._terminalInstanceService.getBackend();
 			if (!backend) {
 				throw new Error('No local terminal backend registered');
+			}
+			if (!isLaunchCurrent()) {
+				return undefined;
 			}
 			this.backend = backend;
 
@@ -253,14 +312,22 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 			// variables and shell-profile modifications take precedence.
 			const envForResolver = { ...await this._terminalProfileResolverService.getEnvironment() };
 			terminalEnvironment.mergeEnvironments(envForResolver, await backend.getShellEnvironment());
+			if (!isLaunchCurrent()) {
+				return undefined;
+			}
 			const variableResolver = terminalEnvironment.createVariableResolver(this._cwdWorkspaceFolder, envForResolver, this._configurationResolverService);
 
 			this.userHome = this._pathService.resolvedUserHome?.fsPath;
 			this.os = OS;
 			if (shellLaunchConfig.attachPersistentProcess) {
-				const result = shellLaunchConfig.attachPersistentProcess.findRevivedId ? await backend.attachToRevivedProcess(shellLaunchConfig.attachPersistentProcess.id) : await backend.attachToProcess(shellLaunchConfig.attachPersistentProcess.id);
+				const { id, pid, findRevivedId } = shellLaunchConfig.attachPersistentProcess;
+				const result = findRevivedId ? await backend.attachToRevivedProcess(id, pid) : await backend.attachToProcess(id, pid > 0 ? pid : undefined);
 				if (result) {
 					newProcess = result;
+					isLiveAttachment = !(result.isRevived ?? findRevivedId) && pid > 0;
+					if (isLaunchCurrent() && this._extEnvironmentVariableCollection) {
+						this._onEnvironmentVariableCollectionChange();
+					}
 				} else {
 					// Warn and just create a new terminal if attach failed for some reason
 					this._logService.warn('Attach to process failed for terminal', shellLaunchConfig.attachPersistentProcess);
@@ -268,21 +335,45 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 				}
 			}
 			if (!newProcess) {
-				newProcess = await this._launchLocalProcess(backend, shellLaunchConfig, cols, rows, this.userHome, variableResolver);
+				if (!isLaunchCurrent()) {
+					return undefined;
+				}
+				newProcess = await this._launchLocalProcess(backend, shellLaunchConfig, cols, rows, this.userHome, variableResolver, isLaunchCurrent);
+				if (!newProcess) {
+					return undefined;
+				}
 			}
-			if (!this._isDisposed) {
+			if (isLaunchCurrent()) {
 				this._setupPtyHostListeners(backend);
 			}
 		}
 
-		// If the process was disposed during its creation, shut it down and return failure
-		if (this._isDisposed) {
-			newProcess.shutdown(false);
+		if (this._parentWindowId !== undefined && this._terminalConfigurationService.config.windowsReparentConsoleWindow) {
+			await this._resolveParentWindowHandle();
+		}
+
+		if (this._isDisposed || ready !== this._ready) {
+			await this._releaseProcessBeforeStart(newProcess, isLiveAttachment);
 			return undefined;
 		}
 
+		// No awaits between this check and start(), so cancellation cannot dispose a live attachment.
+		if (shellLaunchConfig.type === 'Task') {
+			try {
+				assertTaskWorkspaceTrust(this._workspaceTrustManagementService);
+			} catch (error) {
+				await this._releaseProcessBeforeStart(newProcess, isLiveAttachment);
+				throw error;
+			}
+		}
+
+		this._isLiveAttachment = isLiveAttachment;
 		this._process = newProcess;
+		const isCurrent = () => this._process === newProcess && this._ready === ready && !this._isDisposed;
 		this._setProcessState(ProcessState.Launching);
+
+		// Before start() so the shell's first GetConsoleWindow() already has its owner
+		this._updateProcessParentWindow();
 
 		// Add any capabilities inherent to the backend
 		if (this.os === OperatingSystem.Linux || this.os === OperatingSystem.Macintosh) {
@@ -291,28 +382,29 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 
 		this._dataFilter.newProcess(this._process, reset);
 
-		if (this._processListeners) {
-			dispose(this._processListeners);
-		}
 		this._processListeners = [
 			newProcess.onProcessReady((e: IProcessReadyEvent) => {
+				if (!isCurrent()) {
+					return;
+				}
 				this._logService.debug('onProcessReady', e);
 				this._processTraits = e;
 				this.shellProcessId = e.pid;
 				this._initialCwd = e.cwd;
 				this.processReadyTimestamp = Date.now();
 				this._onDidChangeProperty.fire({ type: ProcessPropertyType.InitialCwd, value: this._initialCwd });
+				ready.complete();
 				this._onProcessReady.fire(e);
-
-				if (this._preLaunchInputQueue.length > 0 && this._process) {
-					// Send any queued data that's waiting
-					this._logService.debug('sending prelaunch input queue', this._preLaunchInputQueue);
-					newProcess.input(this._preLaunchInputQueue.join(''));
-					this._preLaunchInputQueue.length = 0;
+			}),
+			newProcess.onProcessExit(exitCode => {
+				if (isCurrent()) {
+					this._onExit(exitCode);
 				}
 			}),
-			newProcess.onProcessExit(exitCode => this._onExit(exitCode)),
 			newProcess.onDidChangeProperty(({ type, value }) => {
+				if (!isCurrent()) {
+					return;
+				}
 				switch (type) {
 					case ProcessPropertyType.HasChildProcesses:
 						this._hasChildProcesses = value as IProcessPropertyMap[ProcessPropertyType.HasChildProcesses];
@@ -325,22 +417,23 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 			})
 		];
 		if (newProcess.onProcessReplayComplete) {
-			this._processListeners.push(newProcess.onProcessReplayComplete(() => this._onProcessReplayComplete.fire()));
+			this._processListeners.push(newProcess.onProcessReplayComplete(() => isCurrent() && this._onProcessReplayComplete.fire()));
 		}
 		if (newProcess.onRestoreCommands) {
-			this._processListeners.push(newProcess.onRestoreCommands(e => this._onRestoreCommands.fire(e)));
+			this._processListeners.push(newProcess.onRestoreCommands(e => isCurrent() && this._onRestoreCommands.fire(e)));
 		}
-		setTimeout(() => {
-			if (this.processState === ProcessState.Launching) {
-				this._setProcessState(ProcessState.Running);
-			}
-		}, ProcessConstants.ErrorLaunchThresholdDuration);
-
 		const result = await newProcess.start();
-		if (result) {
-			// Error
+		if (!isCurrent()) {
+			return undefined;
+		}
+		if (result && hasKey(result, { message: true })) {
 			return result;
 		}
+		this._processListeners.push(disposableTimeout(() => {
+			if (isCurrent() && this.processState === ProcessState.Launching) {
+				this._setProcessState(ProcessState.Running);
+			}
+		}, ProcessConstants.ErrorLaunchThresholdDuration));
 
 		// Report the latency to the pty host when idle
 		runWhenWindowIdle(getActiveWindow(), () => {
@@ -349,11 +442,27 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 			});
 		});
 
-		return undefined;
+		return result;
+	}
+
+	private async _releaseProcessBeforeStart(process: ITerminalChildProcess, isLiveAttachment: boolean): Promise<void> {
+		if (isLiveAttachment) {
+			if (process.detach) {
+				await process.detach();
+			} else {
+				this._logService.warn('Cannot detach an existing terminal process without detach support');
+			}
+		} else if (process.cancelBeforeStart) {
+			await process.cancelBeforeStart();
+		} else {
+			process.shutdown(false);
+		}
 	}
 
 	async relaunch(shellLaunchConfig: IShellLaunchConfig, cols: number, rows: number, reset: boolean): Promise<ITerminalLaunchError | ITerminalLaunchResult | undefined> {
-		this.ptyProcessReady = this._createPtyProcessReadyPromise();
+		if (!this._shellLaunchConfig) {
+			this._ready.complete();
+		}
 		this._logService.trace(`Relaunching terminal instance ${this._instanceId}`);
 
 		// Fire reconnect if needed to ensure the terminal is usable again
@@ -370,7 +479,7 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 	}
 
 	// Fetch any extension environment additions and apply them
-	private async _resolveEnvironment(backend: ITerminalBackend, variableResolver: terminalEnvironment.VariableResolver | undefined, shellLaunchConfig: IShellLaunchConfig): Promise<IProcessEnvironment> {
+	private async _resolveEnvironment(backend: ITerminalBackend, variableResolver: terminalEnvironment.VariableResolver | undefined, shellLaunchConfig: IShellLaunchConfig, isLaunchCurrent: () => boolean): Promise<IProcessEnvironment> {
 		const workspaceFolder = terminalEnvironment.getWorkspaceForTerminal(shellLaunchConfig.cwd, this._workspaceContextService, this._historyService);
 		const platformKey = isWindows ? 'windows' : (isMacintosh ? 'osx' : 'linux');
 		const envFromConfigValue = this._configurationService.getValue<ITerminalEnvironment | undefined>(`terminal.integrated.env.${platformKey}`);
@@ -390,18 +499,36 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 		}
 		const env = await terminalEnvironment.createTerminalEnvironment(shellLaunchConfig, envFromConfigValue, variableResolver, this._productService.version, this._terminalConfigurationService.config.detectLocale, baseEnv);
 		this._logService.debug(`Terminal environment created with ${Object.keys(env).length} variables: ${Object.keys(env).sort().join(', ')}`);
+		if (!isLaunchCurrent()) {
+			return env;
+		}
 		this._environmentVariableCollectionListener.clear();
-		if (!this._isDisposed && shouldUseEnvironmentVariableCollection(shellLaunchConfig)) {
-			this._extEnvironmentVariableCollection = this._environmentVariableService.mergedCollection;
-
-			this._environmentVariableCollectionListener.value = this._environmentVariableService.onDidChangeCollections(newCollection => this._onEnvironmentVariableCollectionChange(newCollection));
-			await this._extEnvironmentVariableCollection.applyToProcessEnvironment(env, { workspaceFolder }, variableResolver);
+		if (shouldUseEnvironmentVariableCollection(shellLaunchConfig)) {
+			const collection = this._environmentVariableService.getMergedCollection(null, OS);
+			await collection.applyToProcessEnvironment(env, { workspaceFolder }, variableResolver);
+			if (!isLaunchCurrent()) {
+				return env;
+			}
+			this._extEnvironmentVariableCollection = collection;
+			this._environmentVariableCollectionListener.value = this._environmentVariableService.onDidChangeCollections(() => this._onEnvironmentVariableCollectionChange());
 			if (this._extEnvironmentVariableCollection.getVariableMap({ workspaceFolder }).size) {
 				this.environmentVariableInfo = this._instantiationService.createInstance(EnvironmentVariableInfoChangesActive, this._extEnvironmentVariableCollection);
 				this._onEnvironmentVariableInfoChange.fire(this.environmentVariableInfo);
+			} else {
+				this._clearEnvironmentVariableInfo();
 			}
+		} else {
+			this._extEnvironmentVariableCollection = undefined;
+			this._clearEnvironmentVariableInfo();
 		}
 		return env;
+	}
+
+	private _clearEnvironmentVariableInfo(): void {
+		if (this.environmentVariableInfo !== undefined) {
+			this.environmentVariableInfo = undefined;
+			this._onEnvironmentVariableInfoChange.fire(undefined);
+		}
 	}
 
 	private async _launchLocalProcess(
@@ -410,8 +537,9 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 		cols: number,
 		rows: number,
 		userHome: string | undefined,
-		variableResolver: terminalEnvironment.VariableResolver | undefined
-	): Promise<ITerminalChildProcess> {
+		variableResolver: terminalEnvironment.VariableResolver | undefined,
+		isLaunchCurrent: () => boolean
+	): Promise<ITerminalChildProcess | undefined> {
 		await this._terminalProfileResolverService.resolveShellLaunchConfig(shellLaunchConfig, {
 			os: OS
 		});
@@ -426,7 +554,10 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 			this._logService
 		);
 
-		const env = await this._resolveEnvironment(backend, variableResolver, shellLaunchConfig);
+		const env = await this._resolveEnvironment(backend, variableResolver, shellLaunchConfig, isLaunchCurrent);
+		if (!isLaunchCurrent()) {
+			return undefined;
+		}
 
 		const options: ITerminalProcessOptions = {
 			shellIntegration: {
@@ -434,11 +565,14 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 				nonce: this.shellIntegrationNonce
 			},
 			windowsUseConptyDll: this._terminalConfigurationService.config.windowsUseConptyDll ?? false,
-			environmentVariableCollections: this._extEnvironmentVariableCollection ? serializeEnvironmentVariableCollections(this._extEnvironmentVariableCollection.collections) : undefined,
+			environmentVariableCollections: shouldUseEnvironmentVariableCollection(shellLaunchConfig) && this._extEnvironmentVariableCollection ? serializeEnvironmentVariableCollections(this._extEnvironmentVariableCollection.collections) : undefined,
 			workspaceFolder: this._cwdWorkspaceFolder,
 			isScreenReaderOptimized: this._accessibilityService.isScreenReaderOptimized()
 		};
 		const shouldPersist = ((this._configurationService.getValue(TaskSettingId.Reconnection) && shellLaunchConfig.reconnectionProperties) || !shellLaunchConfig.isFeatureTerminal) && this._terminalConfigurationService.config.enablePersistentSessions && !shellLaunchConfig.isTransient;
+		if (shellLaunchConfig.type === 'Task') {
+			assertTaskWorkspaceTrust(this._workspaceTrustManagementService);
+		}
 		return await backend.createProcess(shellLaunchConfig, initialCwd, cols, rows, this._terminalConfigurationService.config.unicodeVersion, env, options, shouldPersist);
 	}
 
@@ -493,9 +627,6 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 				}
 			}
 		}));
-		this._register(toDisposable(() => {
-			this.ptyProcessReady = undefined!;
-		}));
 	}
 
 	async getBackendOS(): Promise<OperatingSystem> {
@@ -516,10 +647,16 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 		if (this._store.isDisposed) {
 			return Promise.resolve();
 		}
-		if (!this.ptyProcessReady) {
-			throw new Error('TerminalProcessManager.setDimensions called before initialization');
+		return this._whenReady(() => this._resize(cols, rows, pixelWidth, pixelHeight));
+	}
+
+	// Waiting for an old launch must never replay an operation on its replacement.
+	private async _whenReady(run: (process: ITerminalChildProcess) => void | Promise<void>): Promise<void> {
+		const ready = this._ready;
+		await ready.p;
+		if (ready === this._ready && this._process && !this._isDisposed) {
+			await run(this._process);
 		}
-		return this.ptyProcessReady.then(() => this._resize(cols, rows, pixelWidth, pixelHeight));
 	}
 
 	async setUnicodeVersion(version: '6' | '11'): Promise<void> {
@@ -527,12 +664,11 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 	}
 
 	async setNextCommandId(commandLine: string, commandId: string): Promise<void> {
-		await this.ptyProcessReady;
-		const process = this._process;
-		if (!process?.id) {
-			return;
-		}
-		await this._terminalService.setNextCommandId(process.id, commandLine, commandId);
+		return this._whenReady(async process => {
+			if (process.id) {
+				await this._terminalService.setNextCommandId(process.id, commandLine, commandId);
+			}
+		});
 	}
 
 	private _resize(cols: number, rows: number, pixelWidth?: number, pixelHeight?: number) {
@@ -552,34 +688,27 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 		this._dimensions.rows = rows;
 	}
 
-	async write(data: string): Promise<void> {
-		await this.ptyProcessReady;
-		this._dataFilter.disableSeamlessRelaunch();
-		this._hasWrittenData = true;
-		if (this.shellProcessId || this._processType === ProcessType.PsuedoTerminal) {
-			if (this._process) {
-				// Send data if the pty is ready
-				this._process.input(data);
-			}
-		} else {
-			// If the pty is not ready, queue the data received to send later
-			this._logService.debug('queueing data in prelaunch input queue', data);
-			this._preLaunchInputQueue.push(data);
-		}
+	async write(data: string): Promise<boolean> {
+		let written = false;
+		await this._whenReady(process => {
+			this._dataFilter.disableSeamlessRelaunch();
+			this._hasWrittenData = true;
+			process.input(data);
+			written = true;
+		});
+		return written;
 	}
 
-	async sendSignal(signal: string): Promise<void> {
-		await this.ptyProcessReady;
-		if (this._process) {
-			this._process.sendSignal(signal);
-		}
+	sendSignal(signal: string): Promise<void> {
+		return this._whenReady(process => process.sendSignal(signal));
 	}
 
-	async processBinary(data: string): Promise<void> {
-		await this.ptyProcessReady;
-		this._dataFilter.disableSeamlessRelaunch();
-		this._hasWrittenData = true;
-		this._process?.processBinary(data);
+	processBinary(data: string): Promise<void> {
+		return this._whenReady(process => {
+			this._dataFilter.disableSeamlessRelaunch();
+			this._hasWrittenData = true;
+			return process.processBinary(data);
+		});
 	}
 
 	get initialCwd(): string {
@@ -602,7 +731,11 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 	}
 
 	private _onExit(exitCode: number | undefined): void {
-		this._process = null;
+		if (!this._process) {
+			return;
+		}
+		this._clearProcess();
+		this._ready.complete();
 		// If the process is marked as launching then mark the process as killed
 		// during launch. This typically means that there is a problem with the
 		// shell and args.
@@ -624,7 +757,11 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 		this._onProcessStateChange.fire();
 	}
 
-	private _onEnvironmentVariableCollectionChange(newCollection: IMergedEnvironmentVariableCollection): void {
+	private _onEnvironmentVariableCollectionChange(): void {
+		if (this.os === undefined) {
+			return; // Process creation will compare collections once the backend OS is known.
+		}
+		const newCollection = this._environmentVariableService.getMergedCollection(null, OS);
 		const diff = this._extEnvironmentVariableCollection!.diff(newCollection, { workspaceFolder: this._cwdWorkspaceFolder });
 		if (diff === undefined) {
 			// If there are no longer differences, remove the stale info indicator
@@ -640,6 +777,63 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 
 	async clearBuffer(): Promise<void> {
 		this._process?.clearBuffer?.();
+	}
+
+	async setParentWindow(windowId: number): Promise<void> {
+		if (!isWindows) {
+			return;
+		}
+		// Track the window even while the setting is off, so processes started after it's turned on
+		// get the window the terminal is in now. The saved handle is for the previous window.
+		if (windowId !== this._parentWindowId) {
+			this._parentWindowId = windowId;
+			this._parentWindowHandle = undefined;
+		}
+		if (!this._terminalConfigurationService.config.windowsReparentConsoleWindow) {
+			return;
+		}
+		const handle = await this._getNativeWindowHandle(windowId);
+		if (windowId !== this._parentWindowId || handle === undefined || this._parentWindowHandle?.equals(handle)) {
+			return;
+		}
+		this._parentWindowHandle = handle;
+		await this._updateProcessParentWindow();
+	}
+
+	/**
+	 * Waits for the handle of the window the terminal is in now, which may change while waiting.
+	 */
+	private async _resolveParentWindowHandle(): Promise<void> {
+		let windowId = this._parentWindowId;
+		while (windowId !== undefined) {
+			const handle = await this._getNativeWindowHandle(windowId);
+			if (windowId === this._parentWindowId) {
+				if (handle !== undefined) {
+					this._parentWindowHandle = handle;
+				}
+				return;
+			}
+			windowId = this._parentWindowId;
+		}
+	}
+
+	private async _getNativeWindowHandle(windowId: number): Promise<VSBuffer | undefined> {
+		try {
+			return await this._hostService.getNativeWindowHandle(windowId);
+		} catch {
+			return undefined;
+		}
+	}
+
+	private async _updateProcessParentWindow(): Promise<void> {
+		if (!this._process || this._parentWindowHandle === undefined || !this._terminalConfigurationService.config.windowsReparentConsoleWindow) {
+			return;
+		}
+		try {
+			await this._process.setParentWindow?.(this._parentWindowHandle);
+		} catch (e) {
+			this._logService.trace('Could not set the parent window of the terminal process', e);
+		}
 	}
 }
 
@@ -696,11 +890,17 @@ class SeamlessRelaunchDataFilter extends Disposable {
 		super();
 	}
 
-	newProcess(process: ITerminalChildProcess, reset: boolean) {
-		// Stop listening to the old process and trigger delayed shutdown (for hang issue #71966)
+	disconnect(): void {
+		if (this._secondRecorder) {
+			this.triggerSwap();
+		}
+		this._activeProcess = undefined;
 		this._dataListener.clear();
-		this._activeProcess?.shutdown(false);
+		this._firstDisposable.clear();
+		this._secondDisposable.clear();
+	}
 
+	newProcess(process: ITerminalChildProcess, reset: boolean) {
 		this._activeProcess = process;
 
 		// Start firing events immediately if:
@@ -712,14 +912,9 @@ class SeamlessRelaunchDataFilter extends Disposable {
 			if (this._disableSeamlessRelaunch && reset) {
 				this._onProcessData.fire('\x1bc');
 			}
-			this._dataListener.value = process.onProcessData(e => this._onProcessData.fire(e));
+			this._dataListener.value = process.onProcessData(e => process === this._activeProcess && this._onProcessData.fire(e));
 			this._disableSeamlessRelaunch = false;
 			return;
-		}
-
-		// Trigger a swap if there was a recent relaunch
-		if (this._secondRecorder) {
-			this.triggerSwap();
 		}
 
 		this._swapTimeout = mainWindow.setTimeout(() => this.triggerSwap(), SeamlessRelaunchConstants.SwapWaitMaximumDuration);
@@ -776,11 +971,12 @@ class SeamlessRelaunchDataFilter extends Disposable {
 		}
 
 		// Set up the new data listener
-		this._dataListener.value = this._activeProcess!.onProcessData(e => this._onProcessData.fire(e));
+		const process = this._activeProcess!;
+		this._dataListener.value = process.onProcessData(e => process === this._activeProcess && this._onProcessData.fire(e));
 
 		// Replace first recorder with second
 		this._firstRecorder = this._secondRecorder;
-		this._firstDisposable.value = this._secondDisposable.value;
+		this._firstDisposable.value = this._secondDisposable.clearAndLeak();
 		this._secondRecorder = undefined;
 	}
 

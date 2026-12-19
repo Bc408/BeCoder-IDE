@@ -305,14 +305,19 @@ export class WorkspacesManagementMainService extends Disposable implements IWork
 			}
 		}
 
-		// if the window was opened on an untitled workspace, delete it.
-		if (isWorkspaceIdentifier(window.openedWorkspace) && this.isUntitledWorkspace(window.openedWorkspace)) {
-			await this.deleteUntitledWorkspace(window.openedWorkspace);
-		}
-
-		// Update window configuration properly based on transition to workspace
+		// Commit the window identity as soon as the main process owns the new backup path.
+		const previous = window.openedWorkspace;
 		window.config.workspace = workspace;
 		window.config.backupPath = backupPath;
+
+		if (isWorkspaceIdentifier(previous) && this.isUntitledWorkspace(previous)) {
+			try {
+				await this.deleteUntitledWorkspace(previous);
+			} catch (error) {
+				// A cleanup failure must not send the renderer back to the old backup path.
+				this.logService.warn(`Unable to clean up previous untitled workspace ${previous.id}: ${error}`);
+			}
+		}
 
 		return { workspace, backupPath };
 	}

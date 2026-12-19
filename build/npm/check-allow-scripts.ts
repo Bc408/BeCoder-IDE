@@ -8,42 +8,31 @@ import path from 'path';
 import { spawnSync } from 'child_process';
 import { dirs } from './dirs.ts';
 
-interface PendingScript {
-	package: string;
-	scripts: string;
+interface PendingPackage {
+	changes: { key: string; change: string }[];
 }
 
 interface CheckResult {
 	directory: string;
-	pending: PendingScript[];
+	pending: string[];
 }
 
 const root = path.resolve(import.meta.dirname, '../..');
-const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 
-function parsePendingScripts(output: string): PendingScript[] {
-	const pending: PendingScript[] = [];
-	let inPendingList = false;
-	for (const line of output.split(/\r?\n/)) {
-		if (/^\d+ packages? (?:has|have) install scripts not yet covered by allowScripts:$/.test(line.trim())) {
-			inPendingList = true;
-			continue;
+function parsePendingScripts(output: string): string[] {
+	const { allowScripts }: { allowScripts: PendingPackage[] } = JSON.parse(output);
+	return allowScripts.flatMap(pkg => pkg.changes.map(change => {
+		if (change.change !== 'pending' || !change.key) {
+			throw new Error('Unexpected npm install script report');
 		}
-		if (inPendingList && line.trim() === '') {
-			break;
-		}
-		if (inPendingList) {
-			const match = /^ {2}(.+) \((.+)\)$/.exec(line);
-			if (match) {
-				pending.push({ package: match[1], scripts: match[2] });
-			}
-		}
-	}
-	return pending;
+		return change.key;
+	}));
 }
 
 function checkDirectory(directory: string): CheckResult {
-	const result = spawnSync(npm, ['approve-scripts', '--allow-scripts-pending'], {
+	// Windows requires a shell to invoke npm.cmd. Keep the command fixed and pass the project via cwd.
+	const result = spawnSync('npm approve-scripts --allow-scripts-pending --json', {
+		shell: true,
 		cwd: directory,
 		encoding: 'utf8',
 		env: { ...process.env, npm_config_loglevel: 'error' }
@@ -81,7 +70,7 @@ function main(): void {
 	for (const result of results) {
 		console.error(`\n${path.relative(root, result.directory) || '.'}/package.json`);
 		for (const pending of result.pending) {
-			console.error(`  - ${pending.package} (${pending.scripts})`);
+			console.error(`  - ${pending}`);
 		}
 	}
 	console.error('\nRun `npm approve-scripts <pkg>` in each directory to review the pending install scripts.');

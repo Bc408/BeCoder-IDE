@@ -142,7 +142,7 @@ suite('ExtensionEnablementService Test', () => {
 		installed.splice(0, installed.length);
 		instantiationService = disposableStore.add(new TestInstantiationService());
 		instantiationService.stub(IFileService, disposableStore.add(new FileService(new NullLogService())));
-		instantiationService.stub(IProductService, { ...TestProductService, extensionBlacklist: ['ms-vscode.cpptools', 'ms-vscode.cpptools-extension-pack'] });
+		instantiationService.stub(IProductService, { ...TestProductService, extensionBlacklist: ['ms-vscode.cpptools', 'ms-vscode.cpptools-extension-pack'], protectedExtensions: ['becoder.oj-connect'] });
 		const testConfigurationService = new TestConfigurationService();
 		testConfigurationService.setUserConfiguration(AllowedExtensionsConfigKey, { '*': true, 'unallowed': false });
 		instantiationService.stub(IConfigurationService, testConfigurationService);
@@ -671,9 +671,9 @@ suite('ExtensionEnablementService Test', () => {
 		assert.deepStrictEqual(testObject.getEnablementState(extension), EnablementState.EnabledGlobally);
 	});
 
-	test('test web extension from remote extension management server and does not support vitrual workspace is disabled in virtual workspace', async () => {
-		instantiationService.stub(IExtensionManagementServerService, anExtensionManagementServerService(null, anExtensionManagementServer('vscode-remote', instantiationService), anExtensionManagementServer('web', instantiationService)));
-		const extension = aLocalExtension2('pub.a', { capabilities: { virtualWorkspaces: false }, browser: 'browser.js' }, { location: URI.file(`pub.a`).with({ scheme: 'vscode-remote' }) });
+	test('test locally installed browser extension without virtual workspace support is disabled in a virtual workspace', async () => {
+		instantiationService.stub(IExtensionManagementServerService, aLocalAndWebExtensionManagementServerService(instantiationService));
+		const extension = aLocalExtension2('pub.a', { capabilities: { virtualWorkspaces: false }, browser: 'browser.js' }, { location: URI.file(`pub.a`) });
 		instantiationService.stub(IWorkspaceContextService, 'getWorkspace', <IWorkspace>{ folders: [{ uri: URI.file('worskapceA').with(({ scheme: 'virtual' })) }] });
 		testObject = disposableStore.add(new TestExtensionEnablementService(instantiationService));
 		assert.ok(!testObject.isEnabled(extension));
@@ -778,9 +778,9 @@ suite('ExtensionEnablementService Test', () => {
 		assert.deepStrictEqual(testObject.getEnablementState(extension), EnablementState.EnabledGlobally);
 	});
 
-	test('test local workspace extension is disabled by kind', async () => {
-		instantiationService.stub(IExtensionManagementServerService, aMultiExtensionManagementServerService(instantiationService));
-		const localWorkspaceExtension = aLocalExtension2('pub.a', { extensionKind: ['workspace'] }, { location: URI.file(`pub.a`) });
+	test('test local workspace-only extension is disabled by kind with a web server', async () => {
+		instantiationService.stub(IExtensionManagementServerService, aLocalAndWebExtensionManagementServerService(instantiationService));
+		const localWorkspaceExtension = aLocalExtension2('pub.a', { main: 'main.js', extensionKind: ['workspace'] }, { location: URI.file(`pub.a`) });
 		testObject = disposableStore.add(new TestExtensionEnablementService(instantiationService));
 		assert.ok(!testObject.isEnabled(localWorkspaceExtension));
 		assert.deepStrictEqual(testObject.getEnablementState(localWorkspaceExtension), EnablementState.DisabledByExtensionKind);
@@ -802,9 +802,9 @@ suite('ExtensionEnablementService Test', () => {
 		assert.deepStrictEqual(testObject.getEnablementState(localWorkspaceExtension), EnablementState.EnabledGlobally);
 	});
 
-	test('test canChangeEnablement return true when the local workspace extension is disabled by kind', () => {
-		instantiationService.stub(IExtensionManagementServerService, aMultiExtensionManagementServerService(instantiationService));
-		const localWorkspaceExtension = aLocalExtension2('pub.a', { extensionKind: ['workspace'] }, { location: URI.file(`pub.a`) });
+	test('test cannot change enablement of a local workspace-only extension disabled by kind with a web server', () => {
+		instantiationService.stub(IExtensionManagementServerService, aLocalAndWebExtensionManagementServerService(instantiationService));
+		const localWorkspaceExtension = aLocalExtension2('pub.a', { main: 'main.js', extensionKind: ['workspace'] }, { location: URI.file(`pub.a`) });
 		testObject = disposableStore.add(new TestExtensionEnablementService(instantiationService));
 		assert.strictEqual(testObject.canChangeEnablement(localWorkspaceExtension), false);
 	});
@@ -816,12 +816,12 @@ suite('ExtensionEnablementService Test', () => {
 		assert.strictEqual(testObject.canChangeEnablement(localWorkspaceExtension), true);
 	});
 
-	test('test remote ui extension is disabled by kind', async () => {
-		instantiationService.stub(IExtensionManagementServerService, aMultiExtensionManagementServerService(instantiationService));
-		const localWorkspaceExtension = aLocalExtension2('pub.a', { extensionKind: ['ui'] }, { location: URI.file(`pub.a`).with({ scheme: Schemas.vscodeRemote }) });
+	test('test UI-only extension installed on the web server is disabled by kind', async () => {
+		instantiationService.stub(IExtensionManagementServerService, aLocalAndWebExtensionManagementServerService(instantiationService));
+		const webUIExtension = aLocalExtension2('pub.a', { main: 'main.js', extensionKind: ['ui'] }, { location: URI.file(`pub.a`).with({ scheme: 'web' }) });
 		testObject = disposableStore.add(new TestExtensionEnablementService(instantiationService));
-		assert.ok(!testObject.isEnabled(localWorkspaceExtension));
-		assert.deepStrictEqual(testObject.getEnablementState(localWorkspaceExtension), EnablementState.DisabledByExtensionKind);
+		assert.ok(!testObject.isEnabled(webUIExtension));
+		assert.deepStrictEqual(testObject.getEnablementState(webUIExtension), EnablementState.DisabledByExtensionKind);
 	});
 
 	test('test remote ui+workspace extension is disabled by kind', async () => {
@@ -832,12 +832,12 @@ suite('ExtensionEnablementService Test', () => {
 		assert.deepStrictEqual(testObject.getEnablementState(localWorkspaceExtension), EnablementState.EnabledGlobally);
 	});
 
-	test('test remote ui extension is disabled by kind when there is no local server', async () => {
-		instantiationService.stub(IExtensionManagementServerService, anExtensionManagementServerService(null, anExtensionManagementServer('vscode-remote', instantiationService), null));
-		const localWorkspaceExtension = aLocalExtension2('pub.a', { extensionKind: ['ui'] }, { location: URI.file(`pub.a`).with({ scheme: Schemas.vscodeRemote }) });
+	test('test UI-only extension on the web server is disabled by kind without a local server', async () => {
+		instantiationService.stub(IExtensionManagementServerService, anExtensionManagementServerService(null, null, anExtensionManagementServer('web', instantiationService)));
+		const webUIExtension = aLocalExtension2('pub.a', { main: 'main.js', extensionKind: ['ui'] }, { location: URI.file(`pub.a`).with({ scheme: 'web' }) });
 		testObject = disposableStore.add(new TestExtensionEnablementService(instantiationService));
-		assert.ok(!testObject.isEnabled(localWorkspaceExtension));
-		assert.deepStrictEqual(testObject.getEnablementState(localWorkspaceExtension), EnablementState.DisabledByExtensionKind);
+		assert.ok(!testObject.isEnabled(webUIExtension));
+		assert.deepStrictEqual(testObject.getEnablementState(webUIExtension), EnablementState.DisabledByExtensionKind);
 	});
 
 	test('test remote workspace extension is not disabled by kind', async () => {
@@ -848,11 +848,11 @@ suite('ExtensionEnablementService Test', () => {
 		assert.deepStrictEqual(testObject.getEnablementState(localWorkspaceExtension), EnablementState.EnabledGlobally);
 	});
 
-	test('test canChangeEnablement return true when the remote ui extension is disabled by kind', () => {
-		instantiationService.stub(IExtensionManagementServerService, aMultiExtensionManagementServerService(instantiationService));
-		const localWorkspaceExtension = aLocalExtension2('pub.a', { extensionKind: ['ui'] }, { location: URI.file(`pub.a`).with({ scheme: Schemas.vscodeRemote }) });
+	test('test cannot change enablement of a UI-only extension on the web server', () => {
+		instantiationService.stub(IExtensionManagementServerService, aLocalAndWebExtensionManagementServerService(instantiationService));
+		const webUIExtension = aLocalExtension2('pub.a', { main: 'main.js', extensionKind: ['ui'] }, { location: URI.file(`pub.a`).with({ scheme: 'web' }) });
 		testObject = disposableStore.add(new TestExtensionEnablementService(instantiationService));
-		assert.strictEqual(testObject.canChangeEnablement(localWorkspaceExtension), false);
+		assert.strictEqual(testObject.canChangeEnablement(webUIExtension), false);
 	});
 
 	test('test canChangeEnablement return true for remote workspace extension', () => {
@@ -862,8 +862,8 @@ suite('ExtensionEnablementService Test', () => {
 		assert.strictEqual(testObject.canChangeEnablement(localWorkspaceExtension), true);
 	});
 
-	test('test web extension on local server is disabled by kind when web worker is not enabled', async () => {
-		instantiationService.stub(IExtensionManagementServerService, aMultiExtensionManagementServerService(instantiationService));
+	test('test local browser extension requires the web server when local web workers are disabled', async () => {
+		instantiationService.stub(IExtensionManagementServerService, aLocalAndWebExtensionManagementServerService(instantiationService));
 		const localWorkspaceExtension = aLocalExtension2('pub.a', { browser: 'browser.js' }, { location: URI.file(`pub.a`) });
 		(<TestConfigurationService>instantiationService.get(IConfigurationService)).setUserConfiguration('extensions', { webWorker: false });
 		testObject = disposableStore.add(new TestExtensionEnablementService(instantiationService));
@@ -880,18 +880,18 @@ suite('ExtensionEnablementService Test', () => {
 		assert.deepStrictEqual(testObject.getEnablementState(localWorkspaceExtension), EnablementState.EnabledGlobally);
 	});
 
-	test('test web extension on remote server is disabled by kind when web worker is not enabled', async () => {
-		instantiationService.stub(IExtensionManagementServerService, anExtensionManagementServerService(anExtensionManagementServer('vscode-local', instantiationService), anExtensionManagementServer('vscode-remote', instantiationService), null));
-		const localWorkspaceExtension = aLocalExtension2('pub.a', { browser: 'browser.js' }, { location: URI.file(`pub.a`).with({ scheme: 'vscode-remote' }) });
+	test('test local workspace and browser extension requires the web server when local web workers are disabled', async () => {
+		instantiationService.stub(IExtensionManagementServerService, aLocalAndWebExtensionManagementServerService(instantiationService));
+		const localWorkspaceExtension = aLocalExtension2('pub.a', { main: 'main.js', browser: 'browser.js' }, { location: URI.file(`pub.a`) });
 		(<TestConfigurationService>instantiationService.get(IConfigurationService)).setUserConfiguration('extensions', { webWorker: false });
 		testObject = disposableStore.add(new TestExtensionEnablementService(instantiationService));
 		assert.strictEqual(testObject.isEnabled(localWorkspaceExtension), false);
 		assert.deepStrictEqual(testObject.getEnablementState(localWorkspaceExtension), EnablementState.DisabledByExtensionKind);
 	});
 
-	test('test web extension on remote server is disabled by kind when web worker is enabled', async () => {
-		instantiationService.stub(IExtensionManagementServerService, anExtensionManagementServerService(anExtensionManagementServer('vscode-local', instantiationService), anExtensionManagementServer('vscode-remote', instantiationService), null));
-		const localWorkspaceExtension = aLocalExtension2('pub.a', { browser: 'browser.js' }, { location: URI.file(`pub.a`).with({ scheme: 'vscode-remote' }) });
+	test('test local browser extension requires the web server even when local web workers are enabled', async () => {
+		instantiationService.stub(IExtensionManagementServerService, aLocalAndWebExtensionManagementServerService(instantiationService));
+		const localWorkspaceExtension = aLocalExtension2('pub.a', { browser: 'browser.js' }, { location: URI.file(`pub.a`) });
 		(<TestConfigurationService>instantiationService.get(IConfigurationService)).setUserConfiguration('extensions', { webWorker: true });
 		testObject = disposableStore.add(new TestExtensionEnablementService(instantiationService));
 		assert.strictEqual(testObject.isEnabled(localWorkspaceExtension), false);
@@ -967,19 +967,19 @@ suite('ExtensionEnablementService Test', () => {
 		assert.strictEqual(testObject.getEnablementState(installed[1]), EnablementState.DisabledByExtensionDependency);
 	});
 
-	test('test extension is not disabled by dependency if it has a dependency that is disabled by extension kind', async () => {
-		instantiationService.stub(IExtensionManagementServerService, anExtensionManagementServerService(anExtensionManagementServer('vscode-local', instantiationService), anExtensionManagementServer('vscode-remote', instantiationService), null));
-		const localUIExtension = aLocalExtension2('pub.a', { extensionKind: ['ui'] }, { location: URI.file(`pub.a`) });
-		const remoteUIExtension = aLocalExtension2('pub.a', { extensionKind: ['ui'] }, { location: URI.file(`pub.a`).with({ scheme: Schemas.vscodeRemote }) });
-		const remoteWorkspaceExtension = aLocalExtension2('pub.n', { extensionKind: ['workspace'], extensionDependencies: ['pub.a'] }, { location: URI.file(`pub.a`).with({ scheme: Schemas.vscodeRemote }) });
-		installed.push(localUIExtension, remoteUIExtension, remoteWorkspaceExtension);
+	test('test web extension stays enabled when a dependency on the web server is disabled by kind', async () => {
+		instantiationService.stub(IExtensionManagementServerService, aLocalAndWebExtensionManagementServerService(instantiationService));
+		const localUIExtension = aLocalExtension2('pub.a', { main: 'main.js', extensionKind: ['ui'] }, { location: URI.file(`pub.a`) });
+		const webUIExtension = aLocalExtension2('pub.a', { main: 'main.js', extensionKind: ['ui'] }, { location: URI.file(`pub.a`).with({ scheme: 'web' }) });
+		const webExtension = aLocalExtension2('pub.n', { browser: 'browser.js', extensionDependencies: ['pub.a'] }, { location: URI.file(`pub.n`).with({ scheme: 'web' }) });
+		installed.push(localUIExtension, webUIExtension, webExtension);
 
 		testObject = disposableStore.add(new TestExtensionEnablementService(instantiationService));
 		await (<TestExtensionEnablementService>testObject).waitUntilInitialized();
 
 		assert.strictEqual(testObject.getEnablementState(localUIExtension), EnablementState.EnabledGlobally);
-		assert.strictEqual(testObject.getEnablementState(remoteUIExtension), EnablementState.DisabledByExtensionKind);
-		assert.strictEqual(testObject.getEnablementState(remoteWorkspaceExtension), EnablementState.EnabledGlobally);
+		assert.strictEqual(testObject.getEnablementState(webUIExtension), EnablementState.DisabledByExtensionKind);
+		assert.strictEqual(testObject.getEnablementState(webExtension), EnablementState.EnabledGlobally);
 	});
 
 	test('test canChangeEnablement return false when extension is disabled by dependency if it has a dependency that is disabled by workspace trust', async () => {
@@ -1187,6 +1187,18 @@ suite('ExtensionEnablementService Test', () => {
 		assert.strictEqual(testObject.getEnablementState(target), EnablementState.DisabledByAllowlist);
 	});
 
+	test('D1 统一安装、扫描和加载策略: protected builtins retain the global disable preference across restart', async () => {
+		const builtin = aLocalExtension('becoder.oj-connect', undefined, ExtensionType.System);
+		const user = aLocalExtension('BeCoder.OJ-Connect');
+		assert.strictEqual(testObject.getEnablementState(builtin), EnablementState.EnabledGlobally);
+		assert.strictEqual(testObject.getEnablementState(user), EnablementState.DisabledByAllowlist);
+		await testObject.setEnablement([builtin], EnablementState.DisabledGlobally);
+		const restarted = disposableStore.add(new TestExtensionEnablementService(instantiationService));
+		await restarted.waitUntilInitialized();
+		assert.strictEqual(restarted.getEnablementState(builtin), EnablementState.DisabledGlobally);
+		assert.strictEqual(restarted.isEnabled(user), false);
+	});
+
 	test('test product-blacklisted system extension is disabled', () => {
 		const target = aLocalExtension('ms-vscode.cpptools', undefined, ExtensionType.System);
 		assert.strictEqual(testObject.getEnablementState(target), EnablementState.DisabledByAllowlist);
@@ -1239,6 +1251,10 @@ function anExtensionManagementServer(authority: string, instantiationService: Te
 		label: authority,
 		extensionManagementService: instantiationService.get(IExtensionManagementService) as IProfileAwareExtensionManagementService,
 	};
+}
+
+function aLocalAndWebExtensionManagementServerService(instantiationService: TestInstantiationService): IExtensionManagementServerService {
+	return anExtensionManagementServerService(anExtensionManagementServer('vscode-local', instantiationService), null, anExtensionManagementServer('web', instantiationService));
 }
 
 function aMultiExtensionManagementServerService(instantiationService: TestInstantiationService): IExtensionManagementServerService {

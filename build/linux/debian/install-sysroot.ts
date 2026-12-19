@@ -9,6 +9,7 @@ import fs from 'fs';
 import https from 'https';
 import path from 'path';
 import { createHash } from 'crypto';
+import { getElectronVersion } from '../../lib/electronVersion.ts';
 import type { DebianArchString } from './types.ts';
 
 // Based on https://source.chromium.org/chromium/chromium/src/+/main:build/linux/sysroot_scripts/install-sysroot.py.
@@ -34,13 +35,6 @@ interface IFetchOptions {
 	assetName: string;
 	checksumSha256?: string;
 	dest: string;
-}
-
-function getElectronVersion(): Record<string, string> {
-	const npmrc = fs.readFileSync(path.join(REPO_ROOT, '.npmrc'), 'utf8');
-	const electronVersion = /^target="(.*)"$/m.exec(npmrc)![1];
-	const msBuildId = /^ms_build_id="(.*)"$/m.exec(npmrc)![1];
-	return { electronVersion, msBuildId };
 }
 
 function getSha(filename: fs.PathLike): string {

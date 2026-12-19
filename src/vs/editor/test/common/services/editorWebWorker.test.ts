@@ -4,6 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import sinon from 'sinon';
+import { DeferredPromise } from '../../../../base/common/async.js';
+import { ArrayText } from '../../../common/core/text/abstractText.js';
+import { ILinesDiffComputer, LinesDiff } from '../../../common/diff/linesDiffComputer.js';
+import { linesDiffComputers } from '../../../common/diff/linesDiffComputers.js';
+import { TextEdit as CoreTextEdit, TextReplacement } from '../../../common/core/edits/textEdit.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { Position } from '../../../common/core/position.js';
 import { IRange, Range } from '../../../common/core/range.js';
@@ -21,8 +27,10 @@ suite('EditorWebWorker', () => {
 			return this._getModel(uri);
 		}
 
+		private _modelCount = 0;
+
 		addModel(lines: string[], eol: string = '\n') {
-			const uri = 'test:file#' + Date.now();
+			const uri = `test:file#${this._modelCount++}`;
 			this.$acceptNewModel({
 				url: uri,
 				versionId: 1,
@@ -44,6 +52,63 @@ suite('EditorWebWorker', () => {
 			'it is followed by #3', //20
 			'and finished with the fourth.', //29
 		]);
+	});
+
+	suite('B5 验证文件差异并保留内置算法', () => {
+		const options = { ignoreTrimWhitespace: false, maxComputationTimeMs: 0, computeMoves: false };
+
+		teardown(() => sinon.restore());
+
+		for (const failure of ['load', 'compute', 'invalid']) {
+			test(`replays the built-in diff after ${failure} failure`, async () => {
+				const original = worker.addModel(['a', 'b', 'b', 'c'], '\r\n');
+				const modified = worker.addModel(['a', 'B', 'b', 'c', ''], '\r\n');
+				sinon.stub(linesDiffComputers, 'getAdvancedWasm').callsFake(async () => {
+					if (failure === 'load') {
+						await WebAssembly.compile(new Uint8Array([0, 1, 2, 3]));
+					}
+					return {
+						computeDiff() {
+							if (failure === 'compute') {
+								throw new Error('test: computation failed');
+							}
+							return new LinesDiff([], [], false);
+						}
+					};
+				});
+				const diff = await worker.$computeDiff(original.uri.toString(), modified.uri.toString(), options, 'advanced-wasm', true);
+				assert.ok(diff);
+				assert.deepStrictEqual([diff.fallback, diff.validity], [failure, 'valid']);
+				const after = new ArrayText(modified.getLinesContent());
+				const edit = new CoreTextEdit(diff.changes.flatMap(c => c[4]!.map(r => new TextReplacement(
+					new Range(r[0], r[1], r[2], r[3]), after.getValueOfRange(new Range(r[4], r[5], r[6], r[7]))
+				))));
+				const reconstructed = edit.normalize().apply(new ArrayText(original.getLinesContent())).replaceAll('\n', '\r\n');
+				assert.strictEqual(reconstructed, modified.getValue());
+			});
+		}
+
+		for (const replace of [true, false]) {
+			test(`rechecks mirror models after loading (replacement: ${replace})`, async () => {
+				const loaded = new DeferredPromise<ILinesDiffComputer>();
+				sinon.stub(linesDiffComputers, 'getAdvancedWasm').returns(loaded.p);
+				const original = worker.addModel(['same']).uri.toString();
+				const modified = worker.addModel(['same']).uri.toString();
+				const pending = worker.$computeDiff(original, modified, options, 'advanced-wasm');
+				if (replace) {
+					worker.$acceptRemovedModel(modified);
+					worker.$acceptNewModel({ url: modified, versionId: 1, lines: ['replacement'], EOL: '\n' });
+				} else {
+					worker.$acceptModelChanged(modified, {
+						changes: [{ range: new Range(1, 1, 1, 5), rangeOffset: 0, rangeLength: 4, text: 'edited' }],
+						eol: '\n', versionId: 2, isUndoing: false, isRedoing: false,
+					});
+				}
+				await loaded.complete(linesDiffComputers.getDefault());
+				const result = await pending;
+				assert.deepStrictEqual(result && [result.identical, result.changes.length], replace ? null : [false, 1]);
+			});
+		}
 	});
 
 	function assertPositionAt(offset: number, line: number, column: number) {

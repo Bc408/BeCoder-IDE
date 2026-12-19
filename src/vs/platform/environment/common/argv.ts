@@ -55,6 +55,7 @@ export interface NativeParsedArgs {
 	'shared-data-dir'?: string;
 	extensionDevelopmentPath?: string[]; // undefined or array of 1 or more local paths or URIs
 	extensionTestsPath?: string; // either a local path or a URI
+	'hidden-window'?: boolean; // only honored together with `extensionTestsPath`
 	extensionDevelopmentKind?: string[];
 	'inspect-ptyhost'?: string;
 	'inspect-brk-ptyhost'?: string;

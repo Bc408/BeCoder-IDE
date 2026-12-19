@@ -24,8 +24,8 @@ export interface IEditorWorkerService {
 	canComputeUnicodeHighlights(uri: URI): boolean;
 	computedUnicodeHighlights(uri: URI, options: UnicodeHighlighterOptions, range?: IRange): Promise<IUnicodeHighlightsResult>;
 
-	/** Implementation in {@link EditorWorker.computeDiff} */
-	computeDiff(original: URI, modified: URI, options: IDocumentDiffProviderOptions, algorithm: DiffAlgorithmName): Promise<IDocumentDiff | null>;
+	/** Implementation in {@link EditorWorker.$computeDiff} */
+	computeDiff(original: URI, modified: URI, options: IDocumentDiffProviderOptions, algorithm: DiffAlgorithmName, verify?: boolean): Promise<IDocumentDiff | null>;
 
 	canComputeDirtyDiff(original: URI, modified: URI): boolean;
 	computeDirtyDiff(original: URI, modified: URI, ignoreTrimWhitespace: boolean): Promise<IChange[] | null>;
@@ -48,6 +48,8 @@ export interface IEditorWorkerService {
 }
 
 export interface IDiffComputationResult {
+	validity?: IDocumentDiff['validity'];
+	fallback?: IDocumentDiff['fallback'];
 	quitEarly: boolean;
 	changes: ILineChange[];
 	identical: boolean;

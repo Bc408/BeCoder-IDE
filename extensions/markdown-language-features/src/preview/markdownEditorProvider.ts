@@ -4,40 +4,33 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
+import { HubRpcConnection, type InterfaceHandlers } from '@vscode/hubrpc';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import { Disposable } from '../util/dispose';
+import { Disposable, disposeAll } from '../util/dispose';
 import { getRangeFromPositionOrRange, MdLinkOpener } from '../util/openDocumentLink';
 import { areUrisEqual, getMarkdownLocalResourceRoots } from '../util/resources';
 import { ChangedLineRange, MarkdownPreviewLineDiffProvider } from './lineDiff';
-import { RecoveringTaskQueue } from './recoveringTaskQueue';
-import { encodeWebviewInitialState } from './webviewInitialState';
+import { TextDocumentSync, type DocumentTextChange, type SyncedTextDocument } from '@vscode/web-editors';
+import { vsCodeLineBreak, vsCodeTextDocument } from '@vscode/web-editors/vscode';
+import { encodeWebviewInitialState, getInitialMarkdownEditorMode } from './webviewInitialState';
 import type { ILogger } from '../logging';
 import type { ResolvedDocumentLinkTarget } from '../client/protocol';
-import type {
-	MarkdownCodeBlockEditorProvider,
-	MarkdownCodeBlockEditorSandbox,
-	MarkdownCodeBlockEditorSelector,
-	MarkdownContributionProvider,
+import {
+	codeBlockEditorPresentationEqual,
+	type MarkdownCodeBlockEditorProvider,
+	type MarkdownCodeBlockEditorSandbox,
+	type MarkdownContributionProvider,
 } from '../markdownExtensions';
 import { generateUuid } from '../util/uuid';
 import { MarkdownEditorRichLinkController } from './markdownEditorRichLinks';
-
-interface CodeBlockEditorProviderDefinition {
-	readonly id: string;
-	readonly selector: MarkdownCodeBlockEditorSelector;
-	readonly source: { readonly kind: 'static'; readonly descriptor: ResolvedCodeBlockEditor } | { readonly kind: 'exportApi' };
-}
-
-interface ResolvedCodeBlockEditor {
-	readonly cacheKey?: string;
-	readonly html: string;
-	readonly runtimeKey: string;
-	readonly resourceBaseUrl?: string;
-	readonly hostTransport?: boolean;
-	readonly contentType: 'text' | 'json';
-	readonly initialHeight?: number;
-	readonly sandbox?: MarkdownCodeBlockEditorSandbox;
-}
+import { clampMarkdownEditorZoomPercent, codeBlockEditorPresentation, DEFAULT_MARKDOWN_EDITOR_ZOOM_PERCENT, MARKDOWN_EDITOR_ZOOM_STEP_PERCENT, markdownEditorHost, markdownEditorRenderer, mergeCodeBlockEditorPresentation, stepMarkdownEditorZoomDelta, type CodeBlockEditorProviderDefinition, type MarkdownEditorConfiguration, type ResolvedCodeBlockEditor } from './markdownEditorProtocol';
+import { createMarkdownEditorRpcConnection, MarkdownEditorRpcTransport } from './markdownEditorRpc';
+import { MarkdownEditorRename, renameApi } from './markdownEditorRename';
+import { completionApi, MarkdownEditorLanguageFeatures } from './markdownEditorLanguageFeatures';
+import { MarkdownEditorImagePaste } from './markdownEditorImagePaste';
+import { MarkdownEditorNavigation } from './markdownEditorNavigation';
+import { MarkdownEditorUndoGrouper } from './markdownEditorUndoGrouping';
+import { MarkdownPreviewConfiguration } from './previewConfig';
 
 export interface MarkdownCodeBlockEditorApiV1 {
 	getProvider(providerId: string): MarkdownCodeBlockEditorProviderApi | undefined;
@@ -60,6 +53,8 @@ interface MarkdownCodeBlockEditorProviderApi {
 		transport: MarkdownCodeBlockEditorHostTransport,
 		token: vscode.CancellationToken,
 	): vscode.ProviderResult<vscode.Disposable>;
+	/** Fires when {@link resolve} would return a different descriptor, for example after a setting changed. Open editors resolve again. */
+	readonly onDidChange?: vscode.Event<void>;
 }
 
 interface ProviderResolvedCodeBlockEditor {
@@ -70,6 +65,7 @@ interface ProviderResolvedCodeBlockEditor {
 	readonly cacheKey?: string;
 	readonly runtimeKey?: string;
 	readonly initialHeight?: number;
+	readonly presentation?: ResolvedCodeBlockEditor['presentation'];
 	readonly sandbox?: MarkdownCodeBlockEditorSandbox;
 }
 
@@ -80,29 +76,114 @@ interface MarkdownCodeBlockEditorHostTransport {
 	sendMessage(message: unknown): void;
 }
 
-export interface MarkdownEditorEdit {
-	readonly start: number;
-	readonly endExclusive: number;
-	readonly text: string;
-	/** The authoritative text baseline against which this edit was computed. */
-	readonly editEpoch: number;
-}
-
 /**
- * Authenticates messages sent from the extension host to one Markdown editor webview.
+ * Owns the private RPC connection for one webview, replacing it on each HTML reload.
  */
-class AuthenticatedWebview {
+class AuthenticatedWebview implements vscode.Disposable {
 
-	readonly #messageSecret = generateUuid();
+	#messageSecret = generateUuid();
+	#connection: HubRpcConnection<undefined>;
+	#handlers: InterfaceHandlers<typeof markdownEditorHost> | undefined;
+	readonly #onReady = new vscode.EventEmitter<void>();
+	readonly onReady = this.#onReady.event;
+	#ready = false;
+	#publishedReady = false;
+	#disposed = false;
+	readonly #onDidConnect: (connection: HubRpcConnection) => void;
 
-	constructor(readonly webview: vscode.Webview) { }
+	/** @param onDidConnect Receives each new connection, to sync the editor's content over it. */
+	constructor(readonly webview: vscode.Webview, readonly logger: ILogger, onDidConnect: (connection: HubRpcConnection) => void) {
+		this.#onDidConnect = onDidConnect;
+		this.#connection = this.#connect();
+	}
+
+	#connect(): HubRpcConnection<undefined> {
+		const connection = createMarkdownEditorRpcConnection(new MarkdownEditorRpcTransport(
+			this.#messageSecret,
+			message => this.webview.postMessage(message),
+			listener => this.webview.onDidReceiveMessage(listener),
+		), (operation, error) => {
+			if (!this.#disposed) {
+				this.logger.trace('Markdown editor RPC', operation, error);
+			}
+		});
+		this.#onDidConnect(connection);
+		return connection;
+	}
+
+	get renderer() {
+		return this.#connection.get(markdownEditorRenderer);
+	}
+
+	get ready(): boolean {
+		return this.#ready;
+	}
+
+	async whenReady(token: vscode.CancellationToken): Promise<void> {
+		if (this.#disposed || token.isCancellationRequested) {
+			throw new vscode.CancellationError();
+		}
+		if (this.#publishedReady) {
+			return;
+		}
+		const pending = Promise.withResolvers<void>();
+		const ready = this.onReady(() => {
+			if (this.#disposed) { pending.reject(new vscode.CancellationError()); } else { pending.resolve(); }
+		});
+		const cancel = token.onCancellationRequested(() => pending.reject(new vscode.CancellationError()));
+		try {
+			if (this.#disposed || token.isCancellationRequested) { pending.reject(new vscode.CancellationError()); }
+			else if (this.#publishedReady) { pending.resolve(); }
+			await pending.promise;
+		} finally {
+			ready.dispose();
+			cancel.dispose();
+		}
+	}
+
+	setHandlers(handlers: InterfaceHandlers<typeof markdownEditorHost>): void {
+		this.#handlers = handlers;
+		this.#connection.register(markdownEditorHost, handlers);
+	}
+
+	acceptReady(): void {
+		this.#ready = true;
+	}
+
+	publishReady(): void {
+		this.#publishedReady = true;
+		this.#onReady.fire();
+	}
+
+	reset(): void {
+		this.#ready = false;
+		this.#publishedReady = false;
+		this.#connection.close();
+		this.#messageSecret = generateUuid();
+		this.#connection = this.#connect();
+		if (this.#handlers) {
+			this.#connection.register(markdownEditorHost, this.#handlers);
+		}
+	}
 
 	get messageSecret(): string {
 		return this.#messageSecret;
 	}
 
-	postMessage(message: object): Thenable<boolean> {
-		return this.webview.postMessage({ ...message, messageSecret: this.#messageSecret });
+	report(operation: string, request: Promise<void> | void): void {
+		void request?.catch(error => {
+			if (!this.#disposed) {
+				this.logger.trace('Markdown editor RPC', operation, error);
+			}
+		});
+	}
+
+	dispose(): void {
+		this.#disposed = true;
+		this.#ready = false;
+		this.#connection.close();
+		this.#onReady.fire();
+		this.#onReady.dispose();
 	}
 }
 
@@ -189,12 +270,17 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 	readonly #linkOpener: MdLinkOpener;
 	readonly #contributions: MarkdownContributionProvider;
 	readonly #logger: ILogger;
-	readonly #tryOpenLink: (href: string) => Promise<boolean>;
+	readonly #tryOpenLink: (href: string, fromResource: vscode.Uri) => Promise<boolean>;
 	readonly #webviewPanels = new Map<vscode.WebviewPanel, AuthenticatedWebview>();
+	readonly #configurationUpdaters = new Map<vscode.WebviewPanel, { readonly document: vscode.TextDocument; readonly post: () => void }>();
+	#zoomDelta = 0;
+	readonly #navigation = new Map<vscode.WebviewPanel, MarkdownEditorNavigation>();
 	readonly #focusedWebviewPanels = new Set<vscode.WebviewPanel>();
 	readonly #providerApis = new Map<string, Promise<MarkdownCodeBlockEditorProviderApi | undefined>>();
 	readonly #resolvedCodeBlockEditors = new Map<string, Promise<ResolvedCodeBlockEditor | undefined>>();
 	readonly #resolvedCodeBlockEditorResources = new Set<string>();
+	readonly #providerApiListeners: vscode.Disposable[] = [];
+	readonly #onDidChangeCodeBlockEditorProvider = this._register(new vscode.EventEmitter<void>());
 
 	constructor(
 		extensionUri: vscode.Uri,
@@ -202,7 +288,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 		linkOpener: MdLinkOpener,
 		contributions: MarkdownContributionProvider,
 		logger: ILogger,
-		tryOpenLink: (href: string) => Promise<boolean>,
+		tryOpenLink: (href: string, fromResource: vscode.Uri) => Promise<boolean>,
 	) {
 		super();
 		this.#extensionUri = extensionUri;
@@ -215,6 +301,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 		this._register(new vscode.Disposable(() => {
 			void vscode.commands.executeCommand('setContext', 'markdownEditorFocus', false);
 		}));
+		this._register(new vscode.Disposable(() => disposeAll(this.#providerApiListeners.splice(0))));
 	}
 
 	public async resolveCustomTextEditor(
@@ -231,6 +318,18 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 		token: vscode.CancellationToken,
 	): Promise<void> {
 		await this.#resolveEditor(documents.modified, webviewPanel, token, documents.original);
+	}
+
+	public resolveCustomTextEditorNavigation(
+		_document: vscode.TextDocument,
+		webviewPanel: vscode.WebviewPanel,
+		token: vscode.CancellationToken,
+	): vscode.CustomTextEditorNavigation {
+		const navigation = this.#navigation.get(webviewPanel);
+		if (!navigation || token.isCancellationRequested) {
+			throw new vscode.CancellationError();
+		}
+		return navigation;
 	}
 
 	async #resolveEditor(document: vscode.TextDocument, webviewPanel: vscode.WebviewPanel, token: vscode.CancellationToken, originalDocument?: vscode.TextDocument): Promise<void> {
@@ -255,13 +354,116 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 		if (token.isCancellationRequested) {
 			return;
 		}
-		const webview = new AuthenticatedWebview(webviewPanel.webview);
+		const vsCodeDocument = vsCodeTextDocument(document);
+		const undoGrouper = new MarkdownEditorUndoGrouper();
+		let applyingEditorEdit = false;
+		let bufferedChanges: { readonly text: string; readonly change: DocumentTextChange }[] | undefined;
+		let replayTextOverride: string | undefined;
+		const onDidChangeText = new vscode.EventEmitter<DocumentTextChange>();
+		const forwardDocumentChange = vsCodeDocument.onDidChangeText(change => {
+			if (bufferedChanges) {
+				bufferedChanges.push({ text: vsCodeDocument.getText(), change });
+				return;
+			}
+			onDidChangeText.fire(change);
+		});
+		const replayChange = (text: string, change: DocumentTextChange): void => {
+			replayTextOverride = text;
+			try {
+				onDidChangeText.fire(change);
+			} finally {
+				replayTextOverride = undefined;
+			}
+		};
+		const syncedDocument: SyncedTextDocument = {
+			get version() { return vsCodeDocument.version; },
+			getText: () => replayTextOverride ?? vsCodeDocument.getText(),
+			applyEdits: async (version, edits) => {
+				if (document.isClosed || document.isReadonly || document.version !== version) {
+					undoGrouper.reset();
+					return false;
+				}
+				const deletedText = edits.length === 1 && edits[0].length > 0
+					? document.getText(new vscode.Range(document.positionAt(edits[0].offset), document.positionAt(edits[0].offset + edits[0].length)))
+					: '';
+				const steps = undoGrouper.planEdits(edits, deletedText);
+				const buffer: { readonly text: string; readonly change: DocumentTextChange }[] = [];
+				applyingEditorEdit = true;
+				bufferedChanges = buffer;
+				let applied = false;
+				try {
+					if (steps.length === 1) {
+						const edit = new vscode.WorkspaceEdit();
+						for (const { offset, length, newText } of steps[0].edits) {
+							edit.replace(document.uri, new vscode.Range(document.positionAt(offset), document.positionAt(offset + length)), newText);
+						}
+						applied = await vscode.workspace.applyEdit(edit, steps[0].metadata);
+					} else {
+						let pos = document.positionAt(edits[0].offset);
+						const workspaceSteps: vscode.WorkspaceEditUndoStep[] = steps.map(step => {
+							const edit = new vscode.WorkspaceEdit();
+							const insertion = step.edits[0];
+							edit.replace(document.uri, new vscode.Range(pos, pos), insertion.newText);
+							pos = advancePosition(pos, insertion.newText);
+							return { edit, metadata: step.metadata };
+						});
+						applied = await vscode.workspace.applyEditSequence(workspaceSteps);
+					}
+				} finally {
+					applyingEditorEdit = false;
+					bufferedChanges = undefined;
+				}
+
+				if (!applied) {
+					undoGrouper.reset();
+					for (const entry of buffer) {
+						replayChange(entry.text, entry.change);
+					}
+					return false;
+				}
+
+				for (const step of steps) {
+					step.commit();
+				}
+				// Our atomic write applied `steps.length` segments starting from `version`, so
+				// the first `steps.length` buffered change events belong to this write; coalesce
+				// them into one event for TextDocumentSync and replay any subsequent external edits.
+				const ourCount = Math.min(steps.length, buffer.length);
+				if (ourCount === 1) {
+					replayChange(buffer[0].text, buffer[0].change);
+				} else if (ourCount > 1) {
+					replayChange(buffer[ourCount - 1].text, {});
+				}
+				if (buffer.length > ourCount) {
+					undoGrouper.reset();
+					for (let i = ourCount; i < buffer.length; i++) {
+						replayChange(buffer[i].text, buffer[i].change);
+					}
+				}
+				return true;
+			},
+			onDidChangeText: onDidChangeText.event,
+		};
+		const sync = new TextDocumentSync(syncedDocument, { onError: (message, error) => this.#logger.trace('Markdown editor', message, error) });
+		webviewPanel.onDidDispose(() => {
+			undoGrouper.dispose();
+			forwardDocumentChange.dispose();
+			onDidChangeText.dispose();
+			vsCodeDocument.dispose();
+		});
+		const webview = new AuthenticatedWebview(webviewPanel.webview, this.#logger, connection => sync.connect(connection));
 		this.#webviewPanels.set(webviewPanel, webview);
 		const codeBlockEditorProviders = this.#loadCodeBlockEditorProviders(webviewPanel.webview);
-		this.#wireSingle(document, webviewPanel, originalDocument, codeBlockEditorProviders, webview);
+		this.#wireSingle(document, webviewPanel, originalDocument, codeBlockEditorProviders, webview, sync, undoGrouper, () => applyingEditorEdit);
 	}
 
-	#configureWebview(document: vscode.TextDocument, editorWebview: AuthenticatedWebview, editEpoch: number): void {
+	#getInitialReadonly(document: vscode.TextDocument): boolean {
+		const initialMode = vscode.workspace.getConfiguration('markdown.editor').get<'read' | 'edit'>('initialMode', 'read');
+		const remembered = this.#globalState.get<boolean>(MarkdownEditorProvider.#readonlyStateKey);
+		return getInitialMarkdownEditorMode(document, initialMode, remembered) === 'read';
+	}
+
+	#configureWebview(document: vscode.TextDocument, editorWebview: AuthenticatedWebview, text: string, readonly: boolean, documentReadonly: boolean): void {
 		const webview = editorWebview.webview;
 		const codeBlockEditorResourceRoots = vscode.workspace.isTrusted
 			? this.#contributions.contributions.codeBlockEditorProviders.map(provider => provider.extension.extensionUri)
@@ -272,7 +474,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 				includeWorkspaceResources: vscode.workspace.isTrusted,
 			}),
 		};
-		webview.html = this.#getHtml(document, webview, editorWebview.messageSecret, editEpoch);
+		webview.html = this.#getHtml(document, webview, editorWebview.messageSecret, text, readonly, documentReadonly);
 	}
 
 	#wireSingle(
@@ -281,10 +483,14 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 		originalDocument: vscode.TextDocument | undefined,
 		initialCodeBlockEditorProviders: Promise<readonly CodeBlockEditorProviderDefinition[]>,
 		editorWebview: AuthenticatedWebview,
+		sync: TextDocumentSync,
+		undoGrouper: MarkdownEditorUndoGrouper,
+		isApplyingEditorEdit: () => boolean,
 	): void {
-		let expectedWebviewContent: { readonly content: string; readonly epoch: number } | undefined;
-		let webviewText = document.getText();
 		let webviewReady = false;
+		let documentReadonly = document.isReadonly;
+		let userReadonly = this.#getInitialReadonly(document);
+		const isEffectiveReadonly = (): boolean => documentReadonly || userReadonly;
 		let codeBlockEditorProviders: readonly CodeBlockEditorProviderDefinition[] | undefined;
 		let contributionUpdate = 0;
 		const resolveCancellation = new vscode.CancellationTokenSource();
@@ -313,11 +519,10 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 			}
 			const state = new CodeBlockEditorHostTransportState(
 				runtimeKey,
-				message => editorWebview.postMessage({
-					type: 'codeBlockEditorHostTransportMessage',
+				message => editorWebview.report('Publish code block editor message', editorWebview.renderer.codeBlockEditorHostTransportMessage({
 					runtimeId,
 					message,
-				}),
+				})),
 			);
 			hostTransports.set(runtimeId, state);
 			void this.#initializeCodeBlockEditorHostTransport(contribution, state, resolveCancellation.token).then(initialized => {
@@ -331,241 +536,219 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 				disposeHostTransport(runtimeId, state);
 			});
 		};
-		async function postAuthoritativeUpdate(epoch = editQueue.invalidate()): Promise<void> {
-			const content = document.getText();
-			webviewText = content;
-			const accepted = await editorWebview.postMessage({
-				type: 'update',
-				content,
-				editEpoch: epoch,
-			});
-			if (!accepted) {
-				throw new Error('Markdown editor webview rejected authoritative update');
-			}
-		}
-		const editQueue = new RecoveringTaskQueue(
-			async (error, epoch) => {
-				this.#logger.trace('Markdown editor', 'Failed to apply edit; restoring authoritative document content', error);
-				await postAuthoritativeUpdate(epoch);
-			},
-			error => this.#logger.trace('Markdown editor', 'Failed to restore authoritative document content', error),
-		);
 		const richLinks = new MarkdownEditorRichLinkController(
 			document,
 			this.#linkOpener,
 			this.#logger,
-			message => editorWebview.postMessage(message),
+			params => editorWebview.renderer.richLinkPresentations(params),
 		);
-		const postCodeBlockEditorProviders = async (): Promise<void> => {
+		const postConfiguration = (): void => {
+			editorWebview.report('Update configuration', editorWebview.renderer.configurationChanged(getMarkdownEditorConfiguration(document, documentReadonly, this.#zoomDelta)));
+		};
+		this.#configurationUpdaters.set(webviewPanel, {
+			document,
+			post: () => {
+				if (editorWebview.ready) {
+					postConfiguration();
+				}
+			},
+		});
+		const postCodeBlockEditorProviders = (): void => {
 			if (webviewReady && codeBlockEditorProviders) {
-				await editorWebview.postMessage({ type: 'codeBlockEditorProviders', codeBlockEditorProviders });
+				editorWebview.renderer.codeBlockEditorProviders({ codeBlockEditorProviders });
 			}
 		};
 		const initialContributionUpdate = contributionUpdate;
-		void initialCodeBlockEditorProviders.then(async providers => {
+		void initialCodeBlockEditorProviders.then(providers => {
 			if (initialContributionUpdate !== contributionUpdate || resolveCancellation.token.isCancellationRequested) {
 				return;
 			}
 			codeBlockEditorProviders = providers;
-			await postCodeBlockEditorProviders();
+			postCodeBlockEditorProviders();
 		}).catch(error => {
 			if (!resolveCancellation.token.isCancellationRequested) {
 				this.#logger.trace('Markdown code block editor', 'Failed to initialize contributed editors', error);
 			}
 		});
 
-		const onMessage = editorWebview.webview.onDidReceiveMessage(async (message) => {
-			switch (message.type) {
-				case 'ready': {
-					webviewReady = true;
-					if (message.documentVersion !== document.version || message.editEpoch !== editQueue.epoch) {
-						await postAuthoritativeUpdate();
-					}
-					await postCodeBlockEditorProviders();
-					break;
-				}
-
-				case 'resolveCodeBlockEditor': {
-					const requestId = message.requestId;
-					const provider = typeof message.providerId === 'string'
-						? this.#contributions.contributions.codeBlockEditorProviders.find(candidate => candidate.id === message.providerId)
-						: undefined;
-					const descriptor = provider && typeof message.language === 'string'
-						? await this.#resolveCodeBlockEditor(provider, document.uri, message.language, editorWebview.webview)
-						: undefined;
-					if (resolveCancellation.token.isCancellationRequested) {
-						break;
-					}
-					await editorWebview.postMessage({
-						type: 'resolvedCodeBlockEditor',
-						requestId,
-						descriptor,
-					});
-					break;
-				}
-
-				case 'createCodeBlockEditorHostTransport': {
-					if (
-						typeof message.runtimeId === 'string'
-						&& typeof message.providerId === 'string'
-						&& typeof message.runtimeKey === 'string'
-					) {
-						createHostTransport(message.runtimeId, message.providerId, message.runtimeKey);
-					}
-					break;
-				}
-
-				case 'codeBlockEditorHostTransportMessage': {
-					if (typeof message.runtimeId === 'string') {
-						hostTransports.get(message.runtimeId)?.acceptMessage(message.message);
-					}
-					break;
-				}
-
-				case 'disposeCodeBlockEditorHostTransport': {
-					if (typeof message.runtimeId === 'string') {
-						disposeHostTransport(message.runtimeId);
-					}
-					break;
-				}
-
-				case 'codeBlockEditorDiagnostic': {
-					if (typeof message.message === 'string') {
-						this.#logger.trace('Markdown code block editor', message.message);
-					}
-					break;
-				}
-
-				case 'richLinkTargets': {
-					if (Array.isArray(message.hrefs)) {
-						richLinks.updateTargets(message.hrefs.filter((href: unknown): href is string => typeof href === 'string'));
-					}
-					break;
-				}
-
-				case 'editorFocusChanged': {
-					if (message.focused) {
-						this.#focusedWebviewPanels.add(webviewPanel);
-					} else {
-						this.#focusedWebviewPanels.delete(webviewPanel);
-					}
-					await this.#updateEditorFocusContext();
-					break;
-				}
-
-
-				case 'setReadonly': {
-					// Remember the edit/read-only choice as the global default for the
-					// next Markdown editor.
-					await this.#globalState.update(MarkdownEditorProvider.#readonlyStateKey, !!message.readonly);
-					break;
-				}
-				case 'history': {
-					// The TextDocument owns undo/redo, so route the chord to the built-in
-					// command; the active custom editor input scopes it to this resource's
-					// history, shared with the Edit menu and Command Palette. Drain any
-					// in-flight edit first and only act while this panel is active, so the
-					// chord cannot race a pending edit or land on a different document.
-					if (message.command === 'undo' || message.command === 'redo') {
-						await editQueue.drain();
-						if (webviewPanel.active) {
-							await vscode.commands.executeCommand(message.command);
-						}
-					}
-					break;
-				}
-				case 'openLink': {
-					if (typeof message.href !== 'string') {
-						break;
-					}
-					// Link targets resolve against the authoritative document. Drain
-					// accepted edits so the resolved line/column belongs to this epoch.
-					await editQueue.drain();
-					if (await this.#tryOpenLink(message.href)) {
-						break;
-					}
-					const target = await this.#linkOpener.resolveDocumentLink(message.href, document.uri);
-					if (message.href.includes('#')) {
-						const range = getInDocumentLinkTargetRange(document, target, webviewText);
-						if (range) {
-							await editorWebview.postMessage({ type: 'revealLinkTarget', ...range });
-							break;
-						}
-					}
-					await this.#linkOpener.openResolvedDocumentLink(message.href, document.uri, target);
-					break;
-				}
-				case 'edit': {
-					const messageEdit = readMarkdownEditorEdit(message);
-					if (!messageEdit) {
-						this.#logger.trace('Markdown editor', 'Ignored invalid edit message');
-						break;
-					}
-					if (messageEdit.editEpoch !== editQueue.epoch) {
-						this.#logger.trace('Markdown editor', `Ignored edit from stale epoch ${messageEdit.editEpoch}; current epoch is ${editQueue.epoch}`);
-						break;
-					}
-					await editQueue.enqueue(messageEdit.editEpoch, async () => {
-						const documentText = document.getText();
-						const computedEdit = computeMarkdownEditorEdit(document.uri, documentText, document.eol, webviewText, messageEdit);
-						if (!computedEdit) {
-							throw new Error(`Edit range ${messageEdit.start}-${messageEdit.endExclusive} is invalid for the current webview document`);
-						}
-						expectedWebviewContent = {
-							content: computedEdit.expectedDocumentText,
-							epoch: messageEdit.editEpoch,
-						};
-						const edit = new vscode.WorkspaceEdit();
-						edit.replace(
-							document.uri,
-							computedEdit.range,
-							computedEdit.replacementText,
-						);
-						try {
-							if (!await vscode.workspace.applyEdit(edit)) {
-								throw new Error('Workspace rejected Markdown editor edit');
-							}
-							if (messageEdit.editEpoch === editQueue.epoch) {
-								webviewText = computedEdit.nextWebviewText;
-							}
-						} finally {
-							expectedWebviewContent = undefined;
-						}
-					});
-					break;
-				}
+		// Workspace edits made by this panel's own handlers (rename, completions, media paste)
+		const applyPanelEdit = async (edit: vscode.WorkspaceEdit, metadata?: vscode.WorkspaceEditMetadata): Promise<boolean> => {
+			if (document.isClosed || document.isReadonly || isEffectiveReadonly() || !webviewPanel.active || resolveCancellation.token.isCancellationRequested) {
+				return false;
 			}
+			undoGrouper.reset();
+			return vscode.workspace.applyEdit(edit, metadata);
+		};
+		const rename = new MarkdownEditorRename(document, sync,
+			() => !isEffectiveReadonly() && webviewPanel.active && !resolveCancellation.token.isCancellationRequested,
+			{ ...renameApi, apply: applyPanelEdit });
+		const languageFeatures = new MarkdownEditorLanguageFeatures(document, sync,
+			() => !isEffectiveReadonly() && webviewPanel.active && !resolveCancellation.token.isCancellationRequested,
+			{ ...completionApi, apply: applyPanelEdit });
+		const imagePaste = new MarkdownEditorImagePaste(document, sync,
+			() => !isEffectiveReadonly() && webviewPanel.active && !resolveCancellation.token.isCancellationRequested,
+			request => editorWebview.renderer.readClipboardMedia(request),
+			applyPanelEdit);
+		const navigation = new MarkdownEditorNavigation(document, sync,
+			() => editorWebview.renderer, token => editorWebview.whenReady(token));
+		this.#navigation.set(webviewPanel, navigation);
+		const diagnosticsChanged = (): void => {
+			if (webviewReady && !resolveCancellation.token.isCancellationRequested) {
+				void editorWebview.renderer.diagnosticsChanged({}).catch(error =>
+					this.#logger.trace('Markdown editor', 'Failed to refresh diagnostics', error));
+			}
+		};
+		const diagnosticListener = vscode.languages.onDidChangeDiagnostics(event => {
+			if (event.uris.some(uri => uri.toString() === document.uri.toString())) { diagnosticsChanged(); }
+		});
+		editorWebview.setHandlers({
+			selectionChanged: message => navigation.acceptSelection(message),
+			undoEditHint: message => undoGrouper.acceptHint(
+				message,
+				(version, offset, assoc) => sync.trackFromEditor(version, offset, assoc),
+				sync.text !== document.getText(),
+			),
+			getDiagnostics: () => languageFeatures.diagnostics(),
+			completions: message => languageFeatures.completions(message),
+			acceptCompletion: message => languageFeatures.accept(message),
+			cancelCompletions: message => languageFeatures.cancel(message.requestId),
+			pasteImages: message => imagePaste.paste(message),
+			prepareRename: message => rename.prepare(message),
+			rename: message => rename.rename(message),
+			cancelRename: message => rename.cancel(message.requestId),
+			ready: async (_message, _context, { signal }) => {
+				richLinks.clear();
+				webviewReady = true;
+				editorWebview.acceptReady();
+				signal.throwIfAborted();
+				editorWebview.publishReady();
+				postConfiguration();
+				postCodeBlockEditorProviders();
+				diagnosticsChanged();
+			},
+
+			resolveCodeBlockEditor: async (message, _context, { signal }) => {
+				const provider = this.#contributions.contributions.codeBlockEditorProviders.find(candidate => candidate.id === message.providerId);
+				const descriptor = provider
+					? await this.#resolveCodeBlockEditor(provider, document.uri, message.language, editorWebview.webview)
+					: undefined;
+				signal.throwIfAborted();
+				return { descriptor };
+			},
+
+			createCodeBlockEditorHostTransport: message => {
+				createHostTransport(message.runtimeId, message.providerId, message.runtimeKey);
+			},
+
+			codeBlockEditorHostTransportMessage: message => {
+				hostTransports.get(message.runtimeId)?.acceptMessage(message.message);
+			},
+
+			disposeCodeBlockEditorHostTransport: message => {
+				disposeHostTransport(message.runtimeId);
+			},
+
+			codeBlockEditorDiagnostic: message => {
+				this.#logger.trace('Markdown code block editor', message.message);
+			},
+
+			richLinkSubscriptions: message => {
+				richLinks.updateSubscriptions(message);
+			},
+
+			editorFocusChanged: async message => {
+				if (message.focused) {
+					this.#focusedWebviewPanels.add(webviewPanel);
+				} else {
+					this.#focusedWebviewPanels.delete(webviewPanel);
+					undoGrouper.reset();
+				}
+				await this.#updateEditorFocusContext();
+			},
+
+			setReadonly: async message => {
+				if (documentReadonly) {
+					return;
+				}
+				userReadonly = message.readonly;
+				await this.#globalState.update(MarkdownEditorProvider.#readonlyStateKey, message.readonly);
+			},
+			history: async (message, _context, { signal }) => {
+				if (documentReadonly) {
+					return;
+				}
+				// The TextDocument owns undo/redo, so route the chord to the built-in
+				// command; the active custom editor input scopes it to this resource's
+				// history, shared with the Edit menu and Command Palette. Write the
+				// editor's changes first and only act while this panel is active, so the
+				// chord cannot race a pending edit or land on a different document.
+				await sync.drain();
+				undoGrouper.reset(true);
+				signal.throwIfAborted();
+				if (!documentReadonly && webviewPanel.active && !resolveCancellation.token.isCancellationRequested) {
+					await vscode.commands.executeCommand(message.command);
+				}
+			},
+			openLink: async (message, _context, { signal }) => {
+				// Link targets resolve against the document. Write the editor's
+				// changes first so the resolved line/column matches the editor text.
+				await sync.drain();
+				signal.throwIfAborted();
+				if (await this.#tryOpenLink(message.href, document.uri)) {
+					return;
+				}
+				signal.throwIfAborted();
+				const target = await this.#linkOpener.resolveDocumentLink(message.href, document.uri);
+				signal.throwIfAborted();
+				if (!message.openToSide && message.href.includes('#')) {
+					const range = getInDocumentLinkTargetRange(document, target, sync.text);
+					const version = sync.version;
+					if (range && version) {
+						await editorWebview.renderer.revealLinkTarget({ ...range, version });
+						return;
+					}
+				}
+				const viewColumn = message.openToSide ? vscode.ViewColumn.Beside : undefined;
+				await this.#linkOpener.openResolvedDocumentLink(message.href, document.uri, target, viewColumn);
+			},
+			highlight: async ({ source, languageId }) => vscode.languages.computeFullSyntaxHighlighting(source, languageId),
 		});
 
+		let lineBreak = vsCodeLineBreak(document);
 		const onDocumentChange = vscode.workspace.onDidChangeTextDocument((e) => {
-			if (e.document.uri.toString() !== document.uri.toString()) {
-				return;
+			if (e.document.uri.toString() === document.uri.toString() && e.contentChanges.length > 0) {
+				if (!isApplyingEditorEdit()) {
+					undoGrouper.reset();
+				}
+				diagnosticsChanged();
+				if (vsCodeLineBreak(document) !== lineBreak) {
+					lineBreak = vsCodeLineBreak(document);
+					if (editorWebview.ready) {
+						postConfiguration();
+					}
+				}
 			}
-			if (
-				e.document.getText() === expectedWebviewContent?.content
-				&& expectedWebviewContent.epoch === editQueue.epoch
-			) {
-				expectedWebviewContent = undefined;
-				return;
-			}
-			expectedWebviewContent = undefined;
-			void postAuthoritativeUpdate().catch(error =>
-				this.#logger.trace('Markdown editor', 'Failed to publish authoritative document change', error));
 		});
 
 		const highlight = this.#wireHighlight(editorWebview);
-		const quickDiff = originalDocument
-			? this.#wireDocumentDiff(originalDocument, document, editorWebview)
+		const documentDiff = originalDocument
+			? this.#wireDocumentDiff(originalDocument, document, editorWebview, sync)
 			: undefined;
 		const reloadWebview = (): void => {
+			undoGrouper.reset(true);
+			navigation.reset();
+			richLinks.clear();
+			imagePaste.dispose();
+			rename.cancel();
+			languageFeatures.cancel();
 			webviewReady = false;
-			void editQueue.enqueueBarrier(async epoch => {
-				disposeHostTransports();
-				expectedWebviewContent = undefined;
-				webviewText = document.getText();
-				this.#configureWebview(document, editorWebview, epoch);
-				await refreshCodeBlockEditorProviders(true, true);
-			});
+			if (resolveCancellation.token.isCancellationRequested) {
+				return;
+			}
+			disposeHostTransports();
+			editorWebview.reset();
+			this.#configureWebview(document, editorWebview, sync.text, userReadonly, documentReadonly);
+			void refreshCodeBlockEditorProviders(true, true);
 		};
 		const onDidGrantWorkspaceTrust = vscode.workspace.onDidGrantWorkspaceTrust(() => {
 			reloadWebview();
@@ -586,10 +769,13 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 				return;
 			}
 			codeBlockEditorProviders = updatedCodeBlockEditorProviders;
-			await postCodeBlockEditorProviders();
+			postCodeBlockEditorProviders();
 		};
 		const onContributionsChanged = this.#contributions.onContributionsChanged(() => {
 			void refreshCodeBlockEditorProviders(true, false);
+		});
+		const onDidChangeCodeBlockEditorProvider = this.#onDidChangeCodeBlockEditorProvider.event(() => {
+			void refreshCodeBlockEditorProviders(false, true);
 		});
 		const invalidateResourceCache = (resources: readonly vscode.Uri[]): void => {
 			const resourceKeys = resources.map(resource => resource.toString());
@@ -605,52 +791,92 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 		const onDidDeleteFiles = vscode.workspace.onDidDeleteFiles(event => invalidateResourceCache(event.files));
 		const onDidRenameFiles = vscode.workspace.onDidRenameFiles(event => invalidateResourceCache(
 			event.files.flatMap(file => [file.oldUri, file.newUri])));
+		const onDidChangeReadonly = vscode.workspace.onDidChangeTextDocumentReadonly(changedDocument => {
+			if (changedDocument.uri.toString() !== document.uri.toString() || documentReadonly === changedDocument.isReadonly) {
+				return;
+			}
+			documentReadonly = changedDocument.isReadonly;
+			if (editorWebview.ready) {
+				postConfiguration();
+			}
+		});
 		const onDidChangeViewState = webviewPanel.onDidChangeViewState(() => this.#updateEditorFocusContext());
-		const onDidChangeRichLinksConfiguration = vscode.workspace.onDidChangeConfiguration(event => {
+		const onDidChangeConfiguration = vscode.workspace.onDidChangeConfiguration(event => {
 			if (event.affectsConfiguration('markdown.experimental.richLinks.enabled', document.uri)) {
-				richLinks.updateTargets([]);
 				reloadWebview();
+			}
+			if (editorWebview.ready && markdownEditorConfigurationSettings.some(setting => event.affectsConfiguration(setting, document.uri))) {
+				postConfiguration();
 			}
 		});
 		const onDidChangeLinkPresentationRules = vscode.window.onDidChangeLinkPresentationRules(() => {
-			richLinks.updateTargets([]);
 			reloadWebview();
 		});
 
-		this.#configureWebview(document, editorWebview, editQueue.epoch);
+		this.#configureWebview(document, editorWebview, sync.text, userReadonly, documentReadonly);
 
 		webviewPanel.onDidDispose(() => {
+			navigation.dispose();
+			this.#navigation.delete(webviewPanel);
+			imagePaste.dispose();
+			rename.cancel();
+			languageFeatures.cancel();
+			diagnosticListener.dispose();
 			contributionUpdate++;
 			resolveCancellation.cancel();
 			resolveCancellation.dispose();
 			disposeHostTransports();
 			this.#webviewPanels.delete(webviewPanel);
+			this.#configurationUpdaters.delete(webviewPanel);
 			this.#focusedWebviewPanels.delete(webviewPanel);
 			this.#updateEditorFocusContext();
-			onMessage.dispose();
+			editorWebview.dispose();
+			sync.dispose();
 			onDocumentChange.dispose();
 			highlight.dispose();
-			quickDiff?.dispose();
+			documentDiff?.dispose();
 			onDidGrantWorkspaceTrust.dispose();
 			onContributionsChanged.dispose();
+			onDidChangeCodeBlockEditorProvider.dispose();
 			onDidSaveTextDocument.dispose();
 			onDidCreateFiles.dispose();
 			onDidDeleteFiles.dispose();
 			onDidRenameFiles.dispose();
+			onDidChangeReadonly.dispose();
 			onDidChangeViewState.dispose();
-			onDidChangeRichLinksConfiguration.dispose();
+			onDidChangeConfiguration.dispose();
 			onDidChangeLinkPresentationRules.dispose();
 			richLinks.dispose();
 		});
 	}
 
 	public async executeCommand(command: string): Promise<void> {
-		const activeWebview = Array.from(this.#webviewPanels).find(([panel]) => panel.active)?.[1];
-		if (!activeWebview) {
+		const activeEntry = Array.from(this.#webviewPanels).find(([panel]) => panel.active);
+		if (!activeEntry) {
 			this.#logger.trace('Markdown editor command', `Ignored ${command} because no Markdown editor is active`);
 			return;
 		}
-		await activeWebview.postMessage({ type: 'command', command });
+		const [activePanel, activeWebview] = activeEntry;
+		if (command === 'markdown.editor.zoomIn' || command === 'markdown.editor.zoomOut' || command === 'markdown.editor.resetZoom') {
+			const activeUri = this.#configurationUpdaters.get(activePanel)?.document.uri;
+			const configured = this.#getConfiguredZoom(activeUri);
+			const nextDelta = command === 'markdown.editor.resetZoom'
+				? 0
+				: stepMarkdownEditorZoomDelta(
+					configured,
+					this.#zoomDelta,
+					command === 'markdown.editor.zoomIn' ? MARKDOWN_EDITOR_ZOOM_STEP_PERCENT : -MARKDOWN_EDITOR_ZOOM_STEP_PERCENT,
+				);
+			if (nextDelta === this.#zoomDelta) {
+				return;
+			}
+			this.#zoomDelta = nextDelta;
+			for (const updater of this.#configurationUpdaters.values()) {
+				updater.post();
+			}
+			return;
+		}
+		await activeWebview.renderer.command({ command });
 	}
 
 	async #updateEditorFocusContext(): Promise<void> {
@@ -689,6 +915,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 							resourceBaseUrl: getCodeBlockEditorResourceBaseUrl(webview, provider.source.resource),
 							contentType: provider.contentType,
 							initialHeight: provider.initialHeight,
+							presentation: provider.presentation,
 							sandbox: provider.sandbox,
 						},
 					},
@@ -807,6 +1034,9 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 					this.#logger.trace('Markdown code block editor', `Extension ${contribution.extension.id} did not return provider ${contribution.providerId}`);
 					return undefined;
 				}
+				if (provider.onDidChange) {
+					this.#providerApiListeners.push(provider.onDidChange(() => this.#onDidChangeCodeBlockEditorProvider.fire()));
+				}
 				return provider;
 			})();
 			this.#providerApis.set(contribution.id, cached);
@@ -851,6 +1081,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 			hostTransport: hasHostTransport && contribution.source.kind === 'exportApi' && contribution.source.apiVersion >= 2,
 			contentType: value.contentType ?? contribution.contentType,
 			initialHeight: value.initialHeight ?? contribution.initialHeight,
+			presentation: mergeCodeBlockEditorPresentation(contribution.presentation, value.presentation),
 			sandbox: intersectSandbox(contribution.sandbox, value.sandbox),
 		};
 	}
@@ -870,36 +1101,40 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 	}
 
 	#clearCodeBlockEditorCaches(): void {
+		disposeAll(this.#providerApiListeners.splice(0));
 		this.#providerApis.clear();
 		this.#resolvedCodeBlockEditors.clear();
 		this.#resolvedCodeBlockEditorResources.clear();
 	}
 
-	#wireDocumentDiff(originalDocument: vscode.TextDocument, modifiedDocument: vscode.TextDocument, editorWebview: AuthenticatedWebview): vscode.Disposable {
-		const webview = editorWebview.webview;
+	#wireDocumentDiff(originalDocument: vscode.TextDocument, modifiedDocument: vscode.TextDocument, editorWebview: AuthenticatedWebview, sync: TextDocumentSync): vscode.Disposable {
 		const lineDiffProvider = new MarkdownPreviewLineDiffProvider(originalDocument, modifiedDocument);
 		const postMarkers = async () => {
-			const originalVersion = originalDocument.version;
-			const modifiedVersion = modifiedDocument.version;
-			const changes = await lineDiffProvider.getChangedLineRanges();
-			if (originalVersion !== originalDocument.version || modifiedVersion !== modifiedDocument.version) {
+			if (!editorWebview.ready) {
 				return;
 			}
-			editorWebview.postMessage({ type: 'gutterMarkers', markers: lineRangesToGutterMarkers(modifiedDocument, changes) });
+			await sync.drain();
+			const originalVersion = originalDocument.version;
+			const modifiedVersion = modifiedDocument.version;
+			const revision = sync.revision;
+			const changes = await lineDiffProvider.getChangedLineRanges();
+			const version = sync.version;
+			// Typing in the meantime may not be in the document yet; its write triggers a new publication.
+			if (originalVersion !== originalDocument.version || modifiedVersion !== modifiedDocument.version || revision !== sync.revision || !version) {
+				return;
+			}
+			editorWebview.renderer.gutterMarkers({ version, markers: lineRangesToGutterMarkers(modifiedDocument, changes) });
 		};
 
-		const onMessage = webview.onDidReceiveMessage(message => {
-			if (message.type === 'ready') {
-				void postMarkers();
-			}
-		});
+		const publishMarkers = () => editorWebview.report('Publish document diff', postMarkers());
+		const onReady = editorWebview.onReady(publishMarkers);
 		const onDocumentChange = vscode.workspace.onDidChangeTextDocument(event => {
 			if (event.document.uri.toString() === originalDocument.uri.toString() || event.document.uri.toString() === modifiedDocument.uri.toString()) {
-				void postMarkers();
+				publishMarkers();
 			}
 		});
 
-		return vscode.Disposable.from(onMessage, onDocumentChange);
+		return vscode.Disposable.from(onReady, onDocumentChange);
 	}
 
 	/**
@@ -908,43 +1143,29 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 	 * it directly. Also forwards theme changes so the webview can re-highlight.
 	 */
 	#wireHighlight(editorWebview: AuthenticatedWebview): vscode.Disposable {
-		const webview = editorWebview.webview;
-		const onMessage = webview.onDidReceiveMessage(async (message) => {
-			if (message.type !== 'highlight') {
-				return;
+		return vscode.languages.onDidChangeSyntaxHighlighting(() => {
+			if (editorWebview.ready) {
+				editorWebview.report('Refresh highlighting', editorWebview.renderer.highlightThemeChanged({}));
 			}
-			const result = await vscode.languages.computeFullSyntaxHighlighting(message.source, message.languageId);
-			editorWebview.postMessage({
-				type: 'highlightResult',
-				requestId: message.requestId,
-				tokens: result.tokens,
-				colorMap: result.colorMap,
-			});
 		});
-
-		const onThemeChange = vscode.languages.onDidChangeSyntaxHighlighting(() => {
-			editorWebview.postMessage({ type: 'highlightThemeChanged' });
-		});
-
-		return vscode.Disposable.from(onMessage, onThemeChange);
 	}
 
-	#getHtml(document: vscode.TextDocument, webview: vscode.Webview, messageSecret: string, editEpoch: number): string {
+	#getHtml(document: vscode.TextDocument, webview: vscode.Webview, messageSecret: string, text: string, readonly: boolean, documentReadonly: boolean): string {
 		const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.#mediaRoot, 'editor.js'));
 		const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.#mediaRoot, 'editor.css'));
 		const baseUri = webview.asWebviewUri(document.uri);
 		const nonce = getNonce();
 		const initialState = encodeWebviewInitialState({
-			content: document.getText(),
-			documentVersion: document.version,
-			editEpoch,
-			readonly: this.#globalState.get(MarkdownEditorProvider.#readonlyStateKey, true),
+			...getMarkdownEditorConfiguration(document, documentReadonly, this.#zoomDelta),
+			content: text,
+			readonly,
+			readonlyMessage: vscode.l10n.t("Cannot edit in read-only editor"),
 			richLinksEnabled: vscode.workspace.getConfiguration('markdown').get<boolean>('experimental.richLinks.enabled', true),
 			linkPresentationRules: vscode.window.linkPresentationRules.map(rule => ({
 				id: rule.id,
 				source: rule.uriPattern.source,
 				flags: rule.uriPattern.flags,
-				kind: rule.kind === 'chat' ? 'session' : rule.kind,
+				kind: rule.kind === 'chat' || rule.kind === 'session' ? 'resource' : rule.kind,
 			})),
 		});
 
@@ -970,6 +1191,49 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 </body>
 </html>`;
 	}
+	#getConfiguredZoom(resource?: vscode.Uri): number {
+		const config = vscode.workspace.getConfiguration('markdown.editor', resource);
+		return clampMarkdownEditorZoomPercent(config.get<number>('zoom', DEFAULT_MARKDOWN_EDITOR_ZOOM_PERCENT));
+	}
+}
+
+const markdownEditorConfigurationSettings: readonly string[] = [
+	'markdown.editor.highlightActiveBlock',
+	'markdown.editor.renderWhitespace',
+	'markdown.editor.zoom',
+	'markdown.preview.fontFamily',
+	'markdown.preview.fontSize',
+	'markdown.preview.lineHeight',
+];
+
+export function getMarkdownEditorConfiguration(document: vscode.TextDocument, documentReadonly: boolean, zoomDelta = 0): MarkdownEditorConfiguration {
+	const config = vscode.workspace.getConfiguration('markdown.editor', document.uri);
+	const previewConfig = vscode.workspace.getConfiguration('markdown.preview', document.uri);
+	const rawFontSize = previewConfig.get<unknown>('fontSize');
+	const rawLineHeight = previewConfig.get<unknown>('lineHeight');
+	const { fontFamily, fontSize, lineHeight } = MarkdownPreviewConfiguration.getForResource(document.uri);
+	return {
+		highlightActiveBlock: config.get<boolean>('highlightActiveBlock', true),
+		renderWhitespace: config.get<boolean>('renderWhitespace', false),
+		lineBreak: vsCodeLineBreak(document),
+		zoomPercent: clampMarkdownEditorZoomPercent(config.get<number>('zoom', DEFAULT_MARKDOWN_EDITOR_ZOOM_PERCENT) + zoomDelta),
+		documentReadonly,
+		fontFamily: typeof fontFamily === 'string' && fontFamily.trim().length > 0 ? fontFamily : undefined,
+		fontSize: isFiniteNumber(rawFontSize) && Number.isFinite(fontSize) ? fontSize : undefined,
+		lineHeight: isFiniteNumber(rawLineHeight) && Number.isFinite(lineHeight) ? lineHeight : undefined,
+	};
+}
+
+function isFiniteNumber(value: unknown): value is number {
+	return typeof value === 'number' && Number.isFinite(value);
+}
+
+function advancePosition(pos: vscode.Position, text: string): vscode.Position {
+	const lines = text.split(/\r\n|\r|\n/);
+	if (lines.length === 1) {
+		return new vscode.Position(pos.line, pos.character + lines[0].length);
+	}
+	return new vscode.Position(pos.line + lines.length - 1, lines[lines.length - 1].length);
 }
 
 function codeBlockEditorDefinitionsEqual(
@@ -995,6 +1259,7 @@ function resolvedCodeBlockEditorsEqual(a: ResolvedCodeBlockEditor, b: ResolvedCo
 		&& a.hostTransport === b.hostTransport
 		&& a.contentType === b.contentType
 		&& a.initialHeight === b.initialHeight
+		&& codeBlockEditorPresentationEqual(a.presentation, b.presentation)
 		&& a.sandbox?.forms === b.sandbox?.forms
 		&& a.sandbox?.downloads === b.sandbox?.downloads
 		&& a.sandbox?.pointerLock === b.sandbox?.pointerLock
@@ -1037,7 +1302,8 @@ function isMarkdownCodeBlockEditorApi(value: unknown): value is MarkdownCodeBloc
 function isMarkdownCodeBlockEditorProviderApi(value: unknown): value is MarkdownCodeBlockEditorProviderApi {
 	return typeof value === 'object'
 		&& value !== null
-		&& typeof (value as Record<string, unknown>).resolve === 'function';
+		&& typeof (value as Record<string, unknown>).resolve === 'function'
+		&& ['undefined', 'function'].includes(typeof (value as Record<string, unknown>).onDidChange);
 }
 
 function isProviderResolvedCodeBlockEditor(value: unknown): value is ProviderResolvedCodeBlockEditor {
@@ -1050,6 +1316,7 @@ function isProviderResolvedCodeBlockEditor(value: unknown): value is ProviderRes
 		|| (descriptor.cacheKey !== undefined && typeof descriptor.cacheKey !== 'string')
 		|| (descriptor.runtimeKey !== undefined && (typeof descriptor.runtimeKey !== 'string' || descriptor.runtimeKey.length === 0 || descriptor.runtimeKey.length > 256))
 		|| (descriptor.initialHeight !== undefined && (!Number.isFinite(descriptor.initialHeight) || (descriptor.initialHeight as number) <= 0))
+		|| (descriptor.presentation !== undefined && !codeBlockEditorPresentation.safeParse(descriptor.presentation).success)
 		|| !isSandbox(descriptor.sandbox)
 		|| !descriptor.content
 		|| typeof descriptor.content !== 'object'
@@ -1114,59 +1381,6 @@ function getNonce(): string {
 		text += possible.charAt(Math.floor(Math.random() * possible.length));
 	}
 	return text;
-}
-
-export function readMarkdownEditorEdit(message: unknown): MarkdownEditorEdit | undefined {
-	if (typeof message !== 'object' || message === null) {
-		return undefined;
-	}
-	const candidate = message as { readonly start?: unknown; readonly endExclusive?: unknown; readonly text?: unknown; readonly editEpoch?: unknown };
-	if (
-		typeof candidate.start !== 'number' || !Number.isInteger(candidate.start) || candidate.start < 0
-		|| typeof candidate.endExclusive !== 'number' || !Number.isInteger(candidate.endExclusive) || candidate.endExclusive < candidate.start
-		|| typeof candidate.text !== 'string'
-		|| typeof candidate.editEpoch !== 'number' || !Number.isInteger(candidate.editEpoch) || candidate.editEpoch < 0
-	) {
-		return undefined;
-	}
-	return {
-		start: candidate.start,
-		endExclusive: candidate.endExclusive,
-		text: candidate.text,
-		editEpoch: candidate.editEpoch,
-	};
-}
-
-export function computeMarkdownEditorEdit(
-	resource: vscode.Uri,
-	documentText: string,
-	documentEol: vscode.EndOfLine,
-	webviewText: string,
-	edit: MarkdownEditorEdit,
-): { readonly range: vscode.Range; readonly replacementText: string; readonly expectedDocumentText: string; readonly nextWebviewText: string } | undefined {
-	if (edit.endExclusive > webviewText.length) {
-		return undefined;
-	}
-	const webviewDocument = TextDocument.create(resource.toString(), 'markdown', 0, webviewText);
-	const start = webviewDocument.positionAt(edit.start);
-	const end = webviewDocument.positionAt(edit.endExclusive);
-	const document = TextDocument.create(resource.toString(), 'markdown', 0, documentText);
-	if (start.line >= document.lineCount || end.line >= document.lineCount) {
-		return undefined;
-	}
-	const range = new vscode.Range(start.line, start.character, end.line, end.character);
-	const replacementText = normalizeEol(edit.text, documentEol);
-	return {
-		range,
-		replacementText,
-		expectedDocumentText: documentText.slice(0, document.offsetAt(start)) + replacementText + documentText.slice(document.offsetAt(end)),
-		nextWebviewText: webviewText.slice(0, edit.start) + edit.text + webviewText.slice(edit.endExclusive),
-	};
-}
-
-function normalizeEol(value: string, eol: vscode.EndOfLine): string {
-	const lineEnding = eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
-	return value.replace(/\r\n|\r|\n/g, lineEnding);
 }
 
 export function getInDocumentLinkTargetRange(

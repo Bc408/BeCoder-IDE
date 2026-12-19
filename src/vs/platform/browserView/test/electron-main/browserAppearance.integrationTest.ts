@@ -10,6 +10,7 @@ import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import type { BrowserView } from '../../electron-main/browserView.js';
+import { BrowserViewDialogs } from '../../electron-main/browserViewDialogs.js';
 import { BrowserViewDebugger } from '../../electron-main/browserViewDebugger.js';
 import { BrowserViewEmulator } from '../../electron-main/browserViewEmulator.js';
 
@@ -27,8 +28,8 @@ suite('Browser automatic dark appearance', () => {
 			height: 320,
 			webPreferences: { offscreen: true, backgroundThrottling: false, partition: generateUuid() }
 		});
-		const browser = upcastPartial<BrowserView>({ webContents: window.webContents });
-		debuggerConnection = store.add(new BrowserViewDebugger(browser, new NullLogService()));
+		const browser = upcastPartial<BrowserView>({ webContents: window.webContents, dialogs: store.add(new BrowserViewDialogs()) });
+		debuggerConnection = store.add(new BrowserViewDebugger(browser));
 		Object.assign(browser, { debugger: debuggerConnection });
 		emulator = store.add(new BrowserViewEmulator(browser, new NullLogService()));
 	});

@@ -17,6 +17,7 @@ import { DisposableStore, toDisposable } from '../../../base/common/lifecycle.js
 import { workbenchInstantiationService } from './workbenchTestServices.js';
 import { NotificationsCenter } from '../../browser/parts/notifications/notificationsCenter.js';
 import { Action, ActionRunner } from '../../../base/common/actions.js';
+import { IOpenerService } from '../../../platform/opener/common/opener.js';
 
 suite('NotificationsList row height', () => {
 	suiteSetup(() => {
@@ -120,6 +121,61 @@ suite('NotificationRenderer', () => {
 	});
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('primary buttons expose and track disabled actions without invoking or closing the notification', () => {
+		const container = document.createElement('div');
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		const renderer = instantiationService.createInstance(NotificationRenderer, store.add(new ActionRunner()));
+		const template = renderer.renderTemplate(container);
+		store.add(toDisposable(() => renderer.disposeTemplate(template)));
+		let invoked = 0;
+		let closed = false;
+		const action = store.add(new Action('cancel', 'Cancel', undefined, false, () => { invoked++; }));
+		const notification = NotificationViewItem.create({
+			severity: Severity.Info, message: 'Exporting', actions: { primary: [action] },
+		}, { global: NotificationsFilter.OFF, sources: new Map() })!;
+		store.add(toDisposable(() => notification.close()));
+		store.add(notification.onDidClose(() => { closed = true; }));
+		notification.expand();
+		renderer.renderElement(notification, 0, template);
+		const button = template.buttonsContainer.querySelector<HTMLElement>('.monaco-button');
+		assert.ok(button);
+		const initialDisabled = button.getAttribute('aria-disabled');
+		action.enabled = true;
+		const enabled = button.getAttribute('aria-disabled');
+		action.enabled = false;
+		button.click();
+		button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
+		assert.deepStrictEqual({
+			initialDisabled, enabled, finalDisabled: button.getAttribute('aria-disabled'),
+			invoked, closed,
+		}, { initialDisabled: 'true', enabled: 'false', finalDisabled: 'true', invoked: 0, closed: false });
+	});
+
+	test('only current notification links respond to clicks, Enter and Space', () => {
+		const opened: string[] = [];
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		instantiationService.stub(IOpenerService, {
+			open: async resource => {
+				opened.push(resource.toString());
+				return true;
+			}
+		});
+		const renderer = instantiationService.createInstance(NotificationRenderer, store.add(new ActionRunner()));
+		const template = renderer.renderTemplate(document.createElement('div'));
+		store.add(toDisposable(() => renderer.disposeTemplate(template)));
+		const notification = NotificationViewItem.create({ severity: Severity.Info, message: '[Logs](command:first)' }, { global: NotificationsFilter.OFF, sources: new Map() })!;
+		store.add(toDisposable(() => notification.close()));
+		renderer.renderElement(notification, 0, template);
+		const oldLink = template.message.querySelector('a')!;
+		notification.updateMessage('[Logs](command:second)');
+		oldLink.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
+		const link = template.message.querySelector('a')!;
+		link.click();
+		link.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
+		link.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', keyCode: 32, bubbles: true }));
+		assert.deepStrictEqual(opened, ['command:second', 'command:second', 'command:second']);
+	});
 
 	test('releases replaced notification action view items', () => {
 		const container = document.createElement('div');

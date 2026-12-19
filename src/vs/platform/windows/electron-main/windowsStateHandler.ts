@@ -7,6 +7,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import electron from 'electron';
+import { Event } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { restoreBeaconWindowSelection, IBeaconWindowSelection } from '../../beacon/common/beaconContext.js';
 import { isMacintosh } from '../../../base/common/platform.js';
@@ -70,7 +71,8 @@ export class WindowsStateHandler extends Disposable {
 		@IStateService private readonly stateService: IStateService,
 		@ILifecycleMainService private readonly lifecycleMainService: ILifecycleMainService,
 		@ILogService private readonly logService: ILogService,
-		@IConfigurationService private readonly configurationService: IConfigurationService
+		@IConfigurationService private readonly configurationService: IConfigurationService,
+		private readonly app: Event.NodeEventEmitter = electron.app
 	) {
 		super();
 
@@ -84,11 +86,11 @@ export class WindowsStateHandler extends Disposable {
 		// When a window looses focus, save all windows state. This allows to
 		// prevent loss of window-state data when OS is restarted without properly
 		// shutting down the application (https://github.com/microsoft/vscode/issues/87171)
-		electron.app.on('browser-window-blur', () => {
+		this._register(Event.fromNodeEventEmitter<void>(this.app, 'browser-window-blur', () => undefined)(() => {
 			if (!this.shuttingDown) {
 				this.saveWindowsState();
 			}
-		});
+		}));
 
 		// Handle various lifecycle events around windows
 		this._register(this.lifecycleMainService.onBeforeCloseWindow(window => this.onBeforeCloseWindow(window)));
@@ -242,6 +244,11 @@ export class WindowsStateHandler extends Disposable {
 		// Any non extension host window with same workspace or folder
 		else if (!window.isExtensionDevelopmentHost && window.openedWorkspace) {
 			this._state.openedWindows.forEach(openedWindow => {
+				// Separate windows can share an editor folder. A close must not overwrite another slot's state.
+				if (openedWindow.beaconSelection && openedWindow.beaconSelection.slot !== state.beaconSelection?.slot) {
+					return;
+				}
+
 				const sameWorkspace = isWorkspaceIdentifier(window.openedWorkspace) && openedWindow.workspace?.id === window.openedWorkspace.id;
 				const sameFolder = isSingleFolderWorkspaceIdentifier(window.openedWorkspace) && openedWindow.folderUri && extUriBiasedIgnorePathCase.isEqual(openedWindow.folderUri, window.openedWorkspace.uri);
 
@@ -306,43 +313,48 @@ export class WindowsStateHandler extends Disposable {
 			if (configuration.beaconSelection) {
 				const slot = configuration.beaconSelection.slot;
 				const state = [...this.state.openedWindows, ...(this.state.lastActiveWindow ? [this.state.lastActiveWindow] : [])].find(window => window.beaconSelection?.slot === slot);
-				if (state) { return state.uiState; }
+				if (state) { return { ...state.uiState }; }
 			}
+
+			// An unmatched slot can borrow geometry, but pinning belongs to the restored window only.
+			const geometry = (state: IWindowState): IWindowUIState => state.beaconSelection && state.beaconSelection.slot !== configuration.beaconSelection?.slot
+				? { ...state.uiState, alwaysOnTop: undefined }
+				: { ...state.uiState };
 
 			// extension development host Window - load from stored settings if any
 			if (!!configuration.extensionDevelopmentPath && this.state.lastPluginDevelopmentHostWindow) {
-				return this.state.lastPluginDevelopmentHostWindow.uiState;
+				return geometry(this.state.lastPluginDevelopmentHostWindow);
 			}
 
 			// Known Workspace - load from stored settings
 			const workspace = configuration.workspace;
 			if (isWorkspaceIdentifier(workspace)) {
-				const stateForWorkspace = this.state.openedWindows.filter(openedWindow => openedWindow.workspace && openedWindow.workspace.id === workspace.id).map(openedWindow => openedWindow.uiState);
-				if (stateForWorkspace.length) {
-					return stateForWorkspace[0];
+				const stateForWorkspace = this.state.openedWindows.find(openedWindow => openedWindow.workspace && openedWindow.workspace.id === workspace.id);
+				if (stateForWorkspace) {
+					return geometry(stateForWorkspace);
 				}
 			}
 
 			// Known Folder - load from stored settings
 			if (isSingleFolderWorkspaceIdentifier(workspace)) {
-				const stateForFolder = this.state.openedWindows.filter(openedWindow => openedWindow.folderUri && extUriBiasedIgnorePathCase.isEqual(openedWindow.folderUri, workspace.uri)).map(openedWindow => openedWindow.uiState);
-				if (stateForFolder.length) {
-					return stateForFolder[0];
+				const stateForFolder = this.state.openedWindows.find(openedWindow => openedWindow.folderUri && extUriBiasedIgnorePathCase.isEqual(openedWindow.folderUri, workspace.uri));
+				if (stateForFolder) {
+					return geometry(stateForFolder);
 				}
 			}
 
 			// Empty windows with backups
 			else if (configuration.backupPath) {
-				const stateForEmptyWindow = this.state.openedWindows.filter(openedWindow => openedWindow.backupPath === configuration.backupPath).map(openedWindow => openedWindow.uiState);
-				if (stateForEmptyWindow.length) {
-					return stateForEmptyWindow[0];
+				const stateForEmptyWindow = this.state.openedWindows.find(openedWindow => openedWindow.backupPath === configuration.backupPath);
+				if (stateForEmptyWindow) {
+					return geometry(stateForEmptyWindow);
 				}
 			}
 
 			// First Window
 			const lastActiveState = this.lastClosedState || this.state.lastActiveWindow;
 			if (!lastActive && lastActiveState) {
-				return lastActiveState.uiState;
+				return geometry(lastActiveState);
 			}
 		}
 
@@ -403,7 +415,8 @@ export class WindowsStateHandler extends Disposable {
 				} else {
 					state = {
 						...lastActiveState,
-						zoomLevel: undefined // do not inherit zoom level
+						zoomLevel: undefined, // do not inherit zoom level or pinning from another window
+						alwaysOnTop: undefined
 					};
 				}
 

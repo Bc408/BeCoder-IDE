@@ -178,6 +178,12 @@ export interface IConfigurationPropertySchema extends IJSONSchema {
 	included?: boolean;
 
 	/**
+	 * Keep this setting visible in the Settings editor even when it has a deprecation message and is not configured.
+	 * Defaults to false; use for advance deprecation warnings.
+	 */
+	deprecationMessageShowInSettings?: boolean;
+
+	/**
 	 * List of tags associated to the property.
 	 *  - A tag can be used for filtering
 	 *  - Use `experimental` tag for marking the setting as experimental.
@@ -234,6 +240,9 @@ export interface IConfigurationPropertySchema extends IJSONSchema {
 	 */
 	policyReference?: IPolicyReference;
 
+	/** Explains an effective policy value and the saved value it overrides in Settings UI and JSON. */
+	policyValueDescription?: (policyValue: unknown, configuredValue: unknown) => string;
+
 	/**
 	 * When specified, this setting's default value can always be overwritten by
 	 * an experiment.
@@ -250,6 +259,15 @@ export interface IConfigurationPropertySchema extends IJSONSchema {
 		 * The name of the experiment. By default, this is `config.${settingId}`
 		 */
 		name?: string;
+
+		/**
+		 * For object settings: when `true`, each key's default value is assigned by its own treatment,
+		 * `${name}.${key}`, instead of the whole default value by one treatment, so that separate experiments
+		 * can control separate keys. Treatments can't be enumerated, so a key's treatment is only resolved
+		 * once the key has been requested, and the mode applies to each key separately. Values that users set
+		 * for a key still win over its experiment value.
+		 */
+		keyed?: boolean;
 	};
 
 }
@@ -280,6 +298,14 @@ export type ConfigurationDefaultSource = IExtensionInfo | string;
  */
 export function getConfigurationExperimentName(key: string, experiment: { readonly name?: string } | undefined): string {
 	return experiment?.name ?? `config.${key}`;
+}
+
+/**
+ * The treatment through which an experiment assigns the default value of one key of a keyed
+ * experiment-controlled object setting, see {@link IConfigurationPropertySchema.experiment}.
+ */
+export function getConfigurationKeyExperimentName(key: string, experiment: { readonly name?: string } | undefined, objectKey: string): string {
+	return `${getConfigurationExperimentName(key, experiment)}.${objectKey}`;
 }
 
 export function isConfigurationDefaultSourceEquals(a: ConfigurationDefaultSource | undefined, b: ConfigurationDefaultSource | undefined): boolean {
@@ -348,6 +374,8 @@ class ConfigurationRegistry extends Disposable implements IConfigurationRegistry
 	private readonly configurationProperties: IStringDictionary<IRegisteredConfigurationPropertySchema>;
 	private readonly policyConfigurations: Map<PolicyName, string>;
 	private readonly policyReferenceConfigurations: Map<PolicyName, Set<string>>;
+	// Hidden settings are removed from the public schema. Preserve their declaring node and identity.
+	private readonly excludedByNode = new WeakMap<IConfigurationNode, Map<string, IRegisteredConfigurationPropertySchema>>();
 	private readonly excludedConfigurationProperties: IStringDictionary<IRegisteredConfigurationPropertySchema>;
 	private readonly resourceLanguageSettingsSchema: IJSONSchema;
 	private readonly overrideIdentifiers = new Set<string>();
@@ -459,10 +487,13 @@ class ConfigurationRegistry extends Disposable implements IConfigurationRegistry
 					}
 
 					configurationDefaultOverridesForKey.configurationDefaultOverrideValue = newDefaultOverride;
-					const property = this.configurationProperties[key];
+					const excludedProperty = this.excludedConfigurationProperties[key];
+					const property = this.configurationProperties[key] ?? (excludedProperty?.experiment ? excludedProperty : undefined);
 					if (property) {
 						this.updatePropertyDefaultValue(key, property);
-						this.updateSchema(key, property);
+						if (property.included !== false) {
+							this.updateSchema(key, property);
+						}
 					}
 				}
 
@@ -524,10 +555,13 @@ class ConfigurationRegistry extends Disposable implements IConfigurationRegistry
 						configurationDefaultOverrideValue = this.mergeDefaultConfigurationsForConfigurationProperty(key, configurationDefaultOverride.value, configurationDefaultOverride.source, configurationDefaultOverrideValue);
 					}
 					configurationDefaultOverridesForKey.configurationDefaultOverrideValue = configurationDefaultOverrideValue;
-					const property = this.configurationProperties[key];
+					const excludedProperty = this.excludedConfigurationProperties[key];
+					const property = this.configurationProperties[key] ?? (excludedProperty?.experiment ? excludedProperty : undefined);
 					if (property) {
 						this.updatePropertyDefaultValue(key, property);
-						this.updateSchema(key, property);
+						if (property.included !== false) {
+							this.updateSchema(key, property);
+						}
 					}
 				}
 				bucket.add(key);
@@ -598,7 +632,8 @@ class ConfigurationRegistry extends Disposable implements IConfigurationRegistry
 	}
 
 	private mergeDefaultConfigurationsForConfigurationProperty(propertyKey: string, value: unknown, valuesSource: ConfigurationDefaultSource | undefined, existingDefaultOverride: IConfigurationDefaultOverrideValue | undefined): IConfigurationDefaultOverrideValue | undefined {
-		const property = this.configurationProperties[propertyKey];
+		const excludedProperty = this.excludedConfigurationProperties[propertyKey];
+		const property = this.configurationProperties[propertyKey] ?? (excludedProperty?.experiment ? excludedProperty : undefined);
 		const existingDefaultValue = existingDefaultOverride?.value ?? property?.defaultDefaultValue;
 		let source: ConfigurationDefaultValueSource | undefined = valuesSource;
 
@@ -686,23 +721,30 @@ class ConfigurationRegistry extends Disposable implements IConfigurationRegistry
 		const deregisterConfiguration = (configuration: IConfigurationNode) => {
 			if (configuration.properties) {
 				for (const key in configuration.properties) {
-					bucket.add(key);
 					const property = this.configurationProperties[key];
-					if (property?.policy?.name) {
-						this.policyConfigurations.delete(property.policy.name);
+					if (!property || property !== configuration.properties[key]) {
+						continue;
 					}
-					if (property?.policyReference?.name) {
-						const refs = this.policyReferenceConfigurations.get(property.policyReference.name);
-						if (refs) {
-							refs.delete(key);
-							if (refs.size === 0) {
-								this.policyReferenceConfigurations.delete(property.policyReference.name);
-							}
-						}
-					}
+					bucket.add(key);
 					delete this.configurationProperties[key];
-					this.removeFromSchema(key, configuration.properties[key]);
+					this.removePolicyConfiguration(key, property);
+					this.removeFromSchema(key, property);
 				}
+			}
+			const excluded = this.excludedByNode.get(configuration);
+			if (excluded) {
+				for (const [key, property] of excluded) {
+					if (this.excludedConfigurationProperties[key] === property) {
+						bucket.add(key);
+						delete this.excludedConfigurationProperties[key];
+						this.removePolicyConfiguration(key, property);
+					}
+					// Re-registering the same node must restore hidden declarations to their original owner.
+					property.default = property.defaultDefaultValue;
+					configuration.properties ??= {};
+					configuration.properties[key] ??= property;
+				}
+				this.excludedByNode.delete(configuration);
 			}
 			configuration.allOf?.forEach(node => deregisterConfiguration(node));
 		};
@@ -761,25 +803,40 @@ class ConfigurationRegistry extends Disposable implements IConfigurationRegistry
 				const policyReferenceName = properties[key].policyReference?.name;
 
 				if (excluded) {
-					this.excludedConfigurationProperties[key] = properties[key];
+					const previous = this.excludedConfigurationProperties[key];
+					this.excludedConfigurationProperties[key] = property;
+					if (previous) {
+						this.removePolicyConfiguration(key, previous);
+					}
+					let hidden = this.excludedByNode.get(configuration);
+					if (!hidden) {
+						hidden = new Map();
+						this.excludedByNode.set(configuration, hidden);
+					}
+					hidden.set(key, property);
 					if (policyName) {
 						this.policyConfigurations.set(policyName, key);
-						bucket.add(key);
 					}
 					if (policyReferenceName) {
 						this.addPolicyReferenceConfiguration(policyReferenceName, key);
+					}
+					if (policyName || policyReferenceName || property.experiment || previous) {
 						bucket.add(key);
 					}
 					delete properties[key];
 				} else {
 					bucket.add(key);
+					const previous = this.configurationProperties[key];
+					this.configurationProperties[key] = property;
+					if (previous) {
+						this.removePolicyConfiguration(key, previous);
+					}
 					if (policyName) {
 						this.policyConfigurations.set(policyName, key);
 					}
 					if (policyReferenceName) {
 						this.addPolicyReferenceConfiguration(policyReferenceName, key);
 					}
-					this.configurationProperties[key] = properties[key];
 					if (!properties[key].deprecationMessage && properties[key].markdownDeprecationMessage) {
 						// If not set, default deprecationMessage to the markdown source
 						properties[key].deprecationMessage = properties[key].markdownDeprecationMessage;
@@ -793,6 +850,23 @@ class ConfigurationRegistry extends Disposable implements IConfigurationRegistry
 		if (subNodes) {
 			for (const node of subNodes) {
 				this.validateAndRegisterProperties(node, validate, extensionInfo, restrictedProperties, scope, bucket);
+			}
+		}
+	}
+
+	private removePolicyConfiguration(key: string, property: IRegisteredConfigurationPropertySchema): void {
+		const visible = this.configurationProperties[key];
+		const hidden = this.excludedConfigurationProperties[key];
+		const owner = property.policy?.name;
+		if (owner && this.policyConfigurations.get(owner) === key && visible?.policy?.name !== owner && hidden?.policy?.name !== owner) {
+			this.policyConfigurations.delete(owner);
+		}
+		const reference = property.policyReference?.name;
+		if (reference && visible?.policyReference?.name !== reference && hidden?.policyReference?.name !== reference) {
+			const refs = this.policyReferenceConfigurations.get(reference);
+			refs?.delete(key);
+			if (refs?.size === 0) {
+				this.policyReferenceConfigurations.delete(reference);
 			}
 		}
 	}

@@ -160,5 +160,8 @@
   },
   "dependencies": {
     "dom-to-image-even-more": "^1.0.4"
+  },
+  "allowScripts": {
+    "core-js@2.6.11": false
   }
 }

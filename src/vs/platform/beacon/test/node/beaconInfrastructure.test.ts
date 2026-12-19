@@ -407,7 +407,9 @@ suite('Beacon window context and conversation ownership', () => {
 	test('runtime occupancy is independent of persistence, window ownership and Beacon own busy', async () => fixture(async root => {
 		const { service } = coordinator();
 		try {
+			assert.strictEqual(service.canRestartUnattended(1), false, 'unknown window');
 			const first = await service.beginRuntimeActivity(1); const second = await service.beginRuntimeActivity(1);
+			assert.strictEqual(service.canRestartUnattended(1), false);
 			assert.equal((await service.getContext(1)).runtimeBusy, true);
 			assert.equal((await service.getContext(2)).runtimeBusy, false);
 			await assert.rejects(service.selectWorkspace(1, root), /busy/);
@@ -426,6 +428,7 @@ suite('Beacon window context and conversation ownership', () => {
 			await service.endRuntimeActivity(1, blackout);
 			assert.equal((await service.getContext(1)).runtimeBusy, true);
 			await service.endRuntimeActivity(1, replacement);
+			assert.strictEqual(service.canRestartUnattended(1), true);
 			assert.equal((await service.getContext(1)).runtimeBusy, false);
 		} finally { await service.dispose(); }
 	}));

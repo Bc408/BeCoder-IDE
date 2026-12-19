@@ -100,6 +100,52 @@ suite('AuthenticationService', () => {
 			assert.deepEqual(result, { id: provider.id, label: provider.label });
 		});
 
+		test('rejects a duplicate provider without replacing or disposing the owner', () => {
+			const source = disposables.add(new Emitter<AuthenticationSessionsChangeEvent>());
+			const owner = createProvider({ onDidChangeSessions: source.event });
+			const changes: string[] = [];
+			disposables.add(authenticationService.onDidChangeSessions(e => changes.push(e.label)));
+			authenticationService.registerAuthenticationProvider(owner.id, owner);
+			const duplicate = createProvider({ label: 'Second', onDidChangeSessions: Event.None });
+			assert.throws(() => authenticationService.registerAuthenticationProvider(duplicate.id, duplicate), /already been registered/);
+			assert.strictEqual(authenticationService.getProvider(owner.id), owner);
+			source.fire({ added: [], changed: [], removed: [] });
+			assert.deepStrictEqual(changes, [owner.label]);
+		});
+
+		test('a failed subscription leaves the id available and emits no registration', () => {
+			const registrations: string[] = [];
+			disposables.add(authenticationService.onDidRegisterAuthenticationProvider(e => registrations.push(e.label)));
+			const broken = createProvider({ onDidChangeSessions: () => { throw new Error('subscription failed'); } });
+			assert.throws(() => authenticationService.registerAuthenticationProvider(broken.id, broken), /subscription failed/);
+			assert.strictEqual(authenticationService.isAuthenticationProviderRegistered(broken.id), false);
+			const replacement = createProvider({ label: 'Retry', onDidChangeSessions: Event.None });
+			authenticationService.registerAuthenticationProvider(replacement.id, replacement);
+			assert.deepStrictEqual(registrations, [replacement.label]);
+		});
+
+		test('a replacement registered during removal keeps its own listener until unregistered', () => {
+			const first = createProvider({ onDidChangeSessions: Event.None });
+			const source = disposables.add(new Emitter<AuthenticationSessionsChangeEvent>());
+			const next = createProvider({ label: 'Replacement', onDidChangeSessions: source.event });
+			const removed: string[] = [];
+			const changed: string[] = [];
+			disposables.add(authenticationService.onDidUnregisterAuthenticationProvider(e => {
+				removed.push(e.label);
+				if (e.label === first.label) {
+					authenticationService.registerAuthenticationProvider(next.id, next);
+				}
+			}));
+			disposables.add(authenticationService.onDidChangeSessions(e => changed.push(e.label)));
+			authenticationService.registerAuthenticationProvider(first.id, first);
+			authenticationService.unregisterAuthenticationProvider(first.id);
+			source.fire({ added: [], changed: [], removed: [] });
+			authenticationService.unregisterAuthenticationProvider(next.id);
+			authenticationService.unregisterAuthenticationProvider(next.id);
+			source.fire({ added: [], changed: [], removed: [] });
+			assert.deepStrictEqual({ removed, changed }, { removed: [first.label, next.label], changed: [next.label] });
+		});
+
 		test('getProviderIds', () => {
 			const provider1 = createProvider({
 				id: 'provider1',

@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { IUnattendedRestartService } from '../../../services/lifecycle/common/unattendedRestart.js';
 import { BrowserViewCommandId, BrowserViewStorageScope, IBrowserViewOpenOptions, IBrowserViewOwner, IBrowserViewService, IBrowserViewState, ipcBrowserViewChannelName } from '../../../../platform/browserView/common/browserView.js';
 import { IBrowserViewWorkbenchService, IBrowserViewModel, BrowserViewModel, IBrowserEditorViewState } from '../common/browserView.js';
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
@@ -11,13 +12,15 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { IWorkspaceContextService, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
-import { Disposable } from '../../../../base/common/lifecycle.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
+import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ACTIVE_GROUP, AUX_WINDOW_GROUP, IEditorService, PreferredGroup, SIDE_GROUP, USE_MODAL_EDITOR_SETTING, UseModalEditorMode } from '../../../services/editor/common/editorService.js';
+import { getWindowById } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IWorkspaceTrustEnablementService, IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { BrowserEditorInput } from '../common/browserEditorInput.js';
-import { IEditorGroup, IEditorGroupsService, preferredSideBySideGroupDirection } from '../../../services/editor/common/editorGroupsService.js';
+import { GroupsOrder, IEditorGroup, IEditorGroupsService, preferredSideBySideGroupDirection } from '../../../services/editor/common/editorGroupsService.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { findGroup } from '../../../services/editor/common/editorGroupFinder.js';
 import { Schemas } from '../../../../base/common/network.js';
@@ -78,11 +81,18 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 		@IWorkspaceTrustEnablementService private readonly workspaceTrustEnablementService: IWorkspaceTrustEnablementService,
 		@ILogService private readonly logService: ILogService,
 		@IThemeService private readonly themeService: IThemeService,
+		@IUnattendedRestartService unattendedRestartService: IUnattendedRestartService,
 	) {
 		super();
 		const channel = mainProcessService.getChannel(ipcBrowserViewChannelName);
 		this._browserViewService = ProxyChannel.toService<IBrowserViewService>(channel);
 		this._mainWindowId = mainWindow.vscodeWindowId;
+
+		// A restart reloads every live page, which loses its state (e.g. form input or an ephemeral login)
+		this._register(unattendedRestartService.registerParticipant({
+			check: () => this._known.size > 0 ? 'browser.livePage' : undefined
+		}));
+
 		const invalidateStorageContext = () => {
 			// Dispatch invalidation before notifying consumers; no old Lanqiao report may follow.
 			void this._browserViewService.cancelLanqiaoOperations(this._mainWindowId).catch(() => undefined);
@@ -133,7 +143,43 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 		return this._known;
 	}
 
-	async getPreferredGroup(preferredGroup?: PreferredGroup): Promise<PreferredGroup | undefined> {
+	async getPreferredGroup(preferredGroup?: PreferredGroup, sourceWindowId?: number): Promise<PreferredGroup | undefined> {
+		// Link requests carry the originating window, which may no longer be focused.
+		if (sourceWindowId !== undefined && (preferredGroup === undefined || preferredGroup === ACTIVE_GROUP || preferredGroup === SIDE_GROUP)) {
+			const sourceWindow = getWindowById(sourceWindowId);
+			if (!sourceWindow) {
+				throw new CancellationError();
+			}
+			const part = this.editorGroupsService.getPart(sourceWindow.window.document.body);
+			const source = part.activeGroup;
+			if (source.windowId !== sourceWindowId) {
+				throw new CancellationError();
+			}
+			if (preferredGroup !== SIDE_GROUP) {
+				const placement = this.configurationService.getValue<BrowserNewTabPlacement>(BrowserNewTabPlacementSettingId);
+				if (placement === 'window') {
+					return this._getOrCreateDedicatedGroup(placement);
+				}
+				if (placement !== 'sideGroup') {
+					const unlocked = !source.isLocked ? source : part.getGroups(GroupsOrder.MOST_RECENTLY_ACTIVE).find(group => !group.isLocked);
+					if (unlocked) {
+						return unlocked;
+					}
+				}
+			}
+			if (part.supportsSplitting === false) {
+				throw new CancellationError();
+			}
+			const direction = preferredSideBySideGroupDirection(this.configurationService);
+			const adjacent = this.editorGroupsService.findGroup({ direction }, source);
+			if (adjacent && adjacent.windowId === sourceWindowId && (!adjacent.isLocked || adjacent.editors.some(editor => editor instanceof BrowserEditorInput))) {
+				return adjacent;
+			}
+			const group = this.editorGroupsService.addGroup(source, direction);
+			group.lock(true);
+			return group;
+		}
+
 		// "Open to side" requests are routed into the dedicated side group.
 		if (preferredGroup === SIDE_GROUP) {
 			return this._getOrCreateDedicatedGroup('sideGroup');
@@ -257,6 +303,58 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 		return this._known.get(id)!;
 	}
 
+	async createDuplicate(source: BrowserEditorInput): Promise<BrowserEditorInput> {
+		const model = source.model;
+		const url = source.duplicateUrl;
+		if (!model || url === undefined || model.owner.mainWindowId !== this._mainWindowId || this._known.get(source.id) !== source) {
+			throw new CancellationError();
+		}
+
+		// Do not allow a trust, workspace or document switch (including A → B → A)
+		// to revive a request that began in a different context.
+		const listeners = new DisposableStore();
+		let invalidated = false;
+		const invalidate = () => { invalidated = true; };
+		listeners.add(this.onDidChangeStorageScope(invalidate));
+		listeners.add(model.onWillNavigate(invalidate));
+		listeners.add(model.onDidNavigate(invalidate));
+		listeners.add(model.onWillDispose(invalidate));
+		const current = () => !invalidated && this._known.get(source.id) === source && source.model === model && source.duplicateUrl === url;
+		const scope = model.storageScope;
+		try {
+			const allowedScope = await this.resolveStorageScope();
+			if (!current() || (scope !== BrowserViewStorageScope.Ephemeral && scope !== allowedScope)) {
+				throw new CancellationError();
+			}
+			const id = generateUuid();
+			const owner = this._getDefaultOwner();
+			const state = await this._browserViewService.getOrCreateBrowserView(id, {
+				owner, duplicateFrom: source.id, sessionOptions: { scope }, initialState: { url },
+			});
+			try {
+				if (!current() || state.storageScope !== scope) {
+					throw new CancellationError();
+				}
+				this._createModel(id, owner, state);
+				const duplicate = this._known.get(id);
+				if (!duplicate || !current()) {
+					throw new CancellationError();
+				}
+				return duplicate;
+			} catch (error) {
+				const orphan = this._known.get(id);
+				if (orphan) {
+					orphan.dispose(true);
+				} else {
+					await this._browserViewService.destroyBrowserView(id);
+				}
+				throw error;
+			}
+		} finally {
+			listeners.dispose();
+		}
+	}
+
 	async clearGlobalStorage(): Promise<void> {
 		return this._browserViewService.clearGlobalStorage();
 	}
@@ -271,11 +369,10 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 	}
 
 	async resolveStorageScope(): Promise<BrowserViewStorageScope> {
+		await this.workspaceTrustManagementService.workspaceTrustInitialized;
 		let dataStorage = this.configurationService.getValue<BrowserViewStorageScope | 'default'>(
 			'workbench.browser.dataStorage'
 		) ?? 'default';
-
-		await this.workspaceTrustManagementService.workspaceTrustInitialized;
 
 		const isWorkspaceUntrusted =
 			this.workspaceContextService.getWorkbenchState() !== WorkbenchState.EMPTY &&
@@ -298,7 +395,9 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 	private async _initializeExistingViews(): Promise<void> {
 		const views = await this._browserViewService.getBrowserViews(this._mainWindowId);
 		for (const info of views) {
-			this._createModel(info.id, info.owner, info.state);
+			if (!this._store.isDisposed && info.owner.mainWindowId === this._mainWindowId) {
+				this._createModel(info.id, info.owner, info.state);
+			}
 		}
 	}
 
@@ -382,7 +481,7 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 		const keybindings: { [commandId: string]: string } = Object.create(null);
 		for (const commandId of browserViewContextMenuCommands) {
 			const binding = this.keybindingService.lookupKeybinding(commandId);
-			const accelerator = binding?.getElectronAccelerator();
+			const accelerator = binding?.getElectronMenuAccelerator();
 			if (accelerator) {
 				keybindings[commandId] = accelerator;
 			}

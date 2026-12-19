@@ -15,6 +15,10 @@ import { arch } from '../../../base/common/process.js';
 import { TelemetryTrustedValue } from '../../telemetry/common/telemetryUtils.js';
 import { isString } from '../../../base/common/types.js';
 
+export function isProtectedExtensionId(extensionId: string, protectedExtensions: readonly string[] | undefined): boolean {
+	return protectedExtensions?.some(protectedExtension => protectedExtension.toLowerCase() === extensionId.toLowerCase()) ?? false;
+}
+
 export function areSameExtensions(a: IExtensionIdentifier, b: IExtensionIdentifier): boolean {
 	if (a.uuid && b.uuid) {
 		return a.uuid === b.uuid;

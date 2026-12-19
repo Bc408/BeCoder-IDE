@@ -11,8 +11,11 @@ import { ReadableStreamEvents, newWriteableStream } from '../../../base/common/s
 import { URI } from '../../../base/common/uri.js';
 import { FileChangeType, IFileDeleteOptions, IFileOverwriteOptions, FileSystemProviderCapabilities, FileSystemProviderErrorCode, FileType, IFileWriteOptions, IFileChange, IFileSystemProviderWithFileReadWriteCapability, IStat, IWatchOptions, createFileSystemProviderError, IFileSystemProviderWithOpenReadWriteCloseCapability, IFileOpenOptions, IFileSystemProviderWithFileAtomicDeleteCapability, IFileSystemProviderWithFileAtomicReadCapability, IFileSystemProviderWithFileAtomicWriteCapability, IFileSystemProviderWithFileReadStreamCapability, isFileOpenForWriteOptions } from './files.js';
 
+let entryId = 0;
+
 class File implements IStat {
 
+	entryVersion = String(++entryId);
 	readonly type: FileType.File;
 	readonly ctime: number;
 	mtime: number;
@@ -32,6 +35,7 @@ class File implements IStat {
 
 class Directory implements IStat {
 
+	readonly entryVersion = String(++entryId);
 	readonly type: FileType.Directory;
 	readonly ctime: number;
 	mtime: number;
@@ -65,13 +69,14 @@ export class InMemoryFileSystemProvider extends Disposable implements
 	private _onDidChangeCapabilities = this._register(new Emitter<void>());
 	readonly onDidChangeCapabilities = this._onDidChangeCapabilities.event;
 
-	private _capabilities = FileSystemProviderCapabilities.FileReadWrite | FileSystemProviderCapabilities.FileOpenReadWriteClose | FileSystemProviderCapabilities.FileAppend | FileSystemProviderCapabilities.PathCaseSensitive;
+	private static readonly writableCapabilities = FileSystemProviderCapabilities.FileReadWrite | FileSystemProviderCapabilities.FileOpenReadWriteClose | FileSystemProviderCapabilities.FileAppend | FileSystemProviderCapabilities.PathCaseSensitive | FileSystemProviderCapabilities.FileExclusiveCreate | FileSystemProviderCapabilities.FileRenameNoReplace;
+	private _capabilities = InMemoryFileSystemProvider.writableCapabilities;
 	get capabilities(): FileSystemProviderCapabilities { return this._capabilities; }
 
 	setReadOnly(readonly: boolean) {
 		const isReadonly = !!(this._capabilities & FileSystemProviderCapabilities.Readonly);
 		if (readonly !== isReadonly) {
-			this._capabilities = FileSystemProviderCapabilities.FileReadWrite | FileSystemProviderCapabilities.FileAppend | FileSystemProviderCapabilities.PathCaseSensitive | (readonly ? FileSystemProviderCapabilities.Readonly : 0);
+			this._capabilities = readonly ? FileSystemProviderCapabilities.FileReadWrite | FileSystemProviderCapabilities.FileAppend | FileSystemProviderCapabilities.PathCaseSensitive | FileSystemProviderCapabilities.Readonly : InMemoryFileSystemProvider.writableCapabilities;
 			this._onDidChangeCapabilities.fire();
 		}
 	}
@@ -128,6 +133,7 @@ export class InMemoryFileSystemProvider extends Disposable implements
 			parent.entries.set(basename, entry);
 			this._fireSoon({ type: FileChangeType.ADDED, resource });
 		}
+		entry.entryVersion = String(++entryId);
 		entry.mtime = Date.now();
 
 		if (opts.append) {
@@ -150,6 +156,10 @@ export class InMemoryFileSystemProvider extends Disposable implements
 		let file = this._lookup(resource, true);
 		const write = isFileOpenForWriteOptions(opts);
 		const append = write && !!opts.append;
+
+		if (file && write && opts.exclusive) {
+			throw createFileSystemProviderError('file exists already', FileSystemProviderErrorCode.FileExists);
+		}
 
 		if (!file) {
 			if (!write) {
@@ -222,6 +232,7 @@ export class InMemoryFileSystemProvider extends Disposable implements
 			fdData.file.data = newData;
 		}
 
+		fdData.file.entryVersion = String(++entryId);
 		fdData.file.data.set(toWrite.buffer, writePos);
 		return Promise.resolve(toWrite.byteLength);
 	}
@@ -253,6 +264,13 @@ export class InMemoryFileSystemProvider extends Disposable implements
 		const dirname = resources.dirname(resource);
 		const basename = resources.basename(resource);
 		const parent = this._lookupAsDirectory(dirname, false);
+		const entry = parent.entries.get(basename);
+		if (opts.expectedVersion !== undefined && opts.expectedVersion !== entry?.entryVersion) {
+			throw createFileSystemProviderError('entry changed before deletion', FileSystemProviderErrorCode.Unavailable);
+		}
+		if (!opts.recursive && entry instanceof Directory && entry.entries.size) {
+			throw createFileSystemProviderError('directory is not empty', FileSystemProviderErrorCode.Unknown);
+		}
 		if (parent.entries.delete(basename)) {
 			parent.mtime = Date.now();
 			parent.size -= 1;

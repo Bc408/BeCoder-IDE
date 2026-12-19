@@ -3,14 +3,16 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { joinPath } from '../../../../base/common/resources.js';
+import { dirname, isEqual, joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
+import { isCancellationError } from '../../../../base/common/errors.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
 import { coalesce } from '../../../../base/common/arrays.js';
 import { equals, deepClone } from '../../../../base/common/objects.js';
-import { Promises, ResourceQueue } from '../../../../base/common/async.js';
+import { DeferredPromise, Promises, ResourceQueue } from '../../../../base/common/async.js';
 import { IResolvedWorkingCopyBackup, IWorkingCopyBackupService } from './workingCopyBackup.js';
-import { IFileService, FileOperationError, FileOperationResult } from '../../../../platform/files/common/files.js';
-import { ResourceMap } from '../../../../base/common/map.js';
+import { IFileService, FileOperationResult, FileSystemProviderCapabilities, FileType, toFileOperationResult } from '../../../../platform/files/common/files.js';
+import { ResourceMap, ResourceSet } from '../../../../base/common/map.js';
 import { isReadableStream, peekStream } from '../../../../base/common/stream.js';
 import { bufferToStream, prefixedBufferReadable, prefixedBufferStream, readableToBuffer, streamToBuffer, VSBuffer, VSBufferReadable, VSBufferReadableStream } from '../../../../base/common/buffer.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
@@ -20,10 +22,11 @@ import { Schemas } from '../../../../base/common/network.js';
 import { hash } from '../../../../base/common/hash.js';
 import { isEmptyObject } from '../../../../base/common/types.js';
 import { IWorkingCopyBackupMeta, IWorkingCopyIdentifier, NO_TYPE_ID } from './workingCopy.js';
+import { WORKING_COPY_BACKUP_TEMP_FILE_SUFFIX } from '../../../../platform/backup/common/backup.js';
 
 export class WorkingCopyBackupsModel {
 
-	private readonly cache = new ResourceMap<{ versionId?: number; meta?: IWorkingCopyBackupMeta }>();
+	private readonly cache = new ResourceMap<{ versionId?: number; meta?: IWorkingCopyBackupMeta; entryVersion?: string }>();
 
 	static async create(backupRoot: URI, fileService: IFileService): Promise<WorkingCopyBackupsModel> {
 		const model = new WorkingCopyBackupsModel(backupRoot, fileService);
@@ -38,9 +41,9 @@ export class WorkingCopyBackupsModel {
 	private async resolve(): Promise<void> {
 		try {
 			const backupRootStat = await this.fileService.resolve(this.backupRoot);
-			if (backupRootStat.children) {
+			if (backupRootStat.isDirectory && !backupRootStat.isSymbolicLink && backupRootStat.children) {
 				await Promises.settled(backupRootStat.children
-					.filter(child => child.isDirectory)
+					.filter(child => child.isDirectory && !child.isSymbolicLink)
 					.map(async backupSchemaFolder => {
 
 						// Read backup directory for backups
@@ -54,12 +57,10 @@ export class WorkingCopyBackupsModel {
 						// preamble. Instead, when backups are actually
 						// resolved, the meta data will be added via
 						// additional `update` calls.
-						if (backupSchemaFolderStat.children) {
-							for (const backupForSchema of backupSchemaFolderStat.children) {
-								if (!backupForSchema.isDirectory) {
-									this.add(backupForSchema.resource);
-								}
-							}
+						if (backupSchemaFolderStat.isDirectory && !backupSchemaFolderStat.isSymbolicLink && backupSchemaFolderStat.children) {
+							await Promises.settled(backupSchemaFolderStat.children
+								.filter(child => child.isFile && !child.isSymbolicLink && /^-?[0-9a-f]{1,8}$/.test(child.name))
+								.map(child => this.addFromDisk(child.resource)));
 						}
 					}));
 			}
@@ -73,6 +74,25 @@ export class WorkingCopyBackupsModel {
 			versionId,
 			meta: deepClone(meta)
 		});
+	}
+
+	async addFromDisk(resource: URI, versionId?: number, meta?: IWorkingCopyBackupMeta): Promise<void> {
+		// Record a committed backup even if the optional identity lookup fails. An
+		// unverified entry can still be restored, but cannot authorize bulk deletion.
+		this.add(resource, versionId, meta);
+		const entry = this.cache.get(resource)!;
+		try {
+			const stat = await this.fileService.getProvider(resource.scheme)?.stat(resource);
+			if (stat?.type === FileType.File) {
+				entry.entryVersion = stat.entryVersion;
+			}
+		} catch {
+			// Leave the entry unverified.
+		}
+	}
+
+	getEntryVersion(resource: URI): string | undefined {
+		return this.cache.get(resource)?.entryVersion;
 	}
 
 	update(resource: URI, meta?: IWorkingCopyBackupMeta): void {
@@ -121,6 +141,8 @@ export abstract class WorkingCopyBackupService extends Disposable implements IWo
 	declare readonly _serviceBrand: undefined;
 
 	private impl: WorkingCopyBackupServiceImpl | InMemoryWorkingCopyBackupService;
+	private readonly pendingOperations = new Set<Promise<void>>();
+	private backupPathTransition: DeferredPromise<void> | undefined;
 
 	constructor(
 		backupWorkspaceHome: URI | undefined,
@@ -157,15 +179,15 @@ export abstract class WorkingCopyBackupService extends Disposable implements IWo
 	}
 
 	backup(identifier: IWorkingCopyIdentifier, content?: VSBufferReadableStream | VSBufferReadable, versionId?: number, meta?: IWorkingCopyBackupMeta, token?: CancellationToken): Promise<void> {
-		return this.impl.backup(identifier, content, versionId, meta, token);
+		return this.trackOperation(() => this.impl.backup(identifier, content, versionId, meta, token));
 	}
 
 	discardBackup(identifier: IWorkingCopyIdentifier, token?: CancellationToken): Promise<void> {
-		return this.impl.discardBackup(identifier, token);
+		return this.trackOperation(() => this.impl.discardBackup(identifier, token));
 	}
 
 	discardBackups(filter?: { except: IWorkingCopyIdentifier[] }): Promise<void> {
-		return this.impl.discardBackups(filter);
+		return this.trackOperation(() => this.impl.discardBackups(filter));
 	}
 
 	getBackups(): Promise<IWorkingCopyIdentifier[]> {
@@ -181,7 +203,39 @@ export abstract class WorkingCopyBackupService extends Disposable implements IWo
 	}
 
 	joinBackups(): Promise<void> {
+		if (this.backupPathTransition) {
+			return this.backupPathTransition.p.then(() => this.joinBackups());
+		}
+		if (this.pendingOperations.size > 0) {
+			return Promise.allSettled([...this.pendingOperations]).then(() => this.impl.joinBackups());
+		}
 		return this.impl.joinBackups();
+	}
+
+	/** Drains current writes and defers mutations until the backup directory has been migrated. */
+	async withBackupPathTransition<T>(transition: () => Promise<T>): Promise<T> {
+		if (this.backupPathTransition) {
+			throw new Error('Backup path transition already in progress');
+		}
+
+		const pending = this.backupPathTransition = new DeferredPromise<void>();
+		try {
+			await Promises.settled([...this.pendingOperations]);
+			return await transition();
+		} finally {
+			this.backupPathTransition = undefined;
+			pending.complete();
+		}
+	}
+
+	private trackOperation(operation: () => Promise<void>): Promise<void> {
+		const pending = this.backupPathTransition ? this.backupPathTransition.p.then(operation) : operation();
+		this.pendingOperations.add(pending);
+		pending.then(
+			() => this.pendingOperations.delete(pending),
+			() => this.pendingOperations.delete(pending)
+		);
+		return pending;
 	}
 }
 
@@ -276,8 +330,25 @@ class WorkingCopyBackupServiceImpl extends Disposable implements IWorkingCopyBac
 				backupBuffer = VSBuffer.concat([preambleBuffer, VSBuffer.fromString('')]);
 			}
 
-			// Write backup via file service
-			await this.fileService.writeFile(backupResource, backupBuffer);
+			if (this.fileService.hasCapability(backupResource, FileSystemProviderCapabilities.FileAtomicRename)) {
+				// Never reuse a stranded sibling or delete it by name on failure: after close it
+				// may belong to someone else. Recovery ignores these unpublished entries.
+				const temporaryResource = backupResource.with({ path: `${backupResource.path}.${generateUuid()}${WORKING_COPY_BACKUP_TEMP_FILE_SUFFIX}` });
+				await this.fileService.createFile(temporaryResource, backupBuffer, { overwrite: false });
+				if (token?.isCancellationRequested) {
+					return;
+				}
+				try {
+					await this.fileService.renameFileAtomic(temporaryResource, backupResource, { overwrite: true }, token);
+				} catch (error) {
+					if (token?.isCancellationRequested && isCancellationError(error)) {
+						return;
+					}
+					throw error;
+				}
+			} else {
+				await this.fileService.writeFile(backupResource, backupBuffer);
+			}
 
 			//
 			// Update model
@@ -285,7 +356,7 @@ class WorkingCopyBackupServiceImpl extends Disposable implements IWorkingCopyBac
 			// Note: not checking for cancellation here because a successful
 			// write into the backup file should be noted in the model to
 			// prevent the model being out of sync with the backup file
-			model.add(backupResource, versionId, meta);
+			await model.addFromDisk(backupResource, versionId, meta);
 		});
 	}
 
@@ -295,27 +366,109 @@ class WorkingCopyBackupServiceImpl extends Disposable implements IWorkingCopyBac
 
 	async discardBackups(filter?: { except: IWorkingCopyIdentifier[] }): Promise<void> {
 		const model = await this.ready;
+		const except = new ResourceSet((filter?.except ?? []).map(identifier => this.toBackupResource(identifier)));
+		const folders = new ResourceMap<string>();
+		let homeVersion: string | undefined;
 
-		// Discard all but some backups
-		const except = filter?.except;
-		if (Array.isArray(except) && except.length > 0) {
-			const exceptMap = new ResourceMap<boolean>();
-			for (const exceptWorkingCopy of except) {
-				exceptMap.set(this.toBackupResource(exceptWorkingCopy), true);
+		// A shutdown snapshot never owns the whole directory: other windows can
+		// publish new drafts and failed writes can leave unrelated siblings.
+		await Promises.settled(model.get().map(async resource => {
+			const version = model.getEntryVersion(resource);
+			if (!version || except.has(resource) || !isEqual(dirname(dirname(resource)), this.backupWorkspaceHome)) {
+				return;
 			}
-
-			await Promises.settled(model.get().map(async backupResource => {
-				if (!exceptMap.has(backupResource)) {
-					await this.doDiscardBackup(backupResource);
+			await this.ioOperationQueues.queueFor(resource, async () => {
+				if (version !== model.getEntryVersion(resource)) {
+					return; // a queued write replaced this draft
 				}
-			}));
+				try {
+					const folder = dirname(resource);
+					const home = await this.directoryVersion(this.backupWorkspaceHome);
+					const scheme = home && await this.directoryVersion(folder);
+					if (!home || !scheme || !await this.isOwnedBackup(resource, version)) {
+						return;
+					}
+					if (!await this.deleteVerified(resource, version, home, scheme)) {
+						return;
+					}
+					homeVersion = home;
+					folders.set(folder, scheme);
+				} catch (error) {
+					if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
+						throw error;
+					}
+				}
+				model.remove(resource);
+			});
+		}));
+
+		if (!except.size && homeVersion) {
+			const home = homeVersion;
+			await Promises.settled([...folders].map(([folder, version]) => this.removeEmptyFolder(folder, version, home)));
+			await this.removeEmptyFolder(this.backupWorkspaceHome, home, home);
+		}
+	}
+
+	private async directoryVersion(folder: URI): Promise<string | undefined> {
+		const stat = await this.fileService.getProvider(folder.scheme)?.stat(folder);
+		return stat?.type === FileType.Directory ? stat.entryVersion : undefined;
+	}
+
+	private async isOwnedBackup(resource: URI, version: string): Promise<boolean> {
+		const stat = await this.fileService.getProvider(resource.scheme)?.stat(resource);
+		if (stat?.type !== FileType.File || stat.entryVersion !== version) {
+			return false;
 		}
 
-		// Discard all backups
-		else {
-			await this.deleteIgnoreFileNotFound(this.backupWorkspaceHome);
+		// A hash-shaped filename is not ownership. Require the bounded preamble
+		// to identify this exact path, including the type id when present.
+		const preamble = await this.readPreamble(resource);
+		if (!preamble) {
+			return false;
+		}
+		try {
+			const identifier = URI.parse(preamble.resource, true);
+			const meta = preamble.meta === undefined ? {} : JSON.parse(preamble.meta);
+			if (!meta || typeof meta !== 'object' || Array.isArray(meta) || (meta.typeId !== undefined && typeof meta.typeId !== 'string')) {
+				return false;
+			}
+			return isEqual(this.toBackupResource({ resource: identifier, typeId: meta.typeId ?? NO_TYPE_ID }), resource);
+		} catch {
+			return false;
+		}
+	}
 
-			model.clear();
+	private async deleteVerified(resource: URI, expectedVersion: string, homeVersion: string, schemeVersion?: string): Promise<boolean> {
+		const allowed = await this.fileService.canDelete(resource, { recursive: false });
+		if (allowed !== true) {
+			throw allowed;
+		}
+		if (await this.directoryVersion(this.backupWorkspaceHome) !== homeVersion ||
+			(schemeVersion && await this.directoryVersion(dirname(resource)) !== schemeVersion)) {
+			return false;
+		}
+		// Keep the provider's final identity check. The generic delete wrapper
+		// forwards only the recursive, trash and atomic options.
+		const provider = this.fileService.getProvider(resource.scheme)!;
+		await provider.delete(resource, { expectedVersion, recursive: false, useTrash: false, atomic: false });
+		return true;
+	}
+
+	private async removeEmptyFolder(folder: URI, version: string, homeVersion: string): Promise<void> {
+		try {
+			if (await this.directoryVersion(this.backupWorkspaceHome) !== homeVersion || await this.directoryVersion(folder) !== version) {
+				return;
+			}
+			const provider = this.fileService.getProvider(folder.scheme);
+			if (provider && !(await provider.readdir(folder)).length) {
+				await this.deleteVerified(folder, version, homeVersion);
+			}
+		} catch (error) {
+			// Folder cleanup is best effort. A new arrival can make it nonempty
+			// even after validation; never fall back to recursive deletion.
+			if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
+				this.logService.trace(error);
+			}
 		}
 	}
 
@@ -351,9 +504,9 @@ class WorkingCopyBackupServiceImpl extends Disposable implements IWorkingCopyBac
 
 	private async deleteIgnoreFileNotFound(backupResource: URI): Promise<void> {
 		try {
-			await this.fileService.del(backupResource, { recursive: true });
+			await this.fileService.del(backupResource, { recursive: false });
 		} catch (error) {
-			if ((<FileOperationError>error).fileOperationResult !== FileOperationResult.FILE_NOT_FOUND) {
+			if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
 				throw error; // re-throw any other error than file not found which is OK
 			}
 		}
@@ -378,56 +531,37 @@ class WorkingCopyBackupServiceImpl extends Disposable implements IWorkingCopyBac
 				return; // require backup to be present
 			}
 
-			// Read the entire backup preamble by reading up to
-			// `PREAMBLE_MAX_LENGTH` in the backup file until
-			// the `PREAMBLE_END_MARKER` is found
-			const backupPreamble = await this.readToMatchingString(backupResource, WorkingCopyBackupServiceImpl.PREAMBLE_END_MARKER, WorkingCopyBackupServiceImpl.PREAMBLE_MAX_LENGTH);
-			if (!backupPreamble) {
+			const preamble = await this.readPreamble(backupResource);
+			if (!preamble) {
 				return;
-			}
-
-			// Figure out the offset in the preamble where meta
-			// information possibly starts. This can be `-1` for
-			// older backups without meta.
-			const metaStartIndex = backupPreamble.indexOf(WorkingCopyBackupServiceImpl.PREAMBLE_META_SEPARATOR);
-
-			// Extract the preamble content for resource and meta
-			let resourcePreamble: string;
-			let metaPreamble: string | undefined;
-			if (metaStartIndex > 0) {
-				resourcePreamble = backupPreamble.substring(0, metaStartIndex);
-				metaPreamble = backupPreamble.substr(metaStartIndex + 1);
-			} else {
-				resourcePreamble = backupPreamble;
-				metaPreamble = undefined;
 			}
 
 			// Try to parse the meta preamble for figuring out
 			// `typeId` and `meta` if defined.
-			const { typeId, meta } = this.parsePreambleMeta(metaPreamble);
+			const { typeId, meta } = this.parsePreambleMeta(preamble.meta);
 
 			// Update model entry with now resolved meta
 			model.update(backupResource, meta);
 
 			res = {
 				typeId: typeId ?? NO_TYPE_ID,
-				resource: URI.parse(resourcePreamble)
+				resource: URI.parse(preamble.resource)
 			};
 		});
 
 		return res;
 	}
 
-	private async readToMatchingString(backupResource: URI, matchingString: string, maximumBytesToRead: number): Promise<string | undefined> {
-		const contents = (await this.fileService.readFile(backupResource, { length: maximumBytesToRead })).value.toString();
-
-		const matchingStringIndex = contents.indexOf(matchingString);
-		if (matchingStringIndex >= 0) {
-			return contents.substr(0, matchingStringIndex);
+	private async readPreamble(backupResource: URI): Promise<{ resource: string; meta?: string } | undefined> {
+		const contents = (await this.fileService.readFile(backupResource, { length: WorkingCopyBackupServiceImpl.PREAMBLE_MAX_LENGTH })).value.toString();
+		const end = contents.indexOf(WorkingCopyBackupServiceImpl.PREAMBLE_END_MARKER);
+		if (end <= 0) {
+			return undefined;
 		}
 
-		// Unable to find matching string in file
-		return undefined;
+		const preamble = contents.substring(0, end);
+		const separator = preamble.indexOf(WorkingCopyBackupServiceImpl.PREAMBLE_META_SEPARATOR);
+		return separator > 0 ? { resource: preamble.substring(0, separator), meta: preamble.substring(separator + 1) } : { resource: preamble };
 	}
 
 	async resolve<T extends IWorkingCopyBackupMeta>(identifier: IWorkingCopyIdentifier): Promise<IResolvedWorkingCopyBackup<T> | undefined> {
@@ -526,7 +660,7 @@ export class InMemoryWorkingCopyBackupService extends Disposable implements IWor
 
 	declare readonly _serviceBrand: undefined;
 
-	private backups = new ResourceMap<{ typeId: string; content: VSBuffer; meta?: IWorkingCopyBackupMeta }>();
+	private backups = new ResourceMap<{ resource: URI; typeId: string; content: VSBuffer; meta?: IWorkingCopyBackupMeta }>();
 
 	hasBackupSync(identifier: IWorkingCopyIdentifier, versionId?: number): boolean {
 		const backupResource = this.toBackupResource(identifier);
@@ -537,6 +671,7 @@ export class InMemoryWorkingCopyBackupService extends Disposable implements IWor
 	async backup(identifier: IWorkingCopyIdentifier, content?: VSBufferReadable | VSBufferReadableStream, versionId?: number, meta?: IWorkingCopyBackupMeta, token?: CancellationToken): Promise<void> {
 		const backupResource = this.toBackupResource(identifier);
 		this.backups.set(backupResource, {
+			resource: identifier.resource,
 			typeId: identifier.typeId,
 			content: content instanceof VSBuffer ? content : content ? isReadableStream(content) ? await streamToBuffer(content) : readableToBuffer(content) : VSBuffer.fromString(''),
 			meta
@@ -554,7 +689,7 @@ export class InMemoryWorkingCopyBackupService extends Disposable implements IWor
 	}
 
 	async getBackups(): Promise<IWorkingCopyIdentifier[]> {
-		return Array.from(this.backups.entries()).map(([resource, backup]) => ({ typeId: backup.typeId, resource }));
+		return Array.from(this.backups.values()).map(backup => ({ typeId: backup.typeId, resource: backup.resource }));
 	}
 
 	async discardBackup(identifier: IWorkingCopyIdentifier): Promise<void> {
@@ -580,7 +715,8 @@ export class InMemoryWorkingCopyBackupService extends Disposable implements IWor
 	}
 
 	toBackupResource(identifier: IWorkingCopyIdentifier): URI {
-		return URI.from({ scheme: Schemas.inMemory, path: hashIdentifier(identifier) });
+		// Prevent single-letter URI schemes from being normalised as drive letters.
+		return URI.from({ scheme: Schemas.inMemory, path: `/backup/${identifier.resource.toString()}`, query: JSON.stringify(identifier.typeId) });
 	}
 
 	async joinBackups(): Promise<void> {

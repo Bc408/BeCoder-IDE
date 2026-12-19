@@ -6,6 +6,7 @@
 import { LayoutPriority, Orientation, Sizing, SplitView } from '../../../../base/browser/ui/splitview/splitview.js';
 import { Disposable, dispose, IDisposable } from '../../../../base/common/lifecycle.js';
 import { Event } from '../../../../base/common/event.js';
+import { isLinux } from '../../../../base/common/platform.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ITerminalConfigurationService, ITerminalGroupService, ITerminalInstance, ITerminalService, TerminalConnectionState, TerminalDataTransfers } from './terminal.js';
@@ -278,7 +279,7 @@ export class TerminalTabbedView extends Disposable {
 	private _addTabTree() {
 		this._splitView.addView({
 			element: this._tabContainer,
-			layout: width => this._tabList.layout(this._height || 0, width),
+			layout: width => this._tabList.layout(undefined, width),
 			minimumSize: TerminalTabsListSizes.NarrowViewWidth,
 			maximumSize: TerminalTabsListSizes.MaximumWidth,
 			onDidChange: () => Disposable.None,
@@ -381,7 +382,15 @@ export class TerminalTabbedView extends Disposable {
 			void this._handleContainerDrop(event);
 		}));
 		this._register(dom.addDisposableListener(terminalContainer, 'mousedown', async (event: MouseEvent) => {
-			const terminal = this._terminalGroupService.activeInstance;
+			const target = event.target;
+			let terminal = this._terminalGroupService.activeInstance;
+			if (isLinux && event.button === 1 && dom.isHTMLElement(target)) {
+				// Pressing a split's host background doesn't focus its xterm before this event bubbles.
+				const pane = target.closest('.terminal-split-pane');
+				if (pane) {
+					terminal = this._terminalGroupService.activeGroup?.terminalInstances.find(instance => pane.contains(instance.domElement)) ?? terminal;
+				}
+			}
 			if (this._terminalGroupService.instances.length > 0 && terminal) {
 				const result = await terminal.handleMouseEvent(event, this._instanceMenu);
 				if (typeof result === 'object' && result.cancelContextMenu) {

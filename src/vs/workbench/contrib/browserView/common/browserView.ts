@@ -22,6 +22,8 @@ import type { BrowserEditorInput } from './browserEditorInput.js';
 import type { PreferredGroup } from '../../../services/editor/common/editorService.js';
 import {
 	IBrowserViewBounds,
+	IBrowserViewDialog,
+	IBrowserViewDialogResponse,
 	IBrowserViewNavigationEvent,
 	IBrowserViewLoadingEvent,
 	IBrowserViewLoadError,
@@ -48,6 +50,8 @@ import { ITelemetryService } from '../../../../platform/telemetry/common/telemet
 import { isLocalhostAuthority } from '../../../../platform/url/common/trustedDomains.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IBrowserZoomService } from './browserZoomService.js';
+
+export const BrowserDimOverlaySettingId = 'workbench.browser.dimOnOverlay';
 
 /** Whether a browser URL belongs to the same destination host as the target URL. */
 export function browserViewUrlMatches(candidateUrl: string | undefined, targetUrl: string, includeBlank = false): boolean {
@@ -161,6 +165,9 @@ export interface IBrowserViewWorkbenchService {
 	 */
 	getKnownBrowserViews(): Map<string, BrowserEditorInput>;
 
+	/** Create an independent tab from a committed page after rechecking its session. */
+	createDuplicate(source: BrowserEditorInput): Promise<BrowserEditorInput>;
+
 	/**
 	 * Resolve the preferred editor group for opening an integrated browser
 	 * editor. Honors the `workbench.browser.newTabPlacement` setting, routing new
@@ -172,7 +179,7 @@ export interface IBrowserViewWorkbenchService {
 	 * as a modal overlay. Explicit placements (side group, auxiliary window, a
 	 * specific group) are left untouched.
 	 */
-	getPreferredGroup(preferredGroup?: PreferredGroup): Promise<PreferredGroup | undefined>;
+	getPreferredGroup(preferredGroup?: PreferredGroup, sourceWindowId?: number): Promise<PreferredGroup | undefined>;
 
 	/**
 	 * Get an existing browser view for the given ID, or create a new one if it doesn't exist.
@@ -201,6 +208,8 @@ export interface IBrowserViewModel extends IDisposable {
 	readonly url: string;
 	readonly title: string;
 	readonly favicon: string | undefined;
+	readonly onDidChangeDialog: Event<IBrowserViewDialog | undefined>;
+	respondToDialog(requestId: string, response: IBrowserViewDialogResponse): Promise<void>;
 	readonly screenshot: VSBuffer | undefined;
 	readonly loading: boolean;
 	readonly focused: boolean;
@@ -263,6 +272,7 @@ export class BrowserViewModel extends Disposable implements IBrowserViewModel {
 	private _url: string = '';
 	private _title: string = '';
 	private _favicon: string | undefined = undefined;
+	private _screenshotSequence = 0;
 	private _screenshot: VSBuffer | undefined = undefined;
 	private _loading: boolean = false;
 	private _focused: boolean = false;
@@ -365,8 +375,9 @@ export class BrowserViewModel extends Disposable implements IBrowserViewModel {
 		}));
 
 		this._register(this.onDidNavigate(e => {
-			// Clear favicon on navigation to a different host
-			if (URL.parse(e.url)?.host !== URL.parse(this._url)?.host) {
+			this._screenshotSequence++;
+			this._screenshot = undefined;
+			if (URL.parse(e.url)?.origin !== URL.parse(this._url)?.origin) {
 				this._favicon = undefined;
 			}
 
@@ -386,6 +397,10 @@ export class BrowserViewModel extends Disposable implements IBrowserViewModel {
 		}));
 
 		this._register(this.onDidChangeLoadingState(e => {
+			if (e.loading || e.error) {
+				this._screenshotSequence++;
+				this._screenshot = undefined;
+			}
 			this._loading = e.loading;
 			this._error = e.error;
 		}));
@@ -417,6 +432,17 @@ export class BrowserViewModel extends Disposable implements IBrowserViewModel {
 			}
 		}));
 
+	}
+
+	get onDidChangeDialog(): Event<IBrowserViewDialog | undefined> {
+		// Only the visible host subscribes. A create/restore snapshot may already be stale.
+		return this.browserViewService.onDynamicDidChangeDialog(this.id);
+	}
+
+	async respondToDialog(requestId: string, response: IBrowserViewDialogResponse): Promise<void> {
+		if (!this._store.isDisposed) {
+			await this.browserViewService.respondToDialog(this.id, requestId, response);
+		}
 	}
 
 	get url(): string { return this._url; }
@@ -486,6 +512,9 @@ export class BrowserViewModel extends Disposable implements IBrowserViewModel {
 	}
 
 	async setVisible(visible: boolean): Promise<void> {
+		if (!visible) {
+			this._screenshotSequence++;
+		}
 		this._visible = visible; // Set optimistically so model is in sync immediately
 		return this.browserViewService.setVisible(this.id, visible);
 	}
@@ -525,9 +554,10 @@ export class BrowserViewModel extends Disposable implements IBrowserViewModel {
 	}
 
 	async captureScreenshot(options?: IBrowserViewCaptureScreenshotOptions): Promise<VSBuffer> {
+		const placeholder = !options?.screenRect && !options?.pageRect && !options?.fullPage;
+		const sequence = placeholder ? ++this._screenshotSequence : undefined;
 		const result = await this.browserViewService.captureScreenshot(this.id, options);
-		// Store full-page screenshots for display in UI as placeholders
-		if (!options?.screenRect && !options?.pageRect && !options?.fullPage) {
+		if (sequence === this._screenshotSequence && this._visible && !this._error) {
 			this._screenshot = result;
 		}
 		return result;
@@ -673,6 +703,7 @@ export class BrowserViewModel extends Disposable implements IBrowserViewModel {
 	}
 
 	override dispose(): void {
+		this._screenshotSequence++;
 		this._onWillDispose.fire();
 
 		// Clean up the browser view when the model is disposed

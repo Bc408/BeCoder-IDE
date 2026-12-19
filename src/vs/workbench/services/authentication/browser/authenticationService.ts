@@ -211,30 +211,52 @@ export class AuthenticationService extends Disposable implements IAuthentication
 		return this._dynamicAuthenticationProviderIds.has(id);
 	}
 
+	private _checkProviderRegistration(id: string): void {
+		if (this._store.isDisposed) {
+			throw new Error('Authentication service is disposed.');
+		}
+		if (this._authenticationProviders.has(id)) {
+			throw new Error(localize('authentication.idConflict', "This authentication id '{0}' has already been registered", id));
+		}
+	}
+
 	registerAuthenticationProvider(id: string, authenticationProvider: IAuthenticationProvider): void {
-		this._authenticationProviders.set(id, authenticationProvider);
+		this._checkProviderRegistration(id);
 		const disposableStore = new DisposableStore();
-		disposableStore.add(authenticationProvider.onDidChangeSessions(e => this._onDidChangeSessions.fire({
-			providerId: id,
-			label: authenticationProvider.label,
-			event: e
-		})));
+		try {
+			disposableStore.add(authenticationProvider.onDidChangeSessions(e => this._onDidChangeSessions.fire({
+				providerId: id,
+				label: authenticationProvider.label,
+				event: e
+			})));
+			// Subscribing can synchronously register another provider or dispose this service.
+			this._checkProviderRegistration(id);
+		} catch (error) {
+			disposableStore.dispose();
+			throw error;
+		}
 		if (isDisposable(authenticationProvider)) {
 			disposableStore.add(authenticationProvider);
 		}
+		this._authenticationProviders.set(id, authenticationProvider);
 		this._authenticationProviderDisposables.set(id, disposableStore);
 		this._onDidRegisterAuthenticationProvider.fire({ id, label: authenticationProvider.label });
 	}
 
 	unregisterAuthenticationProvider(id: string): void {
 		const provider = this._authenticationProviders.get(id);
-		if (provider) {
-			this._authenticationProviders.delete(id);
-			// If this is a dynamic provider, remove it from the set of dynamic providers
-			this._dynamicAuthenticationProviderIds.delete(id);
+		if (!provider) {
+			return;
+		}
+		this._authenticationProviders.delete(id);
+		this._dynamicAuthenticationProviderIds.delete(id);
+		// Detach this registration before calling out: a listener may immediately reuse its id.
+		const resources = this._authenticationProviderDisposables.deleteAndLeak(id);
+		try {
+			resources?.dispose();
+		} finally {
 			this._onDidUnregisterAuthenticationProvider.fire({ id, label: provider.label });
 		}
-		this._authenticationProviderDisposables.deleteAndDispose(id);
 	}
 
 	getProviderIds(): string[] {

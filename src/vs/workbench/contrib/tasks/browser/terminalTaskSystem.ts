@@ -32,14 +32,14 @@ import { URI } from '../../../../base/common/uri.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
-import { IShellLaunchConfig, WaitOnExitValue } from '../../../../platform/terminal/common/terminal.js';
+import { IShellLaunchConfig, ITerminalLaunchError, WaitOnExitValue } from '../../../../platform/terminal/common/terminal.js';
 import { formatMessageForTerminal } from '../../../../platform/terminal/common/terminalStrings.js';
 import { IViewDescriptorService, ViewContainerLocation } from '../../../common/views.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { TaskTerminalStatus } from './taskTerminalStatus.js';
 import { ProblemCollectorEventKind, ProblemHandlingStrategy, StartStopProblemCollector, WatchingProblemCollector } from '../common/problemCollectors.js';
 import { GroupKind } from '../common/taskConfiguration.js';
-import { IResolveSet, IResolvedVariables, ITaskExecuteResult, ITaskResolver, ITaskSummary, ITaskSystem, ITaskSystemInfo, ITaskSystemInfoResolver, ITaskTerminateResponse, TaskError, TaskErrors, TaskExecuteKind, Triggers, VerifiedTask } from '../common/taskSystem.js';
+import { assertTaskWorkspaceTrust, IResolveSet, IResolvedVariables, ITaskExecuteResult, ITaskResolver, ITaskSummary, ITaskSystem, ITaskSystemInfo, ITaskSystemInfoResolver, ITaskTerminateResponse, TaskError, TaskErrors, TaskExecuteKind, Triggers, VerifiedTask } from '../common/taskSystem.js';
 import { CommandOptions, CommandString, ContributedTask, CustomTask, DependsOrder, ICommandConfiguration, IConfigurationProperties, IExtensionTaskSource, IPresentationOptions, IShellConfiguration, IShellQuotingOptions, ITaskEvent, InMemoryTask, PanelKind, RerunForActiveTerminalCommandId, RevealKind, RevealProblemKind, RuntimeType, ShellQuoting, TASK_TERMINAL_ACTIVE, Task, TaskEvent, TaskEventKind, TaskScope, TaskSourceKind, rerunTaskIcon } from '../common/tasks.js';
 import { ITerminalGroupService, ITerminalInstance, ITerminalService } from '../../terminal/browser/terminal.js';
 import { VSCodeOscProperty, VSCodeOscPt, VSCodeSequence } from '../../terminal/browser/terminalEscapeSequences.js';
@@ -53,6 +53,7 @@ import { IContextKey, IContextKeyService } from '../../../../platform/contextkey
 import { TaskProblemMonitor } from './taskProblemMonitor.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { serializeVSCodeOscMessage } from '../../../../platform/terminal/common/xterm/shellIntegrationAddon.js';
+import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 
 interface ITerminalData {
 	terminal: ITerminalInstance;
@@ -60,6 +61,8 @@ interface ITerminalData {
 	group?: string;
 	shellIntegrationNonce?: string;
 }
+
+type TaskTerminalExit = number | ITerminalLaunchError | undefined;
 
 interface IInstanceCount {
 	count: number;
@@ -71,6 +74,10 @@ interface IActiveTerminalData {
 	promise: Promise<ITaskSummary>;
 	state?: TaskEventKind;
 	count: IInstanceCount;
+	/**
+	 * One termination request per task instance, including requests made before attachment.
+	 */
+	pendingTermination?: Async.DeferredPromise<ITaskTerminateResponse>;
 }
 
 export interface IReconnectionTaskData {
@@ -170,7 +177,7 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 	private _previousTerminalInstance: ITerminalInstance | undefined;
 	private _terminalStatusManager: TaskTerminalStatus;
 	private _taskProblemMonitor: TaskProblemMonitor;
-	private _terminalCreationQueue: Promise<ITerminalInstance | void> = Promise.resolve();
+	private readonly _terminalCreationQueue = new Async.Sequencer();
 	private _hasReconnected: boolean = false;
 	private readonly _onDidStateChange: Emitter<ITaskEvent>;
 	private _terminalTabActions = [{ id: RerunForActiveTerminalCommandId, label: nls.localize('rerunTask', 'Rerun Task'), icon: rerunTaskIcon }];
@@ -184,7 +191,7 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 			VSCodeSequence(VSCodeOscPt.PromptStart) +
 			VSCodeSequence(VSCodeOscPt.Property, `${VSCodeOscProperty.Task}=True`) +
 			(cwd
-				? VSCodeSequence(VSCodeOscPt.Property, `${VSCodeOscProperty.Cwd}=${typeof cwd === 'string' ? cwd : cwd.fsPath}`)
+				? VSCodeSequence(VSCodeOscPt.Property, `${VSCodeOscProperty.Cwd}=${serializeVSCodeOscMessage(typeof cwd === 'string' ? cwd : cwd.fsPath)}`)
 				: ''
 			) +
 			VSCodeSequence(VSCodeOscPt.CommandStart)
@@ -221,6 +228,7 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 		instantiationService: IInstantiationService,
 		taskSystemInfoResolver: ITaskSystemInfoResolver,
 		private _taskLookup: (taskKey: string) => Promise<Task | undefined>,
+		private readonly _workspaceTrustManagementService: IWorkspaceTrustManagementService,
 	) {
 		super();
 
@@ -275,6 +283,8 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 			const executeResult = { kind: TaskExecuteKind.Started, task, started: {}, promise: this._executeTask(task, resolver, trigger, new Set(), new Map(), undefined) };
 			executeResult.promise.then(summary => {
 				this._lastTask = this._currentTask;
+			}, error => {
+				this._logService.error('Task execution failed', error);
 			});
 			return executeResult;
 		} catch (error) {
@@ -285,7 +295,7 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 				throw new TaskError(Severity.Error, error.message, TaskErrors.UnknownError);
 			} else {
 				this._log(error.toString());
-				throw new TaskError(Severity.Error, nls.localize('TerminalTaskSystem.unknownError', 'A unknown error has occurred while executing a task. See task output log for details.'), TaskErrors.UnknownError);
+				throw new TaskError(Severity.Error, nls.localize('TerminalTaskSystem.unknownError', 'An unknown error has occurred while executing a task. See task output log for details.'), TaskErrors.UnknownError);
 			}
 		}
 	}
@@ -452,9 +462,10 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 	}
 
 	private _fireTaskEvent(event: ITaskEvent) {
-		if (event.kind !== TaskEventKind.Changed && event.kind !== TaskEventKind.ProblemMatcherEnded && event.kind !== TaskEventKind.ProblemMatcherStarted) {
+		if (event.kind !== TaskEventKind.Changed && event.kind !== TaskEventKind.ProblemMatcherEnded && event.kind !== TaskEventKind.ProblemMatcherStarted
+			&& event.kind !== TaskEventKind.CustomExecutionAccepted && event.kind !== TaskEventKind.CustomExecutionFinished) {
 			const activeTask = this._activeTasks[event.__task.getMapKey()];
-			if (activeTask) {
+			if (activeTask?.task === event.__task) {
 				activeTask.state = event.kind;
 			}
 		}
@@ -466,49 +477,37 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 		if (!activeTerminal) {
 			return Promise.resolve<ITaskTerminateResponse>({ success: false, task: undefined });
 		}
-		const terminal = activeTerminal.terminal;
-		if (!terminal) {
-			return Promise.resolve<ITaskTerminateResponse>({ success: false, task: undefined });
+		if (!activeTerminal.pendingTermination) {
+			// An early request is fulfilled by _attachTerminal or by the execution settling without a terminal.
+			const pending = activeTerminal.pendingTermination = new Async.DeferredPromise<ITaskTerminateResponse>();
+			if (activeTerminal.terminal) {
+				this._terminateActiveTerminal(activeTerminal, activeTerminal.terminal, pending);
+			}
+			return pending.p;
 		}
-		return new Promise<ITaskTerminateResponse>((resolve, reject) => {
-			const onExit = terminal.onExit(() => {
-				const terminatedTask = activeTerminal.task;
-				try {
-					onExit.dispose();
-					this._fireTaskEvent(TaskEvent.terminated(terminatedTask, terminal.instanceId, terminal.exitReason));
-				} catch (error) {
-					// Do nothing.
-				}
-				resolve({ success: true, task: terminatedTask });
-			});
-			terminal.dispose();
+		return activeTerminal.pendingTermination.p;
+	}
+
+	private _terminateActiveTerminal(active: IActiveTerminalData, terminal: ITerminalInstance, pending: Async.DeferredPromise<ITaskTerminateResponse>): void {
+		// Disposing the terminal can precede the process exit while xterm flushes its last lines.
+		const listener = Event.once(Event.any(terminal.onExit, terminal.onDisposed))(() => {
+			try {
+				this._fireTaskEvent(TaskEvent.terminated(active.task, terminal.instanceId, terminal.exitReason));
+			} finally {
+				pending.complete({ success: true, task: active.task });
+			}
 		});
+		try {
+			terminal.dispose();
+		} catch (error) {
+			listener.dispose();
+			active.pendingTermination = undefined;
+			pending.error(error);
+		}
 	}
 
 	public terminateAll(): Promise<ITaskTerminateResponse[]> {
-		const promises: Promise<ITaskTerminateResponse>[] = [];
-		for (const [key, terminalData] of Object.entries(this._activeTasks)) {
-			const terminal = terminalData?.terminal;
-			if (terminal) {
-				promises.push(new Promise<ITaskTerminateResponse>((resolve, reject) => {
-					const onExit = terminal.onExit(() => {
-						const task = terminalData.task;
-						try {
-							onExit.dispose();
-							this._fireTaskEvent(TaskEvent.terminated(task, terminal.instanceId, terminal.exitReason));
-						} catch (error) {
-							// Do nothing.
-						}
-						if (this._activeTasks[key] === terminalData) {
-							delete this._activeTasks[key];
-						}
-						resolve({ success: true, task: terminalData.task });
-					});
-				}));
-				terminal.dispose();
-			}
-		}
-		return Promise.all<ITaskTerminateResponse>(promises);
+		return Promise.all(this.getActiveTasks().map(task => this.terminate(task)));
 	}
 
 	private _showDependencyCycleMessage(task: Task) {
@@ -523,17 +522,20 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 		this._showTaskLoadErrors(task);
 
 		const mapKey = task.getMapKey();
+		const customExecution = (ContributedTask.is(task) || CustomTask.is(task)) && task.command?.runtime === RuntimeType.CustomExecution;
 
 		// It's important that we add this task's entry to _activeTasks before
 		// any of the code in the then runs (see #180541 and #180578). Wrapping
 		// it in Promise.resolve().then() ensures that.
 		const promise = Promise.resolve().then(async () => {
+			assertTaskWorkspaceTrust(this._workspaceTrustManagementService);
 			alreadyResolved = alreadyResolved ?? new Map<string, string>();
 			const promises: Promise<ITaskSummary>[] = [];
 			if (task.configurationProperties.dependsOn) {
 				const nextLiveDependencies = new Set(liveDependencies).add(task.getCommonTaskId());
 				for (const dependency of task.configurationProperties.dependsOn) {
 					const dependencyTask = await resolver.resolve(dependency.uri, dependency.task);
+					assertTaskWorkspaceTrust(this._workspaceTrustManagementService);
 					if (dependencyTask) {
 						this._adoptConfigurationForDependencyTask(dependencyTask, task);
 
@@ -564,6 +566,7 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 						}
 						encounteredTasks.set(commonKey, taskResult);
 						promises.push(taskResult);
+						taskResult.catch(error => this._logService.error('Task dependency failed', error));
 						if (task.configurationProperties.dependsOrder === DependsOrder.sequence) {
 							const promiseResult = await taskResult;
 							if (promiseResult.exitCode !== 0) {
@@ -582,6 +585,7 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 			}
 
 			return Promise.all(promises).then((summaries): Async.MaybePromise<ITaskSummary> => {
+				assertTaskWorkspaceTrust(this._workspaceTrustManagementService);
 				for (const summary of summaries) {
 					if (summary.exitCode !== 0) {
 						return { exitCode: summary.exitCode };
@@ -601,24 +605,36 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 			if (this._activeTasks[mapKey] === activeTask) {
 				delete this._activeTasks[mapKey];
 			}
+			// The task ended before its terminal was attached, so there is nothing left to terminate.
+			activeTask.pendingTermination?.complete({ success: true, task });
+			if (customExecution) {
+				this._fireTaskEvent(TaskEvent.general(TaskEventKind.CustomExecutionFinished, task));
+			}
 		});
 		const lastInstance = this._getInstances(task).pop();
 		const count = lastInstance?.count ?? { count: 0 };
 		count.count++;
 		const activeTask: IActiveTerminalData = { task, promise, count };
 		this._activeTasks[mapKey] = activeTask;
+		if (customExecution) {
+			this._fireTaskEvent(TaskEvent.general(TaskEventKind.CustomExecutionAccepted, task));
+		}
 		return promise;
 	}
 
-	private _createInactiveDependencyPromise(task: Task): Promise<ITaskSummary> {
-		return new Promise<ITaskSummary>(resolve => {
-			const taskInactiveDisposable = this.onDidStateChange(taskEvent => {
-				if ((taskEvent.kind === TaskEventKind.Inactive) && (taskEvent.__task === task)) {
-					taskInactiveDisposable.dispose();
+	private _createInactiveDependencyPromise(task: Task, execution: Promise<ITaskSummary>): Promise<ITaskSummary> {
+		const disposables = new DisposableStore();
+		const inactivePromise = new Promise<ITaskSummary>(resolve => {
+			disposables.add(this.onDidStateChange(taskEvent => {
+				if (taskEvent.kind === TaskEventKind.End && taskEvent.__task === task) {
+					disposables.dispose();
+				} else if (taskEvent.kind === TaskEventKind.Inactive && taskEvent.__task === task) {
+					disposables.dispose();
 					resolve({ exitCode: 0 });
 				}
-			});
+			}));
 		});
+		return Promise.race([inactivePromise, execution]).finally(() => disposables.dispose());
 	}
 
 	private _taskHasErrors(task: Task): boolean {
@@ -667,7 +683,7 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 		if (task.state === TaskEventKind.Inactive) {
 			return { exitCode: 0 };
 		}
-		return this._createInactiveDependencyPromise(task.task);
+		return this._createInactiveDependencyPromise(task.task, task.promise);
 	}
 
 	private async _executeDependencyTask(task: Task, resolver: ITaskResolver, trigger: string, liveDependencies: Set<string>, encounteredTasks: Map<string, Promise<ITaskSummary>>, alreadyResolved?: Map<string, string>): Promise<ITaskSummary> {
@@ -677,13 +693,21 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 			return this._executeTask(task, resolver, trigger, liveDependencies, encounteredTasks, alreadyResolved);
 		}
 
-		const inactivePromise = this._createInactiveDependencyPromise(task);
-		return Promise.race([inactivePromise, this._executeTask(task, resolver, trigger, liveDependencies, encounteredTasks, alreadyResolved)]);
+		const execution = this._executeTask(task, resolver, trigger, liveDependencies, encounteredTasks, alreadyResolved);
+		return this._createInactiveDependencyPromise(task, execution);
 	}
 
 	private async _resolveAndFindExecutable(systemInfo: ITaskSystemInfo | undefined, workspaceFolder: IWorkspaceFolder | undefined, task: CustomTask | ContributedTask, cwd: string | undefined, envPath: string | undefined): Promise<string> {
 		const command = await this._configurationResolverService.resolveAsync(workspaceFolder, CommandString.value(task.command.name!));
 		cwd = cwd ? await this._configurationResolverService.resolveAsync(workspaceFolder, cwd) : undefined;
+		// If the command still contains a `${...}` placeholder, it is a variable
+		// (for example `${command:...}` or `${input:...}`) that this resolver
+		// cannot expand on its own. Returning it as-is lets the variable be
+		// substituted later by the task system instead of producing a malformed
+		// path like `<cwd>\${command:python.interpreterPath}` (microsoft/vscode#160891).
+		if (/\$\{.+?\}/.test(command)) {
+			return command;
+		}
 		const delimiter = (await this._pathService.path).delimiter;
 		const paths = envPath ? await Promise.all(envPath.split(delimiter).map(p => this._configurationResolverService.resolveAsync(workspaceFolder, p))) : undefined;
 		const foundExecutable = await systemInfo?.findExecutable(command, cwd, paths);
@@ -819,6 +843,7 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 		const resolvedVariables = this._acquireInput(systemInfo, workspaceFolder, task, variables, alreadyResolved);
 
 		return resolvedVariables.then((resolvedVariables) => {
+			assertTaskWorkspaceTrust(this._workspaceTrustManagementService);
 			if (resolvedVariables && !this._isTaskEmpty(task)) {
 				this._currentTask.resolvedVariables = resolvedVariables;
 				return this._executeInTerminal(task, trigger, new VariableResolver(workspaceFolder, systemInfo, resolvedVariables.variables, this._configurationResolverService), workspaceFolder);
@@ -858,6 +883,7 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 
 		if (!hasAllVariables) {
 			return this._acquireInput(lastTask.getVerifiedTask().systemInfo, lastTask.getVerifiedTask().workspaceFolder, task, variables, alreadyResolved).then((resolvedVariables) => {
+				assertTaskWorkspaceTrust(this._workspaceTrustManagementService);
 				if (!resolvedVariables) {
 					// Allows the taskExecutions array to be updated in the extension host
 					this._fireTaskEvent(TaskEvent.general(TaskEventKind.End, task));
@@ -875,11 +901,46 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 	}
 
 	private async _executeInTerminal(task: CustomTask | ContributedTask, trigger: string, resolver: VariableResolver, workspaceFolder: IWorkspaceFolder | undefined): Promise<ITaskSummary> {
-		let terminal: ITerminalInstance | undefined = undefined;
-		let error: TaskError | undefined = undefined;
-		let promise: Promise<ITaskSummary> | undefined = undefined;
+		assertTaskWorkspaceTrust(this._workspaceTrustManagementService);
+		const mapKey = task.getMapKey();
+		const activeTask = this._activeTasks[mapKey];
+
+		// An immediate exit (including undefined) can arrive before reuseTerminal reports launch success.
+		// Keep just this launch's first exit, and only deliver it after attaching the successful task.
+		let earlyExit: { result: TaskTerminalExit } | undefined;
+		let handleExit: (result: TaskTerminalExit) => void = result => { earlyExit = { result }; };
+		let exitListener: IDisposable | undefined;
+		const listenForExit = (instance: ITerminalInstance) => {
+			exitListener = Event.once(instance.onExit)(result => handleExit(result));
+		};
+		let terminal: ITerminalInstance;
+		let problemMatchers: ProblemMatcher[];
+		try {
+			problemMatchers = await this._resolveMatchers(resolver, task.configurationProperties.problemMatchers);
+			assertTaskWorkspaceTrust(this._workspaceTrustManagementService);
+			const [instance, error] = await this._createTerminal(task, resolver, workspaceFolder, listenForExit);
+			if (error) {
+				throw new Error(error.message);
+			}
+			if (!instance) {
+				throw new Error(`Failed to create terminal for task ${task._label}`);
+			}
+			terminal = instance;
+			if (!exitListener) {
+				listenForExit(terminal);
+			}
+		} catch (error) {
+			exitListener?.dispose();
+			if (this._activeTasks[mapKey] === activeTask) {
+				this._removeFromActiveTasks(mapKey);
+				delete this._busyTasks[mapKey];
+				this._cleanupTaskTracking(task);
+			}
+			this._fireTaskEvent(TaskEvent.general(TaskEventKind.End, task));
+			throw error;
+		}
+		let promise: Promise<ITaskSummary>;
 		if (task.configurationProperties.isBackground) {
-			const problemMatchers = await this._resolveMatchers(resolver, task.configurationProperties.problemMatchers);
 			const watchingProblemMatcher = new WatchingProblemCollector(problemMatchers, this._markerService, this._modelService, this._fileService, this._logService);
 			if ((problemMatchers.length > 0) && !watchingProblemMatcher.isWatching()) {
 				this._appendOutput(nls.localize('TerminalTaskSystem.nonWatchingMatcher', 'Task {0} is a background task but uses a problem matcher without a background pattern', task._label));
@@ -887,12 +948,14 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 			}
 			const toDispose = new DisposableStore();
 			let eventCounter: number = 0;
-			const mapKey = task.getMapKey();
 			toDispose.add(watchingProblemMatcher.onDidStateChange((event) => {
+				if (this._activeTasks[mapKey] !== activeTask) {
+					return;
+				}
 				if (event.kind === ProblemCollectorEventKind.BackgroundProcessingBegins) {
 					eventCounter++;
 					this._busyTasks[mapKey] = task;
-					this._fireTaskEvent(TaskEvent.general(TaskEventKind.Active, task, terminal?.instanceId));
+					this._fireTaskEvent(TaskEvent.general(TaskEventKind.Active, task, terminal.instanceId));
 				} else if (event.kind === ProblemCollectorEventKind.BackgroundProcessingEnds) {
 					eventCounter--;
 					if (this._busyTasks[mapKey]) {
@@ -901,42 +964,35 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 					if (event.capturedVariables) {
 						this._registerCapturedVariables(event.capturedVariables);
 					}
-					this._fireTaskEvent(TaskEvent.inactive(task, terminal?.instanceId, this._takeTaskDuration(terminal?.instanceId)));
+					this._fireTaskEvent(TaskEvent.inactive(task, terminal.instanceId, this._takeTaskDuration(terminal.instanceId)));
 					if (eventCounter === 0) {
 						if ((watchingProblemMatcher.numberOfMatches > 0) && watchingProblemMatcher.maxMarkerSeverity &&
 							(watchingProblemMatcher.maxMarkerSeverity >= MarkerSeverity.Error)) {
 							this._taskErrors[task.getMapKey()] = true;
-							this._fireTaskEvent(TaskEvent.general(TaskEventKind.ProblemMatcherFoundErrors, task, terminal?.instanceId));
+							this._fireTaskEvent(TaskEvent.general(TaskEventKind.ProblemMatcherFoundErrors, task, terminal.instanceId));
 							const reveal = task.command.presentation!.reveal;
 							const revealProblems = task.command.presentation!.revealProblems;
 							if (revealProblems === RevealProblemKind.OnProblem) {
 								this._viewsService.openView(Markers.MARKERS_VIEW_ID, true);
-							} else if (reveal === RevealKind.Silent) {
-								this._terminalService.setActiveInstance(terminal!);
+							} else if (!terminal.isDisposed && reveal === RevealKind.Silent) {
+								this._terminalService.setActiveInstance(terminal);
 								this._terminalGroupService.showPanel(false);
 							}
 						} else {
-							this._fireTaskEvent(TaskEvent.problemMatcherEnded(task, this._taskHasErrors(task), terminal?.instanceId));
+							this._fireTaskEvent(TaskEvent.problemMatcherEnded(task, this._taskHasErrors(task), terminal.instanceId));
 						}
 					}
 				}
 			}));
-			watchingProblemMatcher.aboutToStart();
 			let delayer: Async.Delayer<void> | undefined = undefined;
-			[terminal, error] = await this._createTerminal(task, resolver, workspaceFolder);
-
-			if (error) {
-				return Promise.reject(new Error((<TaskError>error).message));
+			if (!terminal.isDisposed) {
+				this._terminalStatusManager.addTerminal(task, terminal, watchingProblemMatcher);
+				this._taskProblemMonitor.addTerminal(terminal, watchingProblemMatcher);
 			}
-			if (!terminal) {
-				return Promise.reject(new Error(`Failed to create terminal for task ${task._label}`));
-			}
-			this._terminalStatusManager.addTerminal(task, terminal, watchingProblemMatcher);
-			this._taskProblemMonitor.addTerminal(terminal, watchingProblemMatcher);
 			let processStartedSignaled = false;
 			terminal.processReady.then(() => {
 				if (!processStartedSignaled) {
-					this._fireTaskEvent(TaskEvent.processStarted(task, terminal!.instanceId, terminal!.processId!));
+					this._fireTaskEvent(TaskEvent.processStarted(task, terminal.instanceId, terminal.processId!));
 					processStartedSignaled = true;
 				}
 			}, (_error) => {
@@ -944,8 +1000,9 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 			});
 			this._taskStartTimes.set(terminal.instanceId, Date.now());
 			this._fireTaskEvent(TaskEvent.start(task, terminal.instanceId, resolver.values));
+			watchingProblemMatcher.aboutToStart();
 			let onData: IDisposable | undefined;
-			if (problemMatchers.length) {
+			if (!earlyExit && !terminal.isDisposed && problemMatchers.length) {
 				// this._fireTaskEvent(TaskEvent.general(TaskEventKind.ProblemMatcherStarted, task, terminal.instanceId));
 				// prevent https://github.com/microsoft/vscode/issues/174511 from happening
 				onData = terminal.onLineData((line) => {
@@ -960,63 +1017,44 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 				});
 			}
 
-			promise = new Promise<ITaskSummary>((resolve, reject) => {
-				const boundTerminal = terminal!;
-				const onExit = terminal!.onExit((terminalLaunchResult) => {
+			promise = new Promise<ITaskSummary>(resolve => {
+				handleExit = async (terminalLaunchResult) => {
 					const exitCode = typeof terminalLaunchResult === 'number' ? terminalLaunchResult : terminalLaunchResult?.code;
 					onData?.dispose();
-					onExit.dispose();
-					const key = task.getMapKey();
-					if (this._busyTasks[mapKey]) {
-						delete this._busyTasks[mapKey];
-					}
-					// Skip if a later run replaced the entry with a different terminal.
-					const cur = this._activeTasks[key];
-					if (cur && cur.terminal === boundTerminal) {
-						this._removeFromActiveTasks(task);
-					}
+					// Wait for the problems of the last lines before the task is
+					// released, so that a new run can't be affected by this one.
+					await watchingProblemMatcher.done();
+					this._releaseTaskTerminal(task, activeTask, terminal, terminalLaunchResult !== undefined);
 					this._fireTaskEvent(TaskEvent.changed());
-					if (terminalLaunchResult !== undefined) {
-						// Only keep a reference to the terminal if it is not being disposed.
-						switch (task.command.presentation!.panel) {
-							case PanelKind.Dedicated:
-								this._sameTaskTerminals[key] = terminal!.instanceId.toString();
-								break;
-							case PanelKind.Shared:
-								this._idleTaskTerminals.set(key, terminal!.instanceId.toString(), Touch.AsOld);
-								break;
-						}
-					}
 					const reveal = task.command.presentation!.reveal;
-					if ((reveal === RevealKind.Silent) && ((exitCode !== 0) || (watchingProblemMatcher.numberOfMatches > 0) && watchingProblemMatcher.maxMarkerSeverity &&
+					if (!terminal.isDisposed && (reveal === RevealKind.Silent) && ((exitCode !== 0) || (watchingProblemMatcher.numberOfMatches > 0) && watchingProblemMatcher.maxMarkerSeverity &&
 						(watchingProblemMatcher.maxMarkerSeverity >= MarkerSeverity.Error))) {
 						try {
-							this._terminalService.setActiveInstance(terminal!);
+							this._terminalService.setActiveInstance(terminal);
 							this._terminalGroupService.showPanel(false);
 						} catch (e) {
 							// If the terminal has already been disposed, then setting the active instance will fail. #99828
 							// There is nothing else to do here.
 						}
 					}
-					watchingProblemMatcher.done();
 					watchingProblemMatcher.dispose();
 					if (!processStartedSignaled) {
-						this._fireTaskEvent(TaskEvent.processStarted(task, terminal!.instanceId, terminal!.processId!));
+						this._fireTaskEvent(TaskEvent.processStarted(task, terminal.instanceId, terminal.processId!));
 						processStartedSignaled = true;
 					}
-					const durationMs = this._takeTaskDuration(terminal!.instanceId);
-					this._fireTaskEvent(TaskEvent.processEnded(task, terminal!.instanceId, exitCode, durationMs));
+					const durationMs = this._takeTaskDuration(terminal.instanceId);
+					this._fireTaskEvent(TaskEvent.processEnded(task, terminal.instanceId, exitCode, durationMs));
 
 					for (let i = 0; i < eventCounter; i++) {
-						this._fireTaskEvent(TaskEvent.inactive(task, terminal!.instanceId));
+						this._fireTaskEvent(TaskEvent.inactive(task, terminal.instanceId));
 					}
 					eventCounter = 0;
 					this._fireTaskEvent(TaskEvent.general(TaskEventKind.End, task));
 					toDispose.dispose();
 					resolve({ exitCode: exitCode ?? undefined });
-				});
+				};
 			});
-			if (trigger === Triggers.reconnect && !!terminal.xterm) {
+			if (trigger === Triggers.reconnect && !terminal.isDisposed && !!terminal.xterm) {
 				const bufferLines = [];
 				const bufferReverseIterator = terminal.xterm.getBufferReverseIterator();
 				const startRegex = new RegExp(watchingProblemMatcher.beginPatterns.map(pattern => pattern.source).join('|'));
@@ -1039,79 +1077,52 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 				}
 			}
 		} else {
-			[terminal, error] = await this._createTerminal(task, resolver, workspaceFolder);
-
-			if (error) {
-				return Promise.reject(new Error((<TaskError>error).message));
-			}
-			if (!terminal) {
-				return Promise.reject(new Error(`Failed to create terminal for task ${task._label}`));
-			}
-
 			this._taskStartTimes.set(terminal.instanceId, Date.now());
 			this._fireTaskEvent(TaskEvent.start(task, terminal.instanceId, resolver.values));
-			const mapKey = task.getMapKey();
 			this._busyTasks[mapKey] = task;
 			this._fireTaskEvent(TaskEvent.general(TaskEventKind.Active, task, terminal.instanceId));
 
-			const problemMatchers = await this._resolveMatchers(resolver, task.configurationProperties.problemMatchers);
 			const startStopProblemMatcher = new StartStopProblemCollector(problemMatchers, this._markerService, this._modelService, ProblemHandlingStrategy.Clean, this._fileService, this._logService);
-			this._terminalStatusManager.addTerminal(task, terminal, startStopProblemMatcher);
-			this._taskProblemMonitor.addTerminal(terminal, startStopProblemMatcher);
+			if (!terminal.isDisposed) {
+				this._terminalStatusManager.addTerminal(task, terminal, startStopProblemMatcher);
+				this._taskProblemMonitor.addTerminal(terminal, startStopProblemMatcher);
+			}
 			const problemMatcherListener = startStopProblemMatcher.onDidStateChange((event) => {
 				if (event.kind === ProblemCollectorEventKind.BackgroundProcessingBegins) {
-					this._fireTaskEvent(TaskEvent.general(TaskEventKind.ProblemMatcherStarted, task, terminal?.instanceId));
+					this._fireTaskEvent(TaskEvent.general(TaskEventKind.ProblemMatcherStarted, task, terminal.instanceId));
 				} else if (event.kind === ProblemCollectorEventKind.BackgroundProcessingEnds) {
 					if (startStopProblemMatcher.numberOfMatches && startStopProblemMatcher.maxMarkerSeverity && startStopProblemMatcher.maxMarkerSeverity >= MarkerSeverity.Error) {
 						this._taskErrors[task.getMapKey()] = true;
-						this._fireTaskEvent(TaskEvent.general(TaskEventKind.ProblemMatcherFoundErrors, task, terminal?.instanceId));
+						this._fireTaskEvent(TaskEvent.general(TaskEventKind.ProblemMatcherFoundErrors, task, terminal.instanceId));
 					} else {
-						this._fireTaskEvent(TaskEvent.problemMatcherEnded(task, this._taskHasErrors(task), terminal?.instanceId));
+						this._fireTaskEvent(TaskEvent.problemMatcherEnded(task, this._taskHasErrors(task), terminal.instanceId));
 					}
 				}
 			});
 			let processStartedSignaled = false;
 			terminal.processReady.then(() => {
 				if (!processStartedSignaled) {
-					this._fireTaskEvent(TaskEvent.processStarted(task, terminal!.instanceId, terminal!.processId!));
+					this._fireTaskEvent(TaskEvent.processStarted(task, terminal.instanceId, terminal.processId!));
 					processStartedSignaled = true;
 				}
 			}, (_error) => {
 				// The process never got ready. Need to think how to handle this.
 			});
 
-			const onData = terminal.onLineData((line) => {
+			const onData = earlyExit || terminal.isDisposed ? undefined : terminal.onLineData((line) => {
 				startStopProblemMatcher.processLine(line);
 			});
-			promise = new Promise<ITaskSummary>((resolve, reject) => {
-				const boundTerminal = terminal!;
-				const onExit = terminal!.onExit((terminalLaunchResult) => {
+			promise = new Promise<ITaskSummary>(resolve => {
+				handleExit = (terminalLaunchResult) => {
 					const exitCode = typeof terminalLaunchResult === 'number' ? terminalLaunchResult : terminalLaunchResult?.code;
-					onExit.dispose();
-					const key = task.getMapKey();
-					// Skip if a later run replaced the entry with a different terminal.
-					const cur = this._activeTasks[key];
-					if (cur && cur.terminal === boundTerminal) {
-						this._removeFromActiveTasks(task);
-					}
+					this._releaseTaskTerminal(task, activeTask, terminal, terminalLaunchResult !== undefined);
 					this._fireTaskEvent(TaskEvent.changed());
-					if (terminalLaunchResult !== undefined) {
-						// Only keep a reference to the terminal if it is not being disposed.
-						switch (task.command.presentation!.panel) {
-							case PanelKind.Dedicated:
-								this._sameTaskTerminals[key] = terminal!.instanceId.toString();
-								break;
-							case PanelKind.Shared:
-								this._idleTaskTerminals.set(key, terminal!.instanceId.toString(), Touch.AsOld);
-								break;
-						}
-					}
 					const reveal = task.command.presentation!.reveal;
 					const revealProblems = task.command.presentation!.revealProblems;
-					const revealProblemPanel = terminal && (revealProblems === RevealProblemKind.OnProblem) && (startStopProblemMatcher.numberOfMatches > 0);
+					const revealProblemPanel = (revealProblems === RevealProblemKind.OnProblem) && (startStopProblemMatcher.numberOfMatches > 0);
 					if (revealProblemPanel) {
 						this._viewsService.openView(Markers.MARKERS_VIEW_ID);
-					} else if (terminal && (reveal === RevealKind.Silent) && ((exitCode !== 0) || (startStopProblemMatcher.numberOfMatches > 0) && startStopProblemMatcher.maxMarkerSeverity &&
+					} else if (!terminal.isDisposed && (reveal === RevealKind.Silent) && ((exitCode !== 0) || (startStopProblemMatcher.numberOfMatches > 0) && startStopProblemMatcher.maxMarkerSeverity &&
 						(startStopProblemMatcher.maxMarkerSeverity >= MarkerSeverity.Error))) {
 						try {
 							this._terminalService.setActiveInstance(terminal);
@@ -1121,54 +1132,92 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 							// There is nothing else to do here.
 						}
 					}
-					// Hack to work around #92868 until terminal is fixed.
-					setTimeout(() => {
-						onData.dispose();
+					const finishCollector = () => {
+						onData?.dispose();
 						startStopProblemMatcher.done();
 						startStopProblemMatcher.dispose();
 						problemMatcherListener.dispose();
-					}, 100);
-					if (!processStartedSignaled && terminal) {
+					};
+					if (onData) {
+						// Keep the existing grace period for the final lines (#92868).
+						setTimeout(finishCollector, 100);
+					} else {
+						finishCollector();
+					}
+					if (!processStartedSignaled) {
 						this._fireTaskEvent(TaskEvent.processStarted(task, terminal.instanceId, terminal.processId!));
 						processStartedSignaled = true;
 					}
 
-					const durationMs = this._takeTaskDuration(terminal?.instanceId);
-					this._fireTaskEvent(TaskEvent.processEnded(task, terminal?.instanceId, exitCode ?? undefined, durationMs));
-					if (this._busyTasks[mapKey]) {
-						delete this._busyTasks[mapKey];
-					}
-					this._fireTaskEvent(TaskEvent.inactive(task, terminal?.instanceId, durationMs));
+					const durationMs = this._takeTaskDuration(terminal.instanceId);
+					this._fireTaskEvent(TaskEvent.processEnded(task, terminal.instanceId, exitCode ?? undefined, durationMs));
+					this._fireTaskEvent(TaskEvent.inactive(task, terminal.instanceId, durationMs));
 					if (startStopProblemMatcher.numberOfMatches && startStopProblemMatcher.maxMarkerSeverity && startStopProblemMatcher.maxMarkerSeverity >= MarkerSeverity.Error) {
 						this._taskErrors[task.getMapKey()] = true;
-						this._fireTaskEvent(TaskEvent.general(TaskEventKind.ProblemMatcherFoundErrors, task, terminal?.instanceId));
+						this._fireTaskEvent(TaskEvent.general(TaskEventKind.ProblemMatcherFoundErrors, task, terminal.instanceId));
 					} else {
-						this._fireTaskEvent(TaskEvent.problemMatcherEnded(task, this._taskHasErrors(task), terminal?.instanceId));
+						this._fireTaskEvent(TaskEvent.problemMatcherEnded(task, this._taskHasErrors(task), terminal.instanceId));
 					}
-					this._fireTaskEvent(TaskEvent.general(TaskEventKind.End, task, terminal?.instanceId));
+					this._fireTaskEvent(TaskEvent.general(TaskEventKind.End, task, terminal.instanceId));
 					this._cleanupTaskTracking(task);
 					resolve({ exitCode: exitCode ?? undefined });
-				});
+				};
 			});
 		}
 
+		// Bind before revealing the terminal. A pending stop must not wait for focus changes.
+		if (activeTask && this._activeTasks[mapKey] === activeTask) {
+			this._attachTerminal(activeTask, terminal, !!earlyExit);
+		} else {
+			this._logService.warn('No active tasks found for the terminal.');
+		}
+		if (earlyExit) {
+			handleExit(earlyExit.result);
+			return promise;
+		}
+		if (activeTask?.pendingTermination || terminal.isDisposed) {
+			return promise;
+		}
 		const showProblemPanel = task.command.presentation && (task.command.presentation.revealProblems === RevealProblemKind.Always);
 		if (showProblemPanel) {
 			this._viewsService.openView(Markers.MARKERS_VIEW_ID);
 		} else if (task.command.presentation && (task.command.presentation.focus || task.command.presentation.reveal === RevealKind.Always)) {
 			this._terminalService.setActiveInstance(terminal);
 			await this._terminalService.revealTerminal(terminal);
-			if (task.command.presentation.focus && terminal) {
+			if (task.command.presentation.focus && !terminal.isDisposed) {
 				await this._terminalService.focusInstance(terminal);
 			}
 		}
-		if (this._activeTasks[task.getMapKey()]) {
-			this._activeTasks[task.getMapKey()].terminal = terminal;
-		} else {
-			this._logService.warn('No active tasks found for the terminal.');
-		}
 		this._fireTaskEvent(TaskEvent.changed());
 		return promise;
+	}
+
+	private _releaseTaskTerminal(task: CustomTask | ContributedTask, activeTask: IActiveTerminalData, terminal: ITerminalInstance, reusable: boolean): void {
+		const key = task.getMapKey();
+		// A disposed terminal can finish draining diagnostics after its replacement has started.
+		if (!activeTask || this._activeTasks[key] !== activeTask || activeTask.terminal !== terminal) {
+			return;
+		}
+		this._removeFromActiveTasks(key);
+		delete this._busyTasks[key];
+		if (reusable && !terminal.isDisposed && !activeTask.pendingTermination) {
+			switch (task.command.presentation!.panel) {
+				case PanelKind.Dedicated:
+					this._sameTaskTerminals[key] = terminal.instanceId.toString();
+					break;
+				case PanelKind.Shared:
+					this._idleTaskTerminals.set(key, terminal.instanceId.toString(), Touch.AsOld);
+					break;
+			}
+		}
+	}
+
+	private _attachTerminal(activeTask: IActiveTerminalData, terminal: ITerminalInstance, exited = false): void {
+		activeTask.terminal = terminal;
+		const pendingTermination = activeTask.pendingTermination;
+		if (pendingTermination && !exited) {
+			this._terminateActiveTerminal(activeTask, terminal, pendingTermination);
+		}
 	}
 
 	private _takeTaskDuration(terminalId: number | undefined): number | undefined {
@@ -1431,17 +1480,11 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 
 	private async _doCreateTerminal(task: Task, group: string | undefined, launchConfigs: IShellLaunchConfig): Promise<ITerminalInstance> {
 		const reconnectedTerminal = await this._reconnectToTerminal(task);
-		const registerOnDisposed = (terminal: ITerminalInstance) => {
-			const listener = terminal.onDisposed(() => {
-				this._fireTaskEvent(TaskEvent.terminated(task, terminal.instanceId, terminal.exitReason));
-				listener.dispose();
-			});
-		};
+		assertTaskWorkspaceTrust(this._workspaceTrustManagementService);
 		if (reconnectedTerminal) {
 			if ((CustomTask.is(task) || ContributedTask.is(task)) && task.command.presentation) {
 				reconnectedTerminal.waitOnExit = getWaitOnExitValue(task.command.presentation, task.configurationProperties);
 			}
-			registerOnDisposed(reconnectedTerminal);
 			this._logService.trace('reconnected to task and terminal', task._id);
 			return reconnectedTerminal;
 		}
@@ -1453,7 +1496,6 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 					this._logService.trace(`Found terminal to split for group ${group}`);
 					const originalInstance = terminal.terminal;
 					const result = await this._terminalService.createTerminal({ location: { parentTerminal: originalInstance }, config: launchConfigs });
-					registerOnDisposed(result);
 					if (result) {
 						return result;
 					}
@@ -1462,9 +1504,7 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 			this._logService.trace(`No terminal found to split for group ${group}`);
 		}
 		// Either no group is used, no terminal with the group exists or splitting an existing terminal failed.
-		const createdTerminal = await this._terminalService.createTerminal({ config: launchConfigs });
-		registerOnDisposed(createdTerminal);
-		return createdTerminal;
+		return this._terminalService.createTerminal({ config: launchConfigs });
 	}
 
 	private _reconnectToTerminals(): void {
@@ -1494,9 +1534,16 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 	}
 
 	private _deleteTaskAndTerminal(terminal: ITerminalInstance, terminalData: ITerminalData): void {
-		delete this._terminals[terminal.instanceId];
-		delete this._sameTaskTerminals[terminalData.lastTask];
-		this._idleTaskTerminals.delete(terminalData.lastTask);
+		const terminalId = terminal.instanceId.toString();
+		if (this._terminals[terminalId]?.terminal === terminal) {
+			delete this._terminals[terminalId];
+		}
+		if (this._sameTaskTerminals[terminalData.lastTask] === terminalId) {
+			delete this._sameTaskTerminals[terminalData.lastTask];
+		}
+		if (this._idleTaskTerminals.get(terminalData.lastTask) === terminalId) {
+			this._idleTaskTerminals.delete(terminalData.lastTask);
+		}
 		// Delete the task now as a work around for cases when the onExit isn't fired.
 		// This can happen if the terminal wasn't shutdown with an "immediate" flag and is expected.
 		// For correct terminal re-use, the task needs to be deleted immediately.
@@ -1506,13 +1553,14 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 		const cur = this._activeTasks[mapKey];
 		if (cur && cur.terminal === terminal) {
 			this._removeFromActiveTasks(mapKey);
-		}
-		if (this._busyTasks[mapKey]) {
 			delete this._busyTasks[mapKey];
+			if (!cur.pendingTermination) {
+				this._fireTaskEvent(TaskEvent.terminated(cur.task, terminal.instanceId, terminal.exitReason));
+			}
 		}
 	}
 
-	private async _createTerminal(task: CustomTask | ContributedTask, resolver: VariableResolver, workspaceFolder: IWorkspaceFolder | undefined): Promise<[ITerminalInstance | undefined, TaskError | undefined]> {
+	private async _createTerminal(task: CustomTask | ContributedTask, resolver: VariableResolver, workspaceFolder: IWorkspaceFolder | undefined, onWillReuse: (terminal: ITerminalInstance) => void): Promise<[ITerminalInstance | undefined, TaskError | undefined]> {
 		const platform = resolver.taskSystemInfo ? resolver.taskSystemInfo.platform : Platform.platform;
 		const options = await this._resolveOptions(resolver, task.command.options);
 		const presentationOptions = task.command.presentation;
@@ -1529,6 +1577,7 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 		if (task.command.runtime === RuntimeType.CustomExecution) {
 			this._currentTask.shellLaunchConfig = launchConfigs = {
 				customPtyImplementation: (id, cols, rows) => new TerminalProcessExtHostProxy(id, cols, rows, this._terminalService),
+				type: TaskTerminalType,
 				waitOnExit,
 				name: this._createTerminalName(task),
 				initialText: task.command.presentation && task.command.presentation.echo ? formatMessageForTerminal(nls.localize({
@@ -1549,6 +1598,7 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 				return [undefined, new TaskError(Severity.Error, nls.localize('TerminalTaskSystem', 'Can\'t execute a shell command on an UNC drive using cmd.exe.'), TaskErrors.UnknownError)];
 			}
 		}
+		assertTaskWorkspaceTrust(this._workspaceTrustManagementService);
 		const prefersSameTerminal = presentationOptions.panel === PanelKind.Dedicated;
 		const allowsSharedTerminal = presentationOptions.panel === PanelKind.Shared;
 		const group = presentationOptions.group;
@@ -1596,17 +1646,19 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 					launchConfigs.initialText = launchConfigs.initialText.replace(launchConfigs.shellIntegrationNonce, terminalToReuse.shellIntegrationNonce);
 				}
 			}
-			await terminalToReuse.terminal.reuseTerminal(launchConfigs);
-
-			if (task.command.presentation && task.command.presentation.clear) {
+			onWillReuse(terminalToReuse.terminal);
+			const launchError = await terminalToReuse.terminal.reuseTerminal(launchConfigs);
+			if (launchError) {
+				throw new Error(launchError.message);
+			}
+			if (!terminalToReuse.terminal.isDisposed && presentationOptions.clear) {
 				terminalToReuse.terminal.clearBuffer();
 			}
-			this._terminals[terminalToReuse.terminal.instanceId.toString()].lastTask = taskKey;
+			terminalToReuse.lastTask = taskKey;
 			return [terminalToReuse.terminal, undefined];
 		}
 
-		this._terminalCreationQueue = this._terminalCreationQueue.then(() => this._doCreateTerminal(task, group, launchConfigs));
-		const terminal: ITerminalInstance = (await this._terminalCreationQueue)!;
+		const terminal = await this._terminalCreationQueue.queue(() => this._doCreateTerminal(task, group, launchConfigs));
 		if (task.configurationProperties.isBackground) {
 			terminal.shellLaunchConfig.reconnectionProperties = { ownerId: TaskTerminalType, data: { lastTask: task.getCommonTaskId(), group, label: task._label, id: task._id } };
 		}
@@ -1864,12 +1916,12 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 				} else {
 					matcher = ProblemMatcherRegistry.get(value);
 				}
+				if (!matcher) {
+					this._appendOutput(nls.localize('unknownProblemMatcher', 'Problem matcher {0} can\'t be resolved. The matcher will be ignored', value));
+					continue;
+				}
 			} else {
 				matcher = value;
-			}
-			if (!matcher) {
-				this._appendOutput(nls.localize('unknownProblemMatcher', 'Problem matcher {0} can\'t be resolved. The matcher will be ignored'));
-				continue;
 			}
 			const taskSystemInfo: ITaskSystemInfo | undefined = resolver.taskSystemInfo;
 			const hasFilePrefix = matcher.filePrefix !== undefined;

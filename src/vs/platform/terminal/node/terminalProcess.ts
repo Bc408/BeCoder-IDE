@@ -5,7 +5,10 @@
 
 import * as fs from 'fs';
 import { exec } from 'child_process';
-import { timeout } from '../../../base/common/async.js';
+import { createRequire } from 'module';
+import { disposableTimeout, timeout } from '../../../base/common/async.js';
+import { encodeHex, VSBuffer } from '../../../base/common/buffer.js';
+import { CancellationError } from '../../../base/common/errors.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../base/common/lifecycle.js';
 import * as path from '../../../base/common/path.js';
@@ -99,8 +102,11 @@ export class TerminalProcess extends Disposable implements ITerminalChildProcess
 	private _exitMessage: string | undefined;
 	private _closeTimeout: Timeout | undefined;
 	private _ptyProcess: IPty | undefined;
+	private _parentWindow: VSBuffer | undefined;
 	private _currentTitle: string = '';
-	private _processStartupComplete: Promise<void> | undefined;
+	private _shutdownRequested = false;
+	private _killStarted = false;
+	private _cancelWindowsConnection: (() => void) | undefined;
 	private _windowsShellHelper: WindowsShellHelper | undefined;
 	private _childProcessMonitor: ChildProcessMonitor | undefined;
 	private _titleInterval: Timeout | undefined;
@@ -191,8 +197,17 @@ export class TerminalProcess extends Disposable implements ITerminalChildProcess
 			}
 		}));
 		this._register(toDisposable(() => {
+			if (this._closeTimeout) {
+				clearTimeout(this._closeTimeout);
+				this._closeTimeout = undefined;
+			}
+			if (this._cancelWindowsConnection && !this._killStarted) {
+				// Disposal during the Windows drain period must not abandon a live shell.
+				this._cancelWindowsConnection();
+				this._kill();
+			}
+			this._cancelWindowsConnection = undefined;
 			this._ptyProcess = undefined;
-			this._processStartupComplete = undefined;
 		}));
 	}
 
@@ -306,15 +321,23 @@ export class TerminalProcess extends Disposable implements ITerminalChildProcess
 	): Promise<void> {
 		const args = shellIntegrationInjection?.newArgs || shellLaunchConfig.args || [];
 		await this._throttleKillSpawn();
+		// Shutdown can still be draining output when validation or throttling completes.
+		if (this._shutdownRequested || this._store.isDisposed) {
+			return;
+		}
+		if (isWindows && createRequire(import.meta.url)('node-pty/package.json').version !== '1.2.0-beta.19') {
+			throw new Error('ConPTY compatibility must be reviewed for this node-pty version.');
+		}
 		const sanitizedOptions = { ...options, env: sanitizeEnvForLogging(options.env as IProcessEnvironment | undefined) };
 		this._logService.trace('node-pty.IPty#spawn', shellLaunchConfig.executable, args, sanitizedOptions);
 		const ptyProcess = spawn(shellLaunchConfig.executable!, args, options);
 		this._ptyProcess = ptyProcess;
+		// node-pty only launches the shell after spawn() returns, so this is sent before it starts
+		if (this._parentWindow !== undefined) {
+			this._sendParentWindow(ptyProcess, this._parentWindow);
+		}
 		this._childProcessMonitor = this._register(new ChildProcessMonitor(ptyProcess.pid, this._logService));
 		this._register(this._childProcessMonitor.onDidChangeHasChildProcesses(value => this._onDidChangeProperty.fire({ type: ProcessPropertyType.HasChildProcesses, value })));
-		this._processStartupComplete = new Promise<void>(c => {
-			this._register(this.onProcessReady(() => c()));
-		});
 		this._register(ptyProcess.onData(data => {
 			// Handle flow control
 			this._unacknowledgedCharCount += data.length;
@@ -334,22 +357,19 @@ export class TerminalProcess extends Disposable implements ITerminalChildProcess
 			this._childProcessMonitor?.handleOutput();
 		}));
 		this._register(ptyProcess.onExit(e => {
-			this._exitCode = e.exitCode;
+			// Cancelling a pending ConPTY connection reports -1 without starting a shell.
+			this._exitCode = this._shutdownRequested && ptyProcess.pid === 0 && e.exitCode === -1 ? 0 : e.exitCode;
 			this._queueProcessExit();
 		}));
-		// node-pty >= 1.2.0-beta.11 defers conptyNative.connect() on Windows, so
-		// ptyProcess.pid may be 0 immediately after spawn. In that case we wait
-		// for the first data event which only fires after the connection completes
-		// and the real pid is available. See microsoft/node-pty#885.
-		if (ptyProcess.pid > 0) {
-			this._sendProcessId(ptyProcess.pid);
-		} else {
-			const dataListener = ptyProcess.onData(() => {
-				dataListener.dispose();
-				this._childProcessMonitor?.setPid(ptyProcess.pid);
-				this._sendProcessId(ptyProcess.pid);
+		if (isWindows) {
+			this._cancelWindowsConnection = connectWindowsPty(ptyProcess, () => {
+				if (!this._shutdownRequested && !this._store.isDisposed && ptyProcess.pid > 0) {
+					this._childProcessMonitor?.setPid(ptyProcess.pid);
+					this._sendProcessId(ptyProcess.pid);
+				}
 			});
-			this._register(dataListener);
+		} else {
+			this._sendProcessId(ptyProcess.pid);
 		}
 		this._setupTitlePolling(ptyProcess);
 	}
@@ -370,6 +390,9 @@ export class TerminalProcess extends Disposable implements ITerminalChildProcess
 	// Allow any trailing data events to be sent before the exit event is sent.
 	// See https://github.com/microsoft/node-pty/issues/72
 	private _queueProcessExit() {
+		if (this._killStarted || this._store.isDisposed) {
+			return;
+		}
 		if (this._logService.getLevel() === LogLevel.Trace) {
 			this._logService.trace('TerminalProcess#_queueProcessExit', new Error().stack?.replace(/^Error/, ''));
 		}
@@ -383,28 +406,29 @@ export class TerminalProcess extends Disposable implements ITerminalChildProcess
 	}
 
 	private async _kill(): Promise<void> {
-		// Wait to kill to process until the start up code has run. This prevents us from firing a process exit before a
-		// process start.
-		await this._processStartupComplete;
-		if (this._store.isDisposed) {
+		// An asynchronous connection failure has an exit code but will never have a PID.
+		if (this._killStarted) {
 			return;
 		}
-		// Attempt to kill the pty, it may have already been killed at this
-		// point but we want to make sure
-		try {
-			if (this._ptyProcess) {
+		this._killStarted = true;
+		// Keep the native handle across throttling even if the owner is disposed meanwhile.
+		const pty = this._ptyProcess;
+		if (pty && (pty.pid > 0 || this._exitCode === undefined)) {
+			try {
 				await this._throttleKillSpawn();
 				this._logService.trace('node-pty.IPty#kill');
-				this._ptyProcess.kill();
+				pty.kill();
+			} catch {
+				// The pty may already have been killed.
 			}
-		} catch (ex) {
-			// Swallow, the pty has already been killed
 		}
-		this._onProcessExit.fire(this._exitCode || 0);
-		this.dispose();
+		if (!this._store.isDisposed) {
+			this._onProcessExit.fire(this._exitCode ?? 0);
+			this.dispose();
+		}
 	}
 
-	private async _throttleKillSpawn(): Promise<void> {
+	protected async _throttleKillSpawn(): Promise<void> {
 		// Only throttle on Windows/conpty
 		if (!isWindows || !hasConptyOption(this._ptyOptions) || !this._ptyOptions.useConpty) {
 			return;
@@ -455,6 +479,11 @@ export class TerminalProcess extends Disposable implements ITerminalChildProcess
 	}
 
 	shutdown(immediate: boolean): void {
+		if (this._store.isDisposed || this._killStarted || (isWindows && this._shutdownRequested)) {
+			return;
+		}
+		this._shutdownRequested = true;
+		this._cancelWindowsConnection?.();
 		if (this._logService.getLevel() === LogLevel.Trace) {
 			this._logService.trace('TerminalProcess#shutdown', new Error().stack?.replace(/^Error/, ''));
 		}
@@ -467,12 +496,13 @@ export class TerminalProcess extends Disposable implements ITerminalChildProcess
 			if (!this._closeTimeout && !this._store.isDisposed) {
 				this._queueProcessExit();
 				// Allow a maximum amount of time for the process to exit, otherwise force kill it
-				setTimeout(() => {
-					if (this._closeTimeout && !this._store.isDisposed) {
+				disposableTimeout(() => {
+					if (this._closeTimeout) {
+						clearTimeout(this._closeTimeout);
 						this._closeTimeout = undefined;
 						this._kill();
 					}
-				}, ShutdownConstants.MaximumShutdownTime);
+				}, ShutdownConstants.MaximumShutdownTime, this._store);
 			}
 		}
 	}
@@ -571,6 +601,28 @@ export class TerminalProcess extends Disposable implements ITerminalChildProcess
 		this._ptyProcess?.clear();
 	}
 
+	setParentWindow(handle: VSBuffer): void {
+		if (!hasConptyOption(this._ptyOptions) || !this._ptyOptions.useConptyDll) {
+			return;
+		}
+		// Also sent right after spawn when the pty hasn't started yet
+		this._parentWindow = handle;
+		if (this._ptyProcess) {
+			this._sendParentWindow(this._ptyProcess, handle);
+		}
+	}
+
+	private _sendParentWindow(ptyProcess: IPty, handle: VSBuffer): void {
+		try {
+			// The HWND bytes as Electron's getNativeWindowHandle() returned them, which node-pty takes as is
+			const sent = ptyProcess.setParentWindow?.(Buffer.from(handle.buffer));
+			this._logService.trace('node-pty.IPty#setParentWindow', encodeHex(handle), sent);
+		} catch (e) {
+			// This also runs right after spawn, so never let it fail the launch
+			this._logService.warn('node-pty.IPty#setParentWindow failed', encodeHex(handle), e);
+		}
+	}
+
 	acknowledgeDataEvent(charCount: number): void {
 		// Prevent lower than 0 to heal from errors
 		this._unacknowledgedCharCount = Math.max(this._unacknowledgedCharCount - charCount, 0);
@@ -642,6 +694,63 @@ export class TerminalProcess extends Disposable implements ITerminalChildProcess
 			buildNumber: getWindowsBuildNumberSync()
 		} : undefined;
 	}
+}
+
+/**
+ * node-pty 1.2.0-beta.19 sets the PID on ready_datapipe but defers writes and kill until
+ * first output. A silent process may need input to ever produce output. Keep these private
+ * Windows implementation details behind the version check in setupPtyProcess.
+ */
+function connectWindowsPty(process: IPty, onReady: () => void): () => void {
+	const pty = process as IPty & {
+		_socket: NodeJS.EventEmitter;
+		_isReady: boolean;
+		_deferreds: Array<{ run(): void }>;
+		_agent: {
+			readonly innerPid: number;
+			readonly exitCode?: number;
+			_failPtyConnection(error: Error): void;
+			_conoutSocketWorker: { _isDisposed: boolean; dispose(): void };
+		};
+	};
+	const worker = pty._agent?._conoutSocketWorker;
+	if (typeof pty._socket?.once !== 'function' || typeof pty._socket?.off !== 'function' ||
+		typeof pty._isReady !== 'boolean' || !Array.isArray(pty._deferreds) ||
+		typeof pty._agent?.innerPid !== 'number' || typeof pty._agent._failPtyConnection !== 'function' ||
+		typeof worker?._isDisposed !== 'boolean' || typeof worker.dispose !== 'function') {
+		pty.kill();
+		throw new Error('Unexpected node-pty readiness state.');
+	}
+	const connected = () => {
+		pty._isReady = true;
+		const deferred = pty._deferreds;
+		pty._deferreds = [];
+		if (pty._agent.exitCode === undefined) {
+			for (const operation of deferred) {
+				operation.run();
+			}
+		}
+		onReady();
+	};
+	pty._socket.once('ready_datapipe', connected);
+	pty._socket.once('close', () => {
+		pty._socket.off('ready_datapipe', connected);
+		pty._deferreds = [];
+		// A silent EOF may never trigger the DLL's last-data cleanup.
+		if (!worker._isDisposed) {
+			worker.dispose();
+		}
+	});
+	return () => {
+		pty._deferreds = [];
+		if (pty._agent.innerPid === 0 && pty._agent.exitCode === undefined) {
+			// This also cancels the worker's pending CreateProcess and destroys both pipes.
+			pty._agent._failPtyConnection(new CancellationError());
+		} else if (pty._agent.innerPid > 0) {
+			// The shell can be running before the socket's connect callback has fired.
+			pty._isReady = true;
+		}
+	};
 }
 
 /**

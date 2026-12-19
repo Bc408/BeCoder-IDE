@@ -3,12 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import * as nls from '../../../nls.js';
 import { addDisposableListener, getActiveWindow } from '../../../base/browser/dom.js';
 import { createFastDomNode, type FastDomNode } from '../../../base/browser/fastDomNode.js';
 import { Color } from '../../../base/common/color.js';
 import { BugIndicatingError } from '../../../base/common/errors.js';
-import { Disposable } from '../../../base/common/lifecycle.js';
+import { Disposable, type IReference, toDisposable } from '../../../base/common/lifecycle.js';
 import type { ViewportData } from '../../common/viewLayout/viewLinesViewportData.js';
 import type { ViewLineOptions } from '../viewParts/viewLines/viewLineOptions.js';
 import { observableValue, runOnChange, type IObservable } from '../../../base/common/observable.js';
@@ -16,17 +15,76 @@ import * as strings from '../../../base/common/strings.js';
 import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
 import { TextureAtlas } from './atlas/textureAtlas.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
-import { INotificationService, IPromptChoice, Severity } from '../../../platform/notification/common/notification.js';
 import { IThemeService } from '../../../platform/theme/common/themeService.js';
 import { GPULifecycle } from './gpuDisposable.js';
 import { ensureNonNullable, observeDevicePixelDimensions } from './gpuUtils.js';
 import { RectangleRenderer } from './rectangleRenderer.js';
 import type { ViewContext } from '../../common/viewModel/viewContext.js';
 import { DecorationCssRuleExtractor } from './css/decorationCssRuleExtractor.js';
-import { Event } from '../../../base/common/event.js';
+import { Emitter, Event } from '../../../base/common/event.js';
 import { EditorOption, type IEditorOptions } from '../../common/config/editorOptions.js';
 import { DecorationStyleCache } from './css/decorationStyleCache.js';
 import { InlineDecorationType } from '../../common/viewModel/inlineDecorations.js';
+
+/** One device and atlas per live group of editor views in this window. */
+class SharedGpuDevice extends Disposable {
+	private static _current: SharedGpuDevice | undefined;
+
+	static acquire(): IReference<SharedGpuDevice> {
+		const shared = this._current ??= new SharedGpuDevice();
+		shared._references++;
+		const release = toDisposable(() => {
+			if (--shared._references === 0) {
+				shared.dispose();
+			}
+		});
+		return { object: shared, dispose: () => release.dispose() };
+	}
+
+	static get atlas(): TextureAtlas | undefined { return this._current?._atlas; }
+
+	private _references = 0;
+	private _atlas: TextureAtlas | undefined;
+	private readonly _onDidLoseDevice = this._register(new Emitter<void>());
+	readonly onDidLoseDevice = this._onDidLoseDevice.event;
+	readonly device = this._request();
+
+	private async _request(): Promise<GPUDevice | undefined> {
+		let ref: IReference<GPUDevice>;
+		try {
+			ref = await GPULifecycle.requestDevice();
+		} catch (error) {
+			this._invalidate();
+			throw error;
+		}
+		if (this._store.isDisposed) {
+			ref.dispose();
+			return undefined;
+		}
+		this._register(ref);
+		const lost = () => this._invalidate();
+		ref.object.lost.then(lost, lost);
+		return ref.object;
+	}
+
+	private _invalidate(): void {
+		if (SharedGpuDevice._current === this) {
+			SharedGpuDevice._current = undefined;
+			this._onDidLoseDevice.fire();
+		}
+	}
+
+	getAtlas(device: GPUDevice, instantiationService: IInstantiationService): TextureAtlas {
+		return this._atlas ??= this._register(instantiationService.createInstance(TextureAtlas, device.limits.maxTextureDimension2D, undefined, ViewGpuContext.decorationStyleCache));
+	}
+
+	override dispose(): void {
+		if (SharedGpuDevice._current === this) {
+			SharedGpuDevice._current = undefined;
+		}
+		super.dispose();
+	}
+}
 
 export class ViewGpuContext extends Disposable {
 	/**
@@ -37,8 +95,11 @@ export class ViewGpuContext extends Disposable {
 	readonly canvas: FastDomNode<HTMLCanvasElement>;
 	readonly ctx: GPUCanvasContext;
 
-	static device: Promise<GPUDevice>;
-	static deviceSync: GPUDevice | undefined;
+	private readonly _shared: SharedGpuDevice;
+	private _device!: GPUDevice;
+	private readonly _onDidFail = this._register(new Emitter<void>());
+	readonly onDidFail = this._onDidFail.event;
+	private _failed = false;
 
 	readonly rectangleRenderer: RectangleRenderer;
 
@@ -52,7 +113,7 @@ export class ViewGpuContext extends Disposable {
 		return ViewGpuContext._decorationStyleCache;
 	}
 
-	private static _atlas: TextureAtlas | undefined;
+	private _atlas: TextureAtlas | undefined;
 
 	/**
 	 * The shared texture atlas to use across all views.
@@ -60,10 +121,11 @@ export class ViewGpuContext extends Disposable {
 	 * @throws if called before the GPU device is resolved
 	 */
 	static get atlas(): TextureAtlas {
-		if (!ViewGpuContext._atlas) {
+		const atlas = SharedGpuDevice.atlas;
+		if (!atlas) {
 			throw new BugIndicatingError('Cannot call ViewGpuContext.textureAtlas before device is resolved');
 		}
-		return ViewGpuContext._atlas;
+		return atlas;
 	}
 	/**
 	 * The shared texture atlas to use across all views. This is a convenience alias for
@@ -72,7 +134,10 @@ export class ViewGpuContext extends Disposable {
 	 * @throws if called before the GPU device is resolved
 	 */
 	get atlas(): TextureAtlas {
-		return ViewGpuContext.atlas;
+		if (!this._atlas) {
+			throw new BugIndicatingError('GPU texture atlas not initialized');
+		}
+		return this._atlas;
 	}
 
 	readonly canvasDevicePixelDimensions: IObservable<{ width: number; height: number }>;
@@ -82,76 +147,107 @@ export class ViewGpuContext extends Disposable {
 	constructor(
 		context: ViewContext,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
-		@INotificationService private readonly _notificationService: INotificationService,
-		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@IConfigurationService configurationService: IConfigurationService,
 		@IThemeService private readonly _themeService: IThemeService,
 	) {
 		super();
 
-		this.canvas = createFastDomNode(document.createElement('canvas'));
-		this.canvas.setClassName('editorCanvas');
+		try {
+			this.canvas = createFastDomNode(document.createElement('canvas'));
+			this.canvas.setClassName('editorCanvas');
 
-		// Adjust the canvas size to avoid drawing under the scroll bar
-		this._register(Event.runAndSubscribe(configurationService.onDidChangeConfiguration, e => {
-			if (!e || e.affectsConfiguration('editor.scrollbar.verticalScrollbarSize')) {
-				const verticalScrollbarSize = configurationService.getValue<IEditorOptions>('editor').scrollbar?.verticalScrollbarSize ?? 14;
-				this.canvas.domNode.style.boxSizing = 'border-box';
-				this.canvas.domNode.style.paddingRight = `${verticalScrollbarSize}px`;
-			}
-		}));
-
-		this.ctx = ensureNonNullable(this.canvas.domNode.getContext('webgpu'));
-
-		// Request the GPU device, we only want to do this a single time per window as it's async
-		// and can delay the initial render.
-		if (!ViewGpuContext.device) {
-			ViewGpuContext.device = GPULifecycle.requestDevice((message) => {
-				const choices: IPromptChoice[] = [{
-					label: nls.localize('editor.dom.render', "Use DOM-based rendering"),
-					run: () => this.configurationService.updateValue('editor.experimentalGpuAcceleration', 'off'),
-				}];
-				this._notificationService.prompt(Severity.Warning, message, choices);
-			}).then(ref => {
-				ViewGpuContext.deviceSync = ref.object;
-				if (!ViewGpuContext._atlas) {
-					ViewGpuContext._atlas = this._instantiationService.createInstance(TextureAtlas, ref.object.limits.maxTextureDimension2D, undefined, ViewGpuContext.decorationStyleCache);
+			// Adjust the canvas size to avoid drawing under the scroll bar
+			this._register(Event.runAndSubscribe(configurationService.onDidChangeConfiguration, e => {
+				if (!e || e.affectsConfiguration('editor.scrollbar.verticalScrollbarSize')) {
+					const verticalScrollbarSize = configurationService.getValue<IEditorOptions>('editor')?.scrollbar?.verticalScrollbarSize ?? 14;
+					this.canvas.domNode.style.boxSizing = 'border-box';
+					this.canvas.domNode.style.paddingRight = `${verticalScrollbarSize}px`;
 				}
-				return ref.object;
-			});
+			}));
+
+			this.ctx = ensureNonNullable(this.canvas.domNode.getContext('webgpu'));
+
+			this._register(toDisposable(() => this.ctx.unconfigure()));
+
+			const dprObs = observableValue(this, getActiveWindow().devicePixelRatio);
+			this._register(addDisposableListener(getActiveWindow(), 'resize', () => {
+				dprObs.set(getActiveWindow().devicePixelRatio, undefined);
+			}));
+			this.devicePixelRatio = dprObs;
+			this._register(runOnChange(this.devicePixelRatio, () => this._atlas?.clear()));
+
+			// Clear decoration CSS caches when theme changes as CSS variables may have different values
+			this._register(this._themeService.onDidColorThemeChange(() => {
+				ViewGpuContext.decorationCssRuleExtractor.clear();
+				this._atlas?.clear();
+			}));
+
+			const canvasDevicePixelDimensions = observableValue(this, { width: this.canvas.domNode.width, height: this.canvas.domNode.height });
+			this._register(observeDevicePixelDimensions(
+				this.canvas.domNode,
+				getActiveWindow(),
+				(width, height) => {
+					this.canvas.domNode.width = width;
+					this.canvas.domNode.height = height;
+					canvasDevicePixelDimensions.set({ width, height }, undefined);
+				}
+			));
+			this.canvasDevicePixelDimensions = canvasDevicePixelDimensions;
+
+			const contentLeft = observableValue(this, context.configuration.options.get(EditorOption.layoutInfo).contentLeft);
+			this._register(context.configuration.onDidChange(() => {
+				contentLeft.set(context.configuration.options.get(EditorOption.layoutInfo).contentLeft, undefined);
+			}));
+			this.contentLeft = contentLeft;
+
+			this.rectangleRenderer = this._register(this._instantiationService.createInstance(RectangleRenderer, context, this.contentLeft, this.devicePixelRatio, this.canvas.domNode, this.ctx));
+			this._shared = this._register(SharedGpuDevice.acquire()).object;
+			this._register(this._shared.onDidLoseDevice(() => this.fail()));
+		} catch (error) {
+			this.dispose();
+			throw error;
 		}
+	}
 
-		const dprObs = observableValue(this, getActiveWindow().devicePixelRatio);
-		this._register(addDisposableListener(getActiveWindow(), 'resize', () => {
-			dprObs.set(getActiveWindow().devicePixelRatio, undefined);
-		}));
-		this.devicePixelRatio = dprObs;
-		this._register(runOnChange(this.devicePixelRatio, () => ViewGpuContext.atlas?.clear()));
+	get device(): Promise<GPUDevice | undefined> {
+		return this._shared.device;
+	}
 
-		// Clear decoration CSS caches when theme changes as CSS variables may have different values
-		this._register(this._themeService.onDidColorThemeChange(() => {
-			ViewGpuContext.decorationCssRuleExtractor.clear();
-			ViewGpuContext.atlas?.clear();
-		}));
+	initialize(device: GPUDevice, initializeLines: () => void): void {
+		this._device = device;
+		this._atlas = this._shared.getAtlas(device, this._instantiationService);
+		this.runWithErrorScopes(() => {
+			this.rectangleRenderer.initWebgpu(device);
+			initializeLines();
+		});
+	}
 
-		const canvasDevicePixelDimensions = observableValue(this, { width: this.canvas.domNode.width, height: this.canvas.domNode.height });
-		this._register(observeDevicePixelDimensions(
-			this.canvas.domNode,
-			getActiveWindow(),
-			(width, height) => {
-				this.canvas.domNode.width = width;
-				this.canvas.domNode.height = height;
-				canvasDevicePixelDimensions.set({ width, height }, undefined);
+	// Most WebGPU validation failures are reported asynchronously. Pop the scopes
+	// synchronously so errors from another editor on this device cannot leak in.
+	runWithErrorScopes(draw: () => void): void {
+		let depth = 0;
+		try {
+			for (const filter of ['internal', 'out-of-memory', 'validation'] as const) {
+				this._device.pushErrorScope(filter);
+				depth++;
 			}
-		));
-		this.canvasDevicePixelDimensions = canvasDevicePixelDimensions;
+			draw();
+		} finally {
+			while (depth-- > 0) {
+				this._device.popErrorScope().then(error => {
+					if (error) {
+						this.fail();
+					}
+				}, () => this.fail());
+			}
+		}
+	}
 
-		const contentLeft = observableValue(this, 0);
-		this._register(this.configurationService.onDidChangeConfiguration(e => {
-			contentLeft.set(context.configuration.options.get(EditorOption.layoutInfo).contentLeft, undefined);
-		}));
-		this.contentLeft = contentLeft;
-
-		this.rectangleRenderer = this._register(this._instantiationService.createInstance(RectangleRenderer, context, this.contentLeft, this.devicePixelRatio, this.canvas.domNode, this.ctx, ViewGpuContext.device));
+	fail(): void {
+		if (!this._store.isDisposed && !this._failed) {
+			this._failed = true;
+			this._onDidFail.fire();
+		}
 	}
 
 	/**

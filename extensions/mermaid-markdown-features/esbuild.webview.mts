@@ -42,39 +42,16 @@ const mermaidMarkdownBuildOptions: Partial<esbuild.BuildOptions> = {
 	splitting: true,
 };
 
-await Promise.all([
-	// Standalone diagram preview
-	run({
-		entryPoints: {
-			'index': path.join(diagramPreviewSrcDir, 'index.ts'),
-			'codicon': path.join(rootDir, 'node_modules', '@vscode', 'codicons', 'dist', 'codicon.css'),
-		},
-		srcDir: diagramPreviewSrcDir,
-		outdir: path.join(rootDir, 'diagram-preview-out'),
-		additionalOptions: {
-			loader: {
-				'.ttf': 'dataurl',
-			},
-		}
-	}, process.argv),
-	// Markdown preview
-	run({
-		entryPoints: {
-			'index': path.join(previewSrcDir, 'markdown', 'index.ts'),
-		},
-		srcDir: previewSrcDir,
-		outdir: path.join(rootDir, 'markdown-preview-out'),
-		additionalOptions: mermaidMarkdownBuildOptions,
-	}, process.argv),
-	// Notebook
-	run({
-		entryPoints: {
-			'index': path.join(previewSrcDir, 'notebook', 'index.ts'),
-		},
-		srcDir: previewSrcDir,
-		outdir: path.join(rootDir, 'notebook-out'),
-		additionalOptions: {
-			...mermaidMarkdownBuildOptions,
-		},
-	}, process.argv),
-]);
+await run({
+	// Keep the notebook entry next to every shared chunk so the renderer can load them.
+	entryPoints: {
+		'markdown-preview': path.join(previewSrcDir, 'markdown', 'index.ts'),
+		'notebook': path.join(previewSrcDir, 'notebook', 'index.ts'),
+		'markdown-editor': path.join(previewSrcDir, 'markdownEditor', 'index.ts'),
+		'diagram-editor': path.join(diagramPreviewSrcDir, 'index.ts'),
+		'codicon': path.join(rootDir, 'node_modules', '@vscode', 'codicons', 'dist', 'codicon.css'),
+	},
+	srcDir: previewSrcDir,
+	outdir: path.join(rootDir, 'webview-out'),
+	additionalOptions: mermaidMarkdownBuildOptions,
+}, process.argv);

@@ -202,9 +202,42 @@ suite('AllowedExtensionsService', () => {
 		assert.notStrictEqual(testObject.isAllowed(aLocalExtension('ms-vscode.cpptools', {}, { type: ExtensionType.System })), true);
 	});
 
-	test('should reserve protected IDs for BeCoder system extensions', () => {
-		const testObject = disposables.add(new AllowedExtensionsService(aProductService(undefined, undefined, ['becoder.runner']), configurationService));
+	for (const inheritedName of ['constructor', '__proto__']) {
+		test(`should not allow an extension from publisher '${inheritedName}' that is not in the allowed list`, () => {
+			configurationService.setUserConfiguration(AllowedExtensionsConfigKey, { 'ms-vscode': true });
+			const testObject = disposables.add(new AllowedExtensionsService(aProductService(), configurationService));
+			assert.strictEqual(testObject.isAllowed({ id: `${inheritedName}.poc`, publisherDisplayName: undefined }) === true, false);
+			assert.strictEqual(testObject.isAllowed({ id: `${inheritedName}.poc`, publisherDisplayName: inheritedName }) === true, false);
+			assert.strictEqual(testObject.isAllowed(aLocalExtension(`${inheritedName}.poc`)) === true, false);
+			assert.strictEqual(testObject.isAllowed(aGalleryExtension('poc', { publisher: inheritedName, publisherDisplayName: inheritedName })) === true, false);
+		});
+
+		test(`should not allow an extension named '${inheritedName}' that is not in the allowed list`, () => {
+			configurationService.setUserConfiguration(AllowedExtensionsConfigKey, { 'ms-vscode': true });
+			const testObject = disposables.add(new AllowedExtensionsService(aProductService(), configurationService));
+			assert.strictEqual(testObject.isAllowed({ id: `pub.${inheritedName}`, publisherDisplayName: undefined }) === true, false);
+		});
+
+		test(`should honor an allowed list entry for publisher '${inheritedName}'`, () => {
+			configurationService.setUserConfiguration(AllowedExtensionsConfigKey, JSON.parse(`{ "${inheritedName}": true }`));
+			const testObject = disposables.add(new AllowedExtensionsService(aProductService(), configurationService));
+			assert.strictEqual(testObject.isAllowed({ id: `${inheritedName}.poc`, publisherDisplayName: undefined }), true);
+			assert.strictEqual(testObject.isAllowed({ id: 'other.poc', publisherDisplayName: undefined }) === true, false);
+		});
+
+		test(`should honor a blocked list entry for publisher '${inheritedName}'`, () => {
+			configurationService.setUserConfiguration(AllowedExtensionsConfigKey, JSON.parse(`{ "${inheritedName}": false, "*": true }`));
+			const testObject = disposables.add(new AllowedExtensionsService(aProductService(), configurationService));
+			assert.strictEqual(testObject.isAllowed({ id: `${inheritedName}.poc`, publisherDisplayName: undefined }) === true, false);
+			assert.strictEqual(testObject.isAllowed({ id: 'other.poc', publisherDisplayName: undefined }), true);
+		});
+	}
+
+	test('D1 统一安装、扫描和加载策略: reserve protected IDs for BeCoder system extensions', () => {
+		const testObject = disposables.add(new AllowedExtensionsService(aProductService(undefined, undefined, ['BeCoder.Runner']), configurationService));
 		assert.notStrictEqual(testObject.isAllowed({ id: 'BeCoder.Runner', publisherDisplayName: undefined }), true);
+		assert.notStrictEqual(testObject.isAllowed({ id: 'BECODER.RUNNER', version: '99.0.0', publisherDisplayName: undefined }), true);
+		assert.strictEqual(testObject.isAllowed({ id: 'becoder.other', version: '99.0.0', publisherDisplayName: undefined }), true);
 		assert.notStrictEqual(testObject.isAllowed(aGalleryExtension('runner', { publisher: 'becoder' })), true);
 		assert.notStrictEqual(testObject.isAllowed(aLocalExtension('becoder.runner')), true);
 		assert.strictEqual(testObject.isAllowed(aLocalExtension('becoder.runner', {}, { type: ExtensionType.System })), true);

@@ -3,6 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { ISizeService } from '../../platform/theme/common/sizeService.js';
+import { panelsSpacing } from '../../platform/theme/common/sizeRegistry.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable } from '../../base/common/lifecycle.js';
 import { Event, Emitter } from '../../base/common/event.js';
 import { alert } from '../../base/browser/ui/aria/aria.js';
@@ -25,7 +27,7 @@ import { IBrowserWorkbenchEnvironmentService } from '../services/environment/bro
 import { IEditorService } from '../services/editor/common/editorService.js';
 import { EditorGroupLayout, GroupActivationReason, GroupOrientation, GroupsOrder, IEditorGroupsService } from '../services/editor/common/editorGroupsService.js';
 import { SerializableGrid, ISerializableView, ISerializedGrid, Orientation, ISerializedNode, ISerializedLeafNode, Direction, IViewSize, Sizing } from '../../base/browser/ui/grid/grid.js';
-import { Part } from './part.js';
+import { Part, relayoutWorkbenchParts, updateSashEndpoints } from './part.js';
 import { IStatusbarService } from '../services/statusbar/browser/statusbar.js';
 import { IFileService } from '../../platform/files/common/files.js';
 import { isCodeEditor } from '../../editor/browser/editorBrowser.js';
@@ -329,6 +331,20 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		this.contextService = accessor.get(IWorkspaceContextService);
 		this.storageService = accessor.get(IStorageService);
 		this.themeService = accessor.get(IThemeService);
+		const sizeService = accessor.get(ISizeService);
+		const updatePanelSpacing = () => {
+			const spacing = sizeService.getSize(panelsSpacing, this.themeService.getColorTheme())!.value;
+			if (spacing !== this.panelSpacing) {
+				this.panelSpacing = spacing;
+				if (this.workbenchGrid && this.isFloatingPanelsEnabled()) {
+					this.layout();
+					relayoutWorkbenchParts(this.workbenchGrid);
+				}
+			}
+		};
+		updatePanelSpacing();
+		this._register(sizeService.onDidChangeSizes(updatePanelSpacing));
+
 		this.extensionService = accessor.get(IExtensionService);
 		this.logService = accessor.get(ILogService);
 		this.telemetryService = accessor.get(ITelemetryService);
@@ -533,8 +549,15 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		}
 	}
 
+	private updateSashEndpoints(): void {
+		if (this.workbenchGrid) {
+			updateSashEndpoints(this.workbenchGrid.element, this.isFloatingPanelsEnabled() && !this.isModernUICompact());
+		}
+	}
+
 	private handleContainerDidLayout(container: HTMLElement, dimension: IDimension): void {
 		if (container === this.mainContainer) {
+			this.updateSashEndpoints();
 			this._onDidLayoutMainContainer.fire(dimension);
 		}
 
@@ -634,6 +657,12 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		return this.configurationService.getValue<boolean>(LayoutSettings.MODERN_UI) === true;
 	}
 
+	private panelSpacing = 4;
+
+	getPanelSpacing(): number {
+		return this.isModernUICompact() ? 0 : this.panelSpacing;
+	}
+
 	isModernUICompact(): boolean {
 		return this.isFloatingPanelsEnabled() && this.configurationService.getValue<ModernUIDensity>(LayoutSettings.MODERN_UI_DENSITY) === ModernUIDensity.Compact;
 	}
@@ -679,6 +708,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 
 		// Move activity bar and side bars
 		this.adjustPartPositions(position, panelAlignment, panelPosition);
+		this.updateSashEndpoints();
 	}
 
 	private updateWindowBorder(skipLayout = false) {
@@ -1914,6 +1944,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 
 		// Propagate to grid
 		this.workbenchGrid.setViewVisible(this.editorPartView, !hidden);
+		this.updateSashEndpoints();
 
 		// The editor and panel cannot be hidden at the same time
 		// unless we have a maximized auxiliary bar
@@ -2080,6 +2111,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 
 		this.adjustPartPositions(this.getSideBarPosition(), alignment, this.getPanelPosition());
 
+		this.updateSashEndpoints();
 		this._onDidChangePanelAlignment.fire(alignment);
 	}
 
@@ -2493,6 +2525,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			this.adjustPartPositions(this.getSideBarPosition(), this.getPanelAlignment(), position);
 		}
 
+		this.updateSashEndpoints();
 		this._onDidChangePanelPosition.fire(newPositionValue);
 	}
 

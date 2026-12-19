@@ -571,9 +571,14 @@
 		visibility: hidden;
 		transition: opacity 200ms ease-in;
 
+		/* Occlusion blocks interaction independently of whether the page is dimmed. */
+		&.occluded {
+			visibility: visible;
+			pointer-events: auto;
+		}
+
 		&.visible {
 			opacity: 1;
-			visibility: visible;
 		}
 
 		&.show-message {

@@ -80,7 +80,7 @@
 }
 
 .review-widget .body .review-comment .avatar-container {
-	margin-top: 4px !important;
+	margin-top: 4px;
 }
 
 .review-widget .body .avatar-container img.avatar {
@@ -211,7 +211,7 @@
 
 .review-widget .body .review-comment .review-comment-contents .comment-reactions .action-item a.action-label:active {
 	background-color: var(--vscode-statusBarItem-activeBackground);
-	border: 1px solid transparent;
+	border-color: transparent;
 }
 .review-widget .body .review-comment .review-comment-contents .comment-body a {
 	cursor: pointer;
@@ -403,6 +403,17 @@
 	display: none;
 }
 
+.review-widget .body .comment-form-container .comment-form-progress {
+	position: relative;
+}
+
+/* The progress of an action of the form overlays the bottom edge of the comment editor, so that it doesn't move the form. */
+.review-widget .body .comment-form-container .comment-form-progress .monaco-progress-container {
+	position: absolute;
+	top: -2px;
+	left: 0;
+}
+
 .review-widget .body .comment-form-container .form-actions,
 .review-widget .body .edit-container .form-actions {
 	overflow: auto;
@@ -505,17 +516,19 @@ div.preview.inline .monaco-editor .comment-range-glyph {
 	display: none !important;
 }
 
-.monaco-editor .comment-diff-added {
+.monaco-editor .comment-diff-added,
+.monaco-editor .comment-thread-bar {
 	border-left-width: 3px;
 	border-left-style: solid;
 }
 
 .monaco-editor .comment-diff-added,
+.monaco-editor .comment-thread-bar,
 .monaco-editor .comment-range-glyph.multiline-add {
 	border-left-color: var(--vscode-editorGutter-commentRangeForeground);
 }
 
-.monaco-editor .comment-diff-added:before,
+.monaco-editor .comment-diff-added-glyph:before,
 .monaco-editor .comment-range-glyph.line-hover:before {
 	background: var(--vscode-editorGutter-commentRangeForeground);
 }
@@ -541,7 +554,7 @@ div.preview.inline .monaco-editor .comment-range-glyph {
 	margin-left: 13px;
 }
 
-.monaco-editor .margin-view-overlays > div:hover > .comment-range-glyph.comment-diff-added:before,
+.monaco-editor .margin-view-overlays > div:hover > .comment-range-glyph.comment-diff-added-glyph:before,
 .monaco-editor .margin-view-overlays .comment-range-glyph.line-hover:before,
 .monaco-editor .comment-range-glyph.comment-thread:before,
 .monaco-editor .comment-range-glyph.comment-thread-unresolved:before,
@@ -574,11 +587,10 @@ div.preview.inline .monaco-editor .comment-range-glyph {
 	margin-top: 2px;
 }
 
-.monaco-editor .margin-view-overlays > div:hover > .comment-range-glyph.comment-diff-added:before,
+.monaco-editor .margin-view-overlays > div:hover > .comment-range-glyph.comment-diff-added-glyph:before,
 .monaco-editor .margin-view-overlays .comment-range-glyph.line-hover:before {
 	content: var(--vscode-icon-plus-content);
 	font-family: var(--vscode-icon-plus-font-family);
-	font-family: "codicon";
 	border-radius: 3px;
 	width: 18px !important;
 	margin-left: -5px;
@@ -626,4 +638,35 @@ div.preview.inline .monaco-editor .comment-range-glyph {
 
 .monaco-editor.inline-comment .margin-view-overlays .dirty-diff-glyph {
 	margin-left: 25px;
+}
+
+/* The reaction picker's menu lists only emoji, so it neither needs a general menu's width nor room for checks or keybindings. */
+.comment-reaction-picker-menu .monaco-menu {
+	min-width: 0;
+}
+
+.comment-reaction-picker-menu .monaco-menu .monaco-action-bar.vertical .action-label:not(.separator) {
+	padding: 0 var(--vscode-spacing-size80);
+	text-align: center;
+}
+
+.comment-reaction-picker-menu .monaco-menu .monaco-action-bar.vertical .keybinding {
+	display: none;
+}
+
+/* Floating comment thread widget (`comments.thread.experimental.style: floating`) */
+
+/* The frame is quiet at rest; focus stays distinct from the thread's resolved state. */
+.monaco-editor .comment-thread-floating-widget {
+	--comment-thread-floating-border-color: var(--vscode-editorWidget-border, var(--comment-thread-state-color));
+	z-index: 10;
+	box-sizing: border-box;
+	border: var(--vscode-strokeThickness) solid var(--comment-thread-floating-border-color);
+	border-radius: var(--vscode-cornerRadius-large);
+	background-color: var(--vscode-peekViewResult-background);
+	box-shadow: var(--vscode-shadow-lg);
+}
+
+.monaco-editor .comment-thread-floating-widget:focus-within {
+	--comment-thread-floating-border-color: var(--vscode-focusBorder);
 }

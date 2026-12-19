@@ -12,6 +12,7 @@ import { createCommandUri, IMarkdownString, MarkdownString } from '../../../base
 import { IConfigurationService } from '../../configuration/common/configuration.js';
 import { isBoolean, isObject, isUndefined } from '../../../base/common/types.js';
 import { Emitter } from '../../../base/common/event.js';
+import { isProtectedExtensionId } from './extensionManagementUtil.js';
 
 function isGalleryExtension(extension: unknown): extension is IGalleryExtension {
 	return (extension as IGalleryExtension).type === 'gallery';
@@ -30,7 +31,6 @@ export class AllowedExtensionsService extends Disposable implements IAllowedExte
 
 	private readonly publisherOrgs: string[];
 	private readonly extensionBlacklist: ReadonlySet<string>;
-	private readonly protectedExtensions: ReadonlySet<string>;
 
 	private _allowedExtensionsConfigValue: AllowedExtensionsConfigValueType | undefined;
 	get allowedExtensionsConfigValue(): AllowedExtensionsConfigValueType | undefined {
@@ -40,13 +40,12 @@ export class AllowedExtensionsService extends Disposable implements IAllowedExte
 	readonly onDidChangeAllowedExtensionsConfigValue = this._onDidChangeAllowedExtensions.event;
 
 	constructor(
-		@IProductService productService: IProductService,
+		@IProductService private readonly productService: IProductService,
 		@IConfigurationService protected readonly configurationService: IConfigurationService
 	) {
 		super();
 		this.publisherOrgs = productService.extensionPublisherOrgs?.map(p => p.toLowerCase()) ?? [];
 		this.extensionBlacklist = new Set(productService.extensionBlacklist?.map(id => id.toLowerCase()) ?? []);
-		this.protectedExtensions = new Set(productService.protectedExtensions?.map(id => id.toLowerCase()) ?? []);
 		this._allowedExtensionsConfigValue = this.getAllowedExtensionsValue();
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration(AllowedExtensionsConfigKey)) {
@@ -65,7 +64,7 @@ export class AllowedExtensionsService extends Disposable implements IAllowedExte
 		if (entries.length === 1 && entries[0][0] === '*' && entries[0][1] === true) {
 			return undefined;
 		}
-		return Object.fromEntries(entries);
+		return Object.assign(Object.create(null), Object.fromEntries(entries));
 	}
 
 	isAllowed(extension: IGalleryExtension | IExtension | { id: string; publisherDisplayName: string | undefined; version?: string; prerelease?: boolean; targetPlatform?: TargetPlatform }): true | IMarkdownString {
@@ -97,7 +96,7 @@ export class AllowedExtensionsService extends Disposable implements IAllowedExte
 		if (this.extensionBlacklist.has(id)) {
 			return new MarkdownString(nls.localize('extension blocked by product', "This extension is blocked by BeCoder."));
 		}
-		if (this.protectedExtensions.has(id)) {
+		if (isProtectedExtensionId(id, this.productService.protectedExtensions)) {
 			if (isIExtension(extension) && extension.type === ExtensionType.System) {
 				return true;
 			}

@@ -240,7 +240,8 @@ export class CommentThreadBody<T extends IRange | ICellRange = IRange> extends D
 		}
 
 		this._updateAriaLabel();
-		if (!preserveFocus) {
+		// A background refresh must not take focus away from the editor.
+		if (!preserveFocus && (newCommentsInEditMode.length || dom.isAncestorOfActiveElement(this.container))) {
 			this._setFocusedComment(this._focusedComment);
 		}
 	}

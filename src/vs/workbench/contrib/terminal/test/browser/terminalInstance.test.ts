@@ -9,7 +9,7 @@ import { deepStrictEqual, ok, strictEqual } from 'assert';
 import { createSandbox } from 'sinon';
 import { Dimension } from '../../../../../base/browser/dom.js';
 import { DomScrollableElement } from '../../../../../base/browser/ui/scrollbar/scrollableElement.js';
-import { timeout } from '../../../../../base/common/async.js';
+import { AutoOpenBarrier, DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Event } from '../../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
@@ -33,7 +33,7 @@ import { parseExitResult, TerminalInstance, TerminalLabelComputer } from '../../
 import { IEnvironmentVariableService } from '../../common/environmentVariable.js';
 import { EnvironmentVariableService } from '../../common/environmentVariableService.js';
 import { ITerminalProfileResolverService, ProcessState, DEFAULT_COMMANDS_TO_SKIP_SHELL } from '../../common/terminal.js';
-import { TestViewDescriptorService } from './xterm/xtermTerminal.test.js';
+import { TestViewDescriptorService } from './xterm/xtermTestUtils.js';
 import { fixPath } from '../../../../services/search/test/browser/queryBuilder.test.js';
 import { TestTerminalProfileResolverService, TestViewsService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { TestContextService } from '../../../../test/common/workbenchTestServices.js';
@@ -238,22 +238,19 @@ suite('Workbench - TerminalInstance', () => {
 				// Use a separate sandbox to observe scrollbar disposal after the default sandbox is torn down.
 				const sandbox = createSandbox();
 				const additions = sandbox.spy(instance.store, 'add');
-				try {
+				store.add(toDisposable(() => sandbox.restore()));
+				await instance.toggleSizeToContentWidth();
+				ok(instance.domElement.classList.contains('fixed-dims'));
+				const scrollbar = additions.getCalls().map(call => call.args[0]).find(value => value instanceof DomScrollableElement);
+				ok(scrollbar instanceof DomScrollableElement);
+				const disposal = sandbox.spy(scrollbar, 'dispose');
+				if (removeBeforeDispose) {
 					await instance.toggleSizeToContentWidth();
-					ok(instance.domElement.classList.contains('fixed-dims'));
-					const scrollbar = additions.getCalls().map(call => call.args[0]).find(value => value instanceof DomScrollableElement);
-					ok(scrollbar instanceof DomScrollableElement);
-					const disposal = sandbox.spy(scrollbar, 'dispose');
-					if (removeBeforeDispose) {
-						await instance.toggleSizeToContentWidth();
-					}
-					strictEqual(instance.isDisposed, false);
-					strictEqual(disposal.callCount, removeBeforeDispose ? 1 : 0);
-					instance.dispose();
-					strictEqual(disposal.callCount, 1);
-				} finally {
-					sandbox.restore();
 				}
+				strictEqual(instance.isDisposed, false);
+				strictEqual(disposal.callCount, removeBeforeDispose ? 1 : 0);
+				instance.dispose();
+				strictEqual(disposal.callCount, 1);
 			});
 		}
 
@@ -290,6 +287,23 @@ suite('Workbench - TerminalInstance', () => {
 			strictEqual(second.fixedCols, undefined);
 		});
 
+		test('keeps the prompt when shown before its view has a valid layout', async () => {
+			const instance = await createTerminalInstance();
+			// While a view is first laid out its container can have a temporary width but a valid height
+			const container = document.createElement('div');
+			container.style.width = '120px';
+			container.style.height = '300px';
+			document.body.appendChild(container);
+			store.add(toDisposable(() => container.remove()));
+			instance.attachToElement(container);
+			const prompt = 'PS /Users/user/Desktop/vscode> ';
+			await writeP(instance.xterm!.raw, prompt);
+			instance.layout(new Dimension(120, -22));
+			instance.setVisible(true);
+			instance.layout(new Dimension(800, 300));
+			strictEqual(instance.xterm!.raw.buffer.active.getLine(0)?.translateToString(true), prompt);
+		});
+
 		test('should create an instance of TerminalInstance with env from default profile', async () => {
 			terminalInstance = await createTerminalInstance();
 			// Wait for the terminal instance to resolve shell launch config env.
@@ -309,6 +323,104 @@ suite('Workbench - TerminalInstance', () => {
 
 			strictEqual(workspaceTrustRequestService.requestCount, 1);
 			instance.dispose();
+		});
+
+		test('reuseTerminal requests workspace trust and does not relaunch when trust is denied', async () => {
+			const terminalInstanceService = store.add(new TestTerminalInstanceService());
+			const workspaceTrustRequestService = new TestTerminalWorkspaceTrustRequestService();
+			const instance = await createTerminalInstance(terminalInstanceService, undefined, {
+				executable: '/usr/bin/zsh',
+				cwd: URI.file('/home/test'),
+				isTransient: true
+			}, workspaceTrustRequestService);
+
+			await instance.reuseTerminal({ executable: '/usr/bin/zsh' }, true);
+
+			deepStrictEqual({
+				trustRequestCount: workspaceTrustRequestService.requestCount,
+				createProcessCount: terminalInstanceService.createProcessCount
+			}, {
+				trustRequestCount: 1,
+				createProcessCount: 0
+			});
+			instance.dispose();
+		});
+
+		test('reusing a task terminal after a failed exit reports the next exit', async () => {
+			const instance = await createTerminalInstance(undefined, undefined, { type: 'Task' });
+			const exits: unknown[] = [];
+			store.add(instance.onExit(e => exits.push(e)));
+			const exitProcess = (code: number) => (instance as unknown as Record<string, (code: number) => Promise<void>>)['_onProcessExit'](code);
+			await exitProcess(1);
+			await instance.reuseTerminal({ type: 'Task' });
+			await exitProcess(2);
+
+			deepStrictEqual({ exits, isDisposed: instance.isDisposed }, { exits: [1, 2], isDisposed: false });
+		});
+
+		test('denied reuse of an exited task reports failure without starting a process', async () => {
+			const service = store.add(new TestTerminalInstanceService());
+			const instance = await createTerminalInstance(service, undefined, { type: 'Task', waitOnExit: true }, new TestTerminalWorkspaceTrustRequestService());
+			await instance['_onProcessExit'](1);
+			const result = await instance.reuseTerminal({ type: 'Task' });
+			ok(result?.message);
+			strictEqual(service.createProcessCount, 0);
+		});
+
+		test('a stale trust reply cannot close or replace a newer launch', async () => {
+			const entered = new DeferredPromise<void>();
+			const pending = new DeferredPromise<boolean>();
+			let calls = 0;
+			const service = store.add(new TestTerminalInstanceService());
+			const instantiation = createTerminalInstantiationService(service, undefined, () => {
+				if (++calls === 1) {
+					entered.complete();
+					return pending.p;
+				}
+				return Promise.resolve(true);
+			});
+			const instance = store.add(instantiation.createInstance(TerminalInstance, terminalShellTypeContextKey, { executable: 'first' }));
+			const exits: unknown[] = [];
+			store.add(instance.onExit(e => exits.push(e)));
+			await entered.p;
+			await instance.reuseTerminal({ executable: 'second' }, true);
+			await pending.complete(false);
+			await timeout(0);
+			deepStrictEqual([service.createProcessCount, instance.shellLaunchConfig.executable, instance.isDisposed, exits], [1, 'second', false, []]);
+		});
+
+		test('a delayed exit flush cannot make a reused task read-only', async () => {
+			const instance = await createTerminalInstance(undefined, undefined, { type: 'Task', waitOnExit: true });
+			const pending = new DeferredPromise<void>();
+			instance['_flushXtermData'] = () => pending.p;
+			const exits: unknown[] = [];
+			store.add(instance.onExit(e => exits.push(e)));
+			const oldExit = instance['_onProcessExit'](10);
+			await instance.reuseTerminal({ type: 'Task', waitOnExit: true }, true);
+			await pending.complete();
+			await oldExit;
+			deepStrictEqual([exits, instance.exitCode, !!instance.xterm?.raw.options.disableStdin], [[], undefined, false]);
+			await instance['_onProcessExit'](11);
+			deepStrictEqual(exits, [11]);
+		});
+
+		test('discarded path preparation and failed input do not notify or execute on a replacement', async () => {
+			const instance = await createTerminalInstance();
+			const pending = new DeferredPromise<string>();
+			instance.preparePathForShell = () => pending.p;
+			const notifications: string[] = [];
+			store.add(instance.onDidInputData(data => notifications.push('input:' + data)));
+			store.add(instance.onDidSendText(data => notifications.push('send:' + data)));
+			store.add(instance.onDidExecuteText(() => notifications.push('execute')));
+			const path = instance.sendPath('old', true);
+			const child = store.add(new TestTerminalChildProcess(false));
+			child.input = data => notifications.push('write:' + data);
+			await instance.reuseTerminal({ customPtyImplementation: () => child }, true);
+			await pending.complete('old');
+			const write = instance.sendText('stopped', true);
+			await instance.reuseTerminal({ customPtyImplementation: () => store.add(new TestTerminalChildProcess(false)) }, true);
+			await Promise.all([path, write]);
+			deepStrictEqual(notifications, []);
 		});
 
 		test('should not create a process when workspace trust is denied', async () => {
@@ -374,6 +486,54 @@ suite('Workbench - TerminalInstance', () => {
 
 			deepStrictEqual(disposalOrder, ['onWillDispose', 'xterm', 'onDisposed']);
 		});
+
+		for (const waitForXterm of [false, true]) {
+			test(`disposal releases startup barriers ${waitForXterm ? 'after' : 'before'} xterm is ready`, async () => {
+				const terminalInstanceService = store.add(new TestTerminalInstanceService());
+				const instantiationService = createTerminalInstantiationService(terminalInstanceService);
+				const sandbox = createSandbox();
+				const clock = sandbox.useFakeTimers();
+				const instance = store.add(instantiationService.createInstance(TerminalInstance, terminalShellTypeContextKey, {}));
+				try {
+					if (waitForXterm) {
+						await instance.xtermReadyPromise;
+					}
+					const focusSpy = sandbox.spy(instance, 'focus');
+					const resolveProfileSpy = sandbox.spy(instantiationService.get(ITerminalProfileResolverService), 'getDefaultProfile');
+					let focusSettled = false;
+					const focusPromise = instance.focusWhenReady().then(() => focusSettled = true);
+					instance.dispose();
+					await instance.xtermReadyPromise;
+					await clock.tickAsync(0);
+					const pendingTimers = clock.countTimers();
+					const openBarrierSpy = sandbox.spy(AutoOpenBarrier.prototype, 'open');
+					clock.restore();
+					sandbox.useFakeTimers();
+					// Advance the old queue while a subsequent test's clock is installed.
+					await clock.tickAsync(1000);
+
+					deepStrictEqual({
+						pendingTimers,
+						lateBarrierOpens: openBarrierSpy.callCount,
+						focusSettled,
+						focusCalls: focusSpy.callCount,
+						resolveProfileCalls: resolveProfileSpy.callCount,
+						createProcessCount: terminalInstanceService.createProcessCount,
+					}, {
+						pendingTimers: 0,
+						lateBarrierOpens: 0,
+						focusSettled: true,
+						focusCalls: 0,
+						resolveProfileCalls: 0,
+						createProcessCount: 0,
+					});
+					await focusPromise;
+				} finally {
+					instance.dispose();
+					sandbox.restore();
+				}
+			});
+		}
 
 		test('should dispose contribution-owned xterm addons before xterm disposal', async () => {
 			const instance = await createTerminalInstance();
@@ -457,15 +617,14 @@ suite('Workbench - TerminalInstance', () => {
 			instance.setVisible(true);
 
 			const event = new KeyboardEvent('keydown', { key: '=', cancelable: true });
-			try {
-				deepStrictEqual(
-					{ result: capturedHandler?.(event), defaultPrevented: event.defaultPrevented },
-					{ result: false, defaultPrevented: true }
-				);
-			} finally {
+			store.add(toDisposable(() => {
 				keybindingService.softDispatch = originalSoftDispatch;
 				container.remove();
-			}
+			}));
+			deepStrictEqual(
+				{ result: capturedHandler?.(event), defaultPrevented: event.defaultPrevented },
+				{ result: false, defaultPrevented: true }
+			);
 		});
 
 		test('custom key event handler should intercept Meta-modified keys that resolve to a command when sendKeybindingsToShell is disabled', async () => {
@@ -483,15 +642,14 @@ suite('Workbench - TerminalInstance', () => {
 			instance.setVisible(true);
 
 			const event = new KeyboardEvent('keydown', { key: '=', metaKey: true, cancelable: true });
-			try {
-				deepStrictEqual(
-					{ result: capturedHandler?.(event), defaultPrevented: event.defaultPrevented },
-					{ result: false, defaultPrevented: true }
-				);
-			} finally {
+			store.add(toDisposable(() => {
 				keybindingService.softDispatch = originalSoftDispatch;
 				container.remove();
-			}
+			}));
+			deepStrictEqual(
+				{ result: capturedHandler?.(event), defaultPrevented: event.defaultPrevented },
+				{ result: false, defaultPrevented: true }
+			);
 		});
 	});
 	suite('DEFAULT_COMMANDS_TO_SKIP_SHELL', () => {

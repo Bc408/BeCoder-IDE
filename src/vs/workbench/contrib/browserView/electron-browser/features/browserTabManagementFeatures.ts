@@ -10,7 +10,7 @@ import { KeybindingWeight } from '../../../../../platform/keybinding/common/keyb
 import { KeyMod, KeyCode } from '../../../../../base/common/keyCodes.js';
 import { ACTIVE_GROUP, IEditorService, SIDE_GROUP } from '../../../../services/editor/common/editorService.js';
 import { IEditorGroup, IEditorGroupsService, GroupsOrder } from '../../../../services/editor/common/editorGroupsService.js';
-import { EditorsOrder, EditorResourceAccessor, GroupIdentifier, SideBySideEditor } from '../../../../common/editor.js';
+import { EditorsOrder, EditorResourceAccessor, GroupIdentifier, SideBySideEditor, IEditorCommandsContext } from '../../../../common/editor.js';
 import { IQuickInputService, IQuickInputButton, IQuickPickItem, IQuickPickSeparator, QuickInputButtonLocation, IQuickPick } from '../../../../../platform/quickinput/common/quickInput.js';
 import { Disposable, DisposableMap, DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { Emitter } from '../../../../../base/common/event.js';
@@ -29,11 +29,7 @@ import { IBrowserViewModel, IBrowserViewWorkbenchService } from '../../common/br
 import { BrowserNewTabPlacementSettingId } from '../browserViewWorkbenchService.js';
 import { IConfigurationRegistry, Extensions as ConfigurationExtensions, ConfigurationScope } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { workbenchConfigurationNodeBase } from '../../../../common/configuration.js';
-import { IExternalOpener, IOpenerService } from '../../../../../platform/opener/common/opener.js';
-import { isLocalhostAuthority, isAllInterfacesAuthority } from '../../../../../platform/url/common/trustedDomains.js';
-import { IConfigurationService, isConfigured } from '../../../../../platform/configuration/common/configuration.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
-import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { match } from '../../../../../base/common/glob.js';
 import { $, addDisposableListener, EventType } from '../../../../../base/browser/dom.js';
@@ -45,7 +41,8 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../../pla
 import { IPreferencesService } from '../../../../services/preferences/common/preferences.js';
 import { disposableTimeout } from '../../../../../base/common/async.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
-import { ResourceContextKey } from '../../../../common/contextkeys.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { MultipleEditorsSelectedInGroupContext, ResourceContextKey } from '../../../../common/contextkeys.js';
 import { Schemas } from '../../../../../base/common/network.js';
 
 const CONTEXT_BROWSER_EDITOR_OPEN = new RawContextKey<boolean>('browserEditorOpen', false, localize('browser.editorOpen', "Whether any browser editor is currently open"));
@@ -486,6 +483,51 @@ class NewTabAction extends Action2 {
 	}
 }
 
+class DuplicateTabAction extends Action2 {
+	constructor() {
+		super({
+			id: BrowserViewCommandId.DuplicateTab,
+			title: localize2('browser.duplicateTab', "Duplicate Tab"),
+			category: BrowserActionCategory,
+			menu: {
+				id: MenuId.EditorTitleContext,
+				group: '1_open',
+				order: 20,
+				when: ContextKeyExpr.and(ResourceContextKey.Scheme.isEqualTo(BrowserViewUri.scheme), MultipleEditorsSelectedInGroupContext.negate()),
+			},
+		});
+	}
+
+	async run(accessor: ServicesAccessor, resource?: URI, context?: IEditorCommandsContext): Promise<void> {
+		const groups = accessor.get(IEditorGroupsService);
+		const editors = accessor.get(IEditorService);
+		const browsers = accessor.get(IBrowserViewWorkbenchService);
+		const notifications = accessor.get(INotificationService);
+		const warn = () => notifications.warn(localize('browser.duplicateUnavailable', "Cannot duplicate this browser tab. Check that the page is loaded and its storage settings have not changed."));
+		const group = context && groups.getGroup(context.groupId);
+		const index = context?.editorIndex;
+		const source = index === undefined || index < 0 ? undefined : group?.getEditorByIndex(index);
+		if (!group || !(source instanceof BrowserEditorInput) || group.selectedEditors.length > 1 || resource?.toString() !== source.resource.toString()) {
+			warn();
+			return;
+		}
+
+		let duplicate: BrowserEditorInput | undefined;
+		try {
+			duplicate = await browsers.createDuplicate(source);
+			if (!source.isDisposed() && groups.getGroup(group.id) === group && group.getIndexOfEditor(source) === index && index !== undefined) {
+				if (await editors.openEditor(duplicate, { pinned: true, index: index + 1 }, group.id)) {
+					return;
+				}
+			}
+		} catch {
+			// Report the failed action without exposing the page URL or session details.
+		}
+		duplicate?.dispose(true);
+		warn();
+	}
+}
+
 class CloseAllBrowserTabsAction extends Action2 {
 	constructor() {
 		super({
@@ -582,6 +624,7 @@ registerAction2(OpenOrListBrowsersAction);
 registerAction2(OpenBrowserHomeAction);
 registerAction2(GoHomeAction);
 registerAction2(NewTabAction);
+registerAction2(DuplicateTabAction);
 registerAction2(CloseAllBrowserTabsAction);
 registerAction2(CloseAllBrowserTabsInGroupAction);
 
@@ -607,55 +650,6 @@ class BrowserEditorOpenContextKeyContribution extends Disposable implements IWor
 }
 
 registerWorkbenchContribution2(BrowserEditorOpenContextKeyContribution.ID, BrowserEditorOpenContextKeyContribution, WorkbenchPhase.AfterRestored);
-
-/**
- * Opens localhost URLs and all-interfaces URLs in the Integrated Browser when the setting is enabled.
- */
-class LocalhostLinkOpenerContribution extends Disposable implements IWorkbenchContribution, IExternalOpener {
-	static readonly ID = 'workbench.contrib.localhostLinkOpener';
-
-	constructor(
-		@IOpenerService openerService: IOpenerService,
-		@IConfigurationService private readonly configurationService: IConfigurationService,
-		@IEditorService private readonly editorService: IEditorService,
-		@ITelemetryService private readonly telemetryService: ITelemetryService,
-		@IBrowserViewWorkbenchService private readonly browserViewWorkbenchService: IBrowserViewWorkbenchService,
-	) {
-		super();
-
-		this._register(openerService.registerExternalOpener(this));
-	}
-
-	async openExternal(href: string, ctx: { sourceUri: URI; preferredOpenerId?: string }, _token: CancellationToken): Promise<boolean> {
-		if (!this.configurationService.getValue<boolean>('workbench.browser.openLocalhostLinks')) {
-			return false;
-		}
-
-		try {
-			const parsed = new URL(href);
-			if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-				return false;
-			}
-			if (!isLocalhostAuthority(parsed.host) && !isAllInterfacesAuthority(parsed.host)) {
-				return false;
-			}
-		} catch {
-			return false;
-		}
-
-		logBrowserOpen(this.telemetryService, 'localhostLinkOpener');
-
-		// Check whether the setting was explicitly set by the user or is still at its default value.
-		// When it is a default, tag the viewState so that the hint pill can be shown.
-		const isDefaultLinkOpen = !isConfigured(this.configurationService.inspect('workbench.browser.openLocalhostLinks'));
-
-		const browserUri = BrowserViewUri.forId(generateUuid());
-		await this.editorService.openEditor({ resource: browserUri, options: { pinned: true, viewState: { url: href, isDefaultLinkOpen } } }, await this.browserViewWorkbenchService.getPreferredGroup());
-		return true;
-	}
-}
-
-registerWorkbenchContribution2(LocalhostLinkOpenerContribution.ID, LocalhostLinkOpenerContribution, WorkbenchPhase.BlockStartup);
 
 // ---- Link opened hint pill (URL bar widget) --------------------------------
 

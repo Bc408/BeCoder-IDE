@@ -44,6 +44,7 @@ const packageJsonRelevantKeys = new Set([
 	'peerDependencies',
 	'peerDependenciesMeta',
 	'overrides',
+	'allowScripts',
 	'engines',
 	'workspaces',
 	'bundledDependencies',

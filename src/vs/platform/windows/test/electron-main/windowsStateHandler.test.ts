@@ -7,15 +7,25 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { EventEmitter } from 'events';
 import { tmpdir } from 'os';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { join } from '../../../../base/common/path.js';
 import { URI } from '../../../../base/common/uri.js';
+import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { IWindowState as IWindowUIState, WindowMode } from '../../../window/electron-main/window.js';
-import { getWindowsStateStoreData, IWindowsState, IWindowState, restoreWindowsState } from '../../electron-main/windowsStateHandler.js';
+import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
+import { ILifecycleMainService } from '../../../lifecycle/electron-main/lifecycleMainService.js';
+import { NullLogService } from '../../../log/common/log.js';
+import { InMemoryTestStateMainService } from '../../../test/electron-main/workbenchTestServices.js';
+import { INativeWindowConfiguration } from '../../../window/common/window.js';
+import { IWindowsMainService } from '../../electron-main/windows.js';
+import { ICodeWindow, IWindowState as IWindowUIState, WindowMode } from '../../../window/electron-main/window.js';
+import { getWindowsStateStoreData, IWindowsState, IWindowState, restoreWindowsState, WindowsStateHandler } from '../../electron-main/windowsStateHandler.js';
 import { IWorkspaceIdentifier } from '../../../workspace/common/workspace.js';
 
 suite('Windows State Storing', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	function getUIState(): IWindowUIState {
 		return {
@@ -82,13 +92,49 @@ suite('Windows State Storing', () => {
 	const testRemoteFolderURI = URI.parse('foo://bar/c/d');
 
 	test('same editor folder preserves two independent Beacon window selections', () => {
-		const state: IWindowsState = { openedWindows: [
-			{ folderUri: testFolderURI, uiState: getUIState(), beaconSelection: { slot: 'one', root: 'C:\\learning-one', mode: 'spot', identity: 'physical-one' } },
-			{ folderUri: testFolderURI, uiState: getUIState(), beaconSelection: { slot: 'two', root: 'C:\\learning-two', mode: 'flood', identity: 'physical-two' } }
-		] };
+		const state: IWindowsState = {
+			openedWindows: [
+				{ folderUri: testFolderURI, uiState: { ...getUIState(), alwaysOnTop: true }, beaconSelection: { slot: 'one', root: 'C:\\learning-one', mode: 'spot', identity: 'physical-one' } },
+				{ folderUri: testFolderURI, uiState: { ...getUIState(), alwaysOnTop: false }, beaconSelection: { slot: 'two', root: 'C:\\learning-two', mode: 'flood', identity: 'physical-two' } }
+			]
+		};
 		assertRestoring(state);
 		const restored = restoreWindowsState(getWindowsStateStoreData(state));
+		assert.deepStrictEqual(restored.openedWindows.map(window => window.uiState.alwaysOnTop), [true, false]);
 		assert.deepStrictEqual(restored.openedWindows.map(window => window.beaconSelection?.root), ['C:\\learning-one', 'C:\\learning-two']);
+	});
+
+	test('closing one slot leaves its sibling intact and new slots borrow only geometry', () => {
+		const app = new EventEmitter();
+		const close = store.add(new Emitter<ICodeWindow>());
+		const stateService = new InMemoryTestStateMainService();
+		const configurationService = new TestConfigurationService();
+		store.add(configurationService.onDidChangeConfigurationEmitter);
+		const workspace = { id: 'same-folder', uri: testFolderURI };
+		const config = (slot: string) => upcastPartial<INativeWindowConfiguration>({ workspace, beaconSelection: { slot, mode: 'spot', root: join(tmpdir(), '学习 目录', slot) } });
+		stateService.setItem('windowsState', getWindowsStateStoreData({
+			openedWindows: [
+				{ folderUri: testFolderURI, beaconSelection: config('first').beaconSelection, uiState: { ...getUIState(), width: 800, alwaysOnTop: true } },
+				{ folderUri: testFolderURI, beaconSelection: config('second').beaconSelection, uiState: { ...getUIState(), width: 900, alwaysOnTop: false } }
+			]
+		}));
+		const handler = store.add(new WindowsStateHandler(
+			upcastPartial<IWindowsMainService>({ onDidChangeWindowsCount: Event.None, onDidDestroyWindow: Event.None, getLastActiveWindow: () => undefined, getWindowCount: () => 2 }),
+			stateService,
+			upcastPartial<ILifecycleMainService>({ onBeforeCloseWindow: close.event, onBeforeShutdown: Event.None }),
+			store.add(new NullLogService()), configurationService, app
+		));
+		close.fire(upcastPartial<ICodeWindow>({
+			config: config('first'), openedWorkspace: workspace,
+			serializeWindowState: () => ({ ...getUIState(), width: 1000, alwaysOnTop: true })
+		}));
+		assert.deepStrictEqual(['first', 'second', 'new'].map(slot => {
+			const { width, alwaysOnTop } = handler.getNewWindowState(config(slot));
+			return [width, alwaysOnTop];
+		}), [[1000, true], [900, false], [1000, undefined]]);
+		assert.strictEqual(app.listenerCount('browser-window-blur'), 1);
+		handler.dispose();
+		assert.strictEqual(app.listenerCount('browser-window-blur'), 0);
 	});
 
 	test('storing and restoring', () => {
@@ -213,5 +259,4 @@ suite('Windows State Storing', () => {
 		assertEqualWindowsState(expected, windowsState, 'v1_32_empty_window');
 	});
 
-	ensureNoDisposablesAreLeakedInTestSuite();
 });

@@ -303,6 +303,9 @@ export class ExtHostWorkspace implements ExtHostWorkspaceShape, IExtHostWorkspac
 		return this._unconfirmedWorkspace || this._confirmedWorkspace;
 	}
 
+	// BeCoder workspaces are always user-managed, including when Beacon is enabled.
+	readonly isAgentManaged = false;
+
 	getWorkspaceFolders(): vscode.WorkspaceFolder[] | undefined {
 		if (!this._actualWorkspace) {
 			return undefined;

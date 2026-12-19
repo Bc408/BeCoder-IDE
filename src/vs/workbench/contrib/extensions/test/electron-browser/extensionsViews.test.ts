@@ -353,6 +353,18 @@ suite('ExtensionsViews Tests', () => {
 		});
 	});
 
+	test('deprecated query filters installed control metadata by text and name', async () => {
+		const deprecated = {
+			[localEnabledTheme.identifier.id.toLowerCase()]: {},
+			[localDisabledTheme.identifier.id.toLowerCase()]: {},
+			[localDisabledLanguage.identifier.id.toLowerCase()]: {},
+		};
+		instantiationService.stubPromise(IExtensionManagementService, 'getExtensionsControlManifest', { malicious: [], search: [], deprecated });
+
+		const model = await testableView.show('@deprecated first @sort:name');
+		assert.deepStrictEqual(Array.from({ length: model.length }, (_, i) => model.get(i).name), [localDisabledTheme.manifest.name, localEnabledTheme.manifest.name]);
+	});
+
 	test('Test installed query with category', async () => {
 		await testableView.show('@installed category:themes').then(result => {
 			assert.strictEqual(result.length, 2, 'Unexpected number of results for @installed query with category');

@@ -49,7 +49,8 @@ import { IS_COMPOSITE_NOTEBOOK, MOST_RECENT_REPL_EDITOR, NOTEBOOK_CELL_LIST_FOCU
 import { NotebookEditorInputOptions } from '../../notebook/common/notebookEditorInput.js';
 import { INotebookEditorModelResolverService } from '../../notebook/common/notebookEditorModelResolverService.js';
 import { INotebookService } from '../../notebook/common/notebookService.js';
-import { isReplEditorControl, ReplEditor, ReplEditorControl } from './replEditor.js';
+import { isReplEditorControl, ReplEditorControl } from '../../notebook/browser/replEditorControl.js';
+import { ReplEditor } from './replEditor.js';
 import { ReplEditorHistoryAccessibilityHelp, ReplEditorInputAccessibilityHelp } from './replEditorAccessibilityHelp.js';
 import { ReplEditorInput } from './replEditorInput.js';
 

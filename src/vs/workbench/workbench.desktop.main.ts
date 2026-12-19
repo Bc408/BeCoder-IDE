@@ -106,6 +106,7 @@ registerSingleton(IUserDataInitializationService, new SyncDescriptor(UserDataIni
 
 // Logs
 import './contrib/logs/electron-browser/logs.contribution.js';
+import './contrib/modernUI/electron-browser/frostedGlass.contribution.js';
 
 // Localizations
 import './contrib/localization/electron-browser/localization.contribution.js';

@@ -21,6 +21,11 @@ suite('EnvironmentService', () => {
 		assert.deepStrictEqual(actual._, ['true.txt']);
 	});
 
+	test('hidden-window is a boolean and does not consume a file argument or a test path', () => {
+		const args = parseArgs(['--hidden-window', 'main.cpp', '--extensionTestsPath', 'tests/run.js'], OPTIONS);
+		assert.deepStrictEqual([args['hidden-window'], args._, args.extensionTestsPath], [true, ['main.cpp'], 'tests/run.js']);
+	});
+
 	test('userDataDir', () => {
 		const service1 = new NativeEnvironmentService(parseArgs(process.argv, OPTIONS), { _serviceBrand: undefined, ...product });
 		assert.ok(service1.userDataPath.length > 0);

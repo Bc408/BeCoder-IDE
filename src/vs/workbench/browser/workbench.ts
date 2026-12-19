@@ -345,8 +345,7 @@ export class Workbench extends Layout {
 		const sidebarToggle = this.mainContainer.ownerDocument.createElement('button');
 		sidebarToggle.className = 'becoder-global-sidebar-toggle';
 		sidebarToggle.type = 'button';
-		// allow-any-unicode-next-line
-		const sidebarToggleLabel = localize('becoderGlobalSidebarToggle', '切换主侧栏');
+		const sidebarToggleLabel = localize('becoderGlobalSidebarToggle', 'Toggle Primary Side Bar');
 		sidebarToggle.setAttribute('aria-label', sidebarToggleLabel);
 		sidebarToggle.title = sidebarToggleLabel;
 		const sidebarToggleIcon = this.mainContainer.ownerDocument.createElement('span');
@@ -394,7 +393,7 @@ export class Workbench extends Layout {
 		}));
 
 		// Register Commands
-		registerNotificationCommands(notificationsCenter, notificationsToasts, notificationService.model);
+		this._register(registerNotificationCommands(notificationsCenter, notificationsToasts, notificationService.model));
 
 		// Register notification accessible view
 		AccessibleViewRegistry.register(new NotificationAccessibleView());

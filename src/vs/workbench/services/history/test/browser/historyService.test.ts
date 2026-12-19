@@ -5,8 +5,9 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite, toResource } from '../../../../../base/test/common/utils.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { workbenchInstantiationService, TestFileEditorInput, registerTestEditor, createEditorPart, registerTestFileEditor, TestServiceAccessor, TestTextFileEditor, workbenchTeardown, registerTestSideBySideEditor } from '../../../../test/browser/workbenchTestServices.js';
+import { workbenchInstantiationService, TestEditorGroupsService, TestFileEditorInput, registerTestEditor, createEditorPart, registerTestFileEditor, TestServiceAccessor, TestTextFileEditor, workbenchTeardown, registerTestSideBySideEditor } from '../../../../test/browser/workbenchTestServices.js';
 import { EditorPart } from '../../../../browser/parts/editor/editorPart.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { IEditorGroupsService, GroupDirection } from '../../../editor/common/editorGroupsService.js';
@@ -743,6 +744,23 @@ suite('HistoryService', function () {
 		assert.strictEqual(history.length, 3); // only input5 survived, input6 is excluded via search.exclude
 
 		return workbenchTeardown(instantiationService);
+	});
+
+	test('clearing history while editors are restoring does not reload previous entries', async () => {
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		const ready = new DeferredPromise<void>();
+		const groups = new TestEditorGroupsService();
+		groups.isReady = false;
+		groups.whenReady = ready.p;
+		instantiationService.stub(IEditorGroupsService, groups);
+		const storage = instantiationService.get(IStorageService);
+		storage.store('history.entries', JSON.stringify([{ editor: { resource: 'file:///previous.cpp' } }]), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		const service = disposables.add(instantiationService.createInstance(HistoryService));
+		assert.deepStrictEqual(service.getHistory(), []);
+		service.clearRecentlyOpened();
+		groups.isReady = true;
+		await ready.complete();
+		assert.deepStrictEqual(service.getHistory(), []);
 	});
 
 	test('editor dispose clears history listener', async () => {

@@ -132,6 +132,14 @@ describe('updatePackageJson', () => {
 });
 
 describe('updatePackageNlsJson', () => {
+	it('keeps setting titles with the same prefix as generated editor commands', () => {
+		const title = 'markdown.editor.initialMode.title';
+		const result = updatePackageNlsJson({ [title]: 'Initial Mode', 'markdown.editor.stale.title': 'Stale' }, [], {
+			contributes: { configuration: [{ properties: { 'markdown.editor.initialMode': { title: `%${title}%` } } }] },
+		});
+		assert.deepEqual(result, { kind: 'updated', value: { [title]: 'Initial Mode' } });
+	});
+
 	it('replaces generated command titles and preserves manual entries', () => {
 		const result = updatePackageNlsJson({
 			displayName: 'Markdown Language Features',

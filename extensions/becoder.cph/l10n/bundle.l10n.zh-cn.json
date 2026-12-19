@@ -21,6 +21,7 @@
 	"Replace Samples": "替换样例",
 	"This problem already exists. Replace its samples? Your source code will be kept.": "本题已存在。是否替换样例？你的源代码将保留。",
 	"Trust this workspace before importing a problem.": "请先信任当前工作区，再导入题目。",
+	"The problem import service is unavailable.": "题目导入服务暂不可用。",
 	"Invalid problem import request.": "题目导入请求无效。",
 	"Trust this workspace before running samples.": "请先信任工作区，再运行样例。",
 	"Could not save the source file.": "无法保存源文件。",

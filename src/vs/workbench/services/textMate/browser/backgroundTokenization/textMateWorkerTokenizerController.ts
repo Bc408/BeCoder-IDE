@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { importAMDNodeModule } from '../../../../../amdX.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { IObservable, autorun, keepObserved } from '../../../../../base/common/observable.js';
 import { Proxied } from '../../../../../base/common/worker/webWorker.js';
@@ -19,7 +18,7 @@ import { IConfigurationService } from '../../../../../platform/configuration/com
 import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { MonotonousIndexTransformer } from '../indexTransformer.js';
 import type { StateDeltas, TextMateTokenizationWorker } from './worker/textMateTokenizationWorker.worker.js';
-import type { applyStateStackDiff, StateStack } from 'vscode-textmate';
+import type { StateStack } from 'vscode-textmate';
 import { linesLengthEditFromModelContentChange } from '../../../../../editor/common/model/textModelStringEdit.js';
 import { StringEdit } from '../../../../../editor/common/core/edits/stringEdit.js';
 import { OffsetRange } from '../../../../../editor/common/core/ranges/offsetRange.js';
@@ -39,9 +38,6 @@ export class TextMateWorkerTokenizerController extends Disposable {
 
 	private readonly _loggingEnabled;
 
-	private _applyStateStackDiffFn?: typeof applyStateStackDiff;
-	private _initialState?: StateStack;
-
 	constructor(
 		private readonly _model: ITextModel,
 		private readonly _worker: Proxied<TextMateTokenizationWorker>,
@@ -49,6 +45,7 @@ export class TextMateWorkerTokenizerController extends Disposable {
 		private readonly _backgroundTokenizationStore: IBackgroundTokenizationStore,
 		private readonly _configurationService: IConfigurationService,
 		private readonly _maxTokenizationLineLength: IObservable<number>,
+		private readonly _textMateLib: typeof import('vscode-textmate'),
 	) {
 		super();
 		this.controllerId = TextMateWorkerTokenizerController._id++;
@@ -101,19 +98,24 @@ export class TextMateWorkerTokenizerController extends Disposable {
 	}
 
 	public override dispose(): void {
+		if (this._store.isDisposed) {
+			return;
+		}
 		super.dispose();
 		this._worker.$acceptRemovedModel(this.controllerId);
 	}
 
 	public requestTokens(startLineNumber: number, endLineNumberExclusive: number): void {
-		this._worker.$retokenize(this.controllerId, startLineNumber, endLineNumberExclusive);
+		if (!this._store.isDisposed) {
+			this._worker.$retokenize(this.controllerId, startLineNumber, endLineNumberExclusive);
+		}
 	}
 
 	/**
 	 * This method is called from the worker through the worker host.
 	 */
-	public async setTokensAndStates(controllerId: number, versionId: number, rawTokens: Uint8Array, fontTokens: ISerializedAnnotation<IFontTokenOption>[], stateDeltas: StateDeltas[]): Promise<void> {
-		if (this.controllerId !== controllerId) {
+	public setTokensAndStates(controllerId: number, versionId: number, rawTokens: Uint8Array, fontTokens: ISerializedAnnotation<IFontTokenOption>[], stateDeltas: StateDeltas[]): void {
+		if (this._store.isDisposed || this._model.isDisposed() || this.controllerId !== controllerId) {
 			// This event is for an outdated controller (the worker didn't receive the delete/create messages yet), ignore the event.
 			return;
 		}
@@ -189,21 +191,14 @@ export class TextMateWorkerTokenizerController extends Disposable {
 			this._pendingChanges.map((c) => linesLengthEditFromModelContentChange(c.changes))
 		);
 
-		if (!this._applyStateStackDiffFn || !this._initialState) {
-			const { applyStateStackDiff, INITIAL } = await importAMDNodeModule<typeof import('vscode-textmate')>('vscode-textmate', 'release/main.js');
-			this._applyStateStackDiffFn = applyStateStackDiff;
-			this._initialState = INITIAL;
-		}
-
-
 		// Apply state deltas to _states and _backgroundTokenizationStore
 		for (const d of stateDeltas) {
-			let prevState = d.startLineNumber <= 1 ? this._initialState : this._states.getEndState(d.startLineNumber - 1);
+			let prevState = d.startLineNumber <= 1 ? this._textMateLib.INITIAL : this._states.getEndState(d.startLineNumber - 1);
 			for (let i = 0; i < d.stateDeltas.length; i++) {
 				const delta = d.stateDeltas[i];
 				let state: StateStack;
 				if (delta) {
-					state = this._applyStateStackDiffFn(prevState, delta)!;
+					state = this._textMateLib.applyStateStackDiff(prevState, delta)!;
 					this._states.setEndState(d.startLineNumber + i, state);
 				} else {
 					state = this._states.getEndState(d.startLineNumber + i)!;

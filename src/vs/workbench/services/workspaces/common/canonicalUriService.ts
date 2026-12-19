@@ -17,14 +17,19 @@ export class CanonicalUriService implements ICanonicalUriService {
 	registerCanonicalUriProvider(provider: ICanonicalUriProvider): IDisposable {
 		this._providers.set(provider.scheme, provider);
 		return {
-			dispose: () => this._providers.delete(provider.scheme)
+			dispose: () => {
+				if (this._providers.get(provider.scheme) === provider) {
+					this._providers.delete(provider.scheme);
+				}
+			}
 		};
 	}
 
 	async provideCanonicalUri(uri: URI, targetScheme: string, token: CancellationToken): Promise<URI | undefined> {
 		const provider = this._providers.get(uri.scheme);
 		if (provider) {
-			return provider.provideCanonicalUri(uri, targetScheme, token);
+			const canonicalUri = await provider.provideCanonicalUri(uri, targetScheme, token);
+			return this._providers.get(uri.scheme) === provider ? canonicalUri : undefined;
 		}
 		return undefined;
 	}

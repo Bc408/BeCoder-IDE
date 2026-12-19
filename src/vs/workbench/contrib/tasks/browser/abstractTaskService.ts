@@ -48,8 +48,8 @@ import { ITerminalGroupService, ITerminalService } from '../../terminal/browser/
 import { ITerminalProfileResolverService } from '../../terminal/common/terminal.js';
 
 import { CommandString, ConfiguringTask, ContributedTask, CustomTask, ExecutionEngine, InMemoryTask, InstancePolicy, ITaskConfig, ITaskEvent, ITaskIdentifier, ITaskInactiveEvent, ITaskProcessEndedEvent, ITaskSet, JsonSchemaVersion, KeyedTaskIdentifier, RerunAllRunningTasksCommandId, RuntimeType, Task, TASK_RUNNING_STATE, TaskDefinition, TaskEventKind, TaskGroup, TaskRunSource, TaskSettingId, TaskSorter, TaskSourceKind, TasksSchemaProperties, USER_TASKS_GROUP_KEY } from '../common/tasks.js';
-import { CustomExecutionSupportedContext, ICustomizationProperties, IProblemMatcherRunOptions, ITaskFilter, ITaskProvider, ITaskService, IWorkspaceFolderTaskResult, ProcessExecutionSupportedContext, ServerlessWebContext, ShellExecutionSupportedContext, TaskCommandsRegistered, TaskExecutionSupportedContext, TasksAvailableContext } from '../common/taskService.js';
-import { ITaskExecuteResult, ITaskResolver, ITaskSummary, ITaskSystem, ITaskSystemInfo, ITaskTerminateResponse, TaskError, TaskErrors, TaskExecuteKind, Triggers, VerifiedTask } from '../common/taskSystem.js';
+import { CustomExecutionSupportedContext, ICustomizationProperties, IProblemMatcherRunOptions, ITaskFilter, ITaskRunOptions, ITaskProvider, ITaskService, IWorkspaceFolderTaskResult, ProcessExecutionSupportedContext, ServerlessWebContext, ShellExecutionSupportedContext, TaskCommandsRegistered, TaskExecutionSupportedContext, TasksAvailableContext } from '../common/taskService.js';
+import { assertTaskWorkspaceTrust, ITaskExecuteResult, ITaskResolver, ITaskSummary, ITaskSystem, ITaskSystemInfo, ITaskTerminateResponse, TaskError, TaskErrors, TaskExecuteKind, Triggers, VerifiedTask } from '../common/taskSystem.js';
 import { getTemplates as getTaskTemplates } from '../common/taskTemplates.js';
 
 import * as TaskConfig from '../common/taskConfiguration.js';
@@ -291,7 +291,7 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
 		@IHostService private readonly _hostService: IHostService
 	) {
 		super();
-		this._whenTaskSystemReady = Event.toPromise(this.onDidChangeTaskSystemInfo);
+		this._whenTaskSystemReady = Event.toPromise(Event.filter(this.onDidChangeTaskSystemInfo, () => this.hasTaskSystemInfo), this._store);
 		this._workspaceTasksPromise = undefined;
 		this._taskSystem = undefined;
 		this._taskSystemListeners = undefined;
@@ -1395,7 +1395,7 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
 		return executeTaskResult;
 	}
 
-	public async run(task: Task | undefined, options?: IProblemMatcherRunOptions, runSource: TaskRunSource = TaskRunSource.System): Promise<ITaskSummary | undefined> {
+	public async run(task: Task | undefined, options?: ITaskRunOptions, runSource: TaskRunSource = TaskRunSource.System): Promise<ITaskSummary | undefined> {
 		if (!(await this._trust())) {
 			return;
 		}
@@ -1408,10 +1408,10 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
 			if (options && options.attachProblemMatcher && this._shouldAttachProblemMatcher(task) && !InMemoryTask.is(task)) {
 				const taskToExecute = await this._attachProblemMatcher(task);
 				if (taskToExecute) {
-					executeTaskResult = await this._executeTask(taskToExecute, resolver, runSource);
+					executeTaskResult = await this._executeTask(taskToExecute, resolver, runSource, options?.onDidSelectInstance);
 				}
 			} else {
-				executeTaskResult = await this._executeTask(task, resolver, runSource);
+				executeTaskResult = await this._executeTask(task, resolver, runSource, options?.onDidSelectInstance);
 			}
 			return executeTaskResult;
 		} catch (error) {
@@ -2023,7 +2023,7 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
 		return true;
 	}
 
-	private async _executeTask(task: Task, resolver: ITaskResolver, runSource: TaskRunSource): Promise<ITaskSummary> {
+	private async _executeTask(task: Task, resolver: ITaskResolver, runSource: TaskRunSource, onDidSelectInstance?: (task: Task) => void): Promise<ITaskSummary> {
 		let taskToRun: Task = task;
 		if (await this._saveBeforeRun()) {
 			await this._configurationService.reloadConfiguration();
@@ -2038,8 +2038,10 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
 				? await this.getTask(taskFolder, taskIdentifier, false, taskType) : task) ?? task;
 		}
 		await ProblemMatcherRegistry.onReady();
+		assertTaskWorkspaceTrust(this._workspaceTrustManagementService);
 		const executeResult = runSource === TaskRunSource.Reconnect ? this._getTaskSystem().reconnect(taskToRun, resolver) : this._getTaskSystem().run(taskToRun, resolver);
 		if (executeResult) {
+			onDidSelectInstance?.(executeResult.task);
 			return this._handleExecuteResult(executeResult, runSource);
 		}
 		return { exitCode: 0 };
@@ -2237,7 +2239,8 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
 					}
 				}
 				return undefined;
-			}
+			},
+			this._workspaceTrustManagementService
 		);
 	}
 
@@ -2262,15 +2265,7 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
 		const contributedTaskSets = await new Promise<ITaskSet[]>(resolve => {
 			const result: ITaskSet[] = [];
 			let counter: number = 0;
-			const done = (value: ITaskSet | undefined) => {
-				if (value) {
-					result.push(value);
-				}
-				if (--counter === 0) {
-					resolve(result);
-				}
-			};
-			const error = (error: unknown) => {
+			const error = (error: unknown, done: () => void) => {
 				try {
 					if (!isCancellationError(error)) {
 						if (error && Types.isString((error as { message?: string }).message)) {
@@ -2282,9 +2277,7 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
 						}
 					}
 				} finally {
-					if (--counter === 0) {
-						resolve(result);
-					}
+					done();
 				}
 			};
 			if (this._isProvideTasksEnabled() && (this.schemaVersion === JsonSchemaVersion.V2_0_0) && (this._providers.size > 0)) {
@@ -2297,6 +2290,19 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
 						}
 						foundAnyProviders = true;
 						counter++;
+						let completed = false;
+						const done = (value: ITaskSet | undefined) => {
+							if (value) {
+								result.push(value);
+							}
+							// A provider can settle after its timeout, but must only finish its own accounting once.
+							if (!completed) {
+								completed = true;
+								if (--counter === 0) {
+									resolve(result);
+								}
+							}
+						};
 						raceTimeout(provider.provideTasks(validTypes).then((taskSet: ITaskSet) => {
 							// Check that the tasks provided are of the correct type
 							for (const task of taskSet.tasks) {
@@ -2309,7 +2315,7 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
 								}
 							}
 							return done(taskSet);
-						}, error), 5000, () => {
+						}, err => error(err, () => done(undefined))), 5000, () => {
 							// onTimeout
 							done(undefined);
 						});

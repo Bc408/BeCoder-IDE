@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import * as sinon from 'sinon';
+import { BrowserViewDialogs } from '../../electron-main/browserViewDialogs.js';
 import { Event } from '../../../../base/common/event.js';
 import { atCoderSubmitURL } from '../../common/atcoderWorkflow.js';
 import { runAtCoderTransaction, type AtCoderTransactionPorts } from '../../electron-main/atcoderTransaction.js';
@@ -23,15 +24,17 @@ suite('AtCoder native submission progress', () => {
 			session: { fetch: async () => new Response(history, { headers: { 'Content-Type': 'text/html' } }) },
 			executeJavaScriptInIsolatedWorld: async () => execute()
 		};
+		const dialogs = new BrowserViewDialogs();
 		const ports: AtCoderTransactionPorts = {
-			view: { owner: { mainWindowId: 1 }, onDidClose: Event.None, onDidNavigate: Event.None, getWebContentsView: () => ({ webContents: contents }) } as unknown as AtCoderTransactionPorts['view'],
+			view: { dialogs, owner: { mainWindowId: 1 }, onDidClose: Event.None, onDidNavigate: Event.None, getWebContentsView: () => ({ webContents: contents }) } as unknown as AtCoderTransactionPorts['view'],
 			requests: new Map(), prepare: async () => undefined,
 			onProgress: phase => progress.push(phase), onAttempt: attempt => attempts.push(!!attempt), trace: (...trace) => traces.push(trace)
 		};
 		return {
-			ports, progress, attempts, traces,
+			ports, progress, attempts, traces, dialogs,
 			run: () => runAtCoderTransaction(ports, 'view', 1, taskURL, payload),
 			assertReleased() {
+				dialogs.dispose();
 				assert.strictEqual(ports.requests.size, 0);
 				assert.deepStrictEqual(throttle, [false, true]);
 				assert.ok(!JSON.stringify(traces).includes(payload.source));
@@ -103,4 +106,25 @@ suite('AtCoder native submission progress', () => {
 		assert.deepStrictEqual(f.attempts, [true]);
 		f.assertReleased();
 	});
+
+	for (const afterSend of [false, true]) {
+		test(`a page prompt ${afterSend ? 'during' : 'before'} dispatch stops a hidden task without answering or resending`, async () => {
+			const clock = sinon.useFakeTimers();
+			try {
+				let calls = 0;
+				const f = fixture(() => ++calls === 1 && afterSend ? true : new Promise(() => { }));
+				const pending = f.run();
+				await clock.tickAsync(1);
+				const answers: boolean[] = [];
+				f.dialogs.request({ type: 'confirm', origin: 'https://example.test' }, response => answers.push(response.accept));
+				await clock.tickAsync(6001);
+				assert.strictEqual(f.ports.requests.size, 0);
+				assert.deepStrictEqual(await pending, { status: afterSend ? 'unknown' : 'atcoder-browser-verification-required', verified: false, stopped: true });
+				assert.deepStrictEqual(f.attempts, afterSend ? [true] : []);
+				assert.deepStrictEqual(answers, []);
+				assert.strictEqual(calls, afterSend ? 2 : 1);
+				f.assertReleased();
+			} finally { clock.restore(); }
+		});
+	}
 });

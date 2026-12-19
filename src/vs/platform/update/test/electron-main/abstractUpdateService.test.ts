@@ -203,6 +203,15 @@ suite('AbstractUpdateService', () => {
 		return store.add(service);
 	}
 
+	test('a cancelled unattended update remains ready without starting shutdown', async () => {
+		const service = createService('manual');
+		await service.whenInitialized;
+		const ready = State.Ready({ version: 'pending', productVersion: '1.0.1' }, false, false);
+		service.forceState(ready);
+		await service.quitAndInstall({ unattended: true, token: CancellationToken.Cancelled });
+		assert.strictEqual(service.state, ready);
+	});
+
 	function changeMode(service: TestUpdateService, mode: string): Promise<unknown> {
 		configurationService.setUserConfiguration('update.mode', mode);
 		const next = Event.toPromise(service.onStateChange);

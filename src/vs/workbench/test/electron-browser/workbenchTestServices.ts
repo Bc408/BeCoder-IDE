@@ -83,6 +83,7 @@ export class TestNativeHostService implements INativeHostService {
 	readonly onDidLockScreen: Event<void> = Event.None;
 	readonly onDidUnlockScreen: Event<void> = Event.None;
 	onDidChangeColorScheme = Event.None;
+	onDidChangeGPUCompositing = Event.None;
 	onDidChangePassword = Event.None;
 	readonly onDidTriggerWindowSystemContextMenu: Event<{ windowId: number; x: number; y: number }> = Event.None;
 	onDidChangeWindowFullScreen = Event.None;
@@ -134,6 +135,7 @@ export class TestNativeHostService implements INativeHostService {
 	async pickWorkspaceAndOpen(options: INativeOpenDialogOptions): Promise<void> { }
 	async showItemInFolder(path: string): Promise<void> { }
 	async setRepresentedFilename(path: string): Promise<void> { }
+	async isGPUCompositingEnabled(): Promise<boolean> { return false; }
 	async isAdmin(): Promise<boolean> { return false; }
 	async writeElevated(source: URI, target: URI): Promise<void> { }
 	async isRunningUnderARM64Translation(): Promise<boolean> { return false; }
@@ -191,7 +193,9 @@ export class TestNativeHostService implements INativeHostService {
 	async writeClipboardFindText(text: string): Promise<void> { }
 	async writeClipboardBuffer(format: string, buffer: VSBuffer, type?: 'selection' | 'clipboard' | undefined): Promise<void> { }
 	async triggerPaste(options?: INativeHostOptions): Promise<void> { }
-	async readImage(): Promise<Uint8Array> { return Uint8Array.from([]); }
+	private clipboardImage = new Uint8Array(0);
+	async readImage(): Promise<Uint8Array> { return this.clipboardImage.slice(); }
+	async writeImage(data: VSBuffer): Promise<void> { this.clipboardImage = Uint8Array.from(data.buffer); }
 	async readClipboardBuffer(format: string): Promise<VSBuffer> { return VSBuffer.wrap(Uint8Array.from([])); }
 	async hasClipboard(format: string, type?: 'selection' | 'clipboard' | undefined): Promise<boolean> { return false; }
 	async windowsGetStringRegKey(hive: 'HKEY_CURRENT_USER' | 'HKEY_LOCAL_MACHINE' | 'HKEY_CLASSES_ROOT' | 'HKEY_USERS' | 'HKEY_CURRENT_CONFIG', path: string, name: string): Promise<string | undefined> { return undefined; }

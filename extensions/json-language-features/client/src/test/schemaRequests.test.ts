@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { suite, suiteSetup, test } from 'mocha';
+import { before, suite, test } from 'node:test';
 import { createMatcher, createSchemaClient, RequestOptions } from './schemaRequestTestUtils';
 
 const disguisedHost = 'https://attacker.example%5Cfake.trusted.example/schema.json';
@@ -12,7 +12,7 @@ const encodedSeparators = ['%252F', '%252f'];
 
 suite('JSON schema URL matching', () => {
 	let matches: Awaited<ReturnType<typeof createMatcher>>;
-	suiteSetup(async () => { matches = await createMatcher(); });
+	before(async () => { matches = await createMatcher(); });
 
 	test('regression: a decoded backslash cannot grant a scoped wildcard domain allowance', () => {
 		assert.strictEqual(matches(disguisedHost, { 'https://*.trusted.example': true }), false);
@@ -89,6 +89,24 @@ for (const transport of ['browser', 'node'] as const) {
 				await client.dispose();
 			}
 		}
+
+		test('fileMatch expands only a leading workspaceFolder in single-folder settings', async () => {
+			const fileMatch = ['${workspaceFolder}/*.json', '!${workspaceFolder}/skip.json', 'sub/${workspaceFolder}/*'];
+			const schema = { url: 'file:///schema.json', fileMatch };
+			await withClient({ trustedDomains: {}, schemas: [schema], workspaceSchemas: [schema], folders: [{ uri: 'file:///C:/demo%5B1%5D%23/' }] }, async client => {
+				const schemas = await client.getSchemaSettings();
+				assert.deepStrictEqual(schemas.map(s => s.fileMatch), [fileMatch, ['/c:/demo\\x5b1\\x5d%23/*.json', '!/c:/demo\\x5b1\\x5d%23/skip.json', fileMatch[2]]]);
+			});
+		});
+
+		test('fileMatch uses each folder root without expanding workspace-file settings', async () => {
+			const schema = { url: 'file:///schema.json', fileMatch: ['${workspaceFolder}/*.json'] };
+			const folders = ['file:///first', 'file:///second'].map(uri => ({ uri, schemas: [schema] }));
+			await withClient({ trustedDomains: {}, workspaceFile: 'file:///demo.code-workspace', workspaceSchemas: [schema], folders }, async client => {
+				const schemas = await client.getSchemaSettings();
+				assert.deepStrictEqual(schemas.map(s => s.fileMatch), [schema.fileMatch, ['/first/*.json'], ['/second/*.json']]);
+			});
+		});
 
 		test('regression: a suffix-only allowance dispatches zero requests', async () => {
 			await withClient({ trustedDomains: { 'https://*.trusted.example': true } }, async client => {

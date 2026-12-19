@@ -1,3 +1,4 @@
+scripts/**
 src/**
 preview-src/**
 esbuild.*
@@ -6,3 +7,7 @@ package-lock.json
 tsconfig*.json
 **/*.tsbuildinfo
 .gitignore
+
+diagram-preview-out/**
+markdown-preview-out/**
+notebook-out/**

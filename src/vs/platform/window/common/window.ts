@@ -281,8 +281,7 @@ export function getWindowControlsStyle(configurationService: IConfigurationServi
 		return WindowControlsStyle.NATIVE; // only supported on Windows/Linux desktop with custom titlebar
 	}
 
-	const configuration = configurationService.getValue<IWindowSettings | undefined>('window');
-	const style = configuration?.controlsStyle;
+	const style = configurationService.getValue<WindowControlsStyle>('window.controlsStyle');
 	if (style === WindowControlsStyle.CUSTOM || style === WindowControlsStyle.HIDDEN) {
 		return style;
 	}

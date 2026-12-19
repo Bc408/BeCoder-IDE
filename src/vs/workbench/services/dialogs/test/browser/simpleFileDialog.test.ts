@@ -4,16 +4,23 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { Schemas } from '../../../../../base/common/network.js';
+import { win32 } from '../../../../../base/common/path.js';
 import * as resources from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { mock } from '../../../../../base/test/common/mock.js';
 import { createFileSystemProviderError, FileSystemProviderErrorCode, IFileService, IFileStat } from '../../../../../platform/files/common/files.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
-import { ItemActivation } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IQuickInputService, IQuickPick, IQuickPickItem, ItemActivation } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
+import { TestAccessibilityService } from '../../../../../platform/accessibility/test/common/testAccessibilityService.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IOpenDialogOptions } from '../../../../../platform/dialogs/common/dialogs.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { SimpleFileDialog } from '../../browser/simpleFileDialog.js';
 
@@ -28,6 +35,227 @@ suite('SimpleFileDialog', () => {
 		fileService = disposables.add(new FileService(new NullLogService()));
 		provider = disposables.add(new InMemoryFileSystemProvider());
 		disposables.add(fileService.registerProvider(Schemas.inMemory, provider));
+	});
+
+	suite('resource selection', () => {
+		interface ResourceItem extends IQuickPickItem {
+			uri: URI;
+			isFolder: boolean;
+		}
+
+		const root = URI.from({ scheme: Schemas.inMemory, path: '/root' });
+		const textFile = resources.joinPath(root, 'notes.txt');
+		const imageFile = resources.joinPath(root, 'screenshot.png');
+		const childFolder = resources.joinPath(root, 'child');
+
+		async function createDialog() {
+			await fileService.createFolder(childFolder);
+			await fileService.createFile(textFile, VSBuffer.fromString('notes'));
+			await fileService.createFile(imageFile, VSBuffer.fromString('image'));
+			const instantiationService = workbenchInstantiationService({ fileService: () => fileService }, disposables);
+			const quickInputService = instantiationService.get(IQuickInputService);
+			const dialog = disposables.add(instantiationService.createInstance(SimpleFileDialog));
+			return { dialog, quickInputService };
+		}
+
+		async function openDialog(options: Partial<IOpenDialogOptions> = {}) {
+			const { dialog, quickInputService } = await createDialog();
+			const result = dialog.showOpenDialog({
+				defaultUri: root,
+				canSelectFiles: true,
+				canSelectFolders: false,
+				canSelectMany: true,
+				...options,
+			});
+			await timeout(0);
+			const picker = quickInputService.currentQuickInput as IQuickPick<ResourceItem>;
+			assert.ok(picker && !picker.busy);
+			return { picker, result };
+		}
+
+		suite('initial selection', () => {
+			async function openWith(setting: string, screenReader: boolean, mode: 'open' | 'save', defaultUri: URI) {
+				const instantiationService = workbenchInstantiationService({
+					fileService: () => fileService,
+					configurationService: () => new TestConfigurationService({ 'files.simpleDialog.selectInitialPath': setting }),
+				}, disposables);
+				instantiationService.stub(IAccessibilityService, new class extends TestAccessibilityService {
+					override isScreenReaderOptimized() { return screenReader; }
+				}());
+				const quickInputService = instantiationService.get(IQuickInputService);
+				const dialog = disposables.add(instantiationService.createInstance(SimpleFileDialog));
+				const result = mode === 'open'
+					? dialog.showOpenDialog({ defaultUri, canSelectFiles: true, canSelectFolders: false, canSelectMany: false })
+					: dialog.showSaveDialog({ defaultUri });
+				await timeout(0);
+				const picker = quickInputService.currentQuickInput as IQuickPick<ResourceItem>;
+				const state = { value: picker.value, selection: picker.valueSelection };
+				picker.hide();
+				await result;
+				return state;
+			}
+
+			setup(async () => {
+				await fileService.createFolder(childFolder);
+				await fileService.createFile(textFile, VSBuffer.fromString('notes'));
+			});
+
+			test('open dialog with folder default', async () => {
+				const results = {
+					off: await openWith('off', true, 'open', root),
+					on: await openWith('on', false, 'open', root),
+					autoScreenReader: await openWith('auto', true, 'open', root),
+					autoNoScreenReader: await openWith('auto', false, 'open', root),
+				};
+				assert.deepStrictEqual(
+					Object.values(results).map(r => r.selection),
+					[
+						[results.off.value.length, results.off.value.length],
+						[0, results.on.value.length],
+						[0, results.autoScreenReader.value.length],
+						[results.autoNoScreenReader.value.length, results.autoNoScreenReader.value.length],
+					]);
+			});
+
+			test('open dialog with file default', async () => {
+				const on = await openWith('on', false, 'open', textFile);
+				const autoScreenReader = await openWith('auto', true, 'open', textFile);
+				const off = await openWith('off', true, 'open', textFile);
+				assert.deepStrictEqual(
+					[on.selection, autoScreenReader.selection, off.selection],
+					[
+						[0, on.value.length],
+						[0, autoScreenReader.value.length],
+						[off.value.length - 'notes.txt'.length, off.value.length - '.txt'.length],
+					]);
+			});
+
+			test('save dialog selects the file name stem', async () => {
+				const save = await openWith('on', true, 'save', textFile);
+				assert.deepStrictEqual(save.selection, [save.value.length - 'notes.txt'.length, save.value.length - '.txt'.length]);
+			});
+		});
+
+		test('returns all checked files through the real quick pick', async () => {
+			const { picker, result } = await openDialog();
+			picker.selectedItems = picker.items.filter(item => !item.isFolder);
+			picker.accept();
+
+			assert.deepStrictEqual({ canSelectMany: picker.canSelectMany, paths: (await result)?.map(uri => uri.path) }, {
+				canSelectMany: true,
+				paths: [textFile.path, imageFile.path],
+			});
+		});
+
+		test('returns the active file when no files are checked', async () => {
+			const { picker, result } = await openDialog();
+			picker.activeItems = picker.items.filter(item => item.uri.path === textFile.path);
+			picker.accept();
+
+			assert.deepStrictEqual((await result)?.map(uri => uri.path), [textFile.path]);
+		});
+
+		test('preserves single selection when multiple selection is disabled', async () => {
+			const { picker, result } = await openDialog({ canSelectMany: false });
+			picker.activeItems = picker.items.filter(item => item.uri.path === textFile.path);
+			picker.accept();
+
+			assert.deepStrictEqual({ canSelectMany: picker.canSelectMany, paths: (await result)?.map(uri => uri.path) }, {
+				canSelectMany: false,
+				paths: [textFile.path],
+			});
+		});
+
+		test('cancelling does not return checked files', async () => {
+			const { picker, result } = await openDialog();
+			picker.selectedItems = picker.items.filter(item => !item.isFolder);
+			picker.hide();
+
+			assert.strictEqual(await result, undefined);
+		});
+
+		test('cancelling during validation discards checked files', async () => {
+			const { picker, result } = await openDialog();
+			picker.selectedItems = picker.items.filter(item => !item.isFolder);
+			const started = new DeferredPromise<void>();
+			const resume = new DeferredPromise<void>();
+			const stat = fileService.stat.bind(fileService);
+			fileService.stat = async resource => {
+				if (resources.isEqual(resource, textFile)) {
+					started.complete();
+					await resume.p;
+				}
+				return stat(resource);
+			};
+			picker.accept();
+			await started.p;
+			picker.hide();
+			resume.complete();
+			assert.strictEqual(await result, undefined);
+		});
+
+		test('validates every selected file before returning the selection', async () => {
+			const { picker, result } = await openDialog();
+			picker.selectedItems = picker.items.filter(item => !item.isFolder);
+			await fileService.del(imageFile);
+			picker.accept();
+			await timeout(0);
+			assert.ok(picker.validationMessage);
+			picker.selectedItems = picker.items.filter(item => item.uri.path === textFile.path);
+			picker.accept();
+
+			assert.deepStrictEqual((await result)?.map(uri => uri.path), [textFile.path]);
+		});
+
+		test('folder rows navigate without becoming selected files', async () => {
+			const { picker, result } = await openDialog();
+			const folder = picker.items.find(item => resources.isEqual(resources.removeTrailingPathSeparator(item.uri), childFolder));
+			assert.ok(folder);
+			picker.activeItems = [folder];
+			picker.accept();
+			await timeout(0);
+			const navigated = picker.value;
+			const labels = picker.items.map(item => [item.label, item.pickable]);
+			picker.hide();
+
+			assert.deepStrictEqual({ pickable: folder.pickable, navigated, labels, result: await result }, {
+				pickable: false,
+				navigated: '/root/child/',
+				labels: [['..', false]],
+				result: undefined,
+			});
+		});
+
+		test('folder pickers stay single-select so folder rows navigate', async () => {
+			const { picker, result } = await openDialog({ canSelectFolders: true });
+			const folder = picker.items.find(item => resources.isEqual(resources.removeTrailingPathSeparator(item.uri), childFolder));
+			assert.ok(folder);
+			picker.activeItems = [folder];
+			picker.accept();
+			await timeout(0);
+			const navigated = picker.value;
+			picker.hide();
+
+			assert.deepStrictEqual({ canSelectMany: picker.canSelectMany, navigated, result: await result }, {
+				canSelectMany: false,
+				navigated: '/root/child/',
+				result: undefined,
+			});
+		});
+
+		test('save dialogs remain single-select', async () => {
+			const { dialog, quickInputService } = await createDialog();
+			const result = dialog.showSaveDialog({ defaultUri: resources.joinPath(root, 'new.txt') });
+			await timeout(0);
+			const picker = quickInputService.currentQuickInput as IQuickPick<ResourceItem>;
+			const canSelectMany = picker.canSelectMany;
+			picker.hide();
+
+			assert.deepStrictEqual({ canSelectMany, result: await result }, {
+				canSelectMany: false,
+				result: undefined,
+			});
+		});
 	});
 
 	function createFolderOnlyDialog(fileService: IFileService, options: { isWindows?: boolean } = {}) {
@@ -46,6 +274,36 @@ suite('SimpleFileDialog', () => {
 		});
 
 		return { dialog, get promptedUri() { return promptedUri; } };
+	}
+
+	for (const value of ['Q:\\', 'Q:/', 'Q:']) {
+		test(`handles typing ${value} from a scoped Windows filesystem root`, async () => {
+			const currentFolder = URI.from({ scheme: Schemas.inMemory, authority: 'scope', path: '/' });
+			const navigatedFolders: { value: string; path: string }[] = [];
+			const filteredValues: string[] = [];
+			const dialog = Object.assign(Object.create(SimpleFileDialog.prototype), {
+				currentFolder,
+				filePickBox: { value, validationMessage: undefined },
+				isWindows: true,
+				scheme: Schemas.inMemory,
+				scopedAuthority: 'scope',
+				separator: '\\',
+				userEnteredPathSegment: '',
+				autoCompletePathSegment: '',
+				setActiveItems: (value: string) => filteredValues.push(value),
+				tryUpdateItems: async (value: string, folder: URI) => {
+					navigatedFolders.push({ value, path: folder.path });
+					return 0;
+				},
+			});
+
+			await dialog.handleValueChange(value);
+
+			assert.deepStrictEqual({ navigatedFolders, filteredValues }, {
+				navigatedFolders: value === 'Q:' ? [] : [{ value, path: '/Q:/' }],
+				filteredValues: value === 'Q:' ? [value] : [],
+			});
+		});
 	}
 
 	test('creates nested missing folders from a folder-only open dialog', async () => {
@@ -131,6 +389,29 @@ suite('SimpleFileDialog', () => {
 		assert.strictEqual(await fileService.exists(nestedFolder), false);
 	});
 
+	for (const permitted of [true, false]) {
+		test(`${permitted ? 'accepts' : 'rejects'} the selected folder independently of denied parent access`, async () => {
+			const root = URI.from({ scheme: Schemas.inMemory, path: '/root' });
+			const folder = resources.joinPath(root, 'granted');
+			await fileService.createFolder(folder);
+			const requests: string[] = [];
+			const guardedFileService = new class extends mock<IFileService>() {
+				override async stat(resource: URI) {
+					requests.push(resource.path);
+					if (resources.isEqual(resource, root) || !permitted) {
+						throw createFileSystemProviderError('No permissions', FileSystemProviderErrorCode.NoPermissions);
+					}
+					return fileService.stat(resource);
+				}
+			}();
+			const result = createFolderOnlyDialog(guardedFileService);
+			const accepted = await result.dialog.validate(folder);
+			assert.deepStrictEqual({ accepted, prompted: result.promptedUri, requests }, {
+				accepted: permitted, prompted: undefined, requests: permitted ? ['/root', '/root/granted'] : ['/root', '/root/granted', '/root'],
+			});
+		});
+	}
+
 	test('matches a direct child synchronously before accepting a folder', async () => {
 		const folder = URI.file('/root/folder');
 		const folderItem = { label: 'folder', uri: folder, isFolder: true };
@@ -211,6 +492,34 @@ suite('SimpleFileDialog', () => {
 			value: '/folder/',
 			folder: folder.toString()
 		});
+	});
+
+	test('round-trips scoped Windows file paths without changing the authority', async () => {
+		const resource = URI.from({ scheme: Schemas.file, authority: 'server', path: '/share/code', query: 'rev=2', fragment: 'line' });
+		const dialog = Object.assign(Object.create(SimpleFileDialog.prototype), {
+			scheme: resource.scheme,
+			scopedAuthority: resource.authority,
+			pathService: { path: Promise.resolve(win32) },
+		});
+		await dialog.resolvePathFormatting();
+		const display = dialog.pathFromUri(resource, true);
+		assert.strictEqual(display, '\\share\\code\\');
+		assert.ok(resources.isEqual(dialog.remoteUriFrom(display, resource), resource.with({ path: '/share/code/' })));
+		const drive = resource.with({ path: '/c:/work' });
+		assert.strictEqual(dialog.pathFromUri(drive, true), 'C:\\work\\');
+		assert.ok(resources.isEqual(dialog.remoteUriFrom('D:\\work\\', drive), resource.with({ path: '/D:/work/' })));
+	});
+
+	test('keeps unknown scoped resources on POSIX paths even on Windows', async () => {
+		const resource = URI.from({ scheme: Schemas.inMemory, authority: 'scope', path: '/code' });
+		const dialog = Object.assign(Object.create(SimpleFileDialog.prototype), {
+			scheme: resource.scheme,
+			scopedAuthority: resource.authority,
+			pathService: { path: Promise.resolve(win32) },
+		});
+		await dialog.resolvePathFormatting();
+		assert.strictEqual(dialog.pathFromUri(resource, true), '/code/');
+		assert.ok(resources.isEqual(dialog.remoteUriFrom('code', resource), resource));
 	});
 
 	test('does not let a canceled slow folder update overwrite a newer folder', async () => {

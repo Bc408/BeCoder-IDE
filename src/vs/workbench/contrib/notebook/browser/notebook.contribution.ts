@@ -71,6 +71,7 @@ import './controller/foldingController.js';
 
 // Editor Contribution
 import './contrib/clipboard/notebookClipboard.js';
+import './contrib/unattendedRestart/notebookUnattendedRestart.js';
 import './contrib/find/notebookFind.js';
 import './contrib/format/formatting.js';
 import './contrib/saveParticipants/saveParticipants.js';

@@ -5,8 +5,7 @@
 
 import { localize, localize2 } from '../../../../../nls.js';
 import { $ } from '../../../../../base/browser/dom.js';
-import { disposableTimeout } from '../../../../../base/common/async.js';
-import { Disposable, DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { KeyMod, KeyCode } from '../../../../../base/common/keyCodes.js';
@@ -30,7 +29,6 @@ import { IEditorService } from '../../../../services/editor/common/editorService
 import { IPreferencesService } from '../../../../services/preferences/common/preferences.js';
 import { IBrowserViewModel } from '../../common/browserView.js';
 import { BrowserEditorInput } from '../../common/browserEditorInput.js';
-import { isBrowserHomeUrl } from '../../common/browserHome.js';
 import {
 	BROWSER_SEARCH_NONE,
 	BrowserCustomSearchEnginesSettingId,
@@ -223,7 +221,6 @@ export class BrowserNavigationFeatures extends BrowserEditorContribution {
 	private readonly _navbar: BrowserNavigationBar;
 	private readonly _canGoBackContext: IContextKey<boolean>;
 	private readonly _canGoForwardContext: IContextKey<boolean>;
-	private readonly _pendingTryFocus = this._register(new MutableDisposable());
 
 	constructor(
 		editor: BrowserEditor,
@@ -278,28 +275,6 @@ export class BrowserNavigationFeatures extends BrowserEditorContribution {
 		this._navbar.clear();
 		this._canGoBackContext.reset();
 		this._canGoForwardContext.reset();
-	}
-
-	override tryFocus(): boolean {
-		const input = this.editor.input;
-		this._pendingTryFocus.clear();
-		const url = this.editor.model?.url ?? (input instanceof BrowserEditorInput ? input.url : undefined);
-		if (isBrowserHomeUrl(url)) {
-			return false; // The local home contribution owns its search field.
-		}
-
-		// Defer one tick so editor-tab activation can focus the tab control first;
-		// then we move focus into the browser editor's URL flow.
-		this._pendingTryFocus.value = disposableTimeout(() => {
-			if (this.editor.input !== input) {
-				return;
-			}
-
-			if (!isBrowserHomeUrl(this.editor.model?.url ?? (input instanceof BrowserEditorInput ? input.url : undefined))) {
-				this.editor.ensureBrowserFocus();
-			}
-		}, 0);
-		return true;
 	}
 
 	private _updateFromModel(model: IBrowserViewModel): void {

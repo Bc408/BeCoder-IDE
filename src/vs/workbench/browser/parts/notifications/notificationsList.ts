@@ -119,7 +119,7 @@ export class NotificationsList extends Disposable {
 		})));
 
 		// Toggle on double click
-		this._register((list.onMouseDblClick(event => (event.element as INotificationViewItem).toggle())));
+		this._register(list.onMouseDblClick(event => event.element?.toggle()));
 
 		// Clear focus when DOM focus moves out
 		// Use document.hasFocus() to not clear the focus when the entire window lost focus

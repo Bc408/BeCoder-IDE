@@ -100,24 +100,29 @@ export class FullFileRenderStrategy extends BaseRenderStrategy {
 	) {
 		super(context, viewGpuContext, device, glyphRasterizer);
 
-		const bufferSize = FullFileRenderStrategy.maxSupportedLines * FullFileRenderStrategy.maxSupportedColumns * Constants.IndicesPerCell * Float32Array.BYTES_PER_ELEMENT;
-		this._cellBindBuffer = this._register(GPULifecycle.createBuffer(this._device, {
-			label: 'Monaco full file cell buffer',
-			size: bufferSize,
-			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-		})).object;
-		this._cellValueBuffers = [
-			new ArrayBuffer(bufferSize),
-			new ArrayBuffer(bufferSize),
-		];
+		try {
+			const bufferSize = FullFileRenderStrategy.maxSupportedLines * FullFileRenderStrategy.maxSupportedColumns * Constants.IndicesPerCell * Float32Array.BYTES_PER_ELEMENT;
+			this._cellBindBuffer = this._register(GPULifecycle.createBuffer(this._device, {
+				label: 'Monaco full file cell buffer',
+				size: bufferSize,
+				usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+			})).object;
+			this._cellValueBuffers = [
+				new ArrayBuffer(bufferSize),
+				new ArrayBuffer(bufferSize),
+			];
 
-		const scrollOffsetBufferSize = 2;
-		this._scrollOffsetBindBuffer = this._register(GPULifecycle.createBuffer(this._device, {
-			label: 'Monaco scroll offset buffer',
-			size: scrollOffsetBufferSize * Float32Array.BYTES_PER_ELEMENT,
-			usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-		})).object;
-		this._scrollOffsetValueBuffer = new Float32Array(scrollOffsetBufferSize);
+			const scrollOffsetBufferSize = 2;
+			this._scrollOffsetBindBuffer = this._register(GPULifecycle.createBuffer(this._device, {
+				label: 'Monaco scroll offset buffer',
+				size: scrollOffsetBufferSize * Float32Array.BYTES_PER_ELEMENT,
+				usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+			})).object;
+			this._scrollOffsetValueBuffer = new Float32Array(scrollOffsetBufferSize);
+		} catch (error) {
+			this.dispose();
+			throw error;
+		}
 	}
 
 	// #region Event handlers
@@ -171,14 +176,9 @@ export class FullFileRenderStrategy extends BaseRenderStrategy {
 		return true;
 	}
 
-	public override onScrollChanged(e?: ViewScrollChangedEvent): boolean {
-		if (this._store.isDisposed) {
-			return false;
-		}
-		const dpr = getActiveWindow().devicePixelRatio;
-		this._scrollOffsetValueBuffer[0] = (e?.scrollLeft ?? this._context.viewLayout.getCurrentScrollLeft()) * dpr;
-		this._scrollOffsetValueBuffer[1] = (e?.scrollTop ?? this._context.viewLayout.getCurrentScrollTop()) * dpr;
-		this._device.queue.writeBuffer(this._scrollOffsetBindBuffer, 0, this._scrollOffsetValueBuffer as Float32Array<ArrayBuffer>);
+	public override onScrollChanged(e: ViewScrollChangedEvent): boolean {
+		// Submit GPU writes with the next frame, inside the owning view's error scope.
+		this._scrollInitialized = false;
 		return true;
 	}
 
@@ -275,7 +275,9 @@ export class FullFileRenderStrategy extends BaseRenderStrategy {
 		let contentSegmenter: IContentSegmenter;
 
 		if (!this._scrollInitialized) {
-			this.onScrollChanged();
+			this._scrollOffsetValueBuffer[0] = this._context.viewLayout.getCurrentScrollLeft() * dpr;
+			this._scrollOffsetValueBuffer[1] = this._context.viewLayout.getCurrentScrollTop() * dpr;
+			this._device.queue.writeBuffer(this._scrollOffsetBindBuffer, 0, this._scrollOffsetValueBuffer as Float32Array<ArrayBuffer>);
 			this._scrollInitialized = true;
 		}
 

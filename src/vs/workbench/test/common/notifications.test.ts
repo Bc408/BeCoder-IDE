@@ -21,6 +21,19 @@ suite('Notifications', () => {
 		disposables.clear();
 	});
 
+	test('retains linked text across updates and distinguishes identical labels with different targets', () => {
+		const model = disposables.add(new NotificationsModel());
+		const first = model.addNotification({ severity: Severity.Info, message: '  [Logs](command:first)\r\n[Help](https://example.com)  ' });
+		const item = model.notifications[0];
+		assert.deepStrictEqual(item.message.linkedText.nodes, [{ label: 'Logs', href: 'command:first' }, ' ', { label: 'Help', href: 'https://example.com' }]);
+		first.updateMessage('[Logs](command:second "Open Logs")');
+		assert.deepStrictEqual(item.message.linkedText.nodes, [{ label: 'Logs', href: 'command:second', title: 'Open Logs' }]);
+		const other = model.addNotification({ severity: Severity.Info, message: '[Logs](command:first)' });
+		assert.strictEqual(model.notifications.length, 2);
+		first.close();
+		other.close();
+	});
+
 	test('Items', () => {
 
 		// Invalid

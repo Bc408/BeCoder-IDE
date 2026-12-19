@@ -7,12 +7,9 @@ import fs from 'fs';
 import path from 'path';
 import { createHash } from 'crypto';
 import { Readable } from 'stream';
-import vfs from 'vinyl-fs';
-import { filter, jsonEditor } from './gulp/facade.ts';
-import * as util from './util.ts';
+import { getElectronVersion } from './electronVersion.ts';
 import { getVersion } from './getVersion.ts';
 import { downloadFeedPackage } from './azureFeed.ts';
-import electron from '@vscode/gulp-electron';
 
 type DarwinDocumentSuffix = 'document' | 'script' | 'file' | 'source code';
 type DarwinDocumentType = {
@@ -103,13 +100,13 @@ function darwinBundleDocumentTypes(types: { [name: string]: string | string[] },
 	});
 }
 
-const { electronVersion, msBuildId } = util.getElectronVersion();
+const { electronVersion, msBuildId } = getElectronVersion();
 const electronChecksumFile = path.join(root, 'build', 'checksums', 'electron.txt');
 const localElectronArchive = process.env['BECODER_ELECTRON_ARCHIVE'];
 const localElectronArchiveName = `electron-v${electronVersion}-win32-x64.zip`;
 
-function expectedElectronArchiveHash(): string {
-	const checksumLine = fs.readFileSync(electronChecksumFile, 'utf8')
+function expectedElectronArchiveHash(checksumFile: string): string {
+	const checksumLine = fs.readFileSync(checksumFile, 'utf8')
 		.split(/\r?\n/)
 		.find(line => line.endsWith(` *${localElectronArchiveName}`));
 	const hash = checksumLine?.split(/\s+/, 1)[0];
@@ -119,28 +116,38 @@ function expectedElectronArchiveHash(): string {
 	return hash.toLowerCase();
 }
 
+export async function readLocalElectronArchive(archivePath: string, checksumFile: string): Promise<Buffer> {
+	if (path.basename(archivePath) !== localElectronArchiveName) {
+		throw new Error(`BECODER_ELECTRON_ARCHIVE must name ${localElectronArchiveName}`);
+	}
+	const stat = await fs.promises.lstat(archivePath);
+	if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) {
+		throw new Error('BECODER_ELECTRON_ARCHIVE must reference an ordinary file');
+	}
+	const expectedHash = expectedElectronArchiveHash(checksumFile);
+	const file = await fs.promises.open(archivePath, 'r');
+	try {
+		const opened = await file.stat();
+		if (opened.dev !== stat.dev || opened.ino !== stat.ino || opened.nlink !== 1 || !opened.isFile()) {
+			throw new Error('BECODER_ELECTRON_ARCHIVE changed while opening the file');
+		}
+		const archive = await file.readFile();
+		const actualHash = createHash('sha256').update(archive).digest('hex');
+		if (actualHash !== expectedHash) {
+			throw new Error(`BECODER_ELECTRON_ARCHIVE SHA-256 mismatch: expected ${expectedHash}, got ${actualHash}`);
+		}
+		return archive;
+	} finally {
+		await file.close();
+	}
+}
+
 let validatedLocalElectronArchive: Promise<Buffer> | undefined;
 async function getValidatedLocalElectronArchive(): Promise<Buffer> {
 	if (!localElectronArchive) {
 		throw new Error('BECODER_ELECTRON_ARCHIVE is not set');
 	}
-	return validatedLocalElectronArchive ??= (async () => {
-		const archivePath = path.resolve(localElectronArchive);
-		if (path.basename(archivePath) !== localElectronArchiveName) {
-			throw new Error(`BECODER_ELECTRON_ARCHIVE must name ${localElectronArchiveName}`);
-		}
-		const stat = await fs.promises.lstat(archivePath);
-		if (!stat.isFile() || stat.isSymbolicLink()) {
-			throw new Error('BECODER_ELECTRON_ARCHIVE must reference an ordinary file');
-		}
-		const archive = await fs.promises.readFile(archivePath);
-		const actualHash = createHash('sha256').update(archive).digest('hex');
-		const expectedHash = expectedElectronArchiveHash();
-		if (actualHash !== expectedHash) {
-			throw new Error(`BECODER_ELECTRON_ARCHIVE SHA-256 mismatch: expected ${expectedHash}, got ${actualHash}`);
-		}
-		return archive;
-	})();
+	return validatedLocalElectronArchive ??= readLocalElectronArchive(path.resolve(localElectronArchive), electronChecksumFile);
 }
 
 async function fileResponse(filePath: string): Promise<Response> {
@@ -186,6 +193,9 @@ const electronAssetResolver = localElectronArchive
 		const name = feedPackageName(fileName);
 		if (!name) {
 			return new Response(null, { status: 404 });
+		}
+		if (!msBuildId) {
+			throw new Error('An Electron artifact feed requires an explicit ms_build_id in .npmrc');
 		}
 		const version = `${electronVersion}-${msBuildId}`;
 		const filePath = await downloadFeedPackage(root, 'electron-feed', { feed: electronFeed, name, version });
@@ -299,28 +309,28 @@ export const config = {
 	productVersionString: versionedResourcesFolder,
 };
 
-function getElectron(arch: string): () => NodeJS.ReadWriteStream {
-	return () => {
-		const electronOpts = {
-			...config,
-			platform: process.platform,
-			arch: arch === 'armhf' ? 'arm' : arch,
-			ffmpegChromium: false,
-			keepDefaultApp: true
-		};
-
-		return vfs.src('package.json')
-			.pipe(jsonEditor({ name: product.nameShort }))
-			.pipe(electron(electronOpts))
-			.pipe(filter(['**', '!**/app/package.json']))
-			.pipe(vfs.dest('.build/electron'));
-	};
-}
-
 async function main(arch: string = process.arch): Promise<void> {
+	// Only the download command requires installed Gulp dependencies.
+	const [{ default: vfs }, { filter, jsonEditor }, util, { default: electron }] = await Promise.all([
+		import('vinyl-fs'), import('./gulp/facade.ts'), import('./util.ts'), import('@vscode/gulp-electron')
+	]);
+	if (localElectronArchive) {
+		await getValidatedLocalElectronArchive();
+	}
+	const electronOpts = {
+		...config,
+		platform: process.platform,
+		arch: arch === 'armhf' ? 'arm' : arch,
+		ffmpegChromium: false,
+		keepDefaultApp: true
+	};
 	const electronPath = path.join(root, '.build', 'electron');
 	await util.rimraf(electronPath)();
-	await util.streamToPromise(getElectron(arch)());
+	await util.streamToPromise(vfs.src('package.json')
+		.pipe(jsonEditor({ name: product.nameShort }))
+		.pipe(electron(electronOpts))
+		.pipe(filter(['**', '!**/app/package.json']))
+		.pipe(vfs.dest('.build/electron')));
 }
 
 if (import.meta.main) {

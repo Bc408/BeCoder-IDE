@@ -427,7 +427,7 @@ export class SideBySideEditor extends AbstractEditorWithViewState<ISideBySideEdi
 		this.getLastFocusedEditorPane()?.focus();
 	}
 
-	private getLastFocusedEditorPane(): EditorPane | undefined {
+	getLastFocusedEditorPane(): EditorPane | undefined {
 		if (this.lastFocusedSide === Side.SECONDARY) {
 			return this.secondaryEditorPane;
 		}

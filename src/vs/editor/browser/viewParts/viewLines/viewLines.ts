@@ -103,6 +103,7 @@ export class ViewLines extends ViewPart implements IViewLines {
 	private readonly _linesContent: FastDomNode<HTMLElement>;
 	private readonly _textRangeRestingSpot: HTMLElement;
 	private readonly _visibleLines: VisibleLinesCollection<ViewLine>;
+	private _viewGpuContext: ViewGpuContext | undefined;
 	private readonly domNode: FastDomNode<HTMLElement>;
 
 	// --- config
@@ -127,7 +128,7 @@ export class ViewLines extends ViewPart implements IViewLines {
 	private _stickyScrollEnabled: boolean;
 	private _maxNumberStickyLines: number;
 
-	constructor(context: ViewContext, viewGpuContext: ViewGpuContext | undefined, linesContent: FastDomNode<HTMLElement>) {
+	constructor(context: ViewContext, linesContent: FastDomNode<HTMLElement>) {
 		super(context);
 
 		const conf = this._context.configuration;
@@ -147,7 +148,7 @@ export class ViewLines extends ViewPart implements IViewLines {
 		this._linesContent = linesContent;
 		this._textRangeRestingSpot = document.createElement('div');
 		this._visibleLines = new VisibleLinesCollection(this._context, {
-			createLine: () => new ViewLine(viewGpuContext, this._viewLineOptions),
+			createLine: () => new ViewLine(this._viewGpuContext, this._viewLineOptions),
 		});
 		this.domNode = this._visibleLines.domNode;
 
@@ -181,6 +182,17 @@ export class ViewLines extends ViewPart implements IViewLines {
 
 	public getDomNode(): FastDomNode<HTMLElement> {
 		return this.domNode;
+	}
+
+	public setViewGpuContext(viewGpuContext: ViewGpuContext | undefined): void {
+		if (this._viewGpuContext === viewGpuContext) {
+			return;
+		}
+		// Every cached line captures its renderer, including lines with no DOM node.
+		this._viewGpuContext = viewGpuContext;
+		this._maxLineWidth = 0;
+		this._visibleLines.onFlushed(new viewEvents.ViewFlushedEvent(), true);
+		this.forceShouldRender();
 	}
 
 	// ---- begin view event handlers
@@ -253,7 +265,7 @@ export class ViewLines extends ViewPart implements IViewLines {
 		return true;
 	}
 	public override onFlushed(e: viewEvents.ViewFlushedEvent): boolean {
-		const shouldRender = this._visibleLines.onFlushed(e, this._viewLineOptions.useGpu);
+		const shouldRender = this._visibleLines.onFlushed(e, !!this._viewGpuContext);
 		this._maxLineWidth = 0;
 		return shouldRender;
 	}
@@ -680,7 +692,7 @@ export class ViewLines extends ViewPart implements IViewLines {
 
 	private _ensureMaxLineWidth(lineWidth: number): void {
 		// When GPU rendering is enabled, ViewLinesGpu handles max line width tracking
-		if (this._viewLineOptions.useGpu) {
+		if (this._viewGpuContext) {
 			return;
 		}
 		const iLineWidth = Math.ceil(lineWidth);

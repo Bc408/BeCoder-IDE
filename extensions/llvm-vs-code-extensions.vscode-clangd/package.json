@@ -98,5 +98,10 @@
         "editor.formatOnType": false
       }
     }
+  },
+  "allowScripts": {
+    "@vscode/vsce-sign@2.0.5": false,
+    "esbuild@0.28.1": true,
+    "keytar@7.9.0": false
   }
 }

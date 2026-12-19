@@ -4,17 +4,24 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
+import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
+import { TestDialogService } from '../../../../../platform/dialogs/test/common/testDialogService.js';
+import { ITextFileService, ITextFileEditorModel, TextFileEditorModelState } from '../../../textfile/common/textfiles.js';
+import { IWorkingCopyService } from '../../common/workingCopyService.js';
+import { LocalHistoryFileSystemProvider } from '../../../../contrib/localHistory/browser/localHistoryFileSystemProvider.js';
+import { toDiffEditorArguments } from '../../../../contrib/localHistory/browser/localHistoryCommands.js';
 import { TestContextService, TestStorageService, TestWorkingCopy } from '../../../../test/common/workbenchTestServices.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
-import { IWorkingCopyHistoryEntry, IWorkingCopyHistoryEntryDescriptor, IWorkingCopyHistoryEvent } from '../../common/workingCopyHistory.js';
-import { IFileService } from '../../../../../platform/files/common/files.js';
+import { IWorkingCopyHistoryService, IWorkingCopyHistoryEntry, IWorkingCopyHistoryEntryDescriptor, IWorkingCopyHistoryEvent } from '../../common/workingCopyHistory.js';
+import { FilePermission, FileSystemProviderCapabilities, FileType, IFileService } from '../../../../../platform/files/common/files.js';
 import { UriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentityService.js';
 import { LabelService } from '../../../label/common/labelService.js';
-import { TestEnvironmentService, TestLifecycleService, TestPathService, TestWillShutdownEvent } from '../../../../test/browser/workbenchTestServices.js';
+import { TestEnvironmentService, TestLifecycleService, TestPathService, TestWillShutdownEvent, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { NativeWorkingCopyHistoryService } from '../../common/workingCopyHistoryService.js';
 import { joinPath, dirname, basename } from '../../../../../base/common/resources.js';
@@ -22,6 +29,7 @@ import { InMemoryFileSystemProvider } from '../../../../../platform/files/common
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { join } from '../../../../../base/common/path.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 
@@ -643,6 +651,278 @@ suite('WorkingCopyHistoryService', () => {
 
 		entries = await service.getEntries(workingCopy1.resource, CancellationToken.None);
 		assert.strictEqual(entries.length, 3);
+	});
+
+	suite('restore local history', () => {
+		let dialog: TestDialogService;
+		let textFileService: ITextFileService;
+		let workingCopy: TestWorkingCopy;
+		let entry: IWorkingCopyHistoryEntry;
+		let second: IWorkingCopyHistoryEntry;
+		let restore: () => Promise<void>;
+		let errors: string[];
+		let provider: InMemoryFileSystemProvider;
+
+		setup(async () => {
+			const instantiation = workbenchInstantiationService(undefined, disposables);
+			instantiation.stub(IWorkingCopyHistoryService, service);
+			textFileService = instantiation.get(ITextFileService);
+			instantiation.stub(IFileService, fileService);
+			dialog = new TestDialogService();
+			dialog.setConfirmResult({ confirmed: true });
+			errors = [];
+			dialog.error = async message => { errors.push(message); };
+			instantiation.stub(IDialogService, dialog);
+			workingCopy = disposables.add(new TestWorkingCopy(testFile1Path, true));
+			disposables.add(instantiation.get(IWorkingCopyService).registerWorkingCopy(workingCopy));
+			entry = await addEntry({ resource: testFile1Path, source: 'first' }, CancellationToken.None);
+			await fileService.writeFile(testFile1Path, VSBuffer.fromString('second'));
+			second = await addEntry({ resource: testFile1Path, source: 'second' }, CancellationToken.None);
+			provider = fileService.getProvider(testFile1Path.scheme) as InMemoryFileSystemProvider;
+			// Model the desktop provider's single replacing rename, separately from create-if-absent.
+			const capabilities = provider.capabilities;
+			Object.defineProperty(provider, 'capabilities', { configurable: true, get: () => capabilities | FileSystemProviderCapabilities.FileAtomicRename });
+			Object.assign(provider, { renameFileAtomic: provider.rename.bind(provider) });
+			restore = async () => instantiation.invokeFunction(CommandsRegistry.getCommand('workbench.action.localHistory.restore')!.handler, { uri: testFile1Path, handle: entry.id });
+		});
+
+		async function assertPreserved(content = 'second', dirty = true): Promise<void> {
+			assert.strictEqual((await fileService.readFile(testFile1Path)).value.toString(), content);
+			assert.strictEqual(workingCopy.isDirty(), dirty);
+			assert.strictEqual(errors.length, 1);
+			assert.deepStrictEqual((await service.getEntries(testFile1Path, CancellationToken.None)).map(e => e.id), [entry.id, second.id]);
+			assert.strictEqual((await fileService.readFile(entry.location)).value.toString(), testFile1PathContents);
+		}
+
+		test('cancel', async () => {
+			dialog.setConfirmResult({ confirmed: false });
+			await restore();
+			assert.strictEqual((await fileService.readFile(testFile1Path)).value.toString(), 'second');
+			assert.ok(workingCopy.isDirty());
+			assert.deepStrictEqual(errors, []);
+		});
+
+		test('restored', async () => {
+			const [left, right] = toDiffEditorArguments(entry, second);
+			assert.ok(URI.isUri(left) && URI.isUri(right));
+			assert.deepStrictEqual([left, right].map(uri => LocalHistoryFileSystemProvider.fromLocalHistoryFileSystem(uri).location.toString()), [entry.location.toString(), second.location.toString()]);
+			await restore();
+			assert.strictEqual((await fileService.readFile(testFile1Path)).value.toString(), testFile1PathContents);
+			assert.strictEqual(workingCopy.isDirty(), false);
+			assert.deepStrictEqual(errors, []);
+		});
+
+		test('edited during restore', async () => {
+			const rename = fileService.renameFileAtomic.bind(fileService);
+			fileService.renameFileAtomic = async (...args) => {
+				await rename(...args);
+				workingCopy.setContent('later edit');
+			};
+			await restore();
+			assert.strictEqual((await fileService.readFile(testFile1Path)).value.toString(), testFile1PathContents);
+			assert.ok(workingCopy.isDirty());
+			assert.deepStrictEqual(errors, []);
+		});
+
+		test('new unsaved edits during confirmation survive the restored file', async () => {
+			dialog.confirm = async () => {
+				workingCopy.setContent('new unsaved draft');
+				return { confirmed: true };
+			};
+			await restore();
+			assert.strictEqual((await fileService.readFile(testFile1Path)).value.toString(), testFile1PathContents);
+			assert.ok(workingCopy.isDirty());
+			assert.deepStrictEqual(errors, []);
+		});
+
+		test('new save while confirmation is open', async () => {
+			dialog.confirm = async () => {
+				workingCopy.setContent('latest');
+				await fileService.writeFile(testFile1Path, VSBuffer.fromString('latest'));
+				workingCopy.setDirty(false);
+				await workingCopy.save();
+				return { confirmed: true };
+			};
+			await restore();
+			await assertPreserved('latest', false);
+		});
+
+		test('external rewrite with matching size and timestamps while confirming', async () => {
+			const { mtime, ctime } = await provider.stat(testFile1Path);
+			const stat = provider.stat.bind(provider);
+			provider.stat = async uri => uri.toString() === testFile1Path.toString() ? { ...await stat(uri), mtime, ctime } : stat(uri);
+			dialog.confirm = async () => {
+				await provider.writeFile(testFile1Path, VSBuffer.fromString('latest').buffer, { create: true, overwrite: true, unlock: false, atomic: false });
+				return { confirmed: true };
+			};
+			await restore();
+			await assertPreserved('latest');
+		});
+
+		test('does not replace a file while the editor is saving', async () => {
+			dialog.confirm = async () => {
+				textFileService.files.get = () => upcastPartial<ITextFileEditorModel>({ hasState: state => state === TextFileEditorModelState.PENDING_SAVE });
+				return { confirmed: true };
+			};
+			await restore();
+			await assertPreserved();
+		});
+
+		test('refuses an ancestor replaced during confirmation', async () => {
+			let redirected = false;
+			const stat = provider.stat.bind(provider);
+			provider.stat = async uri => {
+				const current = await stat(uri);
+				return redirected && uri.toString() === workHome.toString() ? { ...current, entryVersion: 'replacement' } : current;
+			};
+			dialog.confirm = async () => {
+				redirected = true;
+				return { confirmed: true };
+			};
+			await restore();
+			await assertPreserved();
+		});
+
+		test('restores an absent file', async () => {
+			await fileService.del(testFile1Path);
+			await restore();
+			assert.strictEqual((await fileService.readFile(testFile1Path)).value.toString(), testFile1PathContents);
+			assert.strictEqual(workingCopy.isDirty(), false);
+			assert.deepStrictEqual(errors, []);
+		});
+
+		test('does not overwrite a file created while confirming', async () => {
+			await fileService.del(testFile1Path);
+			dialog.confirm = async () => {
+				await fileService.createFile(testFile1Path, VSBuffer.fromString('other owner'));
+				return { confirmed: true };
+			};
+			await restore();
+			await assertPreserved('other owner');
+		});
+
+		test('exclusive creation protects another writer at the final open', async () => {
+			await fileService.del(testFile1Path);
+			const write = provider.writeFile.bind(provider);
+			provider.writeFile = async (uri, data, options) => {
+				if (uri.toString() === testFile1Path.toString()) {
+					await write(uri, VSBuffer.fromString('new owner').buffer, { ...options, create: true, overwrite: false });
+				}
+				return write(uri, data, options);
+			};
+			await restore();
+			await assertPreserved('new owner');
+		});
+
+		for (const outcome of ['unwritable', 'symbolic link', 'no atomic replacement']) {
+			test(outcome, async () => {
+				if (outcome === 'no atomic replacement') {
+					Object.defineProperty(provider, 'capabilities', { value: provider.capabilities & ~FileSystemProviderCapabilities.FileAtomicRename });
+				} else {
+					const stat = provider.stat.bind(provider);
+					provider.stat = async uri => {
+						const result = await stat(uri);
+						if (uri.toString() !== testFile1Path.toString()) {
+							return result;
+						}
+						return outcome === 'unwritable' ? { ...result, permissions: FilePermission.Locked } : { ...result, type: FileType.File | FileType.SymbolicLink };
+					};
+				}
+				await restore();
+				await assertPreserved();
+			});
+		}
+
+		test('partial write failure cannot truncate the original', async () => {
+			const write = provider.writeFile.bind(provider);
+			let partial = false;
+			const writeChunk = provider.write.bind(provider);
+			provider.write = async (fd, pos, data, offset) => {
+				await writeChunk(fd, pos, data, offset, 2);
+				partial = true;
+				throw new Error('write interrupted');
+			};
+			provider.writeFile = async (uri, data, options) => {
+				await write(uri, data.subarray(0, 2), options);
+				partial = true;
+				throw new Error('write interrupted');
+			};
+			await restore();
+			await assertPreserved();
+			assert.ok(partial);
+		});
+
+		test('failed final rename keeps the old bytes and dirty draft', async () => {
+			let prepared: string | undefined;
+			fileService.renameFileAtomic = async source => {
+				prepared = (await fileService.readFile(source)).value.toString();
+				throw new Error('target busy');
+			};
+			await restore();
+			await assertPreserved();
+			assert.strictEqual(prepared, testFile1PathContents);
+		});
+
+		test('cleanup after failed publication does not delete a replacement', async () => {
+			let staging: URI | undefined;
+			fileService.renameFileAtomic = async () => { throw new Error('target busy'); };
+			const remove = provider.delete.bind(provider);
+			provider.delete = async (uri, options) => {
+				staging = uri;
+				await fileService.writeFile(uri, VSBuffer.fromString('other owner'));
+				await remove(uri, options);
+			};
+			await restore();
+			await assertPreserved();
+			assert.ok(staging);
+			assert.strictEqual((await fileService.readFile(staging)).value.toString(), 'other owner');
+		});
+
+		test('a replaced staging file is neither published nor deleted', async () => {
+			let staging: URI | undefined;
+			const create = fileService.createFile.bind(fileService);
+			fileService.createFile = async (uri, ...args) => {
+				const result = await create(uri, ...args);
+				staging = uri;
+				await fileService.writeFile(uri, VSBuffer.fromString('different'));
+				return result;
+			};
+			await restore();
+			await assertPreserved();
+			assert.ok(staging);
+			assert.strictEqual((await fileService.readFile(staging)).value.toString(), 'different');
+		});
+
+		test('another save during staging wins', async () => {
+			const create = fileService.createFile.bind(fileService);
+			fileService.createFile = async (...args) => {
+				const result = await create(...args);
+				await fileService.writeFile(testFile1Path, VSBuffer.fromString('new save'));
+				return result;
+			};
+			await restore();
+			await assertPreserved('new save');
+		});
+	});
+
+	test('renaming a file extension preserves readable revisions after restart', async () => {
+		const token = CancellationToken.None;
+		const original = await addEntry({ resource: testFile1Path, source: 'original' }, token);
+		await fileService.writeFile(testFile1Path, VSBuffer.fromString('updated'));
+		const renamed = joinPath(workHome, 'foo.md');
+		await fileService.move(testFile1Path, renamed);
+		await service.moveEntries(testFile1Path, renamed);
+
+		service.dispose();
+		service = disposables.add(new TestWorkingCopyHistoryService(disposables, fileService));
+		const entries = await service.getEntries(renamed, token);
+		assert.deepStrictEqual(await Promise.all(entries.map(async entry => ({
+			source: entry.source,
+			content: (await fileService.readFile(entry.location)).value.toString()
+		}))), [
+			{ source: original.source, content: testFile1PathContents },
+			{ source: 'renamed.source', content: 'updated' }
+		]);
 	});
 
 	test('move entries (file rename)', async () => {

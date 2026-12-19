@@ -45,7 +45,8 @@ import { IEditorResolverService } from '../../../services/editor/common/editorRe
 import { IEditorTitleControlDimensions } from './editorTitleControl.js';
 import { IReadonlyEditorGroupModel } from '../../../common/editor/editorGroupModel.js';
 import { EDITOR_CORE_NAVIGATION_COMMANDS } from './editorCommands.js';
-import { IAuxiliaryEditorPart, MergeGroupMode } from '../../../services/editor/common/editorGroupsService.js';
+import { EditorTransferTarget, getGroupTransferVeto, IEditorTransferVeto, transferToNewWindow } from './editorTransferVeto.js';
+import { IAuxiliaryEditorPart, IEditorGroup, MergeGroupMode } from '../../../services/editor/common/editorGroupsService.js';
 import { isMacintosh } from '../../../../base/common/platform.js';
 import { IHostService } from '../../../services/host/browser/host.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
@@ -96,6 +97,7 @@ export interface IEditorTabsControl extends IDisposable {
 	unstickEditor(editor: EditorInput): void;
 	setActive(isActive: boolean): void;
 	updateEditorSelections(): void;
+	updateEditorActions(): void;
 	updateEditorLabel(editor: EditorInput): void;
 	updateEditorCapabilities(editor: EditorInput): void;
 	updateEditorDirty(editor: EditorInput): void;
@@ -117,6 +119,8 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 		// --editor-group-tab-height CSS value (24px / 20px) plus that 8px padding.
 		modernUI: 32 as const,        // 24px tab  + 4px top + 4px bottom padding
 		modernUICompact: 28 as const, // 20px tab  + 4px top + 4px bottom padding (20px = minimum to fit 16px icon + 2px padding)
+		connected: 28 as const,
+		connectedCompact: 24 as const,
 	};
 
 	protected editorActionsToolbarContainer: HTMLElement | undefined;
@@ -232,7 +236,9 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 		parent.appendChild(this.editorLayoutActionsToolbarContainer);
 
 		this.handleEditorLayoutActionsToolBarVisibility(this.editorLayoutActionsToolbarContainer);
-		this.updateEditorLayoutActionsToolbar();
+		// The base constructor creates the toolbar before subclass layout state is initialized.
+		this.refreshEditorLayoutActions();
+		this.updateEditorActionsPendingState();
 	}
 
 	protected createAddTabControl(parent: HTMLElement, menuId: MenuId, before?: HTMLElement): HTMLElement {
@@ -407,8 +413,22 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 		return createActionViewItem(this.instantiationService, action, { ...options, menuAsChild: this.renderDropdownAsChildElement });
 	}
 
+	updateEditorActions(): void {
+		this.updateEditorActionsPendingState();
+		this.updateEditorActionsToolbar();
+	}
+
+	private updateEditorActionsPendingState(): void {
+		for (const container of [this.editorActionsToolbarContainer, this.editorLayoutActionsToolbarContainer]) {
+			if (container) {
+				container.inert = !!this.groupView.isOpeningEditor;
+				container.setAttribute('aria-busy', String(!!this.groupView.isOpeningEditor));
+			}
+		}
+	}
+
 	protected updateEditorActionsToolbar(): void {
-		if (!this.editorActionsEnabled) {
+		if (!this.editorActionsEnabled || this.groupView.isOpeningEditor) {
 			return;
 		}
 
@@ -426,8 +446,13 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 	}
 
 	protected updateEditorLayoutActionsToolbar(): void {
+		this.refreshEditorLayoutActions();
+	}
+
+	private refreshEditorLayoutActions(): void {
 		if (
 			!this.editorActionsEnabled ||
+			this.groupView.isOpeningEditor ||
 			!this.editorLayoutActionsToolbarContainer ||
 			!this.editorLayoutActionsToolbar
 		) {
@@ -444,7 +469,7 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 	}
 
 	private renderEditorLayoutActions(actions: IToolbarActions): void {
-		if (!this.editorLayoutActionsToolbar || !this.editorLayoutActionsToolbarContainer) {
+		if (this.groupView.isOpeningEditor || !this.editorLayoutActionsToolbar || !this.editorLayoutActionsToolbarContainer) {
 			return;
 		}
 
@@ -544,17 +569,23 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 			return;
 		}
 
-		const auxiliaryEditorPart = await this.maybeCreateAuxiliaryEditorPartAt(e, element);
-		if (!auxiliaryEditorPart) {
-			return;
-		}
-
-		const targetGroup = auxiliaryEditorPart.activeGroup;
-		this.groupsView.mergeGroup(this.groupView, targetGroup.id, {
-			mode: this.isMoveOperation(previousDragEvent ?? e, targetGroup.id) ? MergeGroupMode.MOVE_EDITORS : MergeGroupMode.COPY_EDITORS
+		const copy = this.isCopyIntoOtherGroup(previousDragEvent ?? e);
+		await this.transferToNewWindowAt(e, element, target => getGroupTransferVeto(this.groupView, target, { copy, acrossWindows: true }), targetGroup => {
+			this.groupsView.mergeGroup(this.groupView, targetGroup.id, {
+				mode: copy ? MergeGroupMode.COPY_EDITORS : MergeGroupMode.MOVE_EDITORS
+			});
+			targetGroup.focus();
 		});
+	}
 
-		targetGroup.focus();
+	protected async transferToNewWindowAt(e: DragEvent, offsetElement: HTMLElement, getVeto: (target: EditorTransferTarget) => IEditorTransferVeto | undefined, transfer: (targetGroup: IEditorGroup) => void, editors?: readonly EditorInput[]): Promise<void> {
+		await transferToNewWindow({
+			getVeto,
+			showVeto: veto => this.editorPartsView.showTransferVeto(veto),
+			createPart: () => this.maybeCreateAuxiliaryEditorPartAt(e, offsetElement),
+			isSourceAlive: () => !this.groupView.disposed && this.groupsView.getGroup(this.groupView.id) === this.groupView && !this.groupView.isEmpty && (!editors || editors.every(editor => this.groupView.editors.includes(editor))),
+			transfer: part => transfer(part.activeGroup)
+		});
 	}
 
 	protected async maybeCreateAuxiliaryEditorPartAt(e: DragEvent, offsetElement: HTMLElement): Promise<IAuxiliaryEditorPart | undefined> {
@@ -596,13 +627,16 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 	}
 
 	protected isMoveOperation(e: DragEvent, sourceGroup: GroupIdentifier, sourceEditor?: EditorInput): boolean {
+		return !this.isCopyIntoOtherGroup(e, sourceEditor) || sourceGroup === this.groupView.id;
+	}
+
+	/** Whether the drag `e` copies `sourceEditor`, or the group, into a group other than this one rather than moving it. */
+	protected isCopyIntoOtherGroup(e: DragEvent, sourceEditor?: EditorInput): boolean {
 		if (sourceEditor?.hasCapability(EditorInputCapabilities.Singleton)) {
-			return true; // Singleton editors cannot be split
+			return false; // Singleton editors cannot be split
 		}
 
-		const isCopy = (e.ctrlKey && !isMacintosh) || (e.altKey && isMacintosh);
-
-		return (!isCopy || sourceGroup === this.groupView.id);
+		return (e.ctrlKey && !isMacintosh) || (e.altKey && isMacintosh);
 	}
 
 	protected doFillResourceDataTransfers(editors: readonly EditorInput[], e: DragEvent, disableStandardTransfer: boolean): boolean {
@@ -666,9 +700,10 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 		// hosts using modern UI tabs opt into the same aligned height.
 		const usesModernMultiTabHeight = this.parent.classList.contains('tabs') && this.parent.closest('.modern-ui-tabs');
 		if (usesModernMultiTabHeight || this.useModernUITabs) {
-			const height = isCompact ? EditorTabsControl.EDITOR_TAB_HEIGHT.modernUICompact : EditorTabsControl.EDITOR_TAB_HEIGHT.modernUI;
-			// Connected tabs reserve one extra pixel for the separator below the gutter.
-			return height + (usesModernMultiTabHeight && this.parent.closest(CONNECTED_EDITOR_TABS_SELECTOR) ? 1 : 0);
+			if (usesModernMultiTabHeight && this.parent.closest(CONNECTED_EDITOR_TABS_SELECTOR)) {
+				return (isCompact ? EditorTabsControl.EDITOR_TAB_HEIGHT.connectedCompact : EditorTabsControl.EDITOR_TAB_HEIGHT.connected) + 1;
+			}
+			return isCompact ? EditorTabsControl.EDITOR_TAB_HEIGHT.modernUICompact : EditorTabsControl.EDITOR_TAB_HEIGHT.modernUI;
 		}
 		return isCompact ? EditorTabsControl.EDITOR_TAB_HEIGHT.compact : EditorTabsControl.EDITOR_TAB_HEIGHT.normal;
 	}

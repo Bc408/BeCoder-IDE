@@ -47,6 +47,7 @@ import { EditorOption } from '../common/config/editorOptions.js';
 import { Position } from '../common/core/position.js';
 import { Range } from '../common/core/range.js';
 import { Selection } from '../common/core/selection.js';
+import { CursorChangeReason } from '../common/cursorEvents.js';
 import { ScrollType } from '../common/editorCommon.js';
 import { GlyphMarginLane, IGlyphMarginLanesModel } from '../common/model.js';
 import { ViewEventHandler } from '../common/viewEventHandler.js';
@@ -90,12 +91,18 @@ export class View extends ViewEventHandler {
 
 	private readonly _scrollbar: EditorScrollbar;
 	private readonly _context: ViewContext;
-	private readonly _viewGpuContext?: ViewGpuContext;
+	private _viewGpuContext?: ViewGpuContext;
+	private readonly _gpuSession = this._register(new DisposableStore());
+	private _rendererChanged = true;
+	private _gpuFailed = false;
+	private _readyDevice?: GPUDevice;
+	private _rulers: Rulers | RulersGpu;
+	private _marginViewOverlays: MarginViewOverlays;
 	private _selections: Selection[];
 
 	// The view lines
 	private readonly _viewLines: ViewLines;
-	private readonly _viewLinesGpu?: ViewLinesGpu;
+	private _viewLinesGpu?: ViewLinesGpu;
 
 	// These are parts, but we must do some API related calls on them, so we keep a reference
 	private readonly _viewZones: ViewZones;
@@ -189,18 +196,11 @@ export class View extends ViewEventHandler {
 		// Set role 'code' for better screen reader support https://github.com/microsoft/vscode/issues/93438
 		this.domNode.setAttribute('role', 'code');
 
-		if (this._context.configuration.options.get(EditorOption.experimentalGpuAcceleration) === 'on') {
-			this._viewGpuContext = this._instantiationService.createInstance(ViewGpuContext, this._context);
-		}
-
 		this._scrollbar = new EditorScrollbar(this._context, this._linesContent, this.domNode, this._overflowGuardContainer);
 		this._viewParts.push(this._scrollbar);
 
 		// View Lines
-		this._viewLines = new ViewLines(this._context, this._viewGpuContext, this._linesContent);
-		if (this._viewGpuContext) {
-			this._viewLinesGpu = this._instantiationService.createInstance(ViewLinesGpu, this._context, this._viewGpuContext);
-		}
+		this._viewLines = new ViewLines(this._context, this._linesContent);
 
 		// View Zones
 		this._viewZones = new ViewZones(this._context);
@@ -223,15 +223,8 @@ export class View extends ViewEventHandler {
 		contentViewOverlays.addDynamicOverlay(new WhitespaceOverlay(this._context));
 		contentViewOverlays.addDynamicOverlay(new WordWrapIndicatorOverlay(this._context));
 
-		const marginViewOverlays = new MarginViewOverlays(this._context);
-		this._viewParts.push(marginViewOverlays);
-		marginViewOverlays.addDynamicOverlay(new CurrentLineMarginHighlightOverlay(this._context));
-		marginViewOverlays.addDynamicOverlay(new MarginViewLineDecorationsOverlay(this._context));
-		marginViewOverlays.addDynamicOverlay(new LinesDecorationsOverlay(this._context));
-		marginViewOverlays.addDynamicOverlay(new LineNumbersOverlay(this._context));
-		if (this._viewGpuContext) {
-			marginViewOverlays.addDynamicOverlay(new GpuMarkOverlay(this._context, this._viewGpuContext));
-		}
+		this._marginViewOverlays = this._createMarginViewOverlays();
+		this._viewParts.push(this._marginViewOverlays);
 
 		// Glyph margin widgets
 		this._glyphMarginWidgets = new GlyphMarginWidgets(this._context);
@@ -239,7 +232,7 @@ export class View extends ViewEventHandler {
 
 		const margin = new Margin(this._context);
 		margin.getDomNode().appendChild(this._viewZones.marginDomNode);
-		margin.getDomNode().appendChild(marginViewOverlays.getDomNode());
+		margin.getDomNode().appendChild(this._marginViewOverlays.getDomNode());
 		margin.getDomNode().appendChild(this._glyphMarginWidgets.domNode);
 		this._viewParts.push(margin);
 
@@ -254,10 +247,8 @@ export class View extends ViewEventHandler {
 		this._overlayWidgets = new ViewOverlayWidgets(this._context, this.domNode);
 		this._viewParts.push(this._overlayWidgets);
 
-		const rulers = this._viewGpuContext
-			? new RulersGpu(this._context, this._viewGpuContext)
-			: new Rulers(this._context);
-		this._viewParts.push(rulers);
+		this._rulers = new Rulers(this._context);
+		this._viewParts.push(this._rulers);
 
 		const blockOutline = new BlockDecorations(this._context);
 		this._viewParts.push(blockOutline);
@@ -273,18 +264,13 @@ export class View extends ViewEventHandler {
 		}
 
 		this._linesContent.appendChild(contentViewOverlays.getDomNode());
-		if ('domNode' in rulers) {
-			this._linesContent.appendChild(rulers.domNode);
-		}
+		this._linesContent.appendChild(this._rulers.domNode);
 		this._linesContent.appendChild(this._viewZones.domNode);
 		this._linesContent.appendChild(this._viewLines.getDomNode());
 		this._linesContent.appendChild(this._contentWidgets.domNode);
 		this._linesContent.appendChild(this._viewCursors.getDomNode());
 		this._overflowGuardContainer.appendChild(margin.getDomNode());
 		this._overflowGuardContainer.appendChild(this._scrollbar.getDomNode());
-		if (this._viewGpuContext) {
-			this._overflowGuardContainer.appendChild(this._viewGpuContext.canvas);
-		}
 		this._overflowGuardContainer.appendChild(scrollDecoration.getDomNode());
 		this._overflowGuardContainer.appendChild(this._overlayWidgets.getDomNode());
 		this._overflowGuardContainer.appendChild(minimap.getDomNode());
@@ -302,7 +288,116 @@ export class View extends ViewEventHandler {
 		this._applyLayout();
 
 		// Pointer handler
-		this._pointerHandler = this._register(new PointerHandler(this._context, this._viewController, this._createPointerHandlerHelper()));
+		this._pointerHandler = this._register(new PointerHandler(this._context, this._viewController, this._createPointerHandlerHelper(margin.getDomNode().domNode)));
+	}
+
+	private _createMarginViewOverlays(gpu?: ViewGpuContext): MarginViewOverlays {
+		const overlays = new MarginViewOverlays(this._context);
+		const highlight = new CurrentLineMarginHighlightOverlay(this._context);
+		const numbers = new LineNumbersOverlay(this._context);
+		overlays.addDynamicOverlay(highlight);
+		overlays.addDynamicOverlay(new MarginViewLineDecorationsOverlay(this._context));
+		overlays.addDynamicOverlay(new LinesDecorationsOverlay(this._context));
+		overlays.addDynamicOverlay(numbers);
+		if (gpu) {
+			overlays.addDynamicOverlay(new GpuMarkOverlay(this._context, gpu));
+		}
+		if (this._marginViewOverlays) {
+			const states = this._context.viewModel.getCursorStates();
+			const events = [
+				new viewEvents.ViewCursorStateChangedEvent(states.map(s => s.viewState.selection), states.map(s => s.modelState.selection), CursorChangeReason.NotSet),
+				new viewEvents.ViewFocusChangedEvent(this._editContext.isFocused()),
+			];
+			for (const handler of [overlays, highlight, numbers]) {
+				handler.handleEvents(events);
+			}
+		}
+		return overlays;
+	}
+
+	private _setRendererParts(gpu: ViewGpuContext | undefined): void {
+		const rulers = gpu ? new RulersGpu(this._context, gpu) : new Rulers(this._context);
+		const overlays = this._createMarginViewOverlays(gpu);
+		this._marginViewOverlays.getDomNode().domNode.replaceWith(overlays.getDomNode().domNode);
+		this._viewParts[this._viewParts.indexOf(this._marginViewOverlays)] = overlays;
+		this._marginViewOverlays.dispose();
+		this._marginViewOverlays = overlays;
+		if ('domNode' in this._rulers) {
+			this._rulers.domNode.domNode.remove();
+		}
+		if ('domNode' in rulers) {
+			this._linesContent.domNode.insertBefore(rulers.domNode.domNode, this._viewZones.domNode.domNode);
+		}
+		this._viewParts[this._viewParts.indexOf(this._rulers)] = rulers;
+		this._rulers.dispose();
+		this._rulers = rulers;
+		this._viewLines.setViewGpuContext(gpu);
+		for (const part of this._viewParts) {
+			part.forceShouldRender();
+		}
+	}
+
+	private _disposeGpuRenderer(): void {
+		this._gpuFailed = false;
+		this._readyDevice = undefined;
+		this._viewGpuContext?.canvas.domNode.remove();
+		this._viewGpuContext = undefined;
+		if (this._viewLinesGpu) {
+			this._viewLinesGpu.dispose();
+			this._viewLinesGpu = undefined;
+			this._setRendererParts(undefined);
+		}
+		this._gpuSession.clear();
+	}
+
+	// Swap only renderer-specific parts, outside view event dispatch. A failed
+	// request stays on the DOM until another explicit option change.
+	private _replaceRenderer(): void {
+		const enable = this._rendererChanged && this._context.configuration.options.get(EditorOption.experimentalGpuAcceleration) === 'on';
+		this._rendererChanged = false;
+		this._disposeGpuRenderer();
+		if (!enable) {
+			return;
+		}
+		let gpu: ViewGpuContext;
+		try {
+			gpu = this._gpuSession.add(this._instantiationService.createInstance(ViewGpuContext, this._context));
+		} catch {
+			return;
+		}
+		this._viewGpuContext = gpu;
+		const current = () => !this._store.isDisposed && !this._rendererChanged && !this._gpuFailed && this._viewGpuContext === gpu;
+		this._gpuSession.add(gpu.onDidFail(() => {
+			if (current()) {
+				this._gpuFailed = true;
+				this._scheduleRender();
+			}
+		}));
+		gpu.device.then(device => {
+			if (device && current()) {
+				this._readyDevice = device;
+				this._scheduleRender();
+			}
+		}, () => gpu.fail());
+	}
+
+	// Only discard the current DOM lines when we can paint the replacement
+	// in this frame. Never replay a viewport captured while waiting for a device.
+	private _activateGpuRenderer(gpu: ViewGpuContext, device: GPUDevice): void {
+		this._readyDevice = undefined;
+		try {
+			const lines = this._viewLinesGpu = this._instantiationService.createInstance(ViewLinesGpu, this._context, gpu);
+			gpu.initialize(device, () => lines.initWebgpu(device, () => {
+				if (!this._store.isDisposed && this._viewLinesGpu === lines && !this._gpuFailed) {
+					lines.forceShouldRender();
+					this._scheduleRender();
+				}
+			}));
+			this._setRendererParts(gpu);
+			this._overflowGuardContainer.domNode.insertBefore(gpu.canvas.domNode, this._scrollbar.getDomNode().domNode.nextSibling);
+		} catch {
+			this._disposeGpuRenderer();
+		}
 	}
 
 	private _instantiateEditContext(): AbstractEditContext {
@@ -377,12 +472,14 @@ export class View extends ViewEventHandler {
 		return laneModel;
 	}
 
-	private _createPointerHandlerHelper(): IPointerHandlerHelper {
+	private _createPointerHandlerHelper(marginDomNode: HTMLElement): IPointerHandlerHelper {
+		const getProvider = () => this._gpuFailed || this._rendererChanged ? undefined : this._viewLinesGpu;
 		return {
 			viewDomNode: this.domNode.domNode,
 			linesContentDomNode: this._linesContent.domNode,
 			viewLinesDomNode: this._viewLines.getDomNode().domNode,
-			viewLinesGpu: this._viewLinesGpu,
+			marginDomNode,
+			get viewLineHitTestProvider() { return getProvider(); },
 
 			focusTextArea: () => {
 				this.focus();
@@ -434,11 +531,13 @@ export class View extends ViewEventHandler {
 		return {
 			visibleRangeForPosition: (position: Position) => {
 				this._flushAccumulatedAndRenderNow();
-				return this._viewLines.visibleRangeForPosition(position);
+				return this._viewLines.visibleRangeForPosition(position) ?? this._viewLinesGpu?.visibleRangeForPosition(position) ?? null;
 			},
 			linesVisibleRangesForRange: (range: Range, includeNewLines: boolean): LineVisibleRanges[] | null => {
 				this._flushAccumulatedAndRenderNow();
-				return this._viewLines.linesVisibleRangesForRange(range, includeNewLines);
+				const dom = this._viewLines.linesVisibleRangesForRange(range, includeNewLines);
+				const gpu = this._viewLinesGpu?.linesVisibleRangesForRange(range, includeNewLines);
+				return dom && gpu ? dom.concat(gpu).sort((a, b) => a.lineNumber - b.lineNumber) : dom ?? gpu ?? null;
 			}
 		};
 	}
@@ -472,6 +571,9 @@ export class View extends ViewEventHandler {
 		this.domNode.setClassName(this._getEditorClassName());
 		this._updateEditContext();
 		this._applyLayout();
+		if (e.hasChanged(EditorOption.experimentalGpuAcceleration)) {
+			this._rendererChanged = true;
+		}
 		return false;
 	}
 	public override onCursorStateChanged(e: viewEvents.ViewCursorStateChangedEvent): boolean {
@@ -509,7 +611,7 @@ export class View extends ViewEventHandler {
 		this._overlayWidgets.overflowingOverlayWidgetsDomNode.domNode.remove();
 
 		this._context.removeEventHandler(this);
-		this._viewGpuContext?.dispose();
+		this._viewGpuContext?.canvas.domNode.remove();
 
 		this._viewLines.dispose();
 		this._viewLinesGpu?.dispose();
@@ -595,6 +697,9 @@ export class View extends ViewEventHandler {
 	private _createCoordinatedRendering() {
 		return {
 			prepareRenderText: () => {
+				if (this._rendererChanged || this._gpuFailed) {
+					this._replaceRenderer();
+				}
 				if (this._shouldRecomputeGlyphMarginLanes) {
 					this._shouldRecomputeGlyphMarginLanes = false;
 					const model = this._computeGlyphMarginLanes();
@@ -606,9 +711,12 @@ export class View extends ViewEventHandler {
 					return null;
 				}
 
+				if (this._readyDevice && this._viewGpuContext) {
+					this._activateGpuRenderer(this._viewGpuContext, this._readyDevice);
+				}
 				const viewPartsToRender = this._getViewPartsToRender();
 				const viewLinesShouldRender = this._viewLines.shouldRender();
-				if (!viewLinesShouldRender && viewPartsToRender.length === 0) {
+				if (!viewLinesShouldRender && !this._viewLinesGpu?.shouldRender() && viewPartsToRender.length === 0) {
 					// Nothing to render
 					return null;
 				}
@@ -639,8 +747,15 @@ export class View extends ViewEventHandler {
 				}
 
 				if (this._viewLinesGpu?.shouldRender()) {
-					this._viewLinesGpu.renderText(viewportData);
-					this._viewLinesGpu.onDidRender();
+					try {
+						this._viewGpuContext!.runWithErrorScopes(() => this._viewLinesGpu!.renderText(viewportData));
+						this._viewLinesGpu.onDidRender();
+					} catch {
+						// Restore skipped DOM lines in this frame, before cursor and overlay layout.
+						this._disposeGpuRenderer();
+						this._viewLines.renderText(viewportData);
+						this._viewLines.onDidRender();
+					}
 				}
 
 				// Rendering of viewLines might cause scroll events to occur, so collect view parts to render again
@@ -687,7 +802,7 @@ export class View extends ViewEventHandler {
 		});
 		const viewPosition = this._context.viewModel.coordinatesConverter.convertModelPositionToViewPosition(modelPosition);
 		this._flushAccumulatedAndRenderNow();
-		const visibleRange = this._viewLines.visibleRangeForPosition(new Position(viewPosition.lineNumber, viewPosition.column));
+		const visibleRange = this._viewLines.visibleRangeForPosition(viewPosition) ?? this._viewLinesGpu?.visibleRangeForPosition(viewPosition);
 		if (!visibleRange) {
 			return -1;
 		}
@@ -698,9 +813,7 @@ export class View extends ViewEventHandler {
 		const model = this._context.viewModel.model;
 		const viewLine = this._context.viewModel.coordinatesConverter.convertModelPositionToViewPosition(new Position(modelLineNumber, model.getLineMaxColumn(modelLineNumber))).lineNumber;
 		this._flushAccumulatedAndRenderNow();
-		const width = this._viewLines.getLineWidth(viewLine);
-
-		return width;
+		return this._viewLinesGpu?.getLineWidth(viewLine) ?? this._viewLines.getLineWidth(viewLine);
 	}
 
 	public resetLineWidthCaches(): void {
@@ -728,6 +841,7 @@ export class View extends ViewEventHandler {
 		if (everything) {
 			// Force everything to render...
 			this._viewLines.forceShouldRender();
+			this._viewLinesGpu?.forceShouldRender();
 			for (const viewPart of this._viewParts) {
 				viewPart.forceShouldRender();
 			}

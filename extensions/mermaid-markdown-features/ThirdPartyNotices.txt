@@ -275,3 +275,17 @@ version(s), and exceptions or additional permissions here}.”
 > You may add additional accurate notices of copyright ownership.
 =========================================
 END OF elkjs library NOTICES AND INFORMATION
+
+Markdown code block editor dependencies
+
+@vscode/web-editors 0.0.2-150 - MIT
+@vscode/hubrpc 0.0.2-54 - MIT
+zod 4.4.3 - MIT
+@hpke/common 1.13.0 - MIT
+@hpke/core 1.10.1 - MIT
+ws 8.23.1 - MIT
+@hpke/common 1.10.1 - MIT (inlined in @vscode/hubrpc)
+@hpke/core 1.9.0 - MIT (inlined in @vscode/hubrpc)
+
+Full copyright notices, license texts and package sources for these components
+are in ../../ThirdPartyNotices.txt under "Markdown and Mermaid editor dependencies".

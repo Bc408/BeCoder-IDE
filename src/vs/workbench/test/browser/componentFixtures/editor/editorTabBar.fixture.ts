@@ -572,6 +572,7 @@ export function renderEditorTabBarFixture(ctx: ComponentFixtureContext, options:
 		options.showHeader ?? false,
 		options.reserveHeaderSpace ? () => true : undefined,
 		options.useModernUITabs ?? false,
+		undefined,
 	));
 
 	const layout = () => {

@@ -50,6 +50,11 @@ export const enum NavigationType {
 }
 
 export interface IAccessibleViewOptions {
+	/**
+	 * Set for content that BeCoder did not author, such as model output.
+	 * Its links cannot be opened, and extensions cannot read it or act on it.
+	 */
+	untrustedContent?: boolean;
 	readMoreUrl?: string;
 	/**
 	 * Defaults to markdown
@@ -161,7 +166,7 @@ export class AccessibleContentProvider extends Disposable implements IAccessible
 		public provideContent: () => string,
 		public onClose: () => void,
 		public verbositySettingKey: string,
-		public onOpen?: () => void,
+		public onOpen?: () => IDisposable | void,
 		public actions?: IAction[],
 		public provideNextContent?: () => string | undefined,
 		public providePreviousContent?: () => string | undefined,
@@ -210,7 +215,8 @@ export interface IBasicContentProvider extends IDisposable {
 	options: IAccessibleViewOptions;
 	onClose(): void;
 	provideContent(): string;
-	onOpen?(): void;
+	/** May return resources that are released when this showing of the view ends. */
+	onOpen?(): IDisposable | void;
 	actions?: IAction[];
 	providePreviousContent?(): void;
 	provideNextContent?(): void;

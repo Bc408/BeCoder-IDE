@@ -14,11 +14,12 @@ suite('Browser appearance and device media', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function fixture() {
+	function fixture(session = { userAgent: 'fixture' }) {
+		let userAgent = session.userAgent;
 		const commands: { method: string; params: unknown }[] = [];
 		const contents = Object.assign(new EventEmitter(), {
-			getUserAgent: () => 'fixture', getURL: () => 'https://example.com/', isDestroyed: () => false,
-			setUserAgent: () => { }, enableDeviceEmulation: () => { }, disableDeviceEmulation: () => { }
+			session, getUserAgent: () => userAgent, getURL: () => 'https://example.com/', isDestroyed: (): boolean => false,
+			setUserAgent: (value: string) => { userAgent = value; }, enableDeviceEmulation: () => { }, disableDeviceEmulation: () => { }
 		});
 		const browser = {
 			webContents: contents, debugger: {
@@ -30,8 +31,42 @@ suite('Browser appearance and device media', () => {
 		const media = () => commands.filter(command => command.method === 'Emulation.setEmulatedMedia').at(-1)?.params;
 		const autoDark = () => commands.filter(command => command.method === 'Emulation.setAutoDarkModeOverride');
 		const settled = async () => { for (let i = 0; i < 10; i++) { await Promise.resolve(); } };
-		return { emulator, contents, media, autoDark, settled };
+		return { emulator, contents, commands, media, autoDark, settled };
 	}
+
+	test('a device user agent stays in its tab and resets to its original value', async () => {
+		const session = { userAgent: 'original' };
+		const a = fixture(session);
+		await a.emulator.setDevice({ userAgent: 'Custom UA' });
+		const b = fixture(session);
+		assert.deepStrictEqual([a.contents.getUserAgent(), b.contents.getUserAgent()], ['Custom UA', 'original']);
+		await a.emulator.setDevice({ mobile: true, userAgent: 'Mobile UA' });
+		a.contents.emit('did-navigate');
+		await a.settled();
+		assert.deepStrictEqual([a.contents.getUserAgent(), b.contents.getUserAgent(), session.userAgent], ['Mobile UA', 'original', 'original']);
+		await a.emulator.setDevice({ mobile: true, userAgent: '' });
+		assert.strictEqual(a.contents.getUserAgent(), 'original');
+		await a.emulator.setDevice({ userAgent: 'Another UA' });
+		await a.emulator.setDevice(undefined);
+		assert.strictEqual(a.contents.getUserAgent(), 'original');
+	});
+
+	test('closing a tab stops pending media updates and further device overrides', async () => {
+		for (const close of ['destroy', 'dispose']) {
+			const f = fixture();
+			const pending = f.emulator.setDevice({ mobile: true });
+			if (close === 'destroy') {
+				f.contents.isDestroyed = () => true;
+			} else {
+				f.emulator.dispose();
+			}
+			const sent = f.commands.length;
+			await pending;
+			await f.emulator.setDevice({ userAgent: 'Late UA' });
+			await f.settled();
+			assert.deepStrictEqual([f.contents.getUserAgent(), f.commands.length], ['fixture', sent], close);
+		}
+	});
 
 	test('dark theme enables automatic page darkening and light theme disables it', async () => {
 		const f = fixture();

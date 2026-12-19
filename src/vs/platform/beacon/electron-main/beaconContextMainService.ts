@@ -70,6 +70,7 @@ export class BeaconContextMainService extends Disposable implements IBeaconConte
 		this.watched.set(window.id, disposables);
 	}
 
+	async canRestartUnattended(windowId: number): Promise<boolean> { return this.coordinator.canRestartUnattended(windowId); }
 	getContext(windowId: number) { return this.coordinator.getContext(windowId); }
 	async getProtectedResourceRoots(_windowId: number): Promise<readonly string[]> { return this.coordinator.getProtectedResourceRoots(); }
 	getResume(windowId: number) { return this.coordinator.getResume(windowId); }

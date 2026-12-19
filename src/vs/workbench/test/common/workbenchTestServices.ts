@@ -21,7 +21,7 @@ import { IConfigurationService } from '../../../platform/configuration/common/co
 import { IResourceEditorInput } from '../../../platform/editor/common/editor.js';
 import { FileChangesEvent, FileOperationEvent, FileSystemProviderCapabilities, IBaseFileStat, ICreateFileOptions, IFileContent, IFileService, IFileStat, IFileStatResult, IFileStatWithMetadata, IFileStatWithPartialMetadata, IFileStreamContent, IFileSystemProvider, IFileSystemProviderActivationEvent, IFileSystemProviderCapabilitiesChangeEvent, IFileSystemWatcher, IReadFileOptions, IReadFileStreamOptions, IResolveFileOptions, IResolveMetadataFileOptions, IWatchOptions, IWatchOptionsWithCorrelation, IWriteFileOptions } from '../../../platform/files/common/files.js';
 import { AbstractLoggerService, ILogger, LogLevel, NullLogger } from '../../../platform/log/common/log.js';
-import { IMarker, IMarkerData, IMarkerService, IResourceMarker, MarkerStatistics } from '../../../platform/markers/common/markers.js';
+import { IMarker, IMarkerChangeOptions, IMarkerData, IMarkerService, IResourceMarker, MarkerStatistics } from '../../../platform/markers/common/markers.js';
 import product from '../../../platform/product/common/product.js';
 import { IProgress, IProgressStep } from '../../../platform/progress/common/progress.js';
 import { InMemoryStorageService, WillSaveStateReason } from '../../../platform/storage/common/storage.js';
@@ -308,6 +308,10 @@ export class TestExtensionService extends NullExtensionService { }
 export const TestProductService = { _serviceBrand: undefined, ...product };
 
 export class TestActivityService implements IActivityService {
+	readonly onDidChangeViewTitleBadge = Event.None;
+	showViewTitleBadge(): IDisposable { return Disposable.None; }
+	getViewTitleBadge(): undefined { return undefined; }
+
 	_serviceBrand: undefined;
 	onDidChangeActivity = Event.None;
 	getViewContainerActivities(viewContainerId: string): IActivity[] {
@@ -512,7 +516,8 @@ export class TestMarkerService implements IMarkerService {
 	onMarkerChanged = Event.None;
 
 	getStatistics(): MarkerStatistics { throw new Error('Method not implemented.'); }
-	changeOne(owner: string, resource: URI, markers: IMarkerData[]): void { }
+	isSourceTruncated(resource: URI): boolean { return false; }
+	changeOne(owner: string, resource: URI, markers: IMarkerData[], options?: IMarkerChangeOptions): void { }
 	changeAll(owner: string, data: IResourceMarker[]): void { }
 	remove(owner: string, resources: URI[]): void { }
 	read(filter?: { owner?: string | undefined; resource?: URI | undefined; severities?: number | undefined; take?: number | undefined } | undefined): IMarker[] { return []; }
@@ -640,6 +645,7 @@ export class TestFileService implements IFileService {
 		return createFileStat(resource, this.readonly);
 	}
 
+	async renameFileAtomic(): Promise<void> { throw new Error('Atomic rename is unsupported by TestFileService.'); }
 	move(_source: URI, _target: URI, _overwrite?: boolean): Promise<IFileStatWithMetadata> { return Promise.resolve(null!); }
 	copy(_source: URI, _target: URI, _overwrite?: boolean): Promise<IFileStatWithMetadata> { return Promise.resolve(null!); }
 	async cloneFile(_source: URI, _target: URI): Promise<void> { }

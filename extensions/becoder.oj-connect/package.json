@@ -298,5 +298,8 @@
 	},
 	"extensionDependencies": [
 		"becoder.becoder-setup"
-	]
+	],
+	"allowScripts": {
+		"esbuild@0.28.2": true
+	}
 }

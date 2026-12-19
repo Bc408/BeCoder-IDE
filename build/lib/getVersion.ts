@@ -6,9 +6,9 @@
 import * as git from './git.ts';
 
 export function getVersion(root: string): string | undefined {
-	let version = process.env['BUILD_SOURCEVERSION'];
+	let version = process.env['BUILD_SOURCEVERSION']?.trim();
 
-	if (!version || !/^[0-9a-f]{40}$/i.test(version.trim())) {
+	if (!version || !/^[0-9a-f]{40}$/i.test(version)) {
 		version = git.getVersion(root);
 	}
 

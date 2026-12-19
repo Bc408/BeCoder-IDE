@@ -3,17 +3,17 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Disposable, DisposableMap } from '../../../base/common/lifecycle.js';
+import { Disposable } from '../../../base/common/lifecycle.js';
 import * as nls from '../../../nls.js';
 import { extHostNamedCustomer, IExtHostContext } from '../../services/extensions/common/extHostCustomers.js';
-import { AuthenticationSession, AuthenticationSessionsChangeEvent, getDynamicAuthenticationProviderId, IAuthenticationProvider, IAuthenticationService, IAuthenticationExtensionsService, AuthenticationSessionAccount, IAuthenticationProviderSessionOptions, isAuthenticationWwwAuthenticateRequest, IAuthenticationConstraint, IAuthenticationWwwAuthenticateRequest } from '../../services/authentication/common/authentication.js';
+import { AuthenticationSession, AuthenticationSessionsChangeEvent, getDynamicAuthenticationProviderId, IAuthenticationProvider, IAuthenticationService, IAuthenticationExtensionsService, AuthenticationSessionAccount, IAuthenticationProviderSessionOptions, isAuthenticationWwwAuthenticateRequest, IAuthenticationConstraint, IAuthenticationWwwAuthenticateRequest, withoutWorkbenchOnlySessionOptions } from '../../services/authentication/common/authentication.js';
 import { AuthenticationGetSessionOptions, AuthenticationInteractiveOptions, ExtHostAuthenticationShape, ExtHostContext, IRegisterAuthenticationProviderDetails, IRegisterDynamicAuthenticationProviderDetails, MainContext, MainThreadAuthenticationShape } from '../common/extHost.protocol.js';
 import { IDialogService, IPromptButton } from '../../../platform/dialogs/common/dialogs.js';
 import Severity from '../../../base/common/severity.js';
 import { INotificationService } from '../../../platform/notification/common/notification.js';
 import { ActivationKind, IExtensionService } from '../../services/extensions/common/extensions.js';
 import { ITelemetryService } from '../../../platform/telemetry/common/telemetry.js';
-import { Emitter, Event } from '../../../base/common/event.js';
+import { Emitter } from '../../../base/common/event.js';
 import { IAuthenticationAccessService } from '../../services/authentication/browser/authenticationAccessService.js';
 import { IAuthenticationUsageService } from '../../services/authentication/browser/authenticationUsageService.js';
 import { getAuthenticationProviderActivationEvent } from '../../services/authentication/browser/authenticationService.js';
@@ -41,7 +41,7 @@ export function reviveAuthenticationSession(session: Dto<AuthenticationSession>)
 }
 
 function prepareSessionRequest(options: AuthenticationGetSessionOptions) {
-	const { clearSessionPreference, createIfNone, forceNewSession, silent, ...requestOptions } = options;
+	const { clearSessionPreference, createIfNone, forceNewSession, silent, ...requestOptions } = withoutWorkbenchOnlySessionOptions(options);
 	if (forceNewSession && createIfNone) {
 		throw new Error('Invalid combination of options. Please remove one of the following: forceNewSession, createIfNone');
 	}
@@ -61,7 +61,8 @@ function prepareSessionRequest(options: AuthenticationGetSessionOptions) {
 
 class MainThreadAuthenticationProvider extends Disposable implements IAuthenticationProvider {
 
-	readonly onDidChangeSessions: Event<AuthenticationSessionsChangeEvent>;
+	readonly sessionChanges = this._register(new Emitter<AuthenticationSessionsChangeEvent>());
+	readonly onDidChangeSessions = this.sessionChanges.event;
 
 	constructor(
 		protected readonly _proxy: Proxied<ExtHostAuthenticationShape>,
@@ -70,10 +71,8 @@ class MainThreadAuthenticationProvider extends Disposable implements IAuthentica
 		public readonly supportsMultipleAccounts: boolean,
 		public readonly authorizationServers: ReadonlyArray<URI>,
 		public readonly resourceServer: URI | undefined,
-		onDidChangeSessionsEmitter: Emitter<AuthenticationSessionsChangeEvent>,
 	) {
 		super();
-		this.onDidChangeSessions = onDidChangeSessionsEmitter.event;
 	}
 
 	async getSessions(scopes: string[] | undefined, options: IAuthenticationProviderSessionOptions) {
@@ -92,26 +91,6 @@ class MainThreadAuthenticationProvider extends Disposable implements IAuthentica
 
 class MainThreadAuthenticationProviderWithChallenges extends MainThreadAuthenticationProvider implements IAuthenticationProvider {
 
-	constructor(
-		proxy: Proxied<ExtHostAuthenticationShape>,
-		id: string,
-		label: string,
-		supportsMultipleAccounts: boolean,
-		authorizationServers: ReadonlyArray<URI>,
-		resourceServer: URI | undefined,
-		onDidChangeSessionsEmitter: Emitter<AuthenticationSessionsChangeEvent>,
-	) {
-		super(
-			proxy,
-			id,
-			label,
-			supportsMultipleAccounts,
-			authorizationServers,
-			resourceServer,
-			onDidChangeSessionsEmitter
-		);
-	}
-
 	async getSessionsFromChallenges(constraint: IAuthenticationConstraint, options: IAuthenticationProviderSessionOptions): Promise<readonly AuthenticationSession[]> {
 		const sessions = await this._proxy.$getSessionsFromChallenges(this.id, constraint, options);
 		return sessions.map(reviveAuthenticationSession);
@@ -126,9 +105,9 @@ class MainThreadAuthenticationProviderWithChallenges extends MainThreadAuthentic
 export class MainThreadAuthentication extends Disposable implements MainThreadAuthenticationShape {
 	private readonly _proxy: Proxied<ExtHostAuthenticationShape>;
 
-	private readonly _registrations = this._register(new DisposableMap<string>());
+	private readonly _registrations = new Map<string, MainThreadAuthenticationProvider>();
+	private readonly _unregistering = new Set<MainThreadAuthenticationProvider>();
 	private _sentProviderUsageEvents = new Set<string>();
-	private _suppressUnregisterEvent = false;
 
 	constructor(
 		extHostContext: IExtHostContext,
@@ -153,9 +132,20 @@ export class MainThreadAuthentication extends Disposable implements MainThreadAu
 
 		this._register(this.authenticationService.onDidChangeSessions(e => this._proxy.$onDidChangeAuthenticationSessions(e.providerId, e.label)));
 		this._register(this.authenticationService.onDidUnregisterAuthenticationProvider(e => {
-			if (!this._suppressUnregisterEvent) {
-				this._proxy.$onDidUnregisterAuthenticationProvider(e.id);
+			// Consume only this explicit removal. A listener can reuse and remove the same id again.
+			for (const pending of this._unregistering) {
+				if (pending.id === e.id) {
+					this._unregistering.delete(pending);
+					return;
+				}
 			}
+			const provider = this._registrations.get(e.id);
+			// An earlier listener may already have registered a new provider with this id.
+			if (provider && this.isCurrentProvider(provider)) {
+				return;
+			}
+			this._registrations.delete(e.id);
+			this._proxy.$onDidUnregisterAuthenticationProvider(e.id);
 		}));
 		this._register(this.authenticationExtensionsService.onDidChangeAccountPreference(e => {
 			const providerInfo = this.authenticationService.getProvider(e.providerId);
@@ -197,7 +187,14 @@ export class MainThreadAuthentication extends Disposable implements MainThreadAu
 		}));
 	}
 
-	async $registerAuthenticationProvider({ id, label, supportsMultipleAccounts, resourceServer, supportedAuthorizationServers, supportsChallenges }: IRegisterAuthenticationProviderDetails): Promise<void> {
+	async $registerAuthenticationProvider(details: IRegisterAuthenticationProviderDetails): Promise<void> {
+		this.registerProvider(details);
+	}
+
+	private registerProvider({ id, label, supportsMultipleAccounts, resourceServer, supportedAuthorizationServers, supportsChallenges }: IRegisterAuthenticationProviderDetails): MainThreadAuthenticationProvider {
+		if (this._store.isDisposed) {
+			throw new CancellationError();
+		}
 		if (!this.authenticationService.declaredProviders.find(p => p.id === id)) {
 			// If telemetry shows that this is not happening much, we can instead throw an error here.
 			this.logService.warn(`Authentication provider ${id} was not declared in the Extension Manifest.`);
@@ -208,40 +205,62 @@ export class MainThreadAuthentication extends Disposable implements MainThreadAu
 			};
 			this.telemetryService.publicLog2<{ id: string }, AuthProviderNotDeclaredClassification>('authentication.providerNotDeclared', { id });
 		}
-		const emitter = new Emitter<AuthenticationSessionsChangeEvent>();
-		this._registrations.set(id, emitter);
-		const supportedAuthorizationServerUris = (supportedAuthorizationServers ?? []).map(i => URI.revive(i));
-		const provider =
-			supportsChallenges
-				? new MainThreadAuthenticationProviderWithChallenges(
-					this._proxy,
-					id,
-					label,
-					supportsMultipleAccounts,
-					supportedAuthorizationServerUris,
-					resourceServer ? URI.revive(resourceServer) : undefined,
-					emitter
-				)
-				: new MainThreadAuthenticationProvider(
-					this._proxy,
-					id,
-					label,
-					supportsMultipleAccounts,
-					supportedAuthorizationServerUris,
-					resourceServer ? URI.revive(resourceServer) : undefined,
-					emitter
-				);
-		this.authenticationService.registerAuthenticationProvider(id, provider);
+		const Provider = supportsChallenges ? MainThreadAuthenticationProviderWithChallenges : MainThreadAuthenticationProvider;
+		const provider = new Provider(
+			this._proxy, id, label, supportsMultipleAccounts,
+			(supportedAuthorizationServers ?? []).map(i => URI.revive(i)),
+			URI.revive(resourceServer)
+		);
+		try {
+			this.authenticationService.registerAuthenticationProvider(id, provider);
+		} catch (error) {
+			provider.dispose();
+			throw error;
+		}
+
+		// Registration listeners can synchronously remove this provider or dispose the host.
+		if (!this.isCurrentProvider(provider)) {
+			throw new CancellationError();
+		}
+		if (this._store.isDisposed) {
+			this.authenticationService.unregisterAuthenticationProvider(id);
+			throw new CancellationError();
+		}
+		this._registrations.set(id, provider);
+		return provider;
+	}
+
+	private isCurrentProvider(provider: MainThreadAuthenticationProvider): boolean {
+		return this.authenticationService.isAuthenticationProviderRegistered(provider.id) && this.authenticationService.getProvider(provider.id) === provider;
+	}
+
+	private unregisterProvider(provider: MainThreadAuthenticationProvider): void {
+		const { id } = provider;
+		if (this._registrations.get(id) !== provider) {
+			return;
+		}
+		this._registrations.delete(id);
+		if (this.isCurrentProvider(provider)) {
+			this._unregistering.add(provider);
+			try {
+				this.authenticationService.unregisterAuthenticationProvider(id);
+			} finally {
+				this._unregistering.delete(provider);
+			}
+		}
 	}
 
 	async $unregisterAuthenticationProvider(id: string): Promise<void> {
-		this._registrations.deleteAndDispose(id);
-		// The ext host side already unregisters the provider, so we can suppress the event here.
-		this._suppressUnregisterEvent = true;
-		try {
-			this.authenticationService.unregisterAuthenticationProvider(id);
-		} finally {
-			this._suppressUnregisterEvent = false;
+		const provider = this._registrations.get(id);
+		if (provider) {
+			this.unregisterProvider(provider);
+		}
+	}
+
+	override dispose(): void {
+		super.dispose();
+		for (const provider of this._registrations.values()) {
+			this.unregisterProvider(provider);
 		}
 	}
 
@@ -252,9 +271,9 @@ export class MainThreadAuthentication extends Disposable implements MainThreadAu
 	}
 
 	async $sendDidChangeSessions(providerId: string, event: Dto<AuthenticationSessionsChangeEvent>): Promise<void> {
-		const obj = this._registrations.get(providerId);
-		if (obj instanceof Emitter) {
-			obj.fire({
+		const registration = this._registrations.get(providerId);
+		if (registration) {
+			registration.sessionChanges.fire({
 				added: event.added?.map(reviveAuthenticationSession),
 				removed: event.removed?.map(reviveAuthenticationSession),
 				changed: event.changed?.map(reviveAuthenticationSession)
@@ -308,14 +327,19 @@ export class MainThreadAuthentication extends Disposable implements MainThreadAu
 	}
 
 	async $registerDynamicAuthenticationProvider(details: IRegisterDynamicAuthenticationProviderDetails): Promise<void> {
-		await this.$registerAuthenticationProvider({
+		const provider = this.registerProvider({
 			id: details.id,
 			label: details.label,
 			supportsMultipleAccounts: true,
 			supportedAuthorizationServers: [details.authorizationServer],
 			resourceServer: details.resourceServer,
 		});
-		await this.dynamicAuthProviderStorageService.storeClientRegistration(details.id, URI.revive(details.authorizationServer).toString(true), details.clientId, details.clientSecret, details.label);
+		try {
+			await this.dynamicAuthProviderStorageService.storeClientRegistration(details.id, URI.revive(details.authorizationServer).toString(true), details.clientId, details.clientSecret, details.label);
+		} catch (error) {
+			this.unregisterProvider(provider);
+			throw error;
+		}
 	}
 
 	async $setSessionsForDynamicAuthProvider(authProviderId: string, clientId: string, sessions: (IAuthorizationTokenResponse & { created_at: number })[]): Promise<void> {

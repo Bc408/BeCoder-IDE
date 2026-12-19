@@ -10,7 +10,7 @@ import { Delayer, Throttler } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import * as json from '../../../../base/common/json.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
-import { disposeIfDisposable } from '../../../../base/common/lifecycle.js';
+import { DisposableStore, disposeIfDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { IExtension, ExtensionState, IExtensionsWorkbenchService, IExtensionContainer, TOGGLE_IGNORE_EXTENSION_ACTION_ID, SELECT_INSTALL_VSIX_EXTENSION_COMMAND_ID, THEME_ACTIONS_GROUP, INSTALL_ACTIONS_GROUP, UPDATE_ACTIONS_GROUP, ExtensionEditorTab, ExtensionRuntimeActionType, IExtensionArg, AutoUpdateConfigurationKey } from '../common/extensions.js';
 import { ExtensionsConfigurationInitialContent } from '../common/extensionsFileTemplate.js';
 import { IExtensionGalleryService, ILocalExtension, InstallOptions, InstallOperation, ExtensionManagementErrorCode, IAllowedExtensionsService, shouldRequireRepositorySignatureFor } from '../../../../platform/extensionManagement/common/extensionManagement.js';
@@ -33,13 +33,13 @@ import { IJSONEditingService } from '../../../services/configuration/common/json
 import { ITextEditorSelection } from '../../../../platform/editor/common/editor.js';
 import { ITextModelService } from '../../../../editor/common/services/resolverService.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
-import { MenuId, IMenuService, MenuItemAction, SubmenuItemAction } from '../../../../platform/actions/common/actions.js';
+import { MenuId, IMenuService, MenuItemAction, MenuRegistry, SubmenuItemAction } from '../../../../platform/actions/common/actions.js';
 import { PICK_WORKSPACE_FOLDER_COMMAND_ID } from '../../../browser/actions/workspaceCommands.js';
 import { INotificationService, IPromptChoice, Severity } from '../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IQuickPickItem, IQuickInputService, QuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
-import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { CancellationToken, cancelOnDispose } from '../../../../base/common/cancellation.js';
 import { alert } from '../../../../base/browser/ui/aria/aria.js';
 import { IWorkbenchThemeService, IWorkbenchTheme, IWorkbenchColorTheme, IWorkbenchFileIconTheme, IWorkbenchProductIconTheme } from '../../../services/themes/common/workbenchThemeService.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
@@ -48,7 +48,7 @@ import { IProductService } from '../../../../platform/product/common/productServ
 import { IDialogService, IPromptButton } from '../../../../platform/dialogs/common/dialogs.js';
 import { IActionViewItemOptions, ActionViewItem } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { EXTENSIONS_CONFIG, IExtensionsConfigContent } from '../../../services/extensionRecommendations/common/workspaceExtensionsConfig.js';
-import { getErrorMessage, isCancellationError } from '../../../../base/common/errors.js';
+import { CancellationError, getErrorMessage, isCancellationError, onUnexpectedError } from '../../../../base/common/errors.js';
 import { IUserDataSyncEnablementService } from '../../../../platform/userDataSync/common/userDataSync.js';
 import { IContextMenuProvider } from '../../../../base/browser/contextmenu.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
@@ -57,7 +57,7 @@ import { isIOS, isWeb, language } from '../../../../base/common/platform.js';
 import { IExtensionManifestPropertiesService } from '../../../services/extensions/common/extensionManifestPropertiesService.js';
 import { IWorkspaceTrustEnablementService, IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { isVirtualWorkspace } from '../../../../platform/workspace/common/virtualWorkspace.js';
-import { createCommandUri, escapeMarkdownSyntaxTokens, IMarkdownString, MarkdownString } from '../../../../base/common/htmlContent.js';
+import { createCommandUri, escapeMarkdownLinkText, escapeMarkdownSyntaxTokens, escapeUntrustedMarkdown, IMarkdownString, MarkdownString } from '../../../../base/common/htmlContent.js';
 import { fromNow } from '../../../../base/common/date.js';
 import { IPreferencesService } from '../../../services/preferences/common/preferences.js';
 import { getLocale } from '../../../../platform/languagePacks/common/languagePacks.js';
@@ -117,18 +117,14 @@ export class PromptExtensionInstallFailureAction extends Action {
 				message: getErrorMessage(this.error),
 				buttons: [{
 					label: localize('install prerelease', "Install Pre-Release"),
-					run: () => {
-						const installAction = this.instantiationService.createInstance(InstallAction, { installPreReleaseVersion: true });
-						installAction.extension = this.extension;
-						return installAction.run();
-					}
+					run: () => this.installAgain({ installPreReleaseVersion: true })
 				}],
 				cancelButton: localize('cancel', "Cancel")
 			});
 			return;
 		}
 
-		if ([ExtensionManagementErrorCode.Incompatible, ExtensionManagementErrorCode.IncompatibleApi, ExtensionManagementErrorCode.IncompatibleTargetPlatform, ExtensionManagementErrorCode.Malicious, ExtensionManagementErrorCode.Deprecated].includes(<ExtensionManagementErrorCode>this.error.name)) {
+		if ([ExtensionManagementErrorCode.Incompatible, ExtensionManagementErrorCode.IncompatibleApi, ExtensionManagementErrorCode.IncompatibleTargetPlatform, ExtensionManagementErrorCode.Malicious, ExtensionManagementErrorCode.Deprecated, ExtensionManagementErrorCode.NotAllowed].includes(<ExtensionManagementErrorCode>this.error.name)) {
 			await this.dialogService.info(getErrorMessage(this.error));
 			return;
 		}
@@ -140,11 +136,7 @@ export class PromptExtensionInstallFailureAction extends Action {
 				detail: getErrorMessage(this.error),
 				buttons: [{
 					label: localize('install anyway', "Install Anyway"),
-					run: () => {
-						const installAction = this.instantiationService.createInstance(InstallAction, { ...this.options, donotVerifySignature: true, });
-						installAction.extension = this.extension;
-						return installAction.run();
-					}
+					run: () => this.installAgain({ ...this.options, donotVerifySignature: true })
 				}],
 				cancelButton: true
 			});
@@ -161,11 +153,7 @@ export class PromptExtensionInstallFailureAction extends Action {
 					run: () => this.openerService.open('https://code.visualstudio.com/docs/editor/extension-marketplace#_the-extension-signature-cannot-be-verified-by-vs-code')
 				}, {
 					label: localize('install donot verify', "Install Anyway (Don't Verify Signature)"),
-					run: () => {
-						const installAction = this.instantiationService.createInstance(InstallAction, { ...this.options, donotVerifySignature: true, });
-						installAction.extension = this.extension;
-						return installAction.run();
-					}
+					run: () => this.installAgain({ ...this.options, donotVerifySignature: true })
 				}],
 				cancelButton: true
 			});
@@ -188,11 +176,7 @@ export class PromptExtensionInstallFailureAction extends Action {
 					})
 				}, {
 					label: localize('install donot verify', "Install Anyway (Don't Verify Signature)"),
-					run: () => {
-						const installAction = this.instantiationService.createInstance(InstallAction, { ...this.options, donotVerifySignature: true, });
-						installAction.extension = this.extension;
-						return installAction.run();
-					}
+					run: () => this.installAgain({ ...this.options, donotVerifySignature: true })
 				}],
 				cancelButton: true
 			});
@@ -224,6 +208,16 @@ export class PromptExtensionInstallFailureAction extends Action {
 
 		const message = `${operationMessage}${additionalMessage ? ` ${additionalMessage}` : ''}`;
 		this.notificationService.prompt(Severity.Error, message, promptChoices);
+	}
+
+	private async installAgain(options: InstallOptions): Promise<unknown> {
+		const installAction = this.instantiationService.createInstance(InstallAction, options);
+		try {
+			installAction.extension = this.extension;
+			return await installAction.run();
+		} finally {
+			installAction.dispose();
+		}
 	}
 
 	private async getDownloadUrl(): Promise<URI | undefined> {
@@ -268,7 +262,7 @@ export abstract class ExtensionAction extends Action implements IExtensionContai
 
 	static readonly EXTENSION_ACTION_CLASS = 'extension-action';
 	static readonly TEXT_ACTION_CLASS = `${ExtensionAction.EXTENSION_ACTION_CLASS} text`;
-	static readonly LABEL_ACTION_CLASS = `${ExtensionAction.EXTENSION_ACTION_CLASS} label`;
+	static readonly LABEL_ACTION_CLASS = `${ExtensionAction.EXTENSION_ACTION_CLASS} label filled-label`;
 	static readonly ICON_ACTION_CLASS = `${ExtensionAction.EXTENSION_ACTION_CLASS} icon`;
 
 	private _extension: IExtension | null = null;
@@ -619,7 +613,12 @@ export class InstallAction extends ExtensionAction {
 		try {
 			return await this.extensionsWorkbenchService.install(extension, this.options);
 		} catch (error) {
-			await this.instantiationService.createInstance(PromptExtensionInstallFailureAction, extension, this.options, extension.latestVersion, InstallOperation.Install, error).run();
+			const promptFailure = this.instantiationService.createInstance(PromptExtensionInstallFailureAction, extension, this.options, extension.latestVersion, InstallOperation.Install, error);
+			try {
+				await promptFailure.run();
+			} finally {
+				promptFailure.dispose();
+			}
 			return undefined;
 		}
 	}
@@ -1191,7 +1190,7 @@ export class DropDownExtensionActionViewItem extends ActionViewItem {
 	}
 }
 
-async function getContextMenuActionsGroups(extension: IExtension | undefined | null, contextKeyService: IContextKeyService, instantiationService: IInstantiationService): Promise<[string, Array<MenuItemAction | SubmenuItemAction>][]> {
+async function getContextMenuActionsGroups(extension: IExtension | undefined | null, contextKeyService: IContextKeyService, instantiationService: IInstantiationService, token: CancellationToken = CancellationToken.None): Promise<[string, Array<MenuItemAction | SubmenuItemAction>][]> {
 	return instantiationService.invokeFunction(async accessor => {
 		const extensionsWorkbenchService = accessor.get(IExtensionsWorkbenchService);
 		const extensionEnablementService = accessor.get(IWorkbenchExtensionEnablementService);
@@ -1210,6 +1209,7 @@ async function getContextMenuActionsGroups(extension: IExtension | undefined | n
 			cksOverlay.push(['isApplicationScopedExtension', extension.local && extension.local.isApplicationScoped]);
 			cksOverlay.push(['isWorkspaceScopedExtension', extension.isWorkspaceScoped]);
 			cksOverlay.push(['isGalleryExtension', !!extension.identifier.uuid]);
+			cksOverlay.push(['extensionHasGalleryLink', !!extension.url]);
 			if (extension.local) {
 				cksOverlay.push(['extensionSource', extension.local.source]);
 			}
@@ -1255,6 +1255,11 @@ async function getContextMenuActionsGroups(extension: IExtension | undefined | n
 
 			cksOverlay.push(['canSetLanguage', extensionsWorkbenchService.canSetLanguage(extension)]);
 			cksOverlay.push(['isActiveLanguagePackExtension', extension.gallery && language === getLocale(extension.gallery)]);
+		}
+
+		// The context key service may have been disposed while the lookups above were pending.
+		if (token.isCancellationRequested) {
+			throw new CancellationError();
 		}
 
 		const actionsGroups = menuService.getMenuActions(MenuId.ExtensionContext, contextKeyService.createOverlay(cksOverlay), { shouldForwardArgs: true });
@@ -1367,15 +1372,39 @@ export class ManageExtensionAction extends DropDownExtensionAction {
 
 export class ExtensionEditorManageExtensionAction extends DropDownExtensionAction {
 
+	private static readonly Class = `${ExtensionAction.ICON_ACTION_CLASS} manage ${ThemeIcon.asClassName(manageExtensionIcon)}`;
+	private static readonly HideClass = `${this.Class} hide`;
+
+	private readonly updateLifetime = this._register(new MutableDisposable<DisposableStore>());
+
 	constructor(
 		private readonly contextKeyService: IContextKeyService,
 		instantiationService: IInstantiationService
 	) {
-		super('extensionEditor.manageExtension', '', `${ExtensionAction.ICON_ACTION_CLASS} manage ${ThemeIcon.asClassName(manageExtensionIcon)}`, true, instantiationService);
+		super('extensionEditor.manageExtension', '', ExtensionEditorManageExtensionAction.Class, true, instantiationService);
 		this.tooltip = localize('manage', "Manage");
+		this._register(MenuRegistry.onDidChangeMenu(e => {
+			if (e.has(MenuId.ExtensionContext)) {
+				this.update();
+			}
+		}));
 	}
 
-	update(): void { }
+	/**
+	 * Hides the action while it has no actions to show for the extension, such as in windows that register none.
+	 */
+	update(): void {
+		// Updating again, or disposing the action with its editor, cancels the pending lookup.
+		const lifetime = this.updateLifetime.value = new DisposableStore();
+		const token = cancelOnDispose(lifetime);
+		getContextMenuActionsGroups(this.extension, this.contextKeyService, this.instantiationService, token).then(actionsGroups => {
+			if (!token.isCancellationRequested) {
+				const hasActions = actionsGroups.some(([, actions]) => actions.length > 0);
+				this.enabled = hasActions;
+				this.class = hasActions ? ExtensionEditorManageExtensionAction.Class : ExtensionEditorManageExtensionAction.HideClass;
+			}
+		}, onUnexpectedError);
+	}
 
 	override async run(): Promise<any> {
 		const actionGroups: IAction[][] = [];
@@ -2558,7 +2587,7 @@ export class ExtensionStatusAction extends ExtensionAction {
 
 		if (this.extension.deprecationInfo) {
 			if (this.extension.deprecationInfo.extension) {
-				const link = `[${this.extension.deprecationInfo.extension.displayName}](${createCommandUri('extension.open', this.extension.deprecationInfo.extension.id)})`;
+				const link = `[${escapeMarkdownLinkText(this.extension.deprecationInfo.extension.displayName)}](${createCommandUri('extension.open', this.extension.deprecationInfo.extension.id)})`;
 				this.updateStatus({ icon: warningIcon, message: new MarkdownString(localize('deprecated with alternate extension tooltip', "This extension is deprecated. Use the {0} extension instead.", link)) }, true);
 			} else if (this.extension.deprecationInfo.settings) {
 				const link = `[${localize('settings', "settings")}](${createCommandUri('workbench.action.openSettings', this.extension.deprecationInfo.settings.map(setting => `@id:${setting}`).join(' '))}})`;
@@ -2588,7 +2617,7 @@ export class ExtensionStatusAction extends ExtensionAction {
 			if (message) {
 				hasConsentWarning = true;
 				const markdown = new MarkdownString();
-				markdown.appendMarkdown(`${message} `);
+				markdown.appendMarkdown(`${escapeUntrustedMarkdown(message)} `);
 				markdown.appendMarkdown(
 					localize('auto update message', "Please [review the extension]({0}) and update it manually.",
 						this.extension.hasChangelog()
@@ -2603,7 +2632,7 @@ export class ExtensionStatusAction extends ExtensionAction {
 				const delay = fromNow(Date.now() - this.extensionsWorkbenchService.getAutoUpdateDelay(), false, true);
 				const updateAt = fromNow(Date.now() + this.extensionsWorkbenchService.getAutoUpdateDelayRemaining(this.extension), false, true);
 				// Do not override the higher-priority warning class with the info class.
-				this.updateStatus({ icon: infoIcon, message: new MarkdownString(localize('autoUpdateDelayed', "This extension is not updated yet because new versions are auto updated {0} after they are published. It will be auto updated {1}.", delay, updateAt)) }, !hasConsentWarning);
+				this.updateStatus({ icon: infoIcon, message: new MarkdownString(localize('autoUpdateDelayed', "This extension is not updated yet because new versions become eligible for automatic update {0} after they are published. It will become eligible {1}.", delay, updateAt)) }, !hasConsentWarning);
 			}
 		}
 

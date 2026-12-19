@@ -30,59 +30,51 @@ function extension(id: string, version: string, isBuiltin: boolean, location: st
 	};
 }
 
-suite('dedupExtensions - BeCoder protected builtins', () => {
+suite('D1 统一安装、扫描和加载策略: dedupExtensions', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('keeps bundled clangd over a newer user extension', () => {
-		const builtin = extension('llvm-vs-code-extensions.vscode-clangd', '0.6.0', true, '/builtin/clangd');
-		const user = extension('llvm-vs-code-extensions.vscode-clangd', '99.0.0', false, '/user/clangd');
-		const result = dedupExtensions([builtin], [user], [], [], new NullLogService());
-		assert.strictEqual(result.length, 1);
-		assert.strictEqual(result[0].extensionLocation.fsPath, builtin.extensionLocation.fsPath);
-	});
+	const protectedExtensions = [
+		'becoder.becoder-setup', 'becoder.runner', 'becoder.gcc-diagnostics', 'becoder.cph', 'becoder.beacon', 'becoder.oj-connect', 'becoder.notebook',
+		'llvm-vs-code-extensions.vscode-clangd', 'vscode.cpp', 'mathematic.vscode-pdf', 'adpyke.codesnap', 'becoder.one-monokai', 'ms-ceintl.vscode-language-pack-zh-hans'
+	];
+	const logService = new NullLogService();
 
-	test('keeps bundled Runner over a workspace extension', () => {
-		const builtin = extension('becoder.runner', '0.2.0', true, '/builtin/runner');
-		const workspace = extension('becoder.runner', '99.0.0', false, '/workspace/runner');
-		const result = dedupExtensions([builtin], [], [workspace], [], new NullLogService());
-		assert.strictEqual(result.length, 1);
-		assert.strictEqual(result[0].extensionLocation.fsPath, builtin.extensionLocation.fsPath);
-	});
-
-	test('keeps bundled One Monokai over user and workspace extensions', () => {
-		const builtin = extension('becoder.one-monokai', '1.0.0', true, '/builtin/one-monokai');
-		const user = extension('becoder.one-monokai', '99.0.0', false, '/user/one-monokai');
-		const workspace = extension('becoder.one-monokai', '99.0.0', false, '/workspace/one-monokai');
-		const result = dedupExtensions([builtin], [user], [workspace], [], new NullLogService());
-		assert.strictEqual(result.length, 1);
-		assert.strictEqual(result[0].extensionLocation.fsPath, builtin.extensionLocation.fsPath);
-	});
-
-	test('keeps bundled GCC diagnostics over user and workspace extensions', () => {
-		const builtin = extension('becoder.gcc-diagnostics', '0.1.0', true, '/builtin/gcc-diagnostics');
-		const user = extension('becoder.gcc-diagnostics', '99.0.0', false, '/user/gcc-diagnostics');
-		const workspace = extension('becoder.gcc-diagnostics', '99.0.0', false, '/workspace/gcc-diagnostics');
-		const result = dedupExtensions([builtin], [user], [workspace], [], new NullLogService());
-		assert.strictEqual(result.length, 1);
-		assert.strictEqual(result[0].extensionLocation.fsPath, builtin.extensionLocation.fsPath);
-	});
-
-	test('keeps every remaining protected content extension over user copies', () => {
-		for (const id of ['adpyke.codesnap', 'vscode.cpp', 'ms-ceintl.vscode-language-pack-zh-hans']) {
+	for (const id of protectedExtensions) {
+		test(`keeps the bundled ${id} over newer user and workspace copies regardless of case`, () => {
 			const builtin = extension(id, '1.0.0', true, `/builtin/${id}`);
-			const user = extension(id, '99.0.0', false, `/user/${id}`);
-			const workspace = extension(id, '99.0.0', false, `/workspace/${id}`);
-			const result = dedupExtensions([builtin], [user], [workspace], [], new NullLogService());
-			assert.strictEqual(result.length, 1);
-			assert.strictEqual(result[0].extensionLocation.fsPath, builtin.extensionLocation.fsPath);
-		}
+			for (const copyId of [id, id.toUpperCase()]) {
+				const user = extension(copyId, '99.0.0', false, `/user/${id}`);
+				const workspace = extension(copyId, '99.0.0', false, `/workspace/${id}`);
+				const result = dedupExtensions([builtin], [user], [workspace], [], logService, protectedExtensions);
+				assert.strictEqual(result.length, 1);
+				assert.strictEqual(result[0].extensionLocation, builtin.extensionLocation);
+				assert.strictEqual(user.isBuiltin, false);
+			}
+		});
+	}
+
+	test('reserves product IDs even when the system scan returns no matching builtin', () => {
+		const user = extension('pub.example', '2.0.0', false, '/user/example');
+		const workspace = extension('pub.example', '3.0.0', false, '/workspace/example');
+		assert.deepStrictEqual(dedupExtensions([], [user], [workspace], [], logService, ['Pub.Example']), []);
+	});
+
+	test('uses the product list alone and retains ordinary version selection', () => {
+		const builtin = extension('becoder.runner', '1.0.0', true, '/builtin/runner');
+		const user = extension('becoder.runner', '2.0.0', false, '/user/runner');
+		assert.strictEqual(dedupExtensions([builtin], [user], [], [], logService, undefined)[0], user);
+		assert.strictEqual(user.isBuiltin, true);
+		const workspace = extension('pub.other', '1.0.0', false, '/workspace/other');
+		const other = extension('pub.other', '2.0.0', true, '/builtin/other');
+		assert.strictEqual(dedupExtensions([other], [], [workspace], [], logService, protectedExtensions)[0], workspace);
 	});
 
 	test('still allows an extension under development to replace a protected builtin', () => {
-		const builtin = extension('becoder.becoder-setup', '0.1.0', true, '/builtin/setup');
-		const development = extension('becoder.becoder-setup', '0.1.0', false, '/development/setup');
-		const result = dedupExtensions([builtin], [], [], [development], new NullLogService());
+		const builtin = extension('becoder.becoder-setup', '1.0.0', true, '/builtin/setup');
+		const development = extension('BeCoder.BeCoder-Setup', '0.1.0', false, '/development/setup');
+		const result = dedupExtensions([builtin], [], [], [development], logService, protectedExtensions);
 		assert.strictEqual(result.length, 1);
-		assert.strictEqual(result[0].extensionLocation.fsPath, development.extensionLocation.fsPath);
+		assert.strictEqual(result[0].extensionLocation, development.extensionLocation);
+		assert.strictEqual(development.isBuiltin, true);
 	});
 });

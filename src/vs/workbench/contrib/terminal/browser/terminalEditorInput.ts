@@ -183,7 +183,7 @@ export class TerminalEditorInput extends EditorInput implements IEditorCloseHand
 
 			// Don't touch processes if the shutdown was a result of reload as they will be reattached
 			const shouldPersistTerminals = this._configurationService.getValue<boolean>(TerminalSettingId.EnablePersistentSessions) && e.reason === ShutdownReason.RELOAD;
-			if (shouldPersistTerminals) {
+			if (shouldPersistTerminals && instance.shouldPersist) {
 				instance.detachProcessAndDispose(TerminalExitReason.Shutdown);
 			} else {
 				instance.dispose(TerminalExitReason.Shutdown);

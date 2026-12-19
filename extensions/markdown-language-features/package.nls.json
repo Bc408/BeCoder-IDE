@@ -1,81 +1,21 @@
 {
-	"markdown.experimental.richLinks.enabled.title": "Rich Links (Experimental)",
-	"markdown.links.openLocation.title": "Open Links In",
-	"settings.enum.currentGroup": "Current Editor Group",
-	"settings.enum.beside": "Editor Group to the Right",
-	"markdown.suggest.paths.enabled.title": "Path Suggestions",
-	"markdown.suggest.paths.includeWorkspaceHeaderCompletions.title": "Workspace Heading Suggestions",
-	"settings.enum.never": "Never",
-	"settings.enum.onDoubleHash": "After ##",
-	"settings.enum.onSingleOrDoubleHash": "After # or ##",
-	"markdown.editor.drop.enabled.title": "Insert Links When Dropping Files",
-	"settings.enum.always": "Always",
-	"settings.enum.smart": "Smart",
-	"markdown.editor.drop.copyIntoWorkspace.title": "Copy Dropped Files into Workspace",
-	"settings.enum.mediaFiles": "Media Files",
-	"markdown.editor.filePaste.enabled.title": "Insert Links When Pasting Files",
-	"markdown.editor.filePaste.copyIntoWorkspace.title": "Copy Pasted Files into Workspace",
-	"markdown.editor.filePaste.videoSnippet.title": "Video Snippet",
-	"markdown.editor.filePaste.audioSnippet.title": "Audio Snippet",
-	"markdown.editor.pasteUrlAsFormattedLink.enabled.title": "Paste URLs as Formatted Links",
-	"settings.enum.smartWithSelection": "Smart with Selection",
-	"markdown.editor.updateLinksOnPaste.enabled.title": "Update Links When Pasting",
-	"markdown.updateLinksOnFileMove.enabled.title": "Update Links When Moving Files",
-	"settings.enum.prompt": "Prompt",
-	"markdown.updateLinksOnFileMove.include.title": "File Patterns for Link Updates",
-	"markdown.updateLinksOnFileMove.enableForDirectories.title": "Update Links When Moving Directories",
-	"markdown.occurrencesHighlight.enabled.title": "Highlight Link Occurrences",
-	"markdown.copyFiles.destination.title": "Copied File Destinations",
-	"markdown.copyFiles.overwriteBehavior.title": "Copied File Overwrite Behavior",
-	"settings.enum.nameIncrementally": "Increment File Name",
-	"settings.enum.overwrite": "Overwrite",
-	"markdown.preferredMdPathExtensionStyle.title": "Markdown Link File Extensions",
-	"settings.enum.auto": "Automatic",
-	"settings.enum.includeExtension": "Include .md Extension",
-	"settings.enum.removeExtension": "Remove .md Extension",
-	"markdown.validate.enabled.title": "Enable Validation",
-	"markdown.validate.referenceLinks.enabled.title": "Validate Reference Links",
-	"settings.enum.ignore": "Ignore",
-	"settings.enum.warning": "Warning",
-	"settings.enum.error": "Error",
-	"markdown.validate.fragmentLinks.enabled.title": "Validate Heading Links",
-	"markdown.validate.fileLinks.enabled.title": "Validate File Links",
-	"markdown.validate.fileLinks.markdownFragmentLinks.title": "Validate Headings in Other Files",
-	"settings.enum.inherit": "Inherit",
-	"markdown.validate.ignoredLinks.title": "Ignored Links",
-	"markdown.validate.unusedLinkDefinitions.enabled.title": "Validate Unused Link Definitions",
-	"settings.enum.hint": "Hint",
-	"markdown.validate.duplicateLinkDefinitions.enabled.title": "Validate Duplicate Link Definitions",
-	"markdown.styles.title": "Preview Style Sheets",
-	"markdown.preview.breaks.title": "Render Paragraph Line Breaks",
-	"markdown.preview.linkify.title": "Automatically Convert URLs to Links",
-	"markdown.preview.typographer.title": "Typographic Substitutions",
-	"markdown.preview.fontFamily.title": "Preview Font Family",
-	"markdown.preview.fontSize.title": "Preview Font Size",
-	"markdown.preview.lineHeight.title": "Preview Line Height",
-	"markdown.preview.scrollPreviewWithEditor.title": "Scroll Preview with Editor",
-	"markdown.preview.markEditorSelection.title": "Show Editor Selection in Preview",
-	"markdown.preview.scrollEditorWithPreview.title": "Scroll Editor with Preview",
-	"markdown.preview.doubleClickToSwitchToEditor.title": "Double Click to Switch to Editor",
-	"markdown.preview.openMarkdownLinks.title": "Open Markdown Links In",
-	"settings.enum.inPreview": "In Preview",
-	"settings.enum.inEditor": "In Editor",
-	"markdown.preview.frontMatter.title": "Front Matter Display",
-	"settings.enum.hide": "Hide",
-	"settings.enum.codeBlock": "Code Block",
-	"settings.enum.table": "Table",
-	"markdown.trace.server.title": "Language Server Trace",
-	"settings.enum.off": "Off",
-	"settings.enum.messages": "Messages",
-	"settings.enum.verbose": "Verbose",
-	"markdown.server.log.title": "Language Server Log Level",
-	"settings.enum.debug": "Debug",
-	"settings.enum.trace": "Trace",
 	"displayName": "Markdown Language Features",
 	"description": "Provides rich language support for Markdown.",
+	"markdown.editor.rename": "Rename Symbol",
+	"markdown.editor.triggerSuggest": "Trigger Suggest",
+	"markdown.editor.zoomIn": "Zoom In",
+	"markdown.editor.zoomOut": "Zoom Out",
+	"markdown.editor.resetZoom": "Reset Zoom",
 	"configuration.preview": "Preview",
 	"configuration.editor": "Language Features",
+	"configuration.markdown.editor.highlightActiveBlock": "Controls whether the active block in the rich Markdown editor is highlighted. Does not affect source markers or editing behavior.",
+	"configuration.markdown.editor.zoom": "Controls the default zoom percentage (25–400) for the rich Markdown editor.",
+	"configuration.markdown.editor.initialMode": "Controls whether the Markdown Editor opens files in read or edit mode until you switch modes yourself. After that, the editor remembers your last mode. Empty and untitled files always open in edit mode.",
+	"configuration.markdown.editor.initialMode.read": "Open files in read mode.",
+	"configuration.markdown.editor.initialMode.edit": "Open files in edit mode.",
+	"configuration.markdown.editor.renderWhitespace": "Controls whether the rich Markdown editor shows space and tab indicators where Markdown syntax is revealed.",
 	"configuration.markdown.experimental.richLinks.enabled": "Controls whether supported links in the Markdown editor are rendered as rich links with live metadata. Enabling this may make authenticated requests to services such as GitHub.",
+	"configuration.markdown.editor.quickSuggestions": "Controls whether typing automatically requests suggestions in the rich Markdown editor. Also requires `#editor.quickSuggestions#` to be enabled for Markdown. Does not affect manually invoking Trigger Suggest or suggestions in the Markdown code editor.",
 	"configuration.validation": "Validation",
 	"configuration.advanced": "Advanced",
 	"markdown.copyImage.title": "Copy Image",
@@ -85,9 +25,9 @@
 	"markdown.preview.linkify": "Convert URL-like text to links in the Markdown preview.",
 	"markdown.preview.typographer": "Enable some language-neutral replacement and quotes beautification in the Markdown preview.",
 	"markdown.preview.doubleClickToSwitchToEditor.desc": "Double-click in the Markdown preview to switch to the editor.",
-	"markdown.preview.fontFamily.desc": "Controls the font family used in the Markdown preview.",
-	"markdown.preview.fontSize.desc": "Controls the font size in pixels used in the Markdown preview.",
-	"markdown.preview.lineHeight.desc": "Controls the line height used in the Markdown preview. This number is relative to the font size.",
+	"markdown.preview.fontFamily.desc": "Controls the font family used in the Markdown preview and Markdown editor.",
+	"markdown.preview.fontSize.desc": "Controls the font size in pixels used in the Markdown preview and Markdown editor.",
+	"markdown.preview.lineHeight.desc": "Controls the line height used in the Markdown preview and Markdown editor. This number is relative to the font size.",
 	"markdown.preview.markEditorSelection.desc": "Mark the current editor selection in the Markdown preview.",
 	"markdown.preview.scrollEditorWithPreview.desc": "When a Markdown preview is scrolled, update the view of the editor.",
 	"markdown.preview.scrollPreviewWithEditor.desc": "When a Markdown editor is scrolled, update the view of the preview.",
@@ -439,7 +379,7 @@
 		"$generated": true
 	},
 	"markdown.editor.toggleLocked.title": {
-		"message": "Toggle Editing/Locked Mode",
+		"message": "Toggle Markdown Read-only",
 		"comment": [
 			"Generated from @vscode/markdown-editor/commands. Do not edit manually."
 		],
@@ -500,5 +440,161 @@
 			"Generated from @vscode/markdown-editor/commands. Do not edit manually."
 		],
 		"$generated": true
-	}
+	},
+	"markdown.editor.insertTable.title": {
+		"message": "Insert Table",
+		"comment": [
+			"Generated from @vscode/markdown-editor/commands. Do not edit manually."
+		],
+		"$generated": true
+	},
+	"markdown.editor.table.insertRowAbove.title": {
+		"message": "Table: Insert Row Above",
+		"comment": [
+			"Generated from @vscode/markdown-editor/commands. Do not edit manually."
+		],
+		"$generated": true
+	},
+	"markdown.editor.table.insertRowBelow.title": {
+		"message": "Table: Insert Row Below",
+		"comment": [
+			"Generated from @vscode/markdown-editor/commands. Do not edit manually."
+		],
+		"$generated": true
+	},
+	"markdown.editor.table.deleteRow.title": {
+		"message": "Table: Delete Row",
+		"comment": [
+			"Generated from @vscode/markdown-editor/commands. Do not edit manually."
+		],
+		"$generated": true
+	},
+	"markdown.editor.table.insertColumnLeft.title": {
+		"message": "Table: Insert Column Left",
+		"comment": [
+			"Generated from @vscode/markdown-editor/commands. Do not edit manually."
+		],
+		"$generated": true
+	},
+	"markdown.editor.table.insertColumnRight.title": {
+		"message": "Table: Insert Column Right",
+		"comment": [
+			"Generated from @vscode/markdown-editor/commands. Do not edit manually."
+		],
+		"$generated": true
+	},
+	"markdown.editor.table.deleteColumn.title": {
+		"message": "Table: Delete Column",
+		"comment": [
+			"Generated from @vscode/markdown-editor/commands. Do not edit manually."
+		],
+		"$generated": true
+	},
+	"markdown.editor.table.alignColumnLeft.title": {
+		"message": "Table: Align Column Left",
+		"comment": [
+			"Generated from @vscode/markdown-editor/commands. Do not edit manually."
+		],
+		"$generated": true
+	},
+	"markdown.editor.table.alignColumnCenter.title": {
+		"message": "Table: Align Column Center",
+		"comment": [
+			"Generated from @vscode/markdown-editor/commands. Do not edit manually."
+		],
+		"$generated": true
+	},
+	"markdown.editor.table.alignColumnRight.title": {
+		"message": "Table: Align Column Right",
+		"comment": [
+			"Generated from @vscode/markdown-editor/commands. Do not edit manually."
+		],
+		"$generated": true
+	},
+	"markdown.editor.table.alignColumnNone.title": {
+		"message": "Table: Remove Column Alignment",
+		"comment": [
+			"Generated from @vscode/markdown-editor/commands. Do not edit manually."
+		],
+		"$generated": true
+	},
+	"markdown.experimental.richLinks.enabled.title": "Rich Links (Experimental)",
+	"markdown.links.openLocation.title": "Open Links In",
+	"settings.enum.currentGroup": "Current Editor Group",
+	"settings.enum.beside": "Editor Group to the Right",
+	"markdown.suggest.paths.enabled.title": "Path Suggestions",
+	"markdown.suggest.paths.includeWorkspaceHeaderCompletions.title": "Workspace Heading Suggestions",
+	"settings.enum.never": "Never",
+	"settings.enum.onDoubleHash": "After ##",
+	"settings.enum.onSingleOrDoubleHash": "After # or ##",
+	"markdown.editor.drop.enabled.title": "Insert Links When Dropping Files",
+	"settings.enum.always": "Always",
+	"settings.enum.smart": "Smart",
+	"markdown.editor.drop.copyIntoWorkspace.title": "Copy Dropped Files into Workspace",
+	"settings.enum.mediaFiles": "Media Files",
+	"markdown.editor.filePaste.enabled.title": "Insert Links When Pasting Files",
+	"markdown.editor.filePaste.copyIntoWorkspace.title": "Copy Pasted Files into Workspace",
+	"markdown.editor.filePaste.videoSnippet.title": "Video Snippet",
+	"markdown.editor.filePaste.audioSnippet.title": "Audio Snippet",
+	"markdown.editor.pasteUrlAsFormattedLink.enabled.title": "Paste URLs as Formatted Links",
+	"settings.enum.smartWithSelection": "Smart with Selection",
+	"markdown.editor.updateLinksOnPaste.enabled.title": "Update Links When Pasting",
+	"markdown.updateLinksOnFileMove.enabled.title": "Update Links When Moving Files",
+	"settings.enum.prompt": "Prompt",
+	"markdown.updateLinksOnFileMove.include.title": "File Patterns for Link Updates",
+	"markdown.updateLinksOnFileMove.enableForDirectories.title": "Update Links When Moving Directories",
+	"markdown.occurrencesHighlight.enabled.title": "Highlight Link Occurrences",
+	"markdown.copyFiles.destination.title": "Copied File Destinations",
+	"markdown.copyFiles.overwriteBehavior.title": "Copied File Overwrite Behavior",
+	"settings.enum.nameIncrementally": "Increment File Name",
+	"settings.enum.overwrite": "Overwrite",
+	"markdown.preferredMdPathExtensionStyle.title": "Markdown Link File Extensions",
+	"settings.enum.auto": "Automatic",
+	"settings.enum.includeExtension": "Include .md Extension",
+	"settings.enum.removeExtension": "Remove .md Extension",
+	"markdown.validate.enabled.title": "Enable Validation",
+	"markdown.validate.referenceLinks.enabled.title": "Validate Reference Links",
+	"settings.enum.ignore": "Ignore",
+	"settings.enum.warning": "Warning",
+	"settings.enum.error": "Error",
+	"markdown.validate.fragmentLinks.enabled.title": "Validate Heading Links",
+	"markdown.validate.fileLinks.enabled.title": "Validate File Links",
+	"markdown.validate.fileLinks.markdownFragmentLinks.title": "Validate Headings in Other Files",
+	"settings.enum.inherit": "Inherit",
+	"markdown.validate.ignoredLinks.title": "Ignored Links",
+	"markdown.validate.unusedLinkDefinitions.enabled.title": "Validate Unused Link Definitions",
+	"settings.enum.hint": "Hint",
+	"markdown.validate.duplicateLinkDefinitions.enabled.title": "Validate Duplicate Link Definitions",
+	"markdown.styles.title": "Preview Style Sheets",
+	"markdown.preview.breaks.title": "Render Paragraph Line Breaks",
+	"markdown.preview.linkify.title": "Automatically Convert URLs to Links",
+	"markdown.preview.typographer.title": "Typographic Substitutions",
+	"markdown.preview.fontFamily.title": "Preview Font Family",
+	"markdown.preview.fontSize.title": "Preview Font Size",
+	"markdown.preview.lineHeight.title": "Preview Line Height",
+	"markdown.preview.scrollPreviewWithEditor.title": "Scroll Preview with Editor",
+	"markdown.preview.markEditorSelection.title": "Show Editor Selection in Preview",
+	"markdown.preview.scrollEditorWithPreview.title": "Scroll Editor with Preview",
+	"markdown.preview.doubleClickToSwitchToEditor.title": "Double Click to Switch to Editor",
+	"markdown.preview.openMarkdownLinks.title": "Open Markdown Links In",
+	"settings.enum.inPreview": "In Preview",
+	"settings.enum.inEditor": "In Editor",
+	"markdown.preview.frontMatter.title": "Front Matter Display",
+	"settings.enum.hide": "Hide",
+	"settings.enum.codeBlock": "Code Block",
+	"settings.enum.table": "Table",
+	"markdown.trace.server.title": "Language Server Trace",
+	"settings.enum.off": "Off",
+	"settings.enum.messages": "Messages",
+	"settings.enum.verbose": "Verbose",
+	"markdown.server.log.title": "Language Server Log Level",
+	"settings.enum.debug": "Debug",
+	"settings.enum.trace": "Trace",
+	"settings.enum.read": "Read",
+	"settings.enum.edit": "Edit",
+	"markdown.editor.highlightActiveBlock.title": "Highlight Active Block",
+	"markdown.editor.zoom.title": "Zoom",
+	"markdown.editor.initialMode.title": "Initial Mode",
+	"markdown.editor.renderWhitespace.title": "Render Whitespace",
+	"markdown.editor.quickSuggestions.title": "Quick Suggestions"
 }

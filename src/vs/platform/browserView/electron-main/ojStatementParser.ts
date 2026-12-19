@@ -27,7 +27,7 @@ function offlineSession(): Electron.Session {
 export async function parseOjStatement(problem: ProblemRef, html: string, bundles: OjStatementBundles, signal: AbortSignal): Promise<ProblemDocument> {
 	signal.throwIfAborted(); assertOjStatementTarget(problem);
 	if (Buffer.byteLength(html) > 8 * 1024 * 1024) { throw new Error('oj-connect-response-too-large'); }
-	const view = new WebContentsView({ webPreferences: { session: offlineSession(), sandbox: true, nodeIntegration: false, contextIsolation: true, webviewTag: false, webSecurity: true, backgroundThrottling: false } }), contents = view.webContents;
+	const view = new WebContentsView({ webPreferences: { session: offlineSession(), sandbox: true, nodeIntegration: false, contextIsolation: true, webviewTag: false, webSecurity: true, disableDialogs: true, backgroundThrottling: false } }), contents = view.webContents;
 	contents.setWindowOpenHandler(() => ({ action: 'deny' }));
 	const navigate = (event: Electron.Event, url: string) => { if (url !== shell) { event.preventDefault(); } };
 	contents.on('will-navigate', navigate); contents.on('will-redirect', navigate);

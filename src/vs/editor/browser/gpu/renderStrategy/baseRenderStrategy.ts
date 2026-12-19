@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { ViewEventHandler } from '../../../common/viewEventHandler.js';
 import type { ViewportData } from '../../../common/viewLayout/viewLinesViewportData.js';
 import type { ViewContext } from '../../../common/viewModel/viewContext.js';
@@ -28,6 +29,7 @@ export abstract class BaseRenderStrategy extends ViewEventHandler implements IGp
 		super();
 
 		this._context.addEventHandler(this);
+		this._register(toDisposable(() => this._context.removeEventHandler(this)));
 	}
 
 	abstract reset(): void;

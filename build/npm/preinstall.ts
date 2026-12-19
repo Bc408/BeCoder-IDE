@@ -63,7 +63,7 @@ if (process.platform === 'win32') {
 	if (!hasSupportedVisualStudioVersion()) {
 		console.error('\x1b[1;31m*** Invalid C/C++ Compiler Toolchain. Please check https://github.com/microsoft/vscode/wiki/How-to-Contribute#prerequisites.\x1b[0;0m');
 		console.error('\x1b[1;31m*** If you have Visual Studio installed in a custom location, you can specify it via the environment variable:\x1b[0;0m');
-		console.error('\x1b[1;31m*** set vs2022_install=<path> (or vs2019_install for older versions)\x1b[0;0m');
+		console.error('\x1b[1;31m*** set vs2026_install=<path> (or vs2022_install / vs2019_install for older versions)\x1b[0;0m');
 		throw new Error();
 	}
 }
@@ -78,14 +78,19 @@ if (process.arch !== os.arch()) {
 function hasSupportedVisualStudioVersion() {
 	// Translated over from
 	// https://source.chromium.org/chromium/chromium/src/+/master:build/vs_toolchain.py;l=140-175
-	const supportedVersions = ['2022', '2019'];
+	// Visual Studio 2026 installs into a folder named after its major version instead of its year.
+	const supportedVersions = [
+		{ year: '2026', folder: '18' },
+		{ year: '2022', folder: '2022' },
+		{ year: '2019', folder: '2019' },
+	];
 
 	const availableVersions = [];
-	for (const version of supportedVersions) {
+	for (const { year, folder } of supportedVersions) {
 		// Check environment variable first (explicit override)
-		let vsPath = process.env[`vs${version}_install`];
+		let vsPath = process.env[`vs${year}_install`];
 		if (vsPath && fs.existsSync(vsPath)) {
-			availableVersions.push(version);
+			availableVersions.push(year);
 			break;
 		}
 
@@ -95,17 +100,17 @@ function hasSupportedVisualStudioVersion() {
 
 		const vsTypes = ['Enterprise', 'Professional', 'Community', 'Preview', 'BuildTools', 'IntPreview'];
 		if (programFiles64Path) {
-			vsPath = `${programFiles64Path}/Microsoft Visual Studio/${version}`;
+			vsPath = `${programFiles64Path}/Microsoft Visual Studio/${folder}`;
 			if (vsTypes.some(vsType => fs.existsSync(path.join(vsPath!, vsType)))) {
-				availableVersions.push(version);
+				availableVersions.push(year);
 				break;
 			}
 		}
 
 		if (programFiles86Path) {
-			vsPath = `${programFiles86Path}/Microsoft Visual Studio/${version}`;
+			vsPath = `${programFiles86Path}/Microsoft Visual Studio/${folder}`;
 			if (vsTypes.some(vsType => fs.existsSync(path.join(vsPath!, vsType)))) {
-				availableVersions.push(version);
+				availableVersions.push(year);
 				break;
 			}
 		}
@@ -155,9 +160,11 @@ function installHeaders() {
 	// the downloaded Electron headers. This is used to work around upstream issues:
 	//   - v8-source-location.h: remove dependency on std::source_location (GCC 11+ requirement)
 	//     Refs https://chromium-review.googlesource.com/c/v8/v8/+/6879784
-	if (local !== undefined) {
-		const localHeaderPath = getLocalHeaderPath(local.target);
-		if (localHeaderPath && fs.existsSync(localHeaderPath)) {
+	// MSVC uses the original V8 headers on both fresh and cached Windows installations.
+	if (local !== undefined && process.platform === 'linux') {
+		// Only patch the headers installed by this checkout, never the shared user cache.
+		const localHeaderPath = path.join(nodeGypDevDir, local.target, 'include', 'node');
+		if (fs.existsSync(localHeaderPath)) {
 			copyCustomHeaders(path.join(import.meta.dirname, 'gyp', 'custom-headers'), localHeaderPath);
 		}
 	}
@@ -175,19 +182,6 @@ function copyCustomHeaders(sourceDir: string, targetDir: string): void {
 			fs.copyFileSync(sourcePath, targetPath);
 		}
 	}
-}
-
-function getLocalHeaderPath(target: string): string | undefined {
-	if (process.platform === 'win32') {
-		const localAppData = process.env.LOCALAPPDATA;
-		if (!localAppData) {
-			return undefined;
-		}
-		return path.join(localAppData, 'node-gyp', 'Cache', target, 'include', 'node');
-	}
-	const homedir = os.homedir();
-	const cachePath = process.env.XDG_CACHE_HOME || path.join(homedir, '.cache');
-	return path.join(cachePath, 'node-gyp', target, 'include', 'node');
 }
 
 function getHeaderInfo(rcFile: string): { disturl: string; target: string } | undefined {

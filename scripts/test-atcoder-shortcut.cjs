@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 // Same-version Electron, intercepted private session. No live account or OJ traffic.
-// eslint-disable-next-line local/code-no-new-javascript-files -- Standalone Electron integration fixture.
+// Standalone Electron integration fixture.
 const { app, BrowserWindow, session } = require('electron');
 const path = require('path');
 const assert = require('assert/strict');

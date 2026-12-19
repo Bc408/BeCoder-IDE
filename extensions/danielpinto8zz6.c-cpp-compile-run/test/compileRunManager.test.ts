@@ -120,6 +120,35 @@ suite('BC terminal profile lifecycle', () => {
 		}
 	});
 
+	test('a stopped request finishing late cannot release a new request in the same BC terminal', async t => {
+		const manager = createManager();
+		t.after(() => manager.dispose());
+		const terminal = profileTerminal(manager);
+		open(terminal);
+		const owner = manager as unknown as {
+			activeRequest: object | undefined;
+			beginRequest(terminal: InstanceType<typeof BcTerminal>): object | undefined;
+			finishRequest(request: object): void;
+			cancelActive(terminal: InstanceType<typeof BcTerminal>): Promise<void>;
+		};
+		const finishes = t.mock.method(terminal, 'finishCommand');
+		const first = owner.beginRequest(terminal);
+		assert.ok(first);
+		const finishFirst = () => owner.finishRequest(first);
+		await owner.cancelActive(terminal);
+		assert.strictEqual(owner.beginRequest(terminal), undefined);
+		finishFirst();
+		const second = owner.beginRequest(terminal);
+		assert.ok(second);
+		finishFirst();
+		assert.strictEqual(owner.activeRequest, second);
+		assert.strictEqual(owner.beginRequest(terminal), undefined);
+		assert.strictEqual(finishes.mock.callCount(), 1);
+		owner.finishRequest(second);
+		assert.strictEqual(finishes.mock.callCount(), 2);
+		assert.strictEqual(owner.activeRequest, undefined);
+	});
+
 	test('rejects input from another BC while one terminal owns the active request', () => {
 		warnings.length = 0;
 		const manager = createManager();

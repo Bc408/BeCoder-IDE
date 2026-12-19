@@ -201,6 +201,7 @@ export class NotificationService extends Disposable implements INotificationServ
 			// If the user already picked to not show the notification
 			// again, we return with a no-op notification here
 			if (this.storageService.getBoolean(id, scope)) {
+				toDispose.dispose();
 				return new NoOpNotification();
 			}
 

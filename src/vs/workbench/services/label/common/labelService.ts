@@ -604,6 +604,11 @@ export class LabelService extends Disposable implements ILabelService {
 			label = formatting.authorityPrefix + label;
 		}
 
+		// A virtual file system can use POSIX file names even on a Windows host.
+		// In that case a backslash is part of the name, not a path separator.
+		if (resource.scheme !== Schemas.file && formatting.separator === posix.sep) {
+			return label;
+		}
 		return this.adjustPathSeparators(label, formatting.separator);
 	}
 

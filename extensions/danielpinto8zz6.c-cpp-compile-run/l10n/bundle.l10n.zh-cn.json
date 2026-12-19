@@ -8,6 +8,8 @@
 	"Source file was not found: {0}": "找不到源文件：{0}",
 	"Source path is not an ordinary file: {0}": "源码路径不是普通文件：{0}",
 	"BC accepts only run <source>, run <source> -WithInput, clear, and help. Use native PowerShell for system commands.": "BC 面板仅支持 run <source>、run <source> -WithInput、clear 和 help。系统命令请使用原生 PowerShell。",
+	"BeCoder Runner panel was closed before the request started.": "请求开始前，BeCoder Runner 面板已关闭。",
+	"BeCoder Runner could not start the command.": "BeCoder Runner 无法启动命令。",
 	"BeCoder Runner is busy. Cancel the active request or wait for it to finish.": "BeCoder Runner 正忙，请取消当前请求或等待其完成。",
 	"Beacon could not save this run evidence. Program execution is unaffected.": "Beacon 未能保存本次运行证据，程序运行不受影响。",
 	"This run record exceeds 32 KB and was not saved to Beacon context. Program execution is unaffected.": "本次运行记录超过32 KB，未保存到Beacon上下文，程序运行不受影响。",

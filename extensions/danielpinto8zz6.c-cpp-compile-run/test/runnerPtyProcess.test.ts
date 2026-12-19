@@ -27,6 +27,10 @@ class FakePty {
 		return { dispose: () => this.exitListeners.splice(this.exitListeners.indexOf(listener), 1) };
 	}
 
+	captureListeners() {
+		return { data: this.dataListeners[0], exit: this.exitListeners[0] };
+	}
+
 	write(data: string): void { this.writes.push(data); }
 	resize(cols: number, rows: number): void { this.resizes.push([cols, rows]); }
 	kill(): void { this.killCount++; }
@@ -66,64 +70,138 @@ test('does not hide other resize failures in a live console', () => {
 	finally { runner.dispose(); }
 });
 
-test('releases queued operations when ConPTY connects before producing output', { skip: process.platform !== 'win32' }, () => {
-	class SilentConpty extends FakePty {
-		readonly _socket = new EventEmitter();
-		_isReady = false;
-		_deferreds: Array<{ run(): void }> = [];
+class SilentConpty extends FakePty {
+	readonly _socket = new EventEmitter();
+	_isReady = false;
+	_deferreds: Array<{ run(): void }> = [];
+	readonly worker = {
+		_isDisposed: false,
+		disposals: 0,
+		dispose() { this._isDisposed = true; this.disposals++; }
+	};
+	readonly _agent = { _conoutSocketWorker: this.worker, exitCode: undefined as number | undefined };
 
-		override write(data: string): void {
-			if (this._isReady) {
-				super.write(data);
-			} else {
-				this._deferreds.push({ run: () => this.write(data) });
-			}
-		}
-
-		override resize(cols: number, rows: number): void {
-			if (this._isReady) {
-				super.resize(cols, rows);
-			} else {
-				this._deferreds.push({ run: () => this.resize(cols, rows) });
-			}
-		}
-
-		override kill(): void {
-			if (this._isReady) {
-				super.kill();
-			} else {
-				this._deferreds.push({ run: () => this.kill() });
-			}
+	private defer(operation: () => void): void {
+		if (this._isReady) {
+			operation();
+		} else {
+			this._deferreds.push({ run: operation });
 		}
 	}
 
-	const fake = new SilentConpty();
+	override write(data: string): void { this.defer(() => super.write(data)); }
+	override resize(cols: number, rows: number): void { this.defer(() => super.resize(cols, rows)); }
+	override kill(): void { this.defer(() => super.kill()); }
+}
+
+const windowsOnly = { skip: process.platform !== 'win32' };
+const options = { file: 'program.exe', args: [], cwd: '.', env: {}, cols: 80, rows: 24 } as const;
+
+function silentSession(fake: SilentConpty, onExit: (code: number) => void) {
 	const ptyModule: typeof import('node-pty') = require('node-pty');
 	const mockedSpawn = mock.method(ptyModule, 'spawn', () => fake as unknown as IPty);
-	let runner: RunnerPtyProcess | undefined;
 	try {
-		runner = new RunnerPtyProcess({ file: 'program.exe', args: [], cwd: '.', env: {}, cols: 80, rows: 24 }, {
+		return new RunnerPtyProcess(options, {
 			onData: () => assert.fail('This program has not produced output'),
-			onExit: () => undefined
+			onExit: exit => onExit(exit.exitCode)
 		});
-		assert.strictEqual(runner.write('input\n'), true);
-		assert.strictEqual(runner.resize(100, 30), true);
-		assert.strictEqual(runner.kill(), true);
-		assert.deepStrictEqual(fake.writes, []);
-		assert.deepStrictEqual(fake.resizes, []);
-		assert.strictEqual(fake.killCount, 0);
-		assert.strictEqual(fake._deferreds.length, 3);
-
-		fake._socket.emit('ready_datapipe');
-		fake._socket.emit('ready_datapipe');
-		assert.deepStrictEqual(fake.writes, ['input\n']);
-		assert.deepStrictEqual(fake.resizes, [[100, 30]]);
-		assert.strictEqual(fake.killCount, 1);
-		assert.deepStrictEqual(fake._deferreds, []);
 	} finally {
-		runner?.dispose();
 		mockedSpawn.mock.restore();
 	}
+}
+
+test('an unreviewed node-pty version is rejected before Windows spawns a process', windowsOnly, () => {
+	const manifest: { version: string } = require('node-pty/package.json');
+	const installedVersion = manifest.version;
+	try {
+		manifest.version = '0.0.0-unreviewed';
+		assert.throws(() => silentSession(new SilentConpty(), () => undefined), /ConPTY compatibility/);
+	} finally {
+		manifest.version = installedVersion;
+	}
+});
+
+test('releases queued operations when ConPTY connects before producing output', windowsOnly, t => {
+	const fake = new SilentConpty();
+	const runner = silentSession(fake, () => undefined);
+	t.after(() => runner.dispose());
+	assert.strictEqual(runner.write('张三\r'), true);
+	assert.strictEqual(runner.resize(100, 30), true);
+	assert.strictEqual(runner.kill(), true);
+	assert.deepStrictEqual(fake.writes, []);
+	assert.deepStrictEqual(fake.resizes, []);
+	assert.strictEqual(fake.killCount, 0);
+
+	fake._socket.emit('ready_datapipe');
+	fake._socket.emit('ready_datapipe');
+	assert.deepStrictEqual(fake.writes, ['张三\r']);
+	assert.deepStrictEqual(fake.resizes, [[100, 30]]);
+	assert.strictEqual(fake.killCount, 1);
+	assert.deepStrictEqual(fake._deferreds, []);
+});
+
+test('a failed Windows connection retires pending operations without disposing the worker twice', windowsOnly, t => {
+	const fake = new SilentConpty();
+	const exits: number[] = [];
+	const runner = silentSession(fake, code => exits.push(code));
+	t.after(() => runner.dispose());
+	runner.write('stale\r');
+	runner.resize(100, 30);
+	// The agent owns startup failure cleanup and emits exit before the destroyed socket closes.
+	fake._agent.exitCode = -1;
+	fake.worker.dispose();
+	fake.emitExit(-1);
+	fake.emitExit(0);
+	runner.dispose();
+	fake._socket.emit('close');
+	fake._socket.emit('ready_datapipe');
+	assert.deepStrictEqual(exits, [-1]);
+	assert.deepStrictEqual(fake.writes, []);
+	assert.deepStrictEqual(fake.resizes, []);
+	assert.deepStrictEqual(fake._deferreds, []);
+	assert.strictEqual(fake.worker.disposals, 1);
+});
+
+test('disposing before the data pipe connects still kills the silent process and releases its worker', windowsOnly, () => {
+	const fake = new SilentConpty();
+	const runner = silentSession(fake, () => assert.fail('disposed session received an exit'));
+	runner.dispose();
+	fake._socket.emit('ready_datapipe');
+	fake._socket.emit('close');
+	fake.emitExit(1);
+	runner.dispose();
+	assert.strictEqual(fake.killCount, 1);
+	assert.strictEqual(fake.worker.disposals, 1);
+});
+
+test('an exited console cannot replay pending resize or input on a delayed pipe connection', windowsOnly, t => {
+	const fake = new SilentConpty();
+	const exits: number[] = [];
+	const runner = silentSession(fake, code => exits.push(code));
+	t.after(() => runner.dispose());
+	runner.write('too late\r');
+	runner.resize(100, 30);
+	fake._agent.exitCode = 7;
+	fake._socket.emit('ready_datapipe');
+	fake._socket.emit('close');
+	fake.emitExit(7);
+	runner.dispose();
+	assert.deepStrictEqual(exits, [7]);
+	assert.deepStrictEqual(fake.writes, []);
+	assert.deepStrictEqual(fake.resizes, []);
+	assert.strictEqual(fake.killCount, 1);
+	assert.strictEqual(fake.worker.disposals, 1);
+});
+
+test('captured callbacks cannot deliver data or exit after disposal', () => {
+	const fake = new FakePty();
+	const runner = new RunnerPtyProcess(options, {
+		onData: () => assert.fail('late output'), onExit: () => assert.fail('late exit')
+	}, dependencies(fake));
+	const late = fake.captureListeners();
+	runner.dispose();
+	late.exit({ exitCode: 1 });
+	late.data('stale');
 });
 
 test('forwards one PTY data stream without reordering', () => {

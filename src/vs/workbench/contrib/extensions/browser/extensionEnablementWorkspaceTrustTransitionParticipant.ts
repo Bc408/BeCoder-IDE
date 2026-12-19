@@ -11,6 +11,9 @@ import { IWorkbenchExtensionEnablementService } from '../../../services/extensio
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 
 export class ExtensionEnablementWorkspaceTrustTransitionParticipant extends Disposable implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.extensionEnablementWorkspaceTrustTransitionParticipant';
+
 	constructor(
 		@IExtensionService extensionService: IExtensionService,
 		@IWorkbenchExtensionEnablementService extensionEnablementService: IWorkbenchExtensionEnablementService,

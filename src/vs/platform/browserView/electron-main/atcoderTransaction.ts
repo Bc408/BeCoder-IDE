@@ -15,7 +15,7 @@ import { checkAtCoderSourceResponse, decodeAtCoderHTML, extractAtCoderSourceHTML
 
 export interface AtCoderAttempt { id: string; taskURL: string; baseline: string; owner?: string; languageId: string; sourceHash: string }
 export interface AtCoderTransactionPorts {
-	view: Pick<BrowserView, 'owner' | 'getWebContentsView' | 'onDidClose' | 'onDidNavigate'>;
+	view: Pick<BrowserView, 'owner' | 'getWebContentsView' | 'onDidClose' | 'onDidNavigate' | 'dialogs'>;
 	requests: Map<string, AbortController>;
 	prepare(payload: IAtCoderSourcePayload): Promise<unknown>;
 	onAttempt?(attempt: AtCoderAttempt | undefined): void;
@@ -105,7 +105,13 @@ export async function runAtCoderTransaction(ports: AtCoderTransactionPorts, id: 
 	};
 	const controller = new AbortController();
 	ports.requests.set(id, controller);
-	const close = combinedDisposable(view.onDidClose(() => controller.abort()), view.onDidNavigate(() => controller.abort()));
+	const close = combinedDisposable(
+		view.onDidClose(() => controller.abort()),
+		view.onDidNavigate(() => controller.abort()),
+		view.dialogs.onDidChangeDialog(dialog => {
+			if (dialog) { controller.abort(new Error('atcoder-browser-verification-required')); }
+		})
+	);
 	let timedOut = false, attempted = false;
 	const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 120000);
 	let verificationTimer: ReturnType<typeof setTimeout> | undefined;
@@ -130,6 +136,7 @@ export async function runAtCoderTransaction(ports: AtCoderTransactionPorts, id: 
 	};
 	try {
 		contents.setBackgroundThrottling(false);
+		if (view.dialogs.pendingDialog) { throw new Error('atcoder-browser-verification-required'); }
 		trace('preparing');
 		const [history] = await Promise.all([readAtCoderHTML(contents.session, 'https://atcoder.jp/contests/' + task.contestId + '/submissions/me', controller.signal), interrupted(ports.prepare(payload), controller.signal)]);
 		const before = parseAtCoderRecords(history, task.contestId);

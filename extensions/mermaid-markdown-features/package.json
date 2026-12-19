@@ -189,8 +189,16 @@
     },
     "markdown.previewScripts": [
       {
-        "path": "./markdown-preview-out/index.js",
+        "path": "./webview-out/markdown-preview.js",
         "type": "module"
+      }
+    ],
+    "markdown.codeBlockEditorProviders": [
+      {
+        "id": "mermaid",
+        "selector": { "language": "mermaid" },
+        "source": { "kind": "exportApi", "apiVersion": 1 },
+        "contentType": "text"
       }
     ],
     "notebookRenderer": [
@@ -200,7 +208,7 @@
         "requiresMessaging": "optional",
         "entrypoint": {
           "extends": "vscode.markdown-it-renderer",
-          "path": "./notebook-out/index.js"
+          "path": "./webview-out/notebook.js"
         }
       }
     ],
@@ -223,7 +231,9 @@
     "@types/markdown-it": "^14.1.0",
     "@types/node": "24.x",
     "@types/vscode-notebook-renderer": "^1.72.0",
-    "@vscode/codicons": "^0.0.36"
+    "@vscode/codicons": "^0.0.36",
+    "@vscode/hubrpc": "0.0.2-54",
+    "zod": "4.4.3"
   },
   "dependencies": {
     "@iconify-json/logos": "^1.2.0",
@@ -231,10 +241,14 @@
     "@mermaid-js/layout-elk": "^0.2.0",
     "@mermaid-js/layout-tidy-tree": "^0.2.0",
     "@mermaid-js/mermaid-zenuml": "^0.2.0",
+    "@vscode/web-editors": "0.0.2-150",
     "dompurify": "^3.4.10",
     "mermaid": "^11.16.1"
   },
   "overrides": {
+    "@vscode/web-editors@0.0.2-150": {
+      "@vscode/hubrpc": "0.0.2-54"
+    },
     "lodash-es": "4.18.1"
   }
 }

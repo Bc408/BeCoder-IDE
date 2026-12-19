@@ -64,7 +64,7 @@ export function activateShared(
 		opener,
 		contributions,
 		logger,
-		href => linkPresentationService.openLink(href),
+		(href, fromResource) => linkPresentationService.openLink(href, fromResource),
 	);
 	context.subscriptions.push(markdownEditorProvider);
 	context.subscriptions.push(registerMarkdownEditorCommands(context, markdownEditorProvider));
@@ -100,6 +100,9 @@ function registerMarkdownEditorCommands(
 			}
 			return vscode.commands.registerCommand(commandId, () => provider.executeCommand(commandId));
 		});
+	for (const id of ['markdown.editor.rename', 'markdown.editor.triggerSuggest', 'markdown.editor.zoomIn', 'markdown.editor.zoomOut', 'markdown.editor.resetZoom']) {
+		registrations.push(vscode.commands.registerCommand(id, () => provider.executeCommand(id)));
+	}
 	return vscode.Disposable.from(...registrations);
 }
 

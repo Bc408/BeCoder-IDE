@@ -17,11 +17,18 @@ import { mark } from '../../../base/common/performance.js';
 import { extUri, extUriIgnorePathCase, IExtUri, isAbsolutePath } from '../../../base/common/resources.js';
 import { consumeStream, isReadableBufferedStream, isReadableStream, listenStream, newWriteableStream, peekReadable, peekStream, transform } from '../../../base/common/stream.js';
 import { URI } from '../../../base/common/uri.js';
+import { generateUuid } from '../../../base/common/uuid.js';
 import { localize } from '../../../nls.js';
-import { ensureFileSystemProviderError, etag, ETAG_DISABLED, FileChangesEvent, IFileDeleteOptions, FileOperation, FileOperationError, FileOperationEvent, FileOperationResult, FilePermission, FileSystemProviderCapabilities, FileSystemProviderErrorCode, FileType, hasFileAppendCapability, hasFileAtomicReadCapability, hasFileFolderCopyCapability, hasFileReadStreamCapability, hasOpenReadWriteCloseCapability, hasReadWriteCapability, ICreateFileOptions, IFileContent, IFileService, IFileStat, IFileStatWithMetadata, IFileStreamContent, IFileSystemProvider, IFileSystemProviderActivationEvent, IFileSystemProviderCapabilitiesChangeEvent, IFileSystemProviderRegistrationEvent, IFileSystemProviderWithFileAtomicReadCapability, IFileSystemProviderWithFileReadStreamCapability, IFileSystemProviderWithFileReadWriteCapability, IFileSystemProviderWithOpenReadWriteCloseCapability, IReadFileOptions, IReadFileStreamOptions, IResolveFileOptions, IFileStatResult, IFileStatResultWithMetadata, IResolveMetadataFileOptions, IStat, IFileStatWithPartialMetadata, IWatchOptions, IWriteFileOptions, NotModifiedSinceFileOperationError, toFileOperationResult, toFileSystemProviderErrorCode, hasFileCloneCapability, TooLargeFileOperationError, hasFileAtomicDeleteCapability, hasFileAtomicWriteCapability, IWatchOptionsWithCorrelation, IFileSystemWatcher, IWatchOptionsWithoutCorrelation, hasFileRealpathCapability } from './files.js';
+import { ensureFileSystemProviderError, etag, ETAG_DISABLED, FileChangesEvent, IFileDeleteOptions, FileOperation, FileOperationError, FileOperationEvent, FileOperationResult, FilePermission, FileSystemProviderCapabilities, FileSystemProviderErrorCode, FileType, hasFileAppendCapability, hasFileAtomicReadCapability, hasFileFolderCopyCapability, hasFileReadStreamCapability, hasOpenReadWriteCloseCapability, hasReadWriteCapability, ICreateFileOptions, IFileContent, IFileService, IFileStat, IFileStatWithMetadata, IFileStreamContent, IFileSystemProvider, IFileSystemProviderActivationEvent, IFileSystemProviderCapabilitiesChangeEvent, IFileSystemProviderRegistrationEvent, IFileSystemProviderWithFileAtomicReadCapability, IFileSystemProviderWithFileReadStreamCapability, IFileSystemProviderWithFileReadWriteCapability, IFileSystemProviderWithOpenReadWriteCloseCapability, IReadFileOptions, IReadFileStreamOptions, IResolveFileOptions, IFileStatResult, IFileStatResultWithMetadata, IResolveMetadataFileOptions, IStat, IFileStatWithPartialMetadata, IWatchOptions, IWriteFileOptions, NotModifiedSinceFileOperationError, toFileOperationResult, toFileSystemProviderErrorCode, hasFileCloneCapability, TooLargeFileOperationError, hasFileAtomicDeleteCapability, hasFileAtomicWriteCapability, IWatchOptionsWithCorrelation, IFileSystemWatcher, IWatchOptionsWithoutCorrelation, hasFileRealpathCapability, hasFileAtomicRenameCapability, IFileOverwriteOptions, IFileRealpathOptions } from './files.js';
 import { readFileIntoStream } from './io.js';
 import { ILogService } from '../../log/common/log.js';
-import { ErrorNoTelemetry } from '../../../base/common/errors.js';
+import { CancellationError, ErrorNoTelemetry } from '../../../base/common/errors.js';
+
+interface ICopiedEntry {
+	readonly source: URI;
+	readonly target: URI;
+	readonly stat: IStat;
+}
 
 export class FileService extends Disposable implements IFileService {
 
@@ -320,13 +327,14 @@ export class FileService extends Disposable implements IFileService {
 		return this.toFileStat(provider, resource, stat, undefined, true, () => false /* Do not resolve any children */);
 	}
 
-	async realpath(resource: URI): Promise<URI | undefined> {
+	async realpath(resource: URI, options?: IFileRealpathOptions): Promise<URI | undefined> {
 		const provider = await this.withProvider(resource);
 
 		if (hasFileRealpathCapability(provider)) {
-			const realpath = await provider.realpath(resource);
-
-			return resource.with({ path: realpath });
+			const realpath = await provider.realpath(resource, options);
+			// Disk providers return native paths, including Windows drive letters and UNC shares.
+			const resolved = URI.file(realpath);
+			return resource.with({ authority: resolved.authority || resource.authority, path: resolved.path });
 		}
 
 		return undefined;
@@ -372,7 +380,7 @@ export class FileService extends Disposable implements IFileService {
 		await this.doValidateCreateFile(resource, options);
 
 		// do write into file (this will create it too)
-		const fileStat = await this.writeFile(resource, bufferOrReadableOrStream);
+		const fileStat = await this.doWriteFile(resource, bufferOrReadableOrStream, undefined, !options?.overwrite);
 
 		// events
 		this._onDidRunOperation.fire(new FileOperationEvent(resource, FileOperation.CREATE, fileStat));
@@ -381,11 +389,18 @@ export class FileService extends Disposable implements IFileService {
 	}
 
 	async writeFile(resource: URI, bufferOrReadableOrStream: VSBuffer | VSBufferReadable | VSBufferReadableStream, options?: IWriteFileOptions): Promise<IFileStatWithMetadata> {
+		return this.doWriteFile(resource, bufferOrReadableOrStream, options, false);
+	}
+
+	private async doWriteFile(resource: URI, bufferOrReadableOrStream: VSBuffer | VSBufferReadable | VSBufferReadableStream, options: IWriteFileOptions | undefined, createOnly: boolean): Promise<IFileStatWithMetadata> {
 		const provider = this.throwIfFileSystemIsReadonly(await this.withWriteProvider(resource), resource);
 		const { providerExtUri } = this.getExtUri(provider);
 
+		// A replacing atomic write cannot implement create-if-absent. Keep the exclusive
+		// create constraint through the actual open, not just the earlier stat.
+		const exclusive = createOnly && !!(provider.capabilities & FileSystemProviderCapabilities.FileExclusiveCreate);
 		let writeFileOptions = options;
-		if (hasFileAtomicWriteCapability(provider) && !writeFileOptions?.atomic) {
+		if (!exclusive && hasFileAtomicWriteCapability(provider) && !writeFileOptions?.atomic) {
 			const enforcedAtomicWrite = provider.enforceAtomicWriteFile?.(resource);
 			if (enforcedAtomicWrite) {
 				writeFileOptions = { ...options, atomic: enforcedAtomicWrite };
@@ -416,17 +431,20 @@ export class FileService extends Disposable implements IFileService {
 				(hasReadWriteCapability(provider) && bufferOrReadableOrStreamOrBufferedStream instanceof VSBuffer) ||		// data is a full buffer already
 				(hasReadWriteCapability(provider) && hasFileAtomicWriteCapability(provider) && writeFileOptions?.atomic)	// atomic write forces unbuffered write if the provider supports it
 			) {
-				await this.doWriteUnbuffered(provider, resource, writeFileOptions, bufferOrReadableOrStreamOrBufferedStream);
+				await this.doWriteUnbuffered(provider, resource, writeFileOptions, bufferOrReadableOrStreamOrBufferedStream, exclusive);
 			}
 
 			// write file: buffered
 			else {
-				await this.doWriteBuffered(provider, resource, writeFileOptions, bufferOrReadableOrStreamOrBufferedStream instanceof VSBuffer ? bufferToReadable(bufferOrReadableOrStreamOrBufferedStream) : bufferOrReadableOrStreamOrBufferedStream);
+				await this.doWriteBuffered(provider, resource, writeFileOptions, bufferOrReadableOrStreamOrBufferedStream instanceof VSBuffer ? bufferToReadable(bufferOrReadableOrStreamOrBufferedStream) : bufferOrReadableOrStreamOrBufferedStream, exclusive);
 			}
 
 			// events
 			this._onDidRunOperation.fire(new FileOperationEvent(resource, FileOperation.WRITE));
 		} catch (error) {
+			if (exclusive && toFileSystemProviderErrorCode(error) === FileSystemProviderErrorCode.FileExists) {
+				throw new FileOperationError(localize('fileExists', "Unable to create file '{0}' that already exists when overwrite flag is not set", this.resourceForError(resource)), FileOperationResult.FILE_MODIFIED_SINCE, { overwrite: false });
+			}
 			throw new FileOperationError(localize('err.write', "Unable to write file '{0}' ({1})", this.resourceForError(resource), ensureFileSystemProviderError(error).toString()), toFileOperationResult(error), writeFileOptions);
 		}
 
@@ -626,7 +644,7 @@ export class FileService extends Disposable implements IFileService {
 				!(hasOpenReadWriteCloseCapability(provider) || hasFileReadStreamCapability(provider)) ||	// provider has no buffered capability
 				(hasReadWriteCapability(provider) && readFileOptions?.preferUnbuffered)								// unbuffered read is preferred
 			) {
-				fileStream = this.readFileUnbuffered(provider, resource, readFileOptions);
+				fileStream = this.readFileUnbuffered(provider, resource, cancellableSource.token, readFileOptions);
 			}
 
 			// read streamed (always prefer over primitive buffered read)
@@ -699,7 +717,7 @@ export class FileService extends Disposable implements IFileService {
 		return stream;
 	}
 
-	private readFileUnbuffered(provider: IFileSystemProviderWithFileReadWriteCapability | IFileSystemProviderWithFileAtomicReadCapability, resource: URI, options?: IReadFileOptions & IReadFileStreamOptions): VSBufferReadableStream {
+	private readFileUnbuffered(provider: IFileSystemProviderWithFileReadWriteCapability | IFileSystemProviderWithFileAtomicReadCapability, resource: URI, token: CancellationToken, options?: IReadFileOptions & IReadFileStreamOptions): VSBufferReadableStream {
 		const stream = newWriteableStream<VSBuffer>(data => VSBuffer.concat(data));
 
 		// Read the file into the stream async but do not wait for
@@ -708,9 +726,9 @@ export class FileService extends Disposable implements IFileService {
 			try {
 				let buffer: Uint8Array;
 				if (options?.atomic && hasFileAtomicReadCapability(provider)) {
-					buffer = await provider.readFile(resource, { atomic: true });
+					buffer = await provider.readFile(resource, { atomic: true }, token);
 				} else {
-					buffer = await provider.readFile(resource);
+					buffer = await provider.readFile(resource, undefined, token);
 				}
 
 				// respect position option
@@ -780,7 +798,15 @@ export class FileService extends Disposable implements IFileService {
 				const sourceProvider = mode === 'move' ? this.throwIfFileSystemIsReadonly(await this.withWriteProvider(source), source) : await this.withReadProvider(source);
 				const targetProvider = this.throwIfFileSystemIsReadonly(await this.withWriteProvider(target), target);
 
-				await this.doValidateMoveCopy(sourceProvider, source, targetProvider, target, mode, overwrite);
+				const transfer = sourceProvider !== targetProvider || (mode === 'copy' && !hasFileFolderCopyCapability(sourceProvider));
+				const { targetStat } = await this.doValidateMoveCopy(sourceProvider, source, targetProvider, target, mode, overwrite, transfer);
+				if (transfer) {
+					const sourceStat = await sourceProvider.stat(source);
+					if (mode === 'move') {
+						this.validateMoveSource(source, sourceStat);
+					}
+					this.validateTransfer(sourceStat.type, targetProvider, target, targetStat, !!overwrite, CancellationToken.None);
+				}
 			} catch (error) {
 				return error;
 			}
@@ -789,12 +815,18 @@ export class FileService extends Disposable implements IFileService {
 		return true;
 	}
 
-	async move(source: URI, target: URI, overwrite?: boolean): Promise<IFileStatWithMetadata> {
+	async renameFileAtomic(source: URI, target: URI, options: IFileOverwriteOptions, token = CancellationToken.None): Promise<void> {
+		const sourceProvider = this.throwIfFileSystemIsReadonly(await this.withWriteProvider(source), source);
+		const targetProvider = this.throwIfFileSystemIsReadonly(await this.withWriteProvider(target), target);
+		await this.doMoveCopy(sourceProvider, source, targetProvider, target, 'move', options.overwrite, true, token);
+	}
+
+	async move(source: URI, target: URI, overwrite?: boolean, options?: { readonly atomic?: boolean }, token = CancellationToken.None): Promise<IFileStatWithMetadata> {
 		const sourceProvider = this.throwIfFileSystemIsReadonly(await this.withWriteProvider(source), source);
 		const targetProvider = this.throwIfFileSystemIsReadonly(await this.withWriteProvider(target), target);
 
 		// move
-		const mode = await this.doMoveCopy(sourceProvider, source, targetProvider, target, 'move', !!overwrite);
+		const mode = await this.doMoveCopy(sourceProvider, source, targetProvider, target, 'move', !!overwrite, options?.atomic, token);
 
 		// resolve and send events
 		const fileStat = await this.resolve(target, { resolveMetadata: true });
@@ -803,12 +835,12 @@ export class FileService extends Disposable implements IFileService {
 		return fileStat;
 	}
 
-	async copy(source: URI, target: URI, overwrite?: boolean): Promise<IFileStatWithMetadata> {
+	async copy(source: URI, target: URI, overwrite?: boolean, token = CancellationToken.None): Promise<IFileStatWithMetadata> {
 		const sourceProvider = await this.withReadProvider(source);
 		const targetProvider = this.throwIfFileSystemIsReadonly(await this.withWriteProvider(target), target);
 
 		// copy
-		const mode = await this.doMoveCopy(sourceProvider, source, targetProvider, target, 'copy', !!overwrite);
+		const mode = await this.doMoveCopy(sourceProvider, source, targetProvider, target, 'copy', !!overwrite, false, token);
 
 		// resolve and send events
 		const fileStat = await this.resolve(target, { resolveMetadata: true });
@@ -817,106 +849,287 @@ export class FileService extends Disposable implements IFileService {
 		return fileStat;
 	}
 
-	private async doMoveCopy(sourceProvider: IFileSystemProvider, source: URI, targetProvider: IFileSystemProvider, target: URI, mode: 'move' | 'copy', overwrite: boolean): Promise<'move' | 'copy'> {
+	private async doMoveCopy(sourceProvider: IFileSystemProvider, source: URI, targetProvider: IFileSystemProvider, target: URI, mode: 'move' | 'copy', overwrite: boolean, atomic = false, token = CancellationToken.None): Promise<'move' | 'copy'> {
 		if (source.toString() === target.toString()) {
 			return mode; // simulate node.js behaviour here and do a no-op if paths match
 		}
 
-		// validation
-		const { exists, isSameResourceWithDifferentPathCase } = await this.doValidateMoveCopy(sourceProvider, source, targetProvider, target, mode, overwrite);
-
-		// delete as needed (unless target is same resurce with different path case)
-		if (exists && !isSameResourceWithDifferentPathCase && overwrite) {
-			await this.del(target, { recursive: true });
+		if (atomic && sourceProvider !== targetProvider) {
+			throw new Error(localize('atomicMoveProvider', "Atomic moves require the same file system provider."));
+		}
+		const atomicProvider = atomic && hasFileAtomicRenameCapability(sourceProvider) ? sourceProvider : undefined;
+		if (atomic && !atomicProvider) {
+			throw new Error(localize('atomicMoveUnsupported', "The file system provider does not support atomic rename."));
 		}
 
-		// create parent folders
-		await this.mkdirp(targetProvider, this.getExtUri(targetProvider).providerExtUri.dirname(target));
+		const copied: ICopiedEntry[] | undefined = mode === 'move' && sourceProvider !== targetProvider ? [] : undefined;
+		const { providerExtUri } = this.getExtUri(targetProvider);
+		await this.writeQueue.queueFor(target, async () => {
+			throwIfCancelled(token);
+			const nativeCopy = mode === 'copy' && sourceProvider === targetProvider && hasFileFolderCopyCapability(sourceProvider) ? sourceProvider : undefined;
+			const transfer = sourceProvider !== targetProvider || (mode === 'copy' && !nativeCopy);
+			const { exists, isSameResourceWithDifferentPathCase, targetStat } = await this.doValidateMoveCopy(sourceProvider, source, targetProvider, target, mode, overwrite, atomic || transfer);
 
-		// copy source => target
-		if (mode === 'copy') {
-
-			// same provider with fast copy: leverage copy() functionality
-			if (sourceProvider === targetProvider && hasFileFolderCopyCapability(sourceProvider)) {
-				await sourceProvider.copy(source, target, { overwrite });
-			}
-
-			// when copying via buffer/unbuffered, we have to manually
-			// traverse the source if it is a folder and not a file
-			else {
-				const sourceFile = await this.resolve(source);
-				if (sourceFile.isDirectory) {
-					await this.doCopyFolder(sourceProvider, sourceFile, targetProvider, target);
-				} else {
-					await this.doCopyFile(sourceProvider, source, targetProvider, target);
+			if (atomicProvider) {
+				if (!((await sourceProvider.stat(source)).type & FileType.File)) {
+					throw new Error(localize('atomicMoveSource', "Atomic moves only support files."));
+				}
+				if (targetStat && !(targetStat.type & FileType.File)) {
+					throw new Error(localize('atomicMoveTarget', "Atomic moves only support replacing files."));
 				}
 			}
 
-			return mode;
-		}
+			throwIfCancelled(token);
+			if (transfer) {
+				try {
+					await this.doTransfer(sourceProvider, source, targetProvider, target, targetStat, overwrite, token, copied);
+				} catch (error) {
+					throwIfCancelled(token);
+					if (toFileSystemProviderErrorCode(error) === FileSystemProviderErrorCode.FileExists) {
+						throw this.moveConflict(source, target);
+					}
+					throw error;
+				}
 
-		// move source => target
-		else {
+				return;
+			}
 
-			// same provider: leverage rename() functionality
-			if (sourceProvider === targetProvider) {
+			if (exists && !isSameResourceWithDifferentPathCase && overwrite && !atomic) {
+				await sourceProvider.stat(source);
+				throwIfCancelled(token);
+				await this.del(target, { recursive: true });
+			}
+
+			// Atomic sibling replacement already validated the source and thus its parent.
+			if (!atomic || !providerExtUri.isEqual(providerExtUri.dirname(source), providerExtUri.dirname(target))) {
+				await this.mkdirp(targetProvider, providerExtUri.dirname(target));
+			}
+
+			if (nativeCopy) {
+				await nativeCopy.copy(source, target, { overwrite });
+			} else if (atomicProvider) {
+				throwIfCancelled(token);
+				await atomicProvider.renameFileAtomic(source, target, { overwrite });
+			} else {
 				await sourceProvider.rename(source, target, { overwrite });
-
-				return mode;
 			}
+		}, providerExtUri);
 
-			// across providers: copy to target & delete at source
-			else {
-				await this.doMoveCopy(sourceProvider, source, targetProvider, target, 'copy', overwrite);
-				await this.del(source, { recursive: true });
+		// Finish publication before taking any source queues. A late cancellation cannot
+		// roll back a published transfer, and opposite moves must not deadlock.
+		if (copied) {
+			await this.removeCopiedEntries(sourceProvider, source, targetProvider, target, copied);
+		}
 
-				return 'copy';
+		return sourceProvider === targetProvider ? mode : 'copy';
+	}
+
+	private validateMoveSource(source: URI, stat: IStat): void {
+		if (!stat.entryVersion || (stat.type !== FileType.Directory && stat.type !== FileType.File)) {
+			throw new Error(localize('transferSourceType', "Unable to safely move '{0}' across file systems. Copy it instead.", this.resourceForError(source)));
+		}
+		this.throwIfFileIsReadonly(source, stat);
+	}
+
+	private validateTransfer(type: FileType, targetProvider: IFileSystemProvider, target: URI, targetStat: IStat | undefined, overwrite: boolean, token: CancellationToken) {
+		const staged = token !== CancellationToken.None || !!targetStat;
+		const replace = overwrite && (type & FileType.File) && hasFileAtomicRenameCapability(targetProvider) ? targetProvider : undefined;
+		const canPublishNew = !targetStat && (targetProvider.capabilities & FileSystemProviderCapabilities.FileRenameNoReplace);
+		// Traditional extension providers accept overwrite:false on writeFile, but their
+		// open() cannot create exclusively. Allow only a direct write to a missing target.
+		const directWrite = !staged && hasReadWriteCapability(targetProvider);
+		if ((!directWrite && !(targetProvider.capabilities & FileSystemProviderCapabilities.FileExclusiveCreate)) ||
+			(targetStat && !(targetStat.type & FileType.File)) || (staged && !replace && !canPublishNew)) {
+			throw new Error(localize('safeTransferUnsupported', "The file system provider cannot safely publish this transfer at '{0}'.", this.resourceForError(target)));
+		}
+
+		return { staged, replace };
+	}
+
+	private async doTransfer(sourceProvider: IFileSystemProvider, source: URI, targetProvider: IFileSystemProvider, target: URI, targetStat: IStat | undefined, overwrite: boolean, token: CancellationToken, copied: ICopiedEntry[] | undefined): Promise<void> {
+		const sourceFile = await sourceProvider.stat(source);
+		throwIfCancelled(token);
+		if (copied) {
+			this.validateMoveSource(source, sourceFile);
+		}
+		const { staged, replace } = this.validateTransfer(sourceFile.type, targetProvider, target, targetStat, overwrite, token);
+		const { providerExtUri } = this.getExtUri(targetProvider);
+		const parent = providerExtUri.dirname(target);
+		await this.mkdirp(targetProvider, parent);
+		const destination = staged ? providerExtUri.joinPath(parent, `.${generateUuid()}.vsctmp`) : target;
+		await this.doCopyEntry(sourceProvider, source, targetProvider, destination, target, sourceFile.type, token, copied, sourceFile);
+
+		if (staged) {
+			// The last close can itself trigger cancellation. Never delete the staging path on
+			// failure: the provider cannot prove it still names the entry that we created.
+			throwIfCancelled(token);
+			if (replace) {
+				await replace.renameFileAtomic(destination, target, { overwrite: true });
+			} else {
+				await targetProvider.rename(destination, target, { overwrite: false });
 			}
 		}
 	}
 
-	private async doCopyFile(sourceProvider: IFileSystemProvider, source: URI, targetProvider: IFileSystemProvider, target: URI): Promise<void> {
-
-		// copy: source (buffered) => target (buffered)
-		if (hasOpenReadWriteCloseCapability(sourceProvider) && hasOpenReadWriteCloseCapability(targetProvider)) {
-			return this.doPipeBuffered(sourceProvider, source, targetProvider, target);
+	private async doCopyFile(sourceProvider: IFileSystemProvider, source: URI, targetProvider: IFileSystemProvider, target: URI, token: CancellationToken, exclusive: boolean): Promise<void> {
+		throwIfCancelled(token);
+		const canOpenTarget = !exclusive || !!(targetProvider.capabilities & FileSystemProviderCapabilities.FileExclusiveCreate);
+		if (canOpenTarget && hasOpenReadWriteCloseCapability(sourceProvider) && hasOpenReadWriteCloseCapability(targetProvider)) {
+			return this.doPipeBufferedQueued(sourceProvider, source, targetProvider, target, token, exclusive);
 		}
 
-		// copy: source (buffered) => target (unbuffered)
-		if (hasOpenReadWriteCloseCapability(sourceProvider) && hasReadWriteCapability(targetProvider)) {
-			return this.doPipeBufferedToUnbuffered(sourceProvider, source, targetProvider, target);
+		// At least one end can only deal in whole files. Finish the read before opening a target.
+		let buffer: VSBuffer;
+		if (hasOpenReadWriteCloseCapability(sourceProvider)) {
+			buffer = await streamToBuffer(this.readFileBuffered(sourceProvider, source, token));
+		} else if (hasReadWriteCapability(sourceProvider)) {
+			buffer = VSBuffer.wrap(await sourceProvider.readFile(source, undefined, token));
+		} else {
+			throw new Error(localize('transferReadUnsupported', "The file system provider cannot read '{0}'.", this.resourceForError(source)));
 		}
 
-		// copy: source (unbuffered) => target (buffered)
-		if (hasReadWriteCapability(sourceProvider) && hasOpenReadWriteCloseCapability(targetProvider)) {
-			return this.doPipeUnbufferedToBuffered(sourceProvider, source, targetProvider, target);
+		throwIfCancelled(token);
+		if (hasReadWriteCapability(targetProvider)) {
+			return targetProvider.writeFile(target, buffer.buffer, { create: true, overwrite: !exclusive, unlock: false, atomic: false });
 		}
-
-		// copy: source (unbuffered) => target (unbuffered)
-		if (hasReadWriteCapability(sourceProvider) && hasReadWriteCapability(targetProvider)) {
-			return this.doPipeUnbuffered(sourceProvider, source, targetProvider, target);
+		if (!canOpenTarget || !hasOpenReadWriteCloseCapability(targetProvider)) {
+			throw new Error(localize('transferWriteUnsupported', "The file system provider cannot write '{0}'.", this.resourceForError(target)));
+		}
+		const handle = await targetProvider.open(target, { create: true, exclusive, unlock: false });
+		try {
+			throwIfCancelled(token);
+			await this.doWriteBuffer(targetProvider, handle, buffer, buffer.byteLength, 0, 0);
+		} finally {
+			await targetProvider.close(handle);
 		}
 	}
 
-	private async doCopyFolder(sourceProvider: IFileSystemProvider, sourceFolder: IFileStat, targetProvider: IFileSystemProvider, targetFolder: URI): Promise<void> {
+	private async doCopyEntry(sourceProvider: IFileSystemProvider, source: URI, targetProvider: IFileSystemProvider, destination: URI, target: URI, type: FileType, token: CancellationToken, copied: ICopiedEntry[] | undefined, rootStat?: IStat): Promise<void> {
+		throwIfCancelled(token);
+		let snapshot: IStat | undefined;
+		if (copied) {
+			// Some providers return mutable entries. Snapshot only the metadata; never
+			// follow links on a move and then delete the files behind those links.
+			const stat = rootStat ?? await sourceProvider.stat(source);
+			if (!rootStat) {
+				this.validateMoveSource(source, stat);
+			}
+			if (stat.type !== type) {
+				throw new FileOperationError(localize('moveEntryChanged', "The file or folder '{0}' changed during the move.", this.resourceForError(source)), FileOperationResult.FILE_MODIFIED_SINCE);
+			}
+			snapshot = { type: stat.type, entryVersion: stat.entryVersion, ctime: stat.ctime, mtime: stat.mtime, size: stat.size };
+		}
 
-		// create folder in target
-		await targetProvider.mkdir(targetFolder);
-
-		// create children in target
-		if (Array.isArray(sourceFolder.children)) {
-			await Promises.settled(sourceFolder.children.map(async sourceChild => {
-				const targetChild = this.getExtUri(targetProvider).providerExtUri.joinPath(targetFolder, sourceChild.name);
-				if (sourceChild.isDirectory) {
-					return this.doCopyFolder(sourceProvider, await this.resolve(sourceChild.resource), targetProvider, targetChild);
-				} else {
-					return this.doCopyFile(sourceProvider, sourceChild.resource, targetProvider, targetChild);
-				}
+		if (type & FileType.Directory) {
+			// resolve() tolerates listing errors and reports an empty directory.
+			const children = await sourceProvider.readdir(source);
+			throwIfCancelled(token);
+			await targetProvider.mkdir(destination);
+			const { providerExtUri } = this.getExtUri(targetProvider);
+			await Promises.settled(children.map(async ([name, childType]) => {
+				const child = providerExtUri.joinPath(destination, name);
+				const copy = () => this.doCopyEntry(sourceProvider, URI.joinPath(source, name), targetProvider, child, providerExtUri.joinPath(target, name), childType, token, copied);
+				return childType & FileType.Directory ? copy() : this.writeQueue.queueFor(child, copy, providerExtUri);
 			}));
+		} else {
+			await this.doCopyFile(sourceProvider, source, targetProvider, destination, token, true);
+		}
+
+		// Children finish before their parent. Store the final path, not the staging path.
+		if (copied && snapshot) {
+			copied.push({ source, target, stat: snapshot });
 		}
 	}
 
-	private async doValidateMoveCopy(sourceProvider: IFileSystemProvider, source: URI, targetProvider: IFileSystemProvider, target: URI, mode: 'move' | 'copy', overwrite?: boolean): Promise<{ exists: boolean; isSameResourceWithDifferentPathCase: boolean }> {
+	private async removeCopiedEntries(sourceProvider: IFileSystemProvider, source: URI, targetProvider: IFileSystemProvider, target: URI, copied: ICopiedEntry[]): Promise<void> {
+		const { providerExtUri } = this.getExtUri(sourceProvider);
+		const changed = (resource: URI) => new FileOperationError(localize('moveEntryChanged', "The file or folder '{0}' changed during the move.", this.resourceForError(resource)), FileOperationResult.FILE_MODIFIED_SINCE);
+		try {
+			for (const entry of copied) {
+				await this.writeQueue.queueFor(entry.source, async () => {
+					this.throwIfFileSystemIsReadonly(sourceProvider, entry.source);
+					const before = entry.stat;
+					const destination = await targetProvider.stat(entry.target);
+					const destinationVersion = destination.entryVersion;
+					if (destination.type !== before.type) {
+						throw changed(entry.source);
+					}
+					if (before.type === FileType.Directory) {
+						if ((await sourceProvider.readdir(entry.source)).length) {
+							throw changed(entry.source);
+						}
+					} else if (destination.size !== before.size || !await this.sameFileContents(sourceProvider, entry.source, targetProvider, entry.target)) {
+						throw changed(entry.source);
+					}
+
+					// Directory timestamps and sizes change as we remove their children.
+					if (destinationVersion && destinationVersion !== (await targetProvider.stat(entry.target)).entryVersion) {
+						throw changed(entry.target);
+					}
+					const current = await sourceProvider.stat(entry.source);
+					if (before.entryVersion !== current.entryVersion || before.type !== current.type || before.ctime !== current.ctime ||
+						(before.type === FileType.File && (before.size !== current.size || before.mtime !== current.mtime))) {
+						throw changed(entry.source);
+					}
+					this.throwIfFileIsReadonly(entry.source, current);
+					await sourceProvider.delete(entry.source, { recursive: false, atomic: false, useTrash: false, expectedVersion: before.entryVersion });
+				}, providerExtUri);
+			}
+		} catch (error) {
+			throw new FileOperationError(localize('movePartial', "Copied '{0}' to '{1}', but could not remove all source entries ({2}).", this.resourceForError(source), this.resourceForError(target), String(error)), toFileOperationResult(error));
+		}
+		this._onDidRunOperation.fire(new FileOperationEvent(source, FileOperation.DELETE));
+	}
+
+	private async sameFileContents(sourceProvider: IFileSystemProvider, source: URI, targetProvider: IFileSystemProvider, target: URI): Promise<boolean> {
+		// Timestamps can be coarse. Compare bytes without loading large disk files into memory.
+		const close: (() => Promise<void>)[] = [];
+		const reader = async (provider: IFileSystemProvider, resource: URI) => {
+			if (hasOpenReadWriteCloseCapability(provider)) {
+				const handle = await provider.open(resource, { create: false });
+				close.push(() => provider.close(handle));
+				const buffer = VSBuffer.alloc(this.BUFFER_SIZE);
+				return async (pos: number) => {
+					let used = 0;
+					while (used < buffer.byteLength) {
+						const count = await provider.read(handle, pos + used, buffer.buffer, used, buffer.byteLength - used);
+						if (!count) {
+							break;
+						}
+						used += count;
+					}
+					return buffer.slice(0, used);
+				};
+			}
+			if (hasReadWriteCapability(provider)) {
+				const buffer = VSBuffer.wrap(await provider.readFile(resource));
+				return (pos: number) => buffer.slice(pos, pos + this.BUFFER_SIZE);
+			}
+			throw new Error(localize('transferReadUnsupported', "The file system provider cannot read '{0}'.", this.resourceForError(resource)));
+		};
+
+		try {
+			const a = await reader(sourceProvider, source);
+			const b = await reader(targetProvider, target);
+			for (let pos = 0; ; pos += this.BUFFER_SIZE) {
+				const left = await a(pos);
+				if (!left.equals(await b(pos))) {
+					return false;
+				}
+				if (left.byteLength < this.BUFFER_SIZE) {
+					return true;
+				}
+			}
+		} finally {
+			await Promises.settled(close.map(fn => fn()));
+		}
+	}
+
+	private moveConflict(source: URI, target: URI): FileOperationError {
+		return new FileOperationError(localize('unableToMoveCopyError3', "Unable to move/copy '{0}' because target '{1}' already exists at destination.", this.resourceForError(source), this.resourceForError(target)), FileOperationResult.FILE_MOVE_CONFLICT);
+	}
+
+	private async doValidateMoveCopy(sourceProvider: IFileSystemProvider, source: URI, targetProvider: IFileSystemProvider, target: URI, mode: 'move' | 'copy', overwrite?: boolean, atomic = false): Promise<{ exists: boolean; isSameResourceWithDifferentPathCase: boolean; targetStat: IStat | undefined }> {
 		let isSameResourceWithDifferentPathCase = false;
 
 		// Check if source is equal or parent to target (requires providers to be the same)
@@ -936,12 +1149,22 @@ export class FileService extends Disposable implements IFileService {
 		}
 
 		// Extra checks if target exists and this is not a rename
-		const exists = await this.exists(target);
+		let targetStat: IStat | undefined;
+		if (atomic) {
+			try {
+				targetStat = await targetProvider.stat(target);
+			} catch (error) {
+				if (toFileSystemProviderErrorCode(error) !== FileSystemProviderErrorCode.FileNotFound) {
+					throw error;
+				}
+			}
+		}
+		const exists = atomic ? !!targetStat : await this.exists(target);
 		if (exists && !isSameResourceWithDifferentPathCase) {
 
 			// Bail out if target exists and we are not about to overwrite
 			if (!overwrite) {
-				throw new FileOperationError(localize('unableToMoveCopyError3', "Unable to move/copy '{0}' because target '{1}' already exists at destination.", this.resourceForError(source), this.resourceForError(target)), FileOperationResult.FILE_MOVE_CONFLICT);
+				throw this.moveConflict(source, target);
 			}
 
 			// Special case: if the target is a parent of the source, we cannot delete
@@ -954,7 +1177,7 @@ export class FileService extends Disposable implements IFileService {
 			}
 		}
 
-		return { exists, isSameResourceWithDifferentPathCase };
+		return { exists, isSameResourceWithDifferentPathCase, targetStat };
 	}
 
 	private getExtUri(provider: IFileSystemProvider): { providerExtUri: IExtUri; isPathCaseSensitive: boolean } {
@@ -1142,7 +1365,7 @@ export class FileService extends Disposable implements IFileService {
 
 		// otherwise copy via buffer/unbuffered and use a write queue
 		// on the source to ensure atomic operation as much as possible
-		return this.writeQueue.queueFor(source, () => this.doCopyFile(sourceProvider, source, targetProvider, target), this.getExtUri(sourceProvider).providerExtUri);
+		return this.writeQueue.queueFor(source, () => this.writeQueue.queueFor(target, () => this.doCopyFile(sourceProvider, source, targetProvider, target, CancellationToken.None, false), this.getExtUri(targetProvider).providerExtUri), this.getExtUri(sourceProvider).providerExtUri);
 	}
 
 	//#endregion
@@ -1267,11 +1490,11 @@ export class FileService extends Disposable implements IFileService {
 
 	private readonly writeQueue = this._register(new ResourceQueue());
 
-	private async doWriteBuffered(provider: IFileSystemProviderWithOpenReadWriteCloseCapability, resource: URI, options: IWriteFileOptions | undefined, readableOrStreamOrBufferedStream: VSBufferReadable | VSBufferReadableStream | VSBufferReadableBufferedStream): Promise<void> {
+	private async doWriteBuffered(provider: IFileSystemProviderWithOpenReadWriteCloseCapability, resource: URI, options: IWriteFileOptions | undefined, readableOrStreamOrBufferedStream: VSBufferReadable | VSBufferReadableStream | VSBufferReadableBufferedStream, exclusive: boolean): Promise<void> {
 		return this.writeQueue.queueFor(resource, async () => {
 
 			// open handle
-			const handle = await provider.open(resource, { create: true, unlock: options?.unlock ?? false, append: options?.append ?? false });
+			const handle = await provider.open(resource, { create: true, exclusive, unlock: options?.unlock ?? false, append: options?.append ?? false });
 
 			// write into handle until all bytes from buffer have been written
 			try {
@@ -1381,11 +1604,11 @@ export class FileService extends Disposable implements IFileService {
 		}
 	}
 
-	private async doWriteUnbuffered(provider: IFileSystemProviderWithFileReadWriteCapability, resource: URI, options: IWriteFileOptions | undefined, bufferOrReadableOrStreamOrBufferedStream: VSBuffer | VSBufferReadable | VSBufferReadableStream | VSBufferReadableBufferedStream): Promise<void> {
-		return this.writeQueue.queueFor(resource, () => this.doWriteUnbufferedQueued(provider, resource, options, bufferOrReadableOrStreamOrBufferedStream), this.getExtUri(provider).providerExtUri);
+	private async doWriteUnbuffered(provider: IFileSystemProviderWithFileReadWriteCapability, resource: URI, options: IWriteFileOptions | undefined, bufferOrReadableOrStreamOrBufferedStream: VSBuffer | VSBufferReadable | VSBufferReadableStream | VSBufferReadableBufferedStream, exclusive: boolean): Promise<void> {
+		return this.writeQueue.queueFor(resource, () => this.doWriteUnbufferedQueued(provider, resource, options, bufferOrReadableOrStreamOrBufferedStream, exclusive), this.getExtUri(provider).providerExtUri);
 	}
 
-	private async doWriteUnbufferedQueued(provider: IFileSystemProviderWithFileReadWriteCapability, resource: URI, options: IWriteFileOptions | undefined, bufferOrReadableOrStreamOrBufferedStream: VSBuffer | VSBufferReadable | VSBufferReadableStream | VSBufferReadableBufferedStream): Promise<void> {
+	private async doWriteUnbufferedQueued(provider: IFileSystemProviderWithFileReadWriteCapability, resource: URI, options: IWriteFileOptions | undefined, bufferOrReadableOrStreamOrBufferedStream: VSBuffer | VSBufferReadable | VSBufferReadableStream | VSBufferReadableBufferedStream, exclusive: boolean): Promise<void> {
 		let buffer: VSBuffer;
 		if (bufferOrReadableOrStreamOrBufferedStream instanceof VSBuffer) {
 			buffer = bufferOrReadableOrStreamOrBufferedStream;
@@ -1398,90 +1621,33 @@ export class FileService extends Disposable implements IFileService {
 		}
 
 		// Write through the provider
-		await provider.writeFile(resource, buffer.buffer, { create: true, overwrite: true, unlock: options?.unlock ?? false, atomic: options?.atomic ?? false, append: options?.append ?? false });
+		await provider.writeFile(resource, buffer.buffer, { create: true, overwrite: !exclusive, unlock: options?.unlock ?? false, atomic: options?.atomic ?? false, append: options?.append ?? false });
 	}
 
-	private async doPipeBuffered(sourceProvider: IFileSystemProviderWithOpenReadWriteCloseCapability, source: URI, targetProvider: IFileSystemProviderWithOpenReadWriteCloseCapability, target: URI): Promise<void> {
-		return this.writeQueue.queueFor(target, () => this.doPipeBufferedQueued(sourceProvider, source, targetProvider, target), this.getExtUri(targetProvider).providerExtUri);
-	}
-
-	private async doPipeBufferedQueued(sourceProvider: IFileSystemProviderWithOpenReadWriteCloseCapability, source: URI, targetProvider: IFileSystemProviderWithOpenReadWriteCloseCapability, target: URI): Promise<void> {
-		let sourceHandle: number | undefined = undefined;
-		let targetHandle: number | undefined = undefined;
-
+	private async doPipeBufferedQueued(sourceProvider: IFileSystemProviderWithOpenReadWriteCloseCapability, source: URI, targetProvider: IFileSystemProviderWithOpenReadWriteCloseCapability, target: URI, token: CancellationToken, exclusive: boolean): Promise<void> {
+		const sourceHandle = await sourceProvider.open(source, { create: false });
+		let targetHandle: number | undefined;
 		try {
-
-			// Open handles
-			sourceHandle = await sourceProvider.open(source, { create: false });
-			targetHandle = await targetProvider.open(target, { create: true, unlock: false });
-
+			throwIfCancelled(token);
+			targetHandle = await targetProvider.open(target, { create: true, exclusive, unlock: false });
 			const buffer = VSBuffer.alloc(this.BUFFER_SIZE);
-
-			let posInFile = 0;
-			let posInBuffer = 0;
-			let bytesRead = 0;
-			do {
-				// read from source (sourceHandle) at current position (posInFile) into buffer (buffer) at
-				// buffer position (posInBuffer) up to the size of the buffer (buffer.byteLength).
-				bytesRead = await sourceProvider.read(sourceHandle, posInFile, buffer.buffer, posInBuffer, buffer.byteLength - posInBuffer);
-
-				// write into target (targetHandle) at current position (posInFile) from buffer (buffer) at
-				// buffer position (posInBuffer) all bytes we read (bytesRead).
-				await this.doWriteBuffer(targetProvider, targetHandle, buffer, bytesRead, posInFile, posInBuffer);
-
-				posInFile += bytesRead;
-				posInBuffer += bytesRead;
-
-				// when buffer full, fill it again from the beginning
-				if (posInBuffer === buffer.byteLength) {
-					posInBuffer = 0;
+			let offset = 0;
+			while (true) {
+				throwIfCancelled(token);
+				const bytesRead = await sourceProvider.read(sourceHandle, offset, buffer.buffer, 0, buffer.byteLength);
+				throwIfCancelled(token);
+				if (!bytesRead) {
+					break;
 				}
-			} while (bytesRead > 0);
-		} catch (error) {
-			throw ensureFileSystemProviderError(error);
+				await this.doWriteBuffer(targetProvider, targetHandle, buffer, bytesRead, offset, 0);
+				offset += bytesRead;
+			}
 		} finally {
 			await Promises.settled([
-				typeof sourceHandle === 'number' ? sourceProvider.close(sourceHandle) : Promise.resolve(),
+				sourceProvider.close(sourceHandle),
 				typeof targetHandle === 'number' ? targetProvider.close(targetHandle) : Promise.resolve(),
 			]);
 		}
-	}
-
-	private async doPipeUnbuffered(sourceProvider: IFileSystemProviderWithFileReadWriteCapability, source: URI, targetProvider: IFileSystemProviderWithFileReadWriteCapability, target: URI): Promise<void> {
-		return this.writeQueue.queueFor(target, () => this.doPipeUnbufferedQueued(sourceProvider, source, targetProvider, target), this.getExtUri(targetProvider).providerExtUri);
-	}
-
-	private async doPipeUnbufferedQueued(sourceProvider: IFileSystemProviderWithFileReadWriteCapability, source: URI, targetProvider: IFileSystemProviderWithFileReadWriteCapability, target: URI): Promise<void> {
-		return targetProvider.writeFile(target, await sourceProvider.readFile(source), { create: true, overwrite: true, unlock: false, atomic: false });
-	}
-
-	private async doPipeUnbufferedToBuffered(sourceProvider: IFileSystemProviderWithFileReadWriteCapability, source: URI, targetProvider: IFileSystemProviderWithOpenReadWriteCloseCapability, target: URI): Promise<void> {
-		return this.writeQueue.queueFor(target, () => this.doPipeUnbufferedToBufferedQueued(sourceProvider, source, targetProvider, target), this.getExtUri(targetProvider).providerExtUri);
-	}
-
-	private async doPipeUnbufferedToBufferedQueued(sourceProvider: IFileSystemProviderWithFileReadWriteCapability, source: URI, targetProvider: IFileSystemProviderWithOpenReadWriteCloseCapability, target: URI): Promise<void> {
-
-		// Open handle
-		const targetHandle = await targetProvider.open(target, { create: true, unlock: false });
-
-		// Read entire buffer from source and write buffered
-		try {
-			const buffer = await sourceProvider.readFile(source);
-			await this.doWriteBuffer(targetProvider, targetHandle, VSBuffer.wrap(buffer), buffer.byteLength, 0, 0);
-		} catch (error) {
-			throw ensureFileSystemProviderError(error);
-		} finally {
-			await targetProvider.close(targetHandle);
-		}
-	}
-
-	private async doPipeBufferedToUnbuffered(sourceProvider: IFileSystemProviderWithOpenReadWriteCloseCapability, source: URI, targetProvider: IFileSystemProviderWithFileReadWriteCapability, target: URI): Promise<void> {
-
-		// Read buffer via stream buffered
-		const buffer = await streamToBuffer(this.readFileBuffered(sourceProvider, source, CancellationToken.None));
-
-		// Write buffer into target at once
-		await this.doWriteUnbuffered(targetProvider, target, undefined, buffer);
 	}
 
 	protected throwIfFileSystemIsReadonly<T extends IFileSystemProvider>(provider: T, resource: URI): T {
@@ -1507,4 +1673,10 @@ export class FileService extends Disposable implements IFileService {
 	}
 
 	//#endregion
+}
+
+function throwIfCancelled(token: CancellationToken): void {
+	if (token.isCancellationRequested) {
+		throw new CancellationError();
+	}
 }

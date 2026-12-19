@@ -4,16 +4,17 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise, timeout } from '../../../../base/common/async.js';
+import { DeferredPromise, raceCancellationError, timeout } from '../../../../base/common/async.js';
 import { bufferToReadable, bufferToStream, VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { CancellationError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
-import { DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { isEqual } from '../../../../base/common/resources.js';
 import { consumeStream, newWriteableStream, ReadableStreamEvents } from '../../../../base/common/stream.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { createFileSystemProviderError, FileChangesEvent, FileChangeType, FileSystemProviderCapabilities, FileSystemProviderErrorCode, FileType, IFileAtomicDeleteOptions, IFileAtomicOptions, IFileAtomicReadOptions, IFileAtomicWriteOptions, IFileChange, IFileOpenOptions, IFileReadStreamOptions, IFileSystemProviderCapabilitiesChangeEvent, IFileSystemProviderRegistrationEvent, IFileSystemProviderWithFileAtomicDeleteCapability, IFileSystemProviderWithFileAtomicReadCapability, IFileSystemProviderWithFileAtomicWriteCapability, IStat, isFileSystemWatcher } from '../../common/files.js';
+import { createFileSystemProviderError, FileChangesEvent, FileChangeType, FileOperationError, FileOperationResult, FileSystemProviderCapabilities, FileSystemProviderErrorCode, FileType, IFileAtomicDeleteOptions, IFileAtomicOptions, IFileAtomicReadOptions, IFileAtomicWriteOptions, IFileChange, IFileDeleteOptions, IFileOpenOptions, IFileReadStreamOptions, IFileSystemProviderCapabilitiesChangeEvent, IFileSystemProviderRegistrationEvent, IFileSystemProviderWithFileAtomicDeleteCapability, IFileSystemProviderWithFileAtomicReadCapability, IFileSystemProviderWithFileAtomicWriteCapability, IFileWriteOptions, IStat, isFileSystemWatcher } from '../../common/files.js';
 import { FileService } from '../../common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../common/inMemoryFilesystemProvider.js';
 import { NullFileSystemProvider } from '../common/nullFileSystemProvider.js';
@@ -25,12 +26,198 @@ class BufferedWriteFileSystemProvider extends InMemoryFileSystemProvider {
 	}
 }
 
+class AtomicRenameFileSystemProvider extends InMemoryFileSystemProvider {
+	override get capabilities(): FileSystemProviderCapabilities {
+		return super.capabilities | FileSystemProviderCapabilities.FileAtomicRename;
+	}
+
+	async renameFileAtomic(from: URI, to: URI, options: { overwrite: boolean }): Promise<void> {
+		return super.rename(from, to, options);
+	}
+}
+
 suite('File Service', () => {
 
-	const disposables = new DisposableStore();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	teardown(() => {
-		disposables.clear();
+	test('B1 迁移基础服务与桌面启动 - reads, writes and change events keep same-named sources separate', async () => {
+		const service = disposables.add(new FileService(new NullLogService()));
+		disposables.add(service.registerProvider('test', disposables.add(new InMemoryFileSystemProvider())));
+		const first = URI.from({ scheme: 'test', path: '/竞赛 甲/练习/main.cpp' });
+		const second = URI.from({ scheme: 'test', path: '/竞赛 乙/练习/main.cpp' });
+		disposables.add(service.watch(first));
+		disposables.add(service.watch(second));
+
+		for (const [resource, other, text] of [[first, second, '甲'], [second, first, '乙'], [first, second, '修改甲']] as const) {
+			const changed = Event.toPromise(Event.filter(service.onDidFilesChange, event => event.contains(resource, FileChangeType.UPDATED)));
+			await service.writeFile(resource, VSBuffer.fromString(text));
+			assert.strictEqual((await changed).affects(other), false);
+		}
+		assert.deepStrictEqual(await Promise.all([first, second].map(async file => (await service.readFile(file)).value.toString())), ['修改甲', '乙']);
+	});
+
+	suite('atomic move', () => {
+		test('publication succeeds without re-reading metadata after the rename', async () => {
+			const service = disposables.add(new FileService(new NullLogService()));
+			const source = URI.parse('test:/source');
+			const target = URI.parse('test:/target');
+			const provider = disposables.add(new class extends AtomicRenameFileSystemProvider {
+				private published = false;
+				override async renameFileAtomic(from: URI, to: URI, options: { overwrite: boolean }): Promise<void> {
+					await super.renameFileAtomic(from, to, options);
+					this.published = true;
+				}
+				override async stat(resource: URI): Promise<IStat> {
+					if (this.published && isEqual(resource, target)) {
+						throw new Error('metadata unavailable');
+					}
+					return super.stat(resource);
+				}
+			}());
+			disposables.add(service.registerProvider('test', provider));
+			await service.writeFile(source, VSBuffer.fromString('new'));
+			await service.writeFile(target, VSBuffer.fromString('old'));
+			await service.renameFileAtomic(source, target, { overwrite: true });
+			assert.strictEqual(VSBuffer.wrap(await provider.readFile(target)).toString(), 'new');
+		});
+
+		test('rejects providers without atomic rename support before changing either file', async () => {
+			const service = disposables.add(new FileService(new NullLogService()));
+			disposables.add(service.registerProvider('test', disposables.add(new InMemoryFileSystemProvider())));
+			const source = URI.parse('test:/source');
+			const target = URI.parse('test:/target');
+			await service.writeFile(source, VSBuffer.fromString('new'));
+			await service.writeFile(target, VSBuffer.fromString('old'));
+			await assert.rejects(service.move(source, target, true, { atomic: true }), /atomic rename/);
+			assert.deepStrictEqual([
+				(await service.readFile(source)).value.toString(),
+				(await service.readFile(target)).value.toString(),
+			], ['new', 'old']);
+		});
+
+		test('preserves the target on rename failure and supports retry', async () => {
+			const service = disposables.add(new FileService(new NullLogService()));
+			const provider = disposables.add(new class extends AtomicRenameFileSystemProvider {
+				failRename = true;
+				override async renameFileAtomic(from: URI, to: URI, options: { overwrite: boolean }): Promise<void> {
+					if (this.failRename) {
+						throw new Error('rename failed');
+					}
+					return super.renameFileAtomic(from, to, options);
+				}
+			}());
+			disposables.add(service.registerProvider('test', provider));
+			const source = URI.parse('test:/source');
+			const target = URI.parse('test:/target');
+			await service.writeFile(source, VSBuffer.fromString('new'));
+			await service.writeFile(target, VSBuffer.fromString('old'));
+			await assert.rejects(service.move(source, target, true, { atomic: true }), /rename failed/);
+			const afterFailure = (await service.readFile(target)).value.toString();
+			provider.failRename = false;
+			await service.move(source, target, true, { atomic: true });
+
+			assert.deepStrictEqual({
+				afterFailure,
+				afterRetry: (await service.readFile(target)).value.toString(),
+				sourceExists: await service.exists(source),
+			}, { afterFailure: 'old', afterRetry: 'new', sourceExists: false });
+		});
+
+		test('rejects cross-provider moves without changing either file', async () => {
+			const service = disposables.add(new FileService(new NullLogService()));
+			disposables.add(service.registerProvider('test', disposables.add(new AtomicRenameFileSystemProvider())));
+			disposables.add(service.registerProvider('other', disposables.add(new AtomicRenameFileSystemProvider())));
+			const source = URI.parse('test:/source');
+			const target = URI.parse('other:/target');
+			await service.writeFile(source, VSBuffer.fromString('new'));
+			await service.writeFile(target, VSBuffer.fromString('old'));
+			await assert.rejects(service.move(source, target, true, { atomic: true }), /same file system provider/);
+			assert.deepStrictEqual([
+				(await service.readFile(source)).value.toString(),
+				(await service.readFile(target)).value.toString(),
+			], ['new', 'old']);
+		});
+
+		for (const sourceDirectory of [true, false]) {
+			test(`rejects a ${sourceDirectory ? 'source' : 'target'} directory`, async () => {
+				const service = disposables.add(new FileService(new NullLogService()));
+				disposables.add(service.registerProvider('test', disposables.add(new AtomicRenameFileSystemProvider())));
+				const source = URI.parse('test:/source');
+				const target = URI.parse('test:/target');
+				await service.createFolder(sourceDirectory ? source : target);
+				await service.writeFile(sourceDirectory ? target : source, VSBuffer.fromString('preserved'));
+				await assert.rejects(service.move(source, target, true, { atomic: true }), /only support/);
+				assert.deepStrictEqual({
+					sourceDirectory: (await service.stat(source)).isDirectory,
+					targetDirectory: (await service.stat(target)).isDirectory,
+					content: (await service.readFile(sourceDirectory ? target : source)).value.toString(),
+				}, { sourceDirectory, targetDirectory: !sourceDirectory, content: 'preserved' });
+			});
+		}
+
+		test('still requires overwrite permission', async () => {
+			const service = disposables.add(new FileService(new NullLogService()));
+			disposables.add(service.registerProvider('test', disposables.add(new AtomicRenameFileSystemProvider())));
+			const source = URI.parse('test:/source');
+			const target = URI.parse('test:/target');
+			await service.writeFile(source, VSBuffer.fromString('new'));
+			await service.writeFile(target, VSBuffer.fromString('old'));
+			await assert.rejects(service.move(source, target, false, { atomic: true }), error =>
+				error instanceof FileOperationError && error.fileOperationResult === FileOperationResult.FILE_MOVE_CONFLICT);
+			assert.strictEqual((await service.readFile(target)).value.toString(), 'old');
+		});
+
+		test('creates missing target parents for non-sibling moves', async () => {
+			const service = disposables.add(new FileService(new NullLogService()));
+			disposables.add(service.registerProvider('test', disposables.add(new AtomicRenameFileSystemProvider())));
+			const source = URI.parse('test:/source');
+			const target = URI.parse('test:/new/parent/target');
+			await service.writeFile(source, VSBuffer.fromString('content'));
+			await service.move(source, target, true, { atomic: true });
+			assert.deepStrictEqual({
+				sourceExists: await service.exists(source),
+				content: (await service.readFile(target)).value.toString(),
+			}, { sourceExists: false, content: 'content' });
+		});
+
+		test('does not replace the target when the source is missing', async () => {
+			const service = disposables.add(new FileService(new NullLogService()));
+			disposables.add(service.registerProvider('test', disposables.add(new AtomicRenameFileSystemProvider())));
+			const target = URI.parse('test:/target');
+			await service.writeFile(target, VSBuffer.fromString('old'));
+			await assert.rejects(service.move(URI.parse('test:/missing'), target, true, { atomic: true }));
+			assert.strictEqual((await service.readFile(target)).value.toString(), 'old');
+		});
+
+		test('does not rename after a target stat permission error', async () => {
+			const service = disposables.add(new FileService(new NullLogService()));
+			const provider = disposables.add(new class extends AtomicRenameFileSystemProvider {
+				denyTarget = false;
+				renamed = false;
+				override async stat(resource: URI) {
+					if (this.denyTarget && resource.path === '/target') {
+						throw createFileSystemProviderError('denied', FileSystemProviderErrorCode.NoPermissions);
+					}
+					return super.stat(resource);
+				}
+				override async renameFileAtomic(from: URI, to: URI, options: { overwrite: boolean }): Promise<void> {
+					this.renamed = true;
+					return super.renameFileAtomic(from, to, options);
+				}
+			}());
+			disposables.add(service.registerProvider('test', provider));
+			const source = URI.parse('test:/source');
+			const target = URI.parse('test:/target');
+			await service.writeFile(source, VSBuffer.fromString('new'));
+			await service.writeFile(target, VSBuffer.fromString('old'));
+			provider.denyTarget = true;
+			await assert.rejects(service.move(source, target, true, { atomic: true }), /denied/);
+			provider.denyTarget = false;
+			assert.deepStrictEqual({
+				renamed: provider.renamed,
+				content: (await service.readFile(target)).value.toString(),
+			}, { renamed: false, content: 'old' });
+		});
 	});
 
 	test('resolveAll does not trace missing resources', async () => {
@@ -452,6 +639,490 @@ suite('File Service', () => {
 		});
 	}
 
+	suite('safe transfers', () => {
+		const source = URI.parse('source:/file');
+		const target = URI.parse('target:/file');
+
+		for (const when of ['read', 'delete'] as const) {
+			test(`a cross-provider folder move preserves a new child created during ${when}`, async () => {
+				const service = disposables.add(new FileService(new NullLogService()));
+				const main = URI.joinPath(source, 'main.cpp');
+				const late = URI.joinPath(source, 'second.cpp');
+				let created = false;
+				async function addChild(): Promise<void> {
+					if (!created) {
+						created = true;
+						await service.writeFile(late, VSBuffer.fromString('keep'));
+					}
+				}
+				disposables.add(service.registerProvider('source', disposables.add(new class extends InMemoryFileSystemProvider {
+					override async read(fd: number, pos: number, data: Uint8Array, offset: number, length: number): Promise<number> {
+						if (when === 'read') {
+							await addChild();
+						}
+						return super.read(fd, pos, data, offset, length);
+					}
+					override async delete(resource: URI, options: IFileDeleteOptions): Promise<void> {
+						if (when === 'delete' && isEqual(resource, source)) {
+							await addChild();
+						}
+						return super.delete(resource, options);
+					}
+				}())));
+				disposables.add(service.registerProvider('target', disposables.add(new InMemoryFileSystemProvider())));
+				await service.writeFile(main, VSBuffer.fromString('copied'));
+				await assert.rejects(service.move(source, target), /copied.*could not remove/i);
+				assert.strictEqual((await service.readFile(late)).value.toString(), 'keep');
+				assert.strictEqual((await service.readFile(URI.joinPath(target, 'main.cpp'))).value.toString(), 'copied');
+				assert.strictEqual(await service.exists(URI.joinPath(target, 'second.cpp')), false);
+			});
+		}
+
+		for (const replace of [false, true]) {
+			test(`a cross-provider move keeps a ${replace ? 'replacement' : 'modified'} source with matching timestamps and size`, async () => {
+				const service = disposables.add(new FileService(new NullLogService()));
+				const main = URI.joinPath(source, 'main.cpp');
+				disposables.add(service.registerProvider('source', disposables.add(new class extends InMemoryFileSystemProvider {
+					override async stat(resource: URI): Promise<IStat> {
+						return { ...await super.stat(resource), ctime: 1, mtime: 1 };
+					}
+				}())));
+				disposables.add(service.registerProvider('target', disposables.add(new class extends InMemoryFileSystemProvider {
+					changed = false;
+					override async close(fd: number): Promise<void> {
+						await super.close(fd);
+						if (!this.changed) {
+							this.changed = true;
+							if (replace) {
+								await service.del(main);
+							}
+							await service.writeFile(main, VSBuffer.fromString(replace ? 'old' : 'new'));
+						}
+					}
+				}())));
+				await service.writeFile(main, VSBuffer.fromString('old'));
+				await assert.rejects(service.move(source, target), /copied.*could not remove/i);
+				assert.strictEqual((await service.readFile(main)).value.toString(), replace ? 'old' : 'new');
+				assert.strictEqual((await service.readFile(URI.joinPath(target, 'main.cpp'))).value.toString(), 'old');
+			});
+		}
+
+		test('a source replaced inside the delete provider remains intact', async () => {
+			const service = disposables.add(new FileService(new NullLogService()));
+			disposables.add(service.registerProvider('source', disposables.add(new class extends InMemoryFileSystemProvider {
+				override async delete(resource: URI, options: IFileDeleteOptions): Promise<void> {
+					await super.delete(resource, { recursive: false, atomic: false, useTrash: false });
+					await super.writeFile(resource, VSBuffer.fromString('replacement').buffer, { create: true, overwrite: false, unlock: false, atomic: false });
+					return super.delete(resource, options);
+				}
+			}())));
+			disposables.add(service.registerProvider('target', disposables.add(new InMemoryFileSystemProvider())));
+			await service.writeFile(source, VSBuffer.fromString('copied'));
+			await assert.rejects(service.move(source, target), /copied.*could not remove/i);
+			assert.deepStrictEqual(await Promise.all([source, target].map(async file => (await service.readFile(file)).value.toString())), ['replacement', 'copied']);
+		});
+
+		test('a provider without source identity still supports copy but cannot silently lose its source', async () => {
+			const service = disposables.add(new FileService(new NullLogService()));
+			disposables.add(service.registerProvider('source', disposables.add(new class extends InMemoryFileSystemProvider {
+				override async stat(resource: URI): Promise<IStat> {
+					const { type, ctime, mtime, size } = await super.stat(resource);
+					return { type, ctime, mtime, size };
+				}
+			}())));
+			disposables.add(service.registerProvider('target', disposables.add(new InMemoryFileSystemProvider())));
+			await service.writeFile(source, VSBuffer.fromString('input'));
+			assert.ok((await service.canMove(source, target)) instanceof Error);
+			await assert.rejects(service.move(source, target), /safely move/);
+			assert.strictEqual(await service.exists(target), false);
+			await service.copy(source, target);
+			assert.deepStrictEqual(await Promise.all([source, target].map(async file => (await service.readFile(file)).value.toString())), ['input', 'input']);
+		});
+
+		test('a successful staged folder move removes only copied entries, bottom up', async () => {
+			const service = disposables.add(new FileService(new NullLogService()));
+			const cts = disposables.add(new CancellationTokenSource());
+			const deleted: [string, boolean][] = [];
+			disposables.add(service.registerProvider('source', disposables.add(new class extends InMemoryFileSystemProvider {
+				override async delete(resource: URI, options: IFileDeleteOptions): Promise<void> {
+					deleted.push([resource.path, options.recursive]);
+					return super.delete(resource, options);
+				}
+			}())));
+			disposables.add(service.registerProvider('target', disposables.add(new InMemoryFileSystemProvider())));
+			await service.writeFile(URI.joinPath(source, 'nested/main.cpp'), VSBuffer.fromString('copied'));
+			await service.move(source, target, false, undefined, cts.token);
+			assert.deepStrictEqual(deleted, [['/file/nested/main.cpp', false], ['/file/nested', false], ['/file', false]]);
+			assert.strictEqual(await service.exists(source), false);
+			assert.strictEqual((await service.readFile(URI.joinPath(target, 'nested/main.cpp'))).value.toString(), 'copied');
+		});
+
+		class ExtensionProvider extends InMemoryFileSystemProvider {
+			buffered = false;
+			override get capabilities(): FileSystemProviderCapabilities {
+				return FileSystemProviderCapabilities.FileReadWrite | FileSystemProviderCapabilities.PathCaseSensitive | (this.buffered ? FileSystemProviderCapabilities.FileOpenReadWriteClose : 0);
+			}
+			override open(resource: URI, options: IFileOpenOptions): Promise<number> {
+				assert.strictEqual(options.create, false, 'non-exclusive open must never be used for creation');
+				return super.open(resource, options);
+			}
+		}
+
+		for (const buffered of [false, true]) {
+			for (const sameProvider of [false, true]) {
+				test(`ordinary extension copy uses writeFile without overwriting (buffered: ${buffered}, same provider: ${sameProvider})`, async () => {
+					const service = disposables.add(new FileService(new NullLogService()));
+					const provider = disposables.add(new ExtensionProvider());
+					disposables.add(service.registerProvider('target', provider));
+					if (!sameProvider) {
+						disposables.add(service.registerProvider('source', disposables.add(new InMemoryFileSystemProvider())));
+					}
+					const input = sameProvider ? URI.parse('target:/input') : source;
+					await service.writeFile(input, VSBuffer.fromString('copied'));
+					provider.buffered = buffered;
+					assert.strictEqual(await service.canCopy(input, target), true);
+					await service.copy(input, target);
+					assert.strictEqual((await service.readFile(target)).value.toString(), 'copied');
+				});
+			}
+		}
+
+		test('a late extension target wins against an ordinary move without overwriting', async () => {
+			const service = disposables.add(new FileService(new NullLogService()));
+			disposables.add(service.registerProvider('source', disposables.add(new InMemoryFileSystemProvider())));
+			disposables.add(service.registerProvider('target', disposables.add(new class extends ExtensionProvider {
+				override async writeFile(resource: URI, content: Uint8Array, options: IFileWriteOptions): Promise<void> {
+					assert.deepStrictEqual([options.create, options.overwrite], [true, false]);
+					await super.writeFile(resource, VSBuffer.fromString('late').buffer, options);
+					return super.writeFile(resource, content, options);
+				}
+			}())));
+			await service.writeFile(source, VSBuffer.fromString('input'));
+			await assert.rejects(service.move(source, target), error => error instanceof FileOperationError && error.fileOperationResult === FileOperationResult.FILE_MOVE_CONFLICT);
+			assert.deepStrictEqual(await Promise.all([source, target].map(async file => (await service.readFile(file)).value.toString())), ['input', 'late']);
+		});
+
+		test('an extension without exclusive create cannot stage or replace a file', async () => {
+			const service = disposables.add(new FileService(new NullLogService()));
+			const cts = disposables.add(new CancellationTokenSource());
+			disposables.add(service.registerProvider('source', disposables.add(new InMemoryFileSystemProvider())));
+			disposables.add(service.registerProvider('target', disposables.add(new ExtensionProvider())));
+			await service.writeFile(source, VSBuffer.fromString('input'));
+			await assert.rejects(service.copy(source, target, false, cts.token), /cannot safely publish/);
+			assert.strictEqual(await service.exists(target), false);
+			await service.writeFile(target, VSBuffer.fromString('existing'));
+			assert.ok((await service.canCopy(source, target, true)) instanceof Error);
+			assert.ok((await service.canMove(source, target, true)) instanceof Error);
+			await assert.rejects(service.copy(source, target, true), /cannot safely publish/);
+			assert.strictEqual((await service.readFile(target)).value.toString(), 'existing');
+		});
+
+		test('a cancelled atomic publication does not rename after the last metadata read', async () => {
+			const service = disposables.add(new FileService(new NullLogService()));
+			const cts = disposables.add(new CancellationTokenSource());
+			const temporary = URI.parse('target:/temporary');
+			const provider = disposables.add(new class extends AtomicRenameFileSystemProvider {
+				cancelBeforePublish = false;
+				override async stat(resource: URI): Promise<IStat> {
+					if (this.cancelBeforePublish && isEqual(temporary, resource)) {
+						cts.cancel();
+					}
+					return super.stat(resource);
+				}
+			}());
+			disposables.add(service.registerProvider('target', provider));
+			await service.writeFile(temporary, VSBuffer.fromString('new'));
+			await service.writeFile(target, VSBuffer.fromString('old'));
+			provider.cancelBeforePublish = true;
+			await assert.rejects(service.renameFileAtomic(temporary, target, { overwrite: true }, cts.token), CancellationError);
+			assert.deepStrictEqual(await Promise.all([temporary, target].map(async file => (await service.readFile(file)).value.toString())), ['new', 'old']);
+		});
+
+		for (const fail of [false, true]) {
+			test(`move commits only a successful publication (failure: ${fail})`, async () => {
+				const service = disposables.add(new FileService(new NullLogService()));
+				const cts = disposables.add(new CancellationTokenSource());
+				disposables.add(service.registerProvider('source', disposables.add(new InMemoryFileSystemProvider())));
+				disposables.add(service.registerProvider('target', disposables.add(new class extends AtomicRenameFileSystemProvider {
+					override async renameFileAtomic(from: URI, to: URI, options: { overwrite: boolean }): Promise<void> {
+						assert.strictEqual(await service.exists(source), true);
+						if (fail) {
+							throw new Error('publication failed');
+						}
+						await super.renameFileAtomic(from, to, options);
+						cts.cancel();
+					}
+				}())));
+				await service.writeFile(source, VSBuffer.fromString('new'));
+				await service.writeFile(target, VSBuffer.fromString('old'));
+				const move = service.move(source, target, true, undefined, cts.token);
+				if (fail) {
+					await assert.rejects(move, /publication failed/);
+					assert.strictEqual((await service.readFile(source)).value.toString(), 'new');
+				} else {
+					await move;
+					assert.strictEqual(cts.token.isCancellationRequested, true);
+					assert.strictEqual(await service.exists(source), false);
+				}
+				assert.strictEqual((await service.readFile(target)).value.toString(), fail ? 'old' : 'new');
+			});
+		}
+
+		test('a failed folder listing never authorizes removing an unread source', async () => {
+			const service = disposables.add(new FileService(new NullLogService()));
+			const cts = disposables.add(new CancellationTokenSource());
+			disposables.add(service.registerProvider('source', disposables.add(new class extends InMemoryFileSystemProvider {
+				override async readdir(): Promise<[string, FileType][]> {
+					throw createFileSystemProviderError('denied', FileSystemProviderErrorCode.NoPermissions);
+				}
+			}())));
+			disposables.add(service.registerProvider('target', disposables.add(new InMemoryFileSystemProvider())));
+			const child = URI.parse('source:/file/input');
+			await service.writeFile(child, VSBuffer.fromString('keep'));
+			await assert.rejects(service.move(source, target, false, undefined, cts.token), /denied/);
+			assert.strictEqual((await service.readFile(child)).value.toString(), 'keep');
+			assert.strictEqual(await service.exists(target), false);
+		});
+
+		for (const mode of ['copy', 'move'] as const) {
+			for (const folder of [false, true]) {
+				test(`cancelled ${mode} preserves ${folder ? 'concurrent children' : 'the original target'}`, async () => {
+					const service = disposables.add(new FileService(new NullLogService()));
+					const cts = disposables.add(new CancellationTokenSource());
+					const input = folder ? URI.parse('source:/file/input') : source;
+					const protectedFile = folder ? URI.parse('target:/file/other.cpp') : target;
+					disposables.add(service.registerProvider('source', disposables.add(new class extends InMemoryFileSystemProvider {
+						override async read(fd: number, pos: number, data: Uint8Array, offset: number, length: number): Promise<number> {
+							if (folder) {
+								await service.writeFile(protectedFile, VSBuffer.fromString('keep'));
+							}
+							cts.cancel();
+							return super.read(fd, pos, data, offset, length);
+						}
+					}())));
+					disposables.add(service.registerProvider('target', disposables.add(new AtomicRenameFileSystemProvider())));
+					await service.writeFile(input, VSBuffer.fromString('source'));
+					if (!folder) {
+						await service.writeFile(target, VSBuffer.fromString('keep'));
+					}
+					await assert.rejects(mode === 'copy' ? service.copy(source, target, !folder, cts.token) : service.move(source, target, !folder, undefined, cts.token), CancellationError);
+					assert.deepStrictEqual(await Promise.all([input, protectedFile].map(async file => (await service.readFile(file)).value.toString())), ['source', 'keep']);
+				});
+			}
+
+			test(`cancelled ${mode} never unlinks a replacement made during close`, async () => {
+				const service = disposables.add(new FileService(new NullLogService()));
+				const cts = disposables.add(new CancellationTokenSource());
+				disposables.add(service.registerProvider('source', disposables.add(new InMemoryFileSystemProvider())));
+				const provider = disposables.add(new class extends InMemoryFileSystemProvider {
+					opened!: URI;
+					override open(resource: URI, options: IFileOpenOptions): Promise<number> {
+						this.opened = resource;
+						return super.open(resource, options);
+					}
+					override async close(fd: number): Promise<void> {
+						await super.close(fd);
+						await this.delete(this.opened, { recursive: false, useTrash: false, atomic: false });
+						await this.writeFile(this.opened, VSBuffer.fromString('replacement').buffer, { create: true, overwrite: false, unlock: false, atomic: false });
+						cts.cancel();
+					}
+				}());
+				disposables.add(service.registerProvider('target', provider));
+				await service.writeFile(source, VSBuffer.fromString('source'));
+				await assert.rejects(mode === 'copy' ? service.copy(source, target, false, cts.token) : service.move(source, target, false, undefined, cts.token), CancellationError);
+				assert.strictEqual(VSBuffer.wrap(await provider.readFile(provider.opened)).toString(), 'replacement');
+				assert.strictEqual((await service.readFile(source)).value.toString(), 'source');
+				assert.strictEqual(await service.exists(target), false);
+			});
+
+			test(`${mode} never overwrites another writer publishing after validation`, async () => {
+				const service = disposables.add(new FileService(new NullLogService()));
+				const destination = disposables.add(new InMemoryFileSystemProvider());
+				disposables.add(service.registerProvider('source', disposables.add(new class extends InMemoryFileSystemProvider {
+					override async open(resource: URI, options: IFileOpenOptions): Promise<number> {
+						await destination.writeFile(target, VSBuffer.fromString('concurrent').buffer, { create: true, overwrite: false, unlock: false, atomic: false });
+						return super.open(resource, options);
+					}
+				}())));
+				disposables.add(service.registerProvider('target', destination));
+				await service.writeFile(source, VSBuffer.fromString('new'));
+				await assert.rejects(service[mode](source, target, false), error => error instanceof FileOperationError && error.fileOperationResult === FileOperationResult.FILE_MOVE_CONFLICT);
+				assert.deepStrictEqual(await Promise.all([source, target].map(async file => (await service.readFile(file)).value.toString())), ['new', 'concurrent']);
+			});
+
+			test(`${mode} rejects unsupported replacement before touching either file`, async () => {
+				const service = disposables.add(new FileService(new NullLogService()));
+				const cts = disposables.add(new CancellationTokenSource());
+				disposables.add(service.registerProvider('source', disposables.add(new InMemoryFileSystemProvider())));
+				const destination = disposables.add(new InMemoryFileSystemProvider());
+				disposables.add(service.registerProvider('target', destination));
+				await service.writeFile(source, VSBuffer.fromString('new'));
+				await service.writeFile(target, VSBuffer.fromString('old'));
+				await assert.rejects(mode === 'copy' ? service.copy(source, target, true, cts.token) : service.move(source, target, true, undefined, cts.token), /cannot safely publish/);
+				assert.deepStrictEqual(await Promise.all([source, target].map(async file => (await service.readFile(file)).value.toString())), ['new', 'old']);
+				assert.deepStrictEqual(await destination.readdir(URI.parse('target:/')), [['file', FileType.File]]);
+			});
+
+			test(`${mode} publishes a completed transfer before deleting the source`, async () => {
+				const service = disposables.add(new FileService(new NullLogService()));
+				const cts = disposables.add(new CancellationTokenSource());
+				disposables.add(service.registerProvider('source', disposables.add(new InMemoryFileSystemProvider())));
+				disposables.add(service.registerProvider('target', disposables.add(new InMemoryFileSystemProvider())));
+				await service.writeFile(source, VSBuffer.fromString('new'));
+				await (mode === 'copy' ? service.copy(source, target, false, cts.token) : service.move(source, target, false, undefined, cts.token));
+				assert.strictEqual((await service.readFile(target)).value.toString(), 'new');
+				assert.strictEqual(await service.exists(source), mode === 'copy');
+			});
+
+			test(`concurrent ${mode} never replaces the first successful transfer without permission`, async () => {
+				const service = disposables.add(new FileService(new NullLogService()));
+				const opened = new DeferredPromise<void>();
+				const resume = new DeferredPromise<void>();
+				const second = URI.parse('source:/second');
+				disposables.add(service.registerProvider('source', disposables.add(new class extends InMemoryFileSystemProvider {
+					override async open(resource: URI, options: IFileOpenOptions): Promise<number> {
+						if (isEqual(source, resource)) {
+							opened.complete();
+							await resume.p;
+						}
+						return super.open(resource, options);
+					}
+				}())));
+				disposables.add(service.registerProvider('target', disposables.add(new InMemoryFileSystemProvider())));
+				await service.writeFile(source, VSBuffer.fromString('first'));
+				await service.writeFile(second, VSBuffer.fromString('second'));
+				const firstTransfer = service[mode](source, target, false);
+				await opened.p;
+				const secondTransfer = service[mode](second, target, false);
+				const results = Promise.allSettled([firstTransfer, secondTransfer]);
+				await service.stat(second);
+				resume.complete();
+				assert.deepStrictEqual((await results).map(result => result.status), ['fulfilled', 'rejected']);
+				assert.deepStrictEqual(await Promise.all([target, second].map(async file => (await service.readFile(file)).value.toString())), ['first', 'second']);
+			});
+		}
+	});
+
+	for (const mode of ['copy', 'move'] as const) {
+		test(`cancelling a ${mode} across providers stops the transfer and removes the partial target`, async () => {
+			const service = disposables.add(new FileService(new NullLogService()));
+			const cts = disposables.add(new CancellationTokenSource());
+			const sourceProvider = disposables.add(new class extends InMemoryFileSystemProvider {
+				reads = 0;
+				override async read(fd: number, pos: number, data: Uint8Array, offset: number, length: number): Promise<number> {
+					this.reads++;
+					cts.cancel();
+					return super.read(fd, pos, data, offset, length);
+				}
+			}());
+			disposables.add(service.registerProvider('source', sourceProvider));
+			disposables.add(service.registerProvider('target', disposables.add(new InMemoryFileSystemProvider())));
+			const source = URI.parse('source:/large');
+			const target = URI.parse('target:/large');
+			await service.writeFile(source, VSBuffer.alloc(1024 * 1024));
+
+			await assert.rejects(mode === 'copy' ? service.copy(source, target, false, cts.token) : service.move(source, target, false, undefined, cts.token), CancellationError);
+
+			assert.deepStrictEqual({
+				reads: sourceProvider.reads,
+				sourceExists: await service.exists(source),
+				targetExists: await service.exists(target),
+			}, { reads: 1, sourceExists: true, targetExists: false });
+		});
+	}
+
+	test('cancelling a copy that waits for another copy of the same target keeps the other copy', async () => {
+		const service = disposables.add(new FileService(new NullLogService()));
+		const cts = disposables.add(new CancellationTokenSource());
+		const firstOpening = new DeferredPromise<void>();
+		const releaseFirst = new DeferredPromise<void>();
+		disposables.add(service.registerProvider('source', disposables.add(new class extends InMemoryFileSystemProvider {
+			override async open(resource: URI, opts: IFileOpenOptions): Promise<number> {
+				if (resource.path === '/first') {
+					firstOpening.complete();
+					await releaseFirst.p;
+				}
+				return super.open(resource, opts);
+			}
+		}())));
+		disposables.add(service.registerProvider('target', disposables.add(new InMemoryFileSystemProvider())));
+		const target = URI.parse('target:/file');
+		await service.writeFile(URI.parse('source:/first'), VSBuffer.fromString('first'));
+		await service.writeFile(URI.parse('source:/second'), VSBuffer.fromString('second'));
+
+		// The first copy holds the write queue of the target before creating it,
+		// so the second copy still finds the target missing and waits in the queue
+		const first = service.copy(URI.parse('source:/first'), target, false);
+		await firstOpening.p;
+		const second = service.copy(URI.parse('source:/second'), target, false, cts.token);
+		await timeout(0);
+		cts.cancel();
+		releaseFirst.complete();
+
+		await first;
+		await assert.rejects(second, CancellationError);
+		assert.strictEqual((await service.readFile(target)).value.toString(), 'first');
+	});
+
+	test('cancelling a folder copy across providers removes the folder it created', async () => {
+		const service = disposables.add(new FileService(new NullLogService()));
+		const cts = disposables.add(new CancellationTokenSource());
+		disposables.add(service.registerProvider('source', disposables.add(new class extends InMemoryFileSystemProvider {
+			override async read(fd: number, pos: number, data: Uint8Array, offset: number, length: number): Promise<number> {
+				cts.cancel();
+				return super.read(fd, pos, data, offset, length);
+			}
+		}())));
+		disposables.add(service.registerProvider('target', disposables.add(new InMemoryFileSystemProvider())));
+		for (const name of ['a', 'b']) {
+			await service.writeFile(URI.parse(`source:/folder/${name}`), VSBuffer.alloc(1024 * 1024));
+		}
+
+		await assert.rejects(service.copy(URI.parse('source:/folder'), URI.parse('target:/folder'), false, cts.token), CancellationError);
+
+		assert.strictEqual(await service.exists(URI.parse('target:/folder')), false);
+	});
+
+	test('cancelling a copy from a provider that reads whole files stops the read', async () => {
+		const service = disposables.add(new FileService(new NullLogService()));
+		const cts = disposables.add(new CancellationTokenSource());
+		const readStarted = new DeferredPromise<void>();
+		let readCancelled = false;
+		disposables.add(service.registerProvider('source', disposables.add(new class extends InMemoryFileSystemProvider {
+			override get capabilities(): FileSystemProviderCapabilities {
+				return FileSystemProviderCapabilities.FileReadWrite | FileSystemProviderCapabilities.PathCaseSensitive;
+			}
+
+			override async readFile(resource: URI, opts?: IFileAtomicReadOptions, token?: CancellationToken): Promise<Uint8Array> {
+				readStarted.complete();
+				if (!token) {
+					throw new Error('The read cannot be cancelled without a token');
+				}
+
+				try {
+					return await raceCancellationError(new DeferredPromise<Uint8Array>().p, token);
+				} catch (error) {
+					readCancelled = true;
+					throw error;
+				}
+			}
+		}())));
+		disposables.add(service.registerProvider('target', disposables.add(new InMemoryFileSystemProvider())));
+		const source = URI.parse('source:/large');
+		const target = URI.parse('target:/large');
+		await service.writeFile(source, VSBuffer.alloc(1024));
+
+		const copy = service.copy(source, target, false, cts.token);
+		await readStarted.p;
+		cts.cancel();
+		await assert.rejects(copy, CancellationError);
+
+		assert.deepStrictEqual({
+			readCancelled,
+			targetExists: await service.exists(target),
+		}, { readCancelled: true, targetExists: false });
+	});
+
 	test('enforced atomic read/write/delete', async () => {
 		const service = disposables.add(new FileService(new NullLogService()));
 
@@ -828,5 +1499,4 @@ suite('File Service', () => {
 		});
 	});
 
-	ensureNoDisposablesAreLeakedInTestSuite();
 });

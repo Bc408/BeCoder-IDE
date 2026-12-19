@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
-import { IFileSystemProviderWithFileReadWriteCapability, IFileChange, IWatchOptions, IStat, IFileOverwriteOptions, FileType, IFileWriteOptions, IFileDeleteOptions, FileSystemProviderCapabilities, IFileSystemProviderWithFileReadStreamCapability, IFileReadStreamOptions, IFileSystemProviderWithFileAtomicReadCapability, hasFileFolderCopyCapability, IFileSystemProviderWithOpenReadWriteCloseCapability, IFileOpenOptions, IFileSystemProviderWithFileAtomicWriteCapability, IFileSystemProviderWithFileAtomicDeleteCapability, IFileSystemProviderWithFileFolderCopyCapability, IFileSystemProviderWithFileCloneCapability, hasFileCloneCapability, IFileAtomicReadOptions, IFileAtomicOptions } from '../../files/common/files.js';
+import { IFileSystemProviderWithFileReadWriteCapability, IFileChange, IWatchOptions, IStat, IFileOverwriteOptions, FileType, IFileWriteOptions, IFileDeleteOptions, FileSystemProviderCapabilities, IFileSystemProviderWithFileReadStreamCapability, IFileReadStreamOptions, IFileSystemProviderWithFileAtomicReadCapability, hasFileFolderCopyCapability, IFileSystemProviderWithOpenReadWriteCloseCapability, IFileOpenOptions, IFileSystemProviderWithFileAtomicWriteCapability, IFileSystemProviderWithFileAtomicDeleteCapability, IFileSystemProviderWithFileFolderCopyCapability, IFileSystemProviderWithFileCloneCapability, hasFileCloneCapability, IFileAtomicReadOptions, IFileAtomicOptions, hasFileAtomicRenameCapability, IFileSystemProviderWithFileAtomicRenameCapability, IFileRealpathOptions, IFileSystemProviderWithFileRealpathCapability, hasFileRealpathCapability } from '../../files/common/files.js';
 import { URI } from '../../../base/common/uri.js';
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { ReadableStreamEvents } from '../../../base/common/stream.js';
@@ -27,9 +27,11 @@ export class FileUserDataProvider extends Disposable implements
 	IFileSystemProviderWithFileAtomicReadCapability,
 	IFileSystemProviderWithFileAtomicWriteCapability,
 	IFileSystemProviderWithFileAtomicDeleteCapability,
+	IFileSystemProviderWithFileAtomicRenameCapability,
+	IFileSystemProviderWithFileRealpathCapability,
 	IFileSystemProviderWithFileCloneCapability {
 
-	readonly capabilities: FileSystemProviderCapabilities;
+	get capabilities(): FileSystemProviderCapabilities { return this.fileSystemProvider.capabilities; }
 	readonly onDidChangeCapabilities: Event<void>;
 
 	private readonly _onDidChangeFile: Emitter<readonly IFileChange[]>;
@@ -47,7 +49,6 @@ export class FileUserDataProvider extends Disposable implements
 		private readonly logService: ILogService,
 	) {
 		super();
-		this.capabilities = this.fileSystemProvider.capabilities;
 		this.onDidChangeCapabilities = this.fileSystemProvider.onDidChangeCapabilities;
 		this._onDidChangeFile = this._register(new Emitter());
 		this.onDidChangeFile = this._onDidChangeFile.event;
@@ -97,6 +98,13 @@ export class FileUserDataProvider extends Disposable implements
 		return this.fileSystemProvider.stat(this.toFileSystemResource(resource));
 	}
 
+	realpath(resource: URI, options?: IFileRealpathOptions): Promise<string> {
+		if (!hasFileRealpathCapability(this.fileSystemProvider)) {
+			throw new Error('Realpath not supported');
+		}
+		return this.fileSystemProvider.realpath(this.toFileSystemResource(resource), options);
+	}
+
 	mkdir(resource: URI): Promise<void> {
 		return this.fileSystemProvider.mkdir(this.toFileSystemResource(resource));
 	}
@@ -105,8 +113,15 @@ export class FileUserDataProvider extends Disposable implements
 		return this.fileSystemProvider.rename(this.toFileSystemResource(from), this.toFileSystemResource(to), opts);
 	}
 
-	readFile(resource: URI, opts?: IFileAtomicReadOptions): Promise<Uint8Array> {
-		return this.fileSystemProvider.readFile(this.toFileSystemResource(resource), opts);
+	renameFileAtomic(from: URI, to: URI, opts: IFileOverwriteOptions): Promise<void> {
+		if (!hasFileAtomicRenameCapability(this.fileSystemProvider)) {
+			throw new Error('Atomic rename not supported');
+		}
+		return this.fileSystemProvider.renameFileAtomic(this.toFileSystemResource(from), this.toFileSystemResource(to), opts);
+	}
+
+	readFile(resource: URI, opts?: IFileAtomicReadOptions, token?: CancellationToken): Promise<Uint8Array> {
+		return this.fileSystemProvider.readFile(this.toFileSystemResource(resource), opts, token);
 	}
 
 	readFileStream(resource: URI, opts: IFileReadStreamOptions, token: CancellationToken): ReadableStreamEvents<Uint8Array> {

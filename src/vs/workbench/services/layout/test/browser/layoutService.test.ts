@@ -460,3 +460,21 @@ suite('LayoutService - getFloatingEditorVerticalMargins', () => {
 		});
 	});
 });
+
+suite('Floating panel size customizations', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('compact layout masks and restores the configured spacing', () => {
+		let compact = false;
+		const service = new class extends TestLayoutService {
+			override isModernUICompact(): boolean { return compact; }
+			override getPanelSpacing(): number { return 16; }
+		}();
+		const normal = getFloatingPanelMargin(service);
+		compact = true;
+		const dense = getFloatingPanelMargin(service);
+		compact = false;
+		const restored = getFloatingPanelMargin(service);
+		assert.deepStrictEqual([normal, dense, restored], [16, 0, 16]);
+	});
+});

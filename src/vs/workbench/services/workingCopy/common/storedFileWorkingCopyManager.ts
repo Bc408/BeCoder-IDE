@@ -312,16 +312,16 @@ export class StoredFileWorkingCopyManager<M extends IStoredFileWorkingCopyModel>
 
 	//#region Working Copy File Events
 
-	private readonly mapCorrelationIdToWorkingCopiesToRestore = new Map<number, { source: URI; target: URI; snapshot?: VSBufferReadableStream }[]>();
+	private readonly mapCorrelationIdToWorkingCopiesToRestore = new Map<number, { fileIndex: number; target: URI; snapshot?: VSBufferReadableStream }[]>();
 
 	private onWillRunWorkingCopyFileOperation(e: WorkingCopyFileEvent): void {
 
 		// Move / Copy: remember working copies to restore after the operation
 		if (e.operation === FileOperation.MOVE || e.operation === FileOperation.COPY) {
 			e.waitUntil((async () => {
-				const workingCopiesToRestore: { source: URI; target: URI; snapshot?: VSBufferReadableStream }[] = [];
+				const workingCopiesToRestore: { fileIndex: number; target: URI; snapshot?: VSBufferReadableStream }[] = [];
 
-				for (const { source, target } of e.files) {
+				for (const [fileIndex, { source, target }] of e.files.entries()) {
 					if (source) {
 						if (this.uriIdentityService.extUri.isEqual(source, target)) {
 							continue; // ignore if resources are considered equal
@@ -353,7 +353,7 @@ export class StoredFileWorkingCopyManager<M extends IStoredFileWorkingCopyModel>
 							}
 
 							workingCopiesToRestore.push({
-								source: sourceResource,
+								fileIndex,
 								target: targetResource,
 								snapshot: sourceWorkingCopy.isDirty() ? await sourceWorkingCopy.model?.snapshot(SnapshotContext.Save, CancellationToken.None) : undefined
 							});
@@ -367,28 +367,21 @@ export class StoredFileWorkingCopyManager<M extends IStoredFileWorkingCopyModel>
 	}
 
 	private onDidFailWorkingCopyFileOperation(e: WorkingCopyFileEvent): void {
-
-		// Move / Copy: restore dirty flag on working copies to restore that were dirty
-		if ((e.operation === FileOperation.MOVE || e.operation === FileOperation.COPY)) {
-			const workingCopiesToRestore = this.mapCorrelationIdToWorkingCopiesToRestore.get(e.correlationId);
-			if (workingCopiesToRestore) {
-				this.mapCorrelationIdToWorkingCopiesToRestore.delete(e.correlationId);
-
-				for (const workingCopy of workingCopiesToRestore) {
-
-					// Snapshot presence means this working copy used to be modified and so we restore that
-					// flag. we do NOT have to restore the content because the working copy was only soft
-					// reverted and did not loose its original modified contents.
-
-					if (workingCopy.snapshot) {
-						this.get(workingCopy.source)?.markModified();
-					}
+		if (e.operation === FileOperation.MOVE || e.operation === FileOperation.COPY) {
+			// Soft revert kept the contents. Only restore the exact instances that
+			// were reverted, not a replacement opened at the same URI meanwhile.
+			for (const reverted of e.transferFailure?.reverted ?? []) {
+				const current = this.get(reverted.resource);
+				if (current === reverted) {
+					current.markModified();
 				}
 			}
+
+			this.onDidRunWorkingCopyFileOperation(e, e.transferFailure?.completed ?? 0);
 		}
 	}
 
-	private onDidRunWorkingCopyFileOperation(e: WorkingCopyFileEvent): void {
+	private onDidRunWorkingCopyFileOperation(e: WorkingCopyFileEvent, completed = e.files.length): void {
 		switch (e.operation) {
 
 			// Create: Revert existing working copies
@@ -412,6 +405,9 @@ export class StoredFileWorkingCopyManager<M extends IStoredFileWorkingCopyModel>
 						this.mapCorrelationIdToWorkingCopiesToRestore.delete(e.correlationId);
 
 						await Promises.settled(workingCopiesToRestore.map(async workingCopyToRestore => {
+							if (workingCopyToRestore.fileIndex >= completed) {
+								return;
+							}
 
 							// From this moment on, only operate on the canonical resource
 							// to fix a potential data loss issue:

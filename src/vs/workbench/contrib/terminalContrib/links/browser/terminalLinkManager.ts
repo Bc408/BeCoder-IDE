@@ -6,7 +6,7 @@
 import { EventType } from '../../../../../base/browser/dom.js';
 import { IMarkdownString, MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { DisposableStore, dispose, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { isMacintosh, OS } from '../../../../../base/common/platform.js';
+import { isLinux, isMacintosh, OS } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import * as nls from '../../../../../nls.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -24,7 +24,7 @@ import { ILinkHoverTargetOptions, TerminalHover } from '../../../terminal/browse
 import { TerminalWidgetManager } from '../../../terminal/browser/widgets/widgetManager.js';
 import { IXtermCore } from '../../../terminal/browser/xterm-private.js';
 import { ITerminalCapabilityStore } from '../../../../../platform/terminal/common/capabilities/capabilities.js';
-import { ITerminalConfiguration, ITerminalProcessInfo, TERMINAL_CONFIG_SECTION } from '../../../terminal/common/terminal.js';
+import { isTerminalProcessManager, ITerminalConfiguration, ITerminalProcessInfo, TERMINAL_CONFIG_SECTION } from '../../../terminal/common/terminal.js';
 import type { ILink, ILinkProvider, IViewportRange, Terminal } from '@xterm/xterm';
 import { convertBufferRangeToViewport } from './terminalLinkHelpers.js';
 import { RunOnceScheduler } from '../../../../../base/common/async.js';
@@ -111,7 +111,7 @@ export class TerminalLinkManager extends DisposableStore {
 		this._xterm.options.linkHandler = {
 			allowNonHttpProtocols: true,
 			activate: async (event, text) => {
-				if (!this._isLinkActivationModifierDown(event)) {
+				if (this._isIntegratedMiddleClick(event) || !this._isLinkActivationModifierDown(event)) {
 					return;
 				}
 				const colonIndex = text.indexOf(':');
@@ -142,12 +142,12 @@ export class TerminalLinkManager extends DisposableStore {
 						return;
 					}
 				}
-				this._openers.get(TerminalBuiltinLinkType.Url)?.open({
+				await this._openers.get(TerminalBuiltinLinkType.Url)?.open({
 					type: TerminalBuiltinLinkType.Url,
 					text,
 					bufferRange: null!,
 					uri: URI.parse(text)
-				});
+				}).catch(error => notificationService.error(error));
 			},
 			hover: (e, text, range) => {
 				clearActiveLinkHover();
@@ -195,6 +195,9 @@ export class TerminalLinkManager extends DisposableStore {
 	private _setupLinkDetector(id: string, detector: ITerminalLinkDetector, isExternal: boolean = false): ILinkProvider {
 		const detectorAdapter = this.add(this._instantiationService.createInstance(TerminalLinkDetectorAdapter, detector));
 		this.add(detectorAdapter.onDidActivateLink(e => {
+			if (this._isIntegratedMiddleClick(e.event)) {
+				return;
+			}
 			// Prevent default electron link handling so Alt+Click mode works normally
 			e.event?.preventDefault();
 			// Require correct modifier on click unless event is coming from linkQuickPick selection
@@ -447,6 +450,11 @@ export class TerminalLinkManager extends DisposableStore {
 		}
 	}
 
+	private _isIntegratedMiddleClick(event: MouseEvent | undefined): boolean {
+		// Only integrated terminals route the press through TerminalClipboardContribution.
+		return isLinux && event?.button === 1 && isTerminalProcessManager(this._processInfo);
+	}
+
 	protected _isLinkActivationModifierDown(event: MouseEvent): boolean {
 		const editorConf = this._configurationService.getValue<{ multiCursorModifier: 'ctrlCmd' | 'alt' }>('editor');
 		if (editorConf.multiCursorModifier === 'ctrlCmd') {
@@ -476,25 +484,22 @@ export class TerminalLinkManager extends DisposableStore {
 		const fallbackLabel = nls.localize('followLink', "Follow link");
 
 		const markdown = new MarkdownString('', true);
-		// Escapes markdown in label & uri
+		// Escapes markdown in the label. appendLink uses the target as is.
+		const rawLabel = label || fallbackLabel;
 		if (label) {
 			label = markdown.appendText(label).value;
-			markdown.value = '';
-		}
-		if (uri) {
-			uri = markdown.appendText(uri).value;
 			markdown.value = '';
 		}
 
 		label = label || fallbackLabel;
 		// Use the label when uri is '' so the link displays correctly
-		uri = uri || label;
+		let target = uri || rawLabel;
 		// Although if there is a space in the uri, just replace it completely
-		if (/(\s|&nbsp;)/.test(uri)) {
-			uri = nls.localize('followLinkUrl', 'Link');
+		if (/\s/.test(target)) {
+			target = nls.localize('followLinkUrl', 'Link');
 		}
 
-		return markdown.appendLink(uri, label).appendMarkdown(` (${clickLabel})`);
+		return markdown.appendLink(target, label).appendMarkdown(` (${clickLabel})`);
 	}
 }
 

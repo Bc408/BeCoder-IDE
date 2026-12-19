@@ -144,7 +144,7 @@ BeCoder is built on Code - OSS. All BeCoder-specific development and modificatio
 - [Documentation index (Chinese)](docs/README.md): feature references, confirmed requirements and implementation status.
 - [GitHub Issues](https://github.com/Bc408/BeCoder-IDE/issues) · [Security policy](SECURITY.md).
 
-BeCoder is based on **Code - OSS 1.140.0** and **Electron 43.7.3**, with application data independent of system Visual Studio Code installations.
+BeCoder is based on **Code - OSS 1.150.0** and **Electron 43.10.1**, with application data independent of system Visual Studio Code installations.
 
 ## Acknowledgements and license
 

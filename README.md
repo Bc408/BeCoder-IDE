@@ -144,7 +144,7 @@ BeCoder 基于 Code - OSS 开发，项目中的开发与修改全部由 Codex �
 - [文档目录](docs/README.md)：功能说明、正式需求与当前实现状态。
 - [问题反馈](https://github.com/Bc408/BeCoder-IDE/issues) · [安全问题](SECURITY.md)。
 
-BeCoder 基于 **Code - OSS 1.140.0**，桌面运行时为 **Electron 43.7.3**，应用数据与系统 Visual Studio Code 独立。
+BeCoder 基于 **Code - OSS 1.150.0**，桌面运行时为 **Electron 43.10.1**，应用数据与系统 Visual Studio Code 独立。
 
 ## 致谢与许可
 

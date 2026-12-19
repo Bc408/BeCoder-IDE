@@ -42,8 +42,12 @@ test('release verification checks ASAR modules and unpacked runtime assets', asy
 	const repository = path.resolve(import.meta.dirname, '../../..'), app = path.join(root, 'resources/app');
 	fs.mkdirSync(path.join(root, 'data/toolchains'), { recursive: true });
 	fs.mkdirSync(path.join(root, 'coding'));
-	for (const directory of ['grammars', 'fonts']) {
-		fs.cpSync(path.join(repository, 'extensions/becoder.oj-connect/dist', directory), path.join(app, 'extensions/becoder.oj-connect/dist', directory), { recursive: true });
+	for (const directory of [
+		'extensions/becoder.oj-connect/dist/grammars',
+		'extensions/becoder.oj-connect/dist/fonts',
+		'extensions/becoder.pdf/preview-out',
+	]) {
+		fs.cpSync(path.join(repository, directory), path.join(app, directory), { recursive: true });
 	}
 	const packages = fs.mkdtempSync(path.join(os.tmpdir(), 'bc-release-modules-'));
 	t.after(() => fs.rmSync(packages, { recursive: true, force: true }));
@@ -69,6 +73,12 @@ test('release verification checks ASAR modules and unpacked runtime assets', asy
 	const verify = () => spawnSync(process.execPath, [path.join(repository, 'build/azure-pipelines/win32/verify-becoder-release-payload.ts'), root], { encoding: 'utf8', windowsHide: true });
 	const result = verify();
 	assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+	const worker = 'extensions/becoder.pdf/preview-out/pdfjs/pdf.worker.min.mjs';
+	fs.writeFileSync(path.join(app, worker), 'corrupt');
+	const corruptPdf = verify();
+	assert.strictEqual(corruptPdf.status, 1);
+	assert.match(corruptPdf.stderr, /PDF\.js asset differs: pdfjs\/pdf\.worker\.min\.mjs/);
+	fs.copyFileSync(path.join(repository, worker), path.join(app, worker));
 	fs.writeFileSync(path.join(unpacked, 'vscode-oniguruma/release/onig.wasm'), 'corrupt');
 	const corrupt = verify();
 	assert.strictEqual(corrupt.status, 1);

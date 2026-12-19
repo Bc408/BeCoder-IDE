@@ -157,7 +157,12 @@ export class WebviewViewPane extends ViewPane {
 	private updateTreeVisibility() {
 		if (this.isBodyVisible()) {
 			this.activate();
-			this._webview.value?.claim(this, getWindow(this.element), undefined);
+			const webview = this._webview.value;
+			if (webview) {
+				webview.claim(this, getWindow(this.element), undefined);
+				// Claiming a window can replace the overlay container.
+				webview.container.dataset.viewId = this.id;
+			}
 		} else {
 			this._webview.value?.release(this);
 		}

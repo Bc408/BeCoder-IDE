@@ -632,6 +632,12 @@
 	margin-inline: 0 calc(var(--modern-ui-connected-tab-shoulder-radius) + var(--vscode-strokeThickness));
 }
 
+.modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title.tabs > .tabs-and-actions-container.tabs-fit-viewport:not(.wrapping):not(.connected-tab-upper-bar) > .tabs-bar-new-tab {
+	/* Match the gap above the bottom stroke without shrinking the last tab's curved shoulder. */
+	--new-tab-gap: calc((var(--modern-ui-connected-tab-row-height) - 24px - var(--vscode-strokeThickness)) / 2);
+	translate: calc(var(--new-tab-gap) - var(--modern-ui-connected-tab-shoulder-radius) - var(--vscode-strokeThickness)) 0;
+}
+
 .modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title.tabs .tabs-container > .tabs-bar-add-tab .action-label {
 	margin-inline: var(--vscode-spacing-size20);
 }

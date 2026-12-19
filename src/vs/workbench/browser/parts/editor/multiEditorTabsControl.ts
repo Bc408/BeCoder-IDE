@@ -2459,6 +2459,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 		}
 		assertReturnsDefined(this.stickyTabsBackground).style.width = `${stickyTabsWidth}px`;
 		this.connectedTabOverflowEdge?.classList.toggle('connected-tab-adjacent-sticky', stickyTabsWidth > 0);
+		this.tabsAndActionsContainer?.classList.toggle('tabs-fit-viewport', allTabsWidth <= visibleTabsWidth);
 
 		this.clearConnectedTabClipping();
 		const activeTabFill = activeTab?.firstElementChild;

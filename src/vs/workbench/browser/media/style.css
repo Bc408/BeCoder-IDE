@@ -294,6 +294,11 @@ body {
 	opacity: 1;
 }
 
+/* Only the temporary Webview focus holder, not the tabbable pane or its controls. */
+.monaco-workbench .webview-overlay-content:is([data-view-id="becoder.cph.judge"], [data-view-id="becoder.ojConnect.accounts"])[tabindex="-1"]:focus:not(:focus-visible) {
+	outline: none;
+}
+
 .monaco-workbench.hc-black .synthetic-focus input,
 .monaco-workbench.hc-light .synthetic-focus input {
 	background: transparent; /* Search input focus fix when in high contrast */

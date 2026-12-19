@@ -21,7 +21,7 @@ function fixture(t: TestContext): string {
 }
 
 suite('Electron runtime configuration', () => {
-	test('keeps npm, the public Electron distribution and the Windows archive in sync', () => {
+	test('keeps pnpm, the public Electron distribution and the Windows archive in sync', () => {
 		const packageJson = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 		const product = JSON.parse(fs.readFileSync(path.join(root, 'product.json'), 'utf8'));
 		assert.strictEqual(getElectronVersion().electronVersion, packageJson.devDependencies.electron);
@@ -42,21 +42,21 @@ suite('Electron runtime configuration', () => {
 		assert.ok(checksums.split(/\r?\n/).includes(`ff9986831bf094c492caa2cfc34c0a8a769841f0973866f23f24388b8041c15a *electron-v${electronVersion}-win32-x64.zip`));
 	});
 
-	test('reads .npmrc and rejects incomplete or non-Electron settings', t => {
+	test('reads nativeBuild and rejects incomplete or non-Electron settings', t => {
 		const dir = fixture(t);
-		const npmrc = path.join(dir, '.npmrc');
-		const valid = 'runtime="electron"\r\ntarget="43.7.3"\r\nms_build_id="15386805"\r\n';
-		fs.writeFileSync(npmrc, valid);
+		const file = path.join(dir, 'package.json');
+		const valid = { runtime: 'electron', disturl: 'https://electronjs.org/headers', target: '43.7.3', msBuildId: '15386805' };
+		fs.writeFileSync(file, JSON.stringify({ nativeBuild: valid }));
 		assert.deepStrictEqual(getElectronVersion(dir), { electronVersion: '43.7.3', msBuildId: '15386805' });
-		for (const invalid of [valid.replace('electron', 'node'), valid.replace('43.7.3', ''), valid.replace('15386805', 'not-a-build')]) {
-			fs.writeFileSync(npmrc, invalid);
-			assert.throws(() => getElectronVersion(dir), /\.npmrc/);
+		for (const invalid of [undefined, { ...valid, runtime: 'node' }, { ...valid, target: '' }, { ...valid, target: '43x7x3' }, { ...valid, msBuildId: 'not-a-build' }, { ...valid, disturl: undefined }, { ...valid, disturl: ' ' }]) {
+			fs.writeFileSync(file, JSON.stringify({ nativeBuild: invalid }));
+			assert.throws(() => getElectronVersion(dir), /nativeBuild/);
 		}
 	});
 
 	test('reuses a matching development runtime only when its executable is present', t => {
 		const dir = fixture(t);
-		fs.writeFileSync(path.join(dir, '.npmrc'), 'runtime="electron"\ntarget="43.7.3"\nms_build_id="15386805"\n');
+		fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ nativeBuild: { runtime: 'electron', target: '43.7.3', disturl: 'https://electronjs.org/headers' } }));
 		fs.writeFileSync(path.join(dir, 'product.json'), JSON.stringify({ nameShort: 'BeCoder' }));
 		const electronDir = path.join(dir, '.build', 'electron');
 		fs.mkdirSync(electronDir, { recursive: true });

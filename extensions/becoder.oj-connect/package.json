@@ -253,10 +253,10 @@
 	},
 	"scripts": {
 		"typecheck": "node ../../node_modules/typescript/bin/tsc6 -p tsconfig.json --noEmit && node ../../node_modules/typescript/bin/tsc6 -p tsconfig.site-scripts.json && node ../../node_modules/typescript/bin/tsc6 -p tsconfig.webview.json && node ../../node_modules/typescript/bin/tsc6 -p tsconfig.content.json",
-		"build": "node ../../node_modules/typescript/bin/tsc6 -p tsconfig.json && npm run compile-site-scripts && npm run compile-webview",
+		"build": "node ../../node_modules/typescript/bin/tsc6 -p tsconfig.json && pnpm run compile-site-scripts && pnpm run compile-webview",
 		"pretest": "node ../../node_modules/typescript/bin/tsc6 -p ../becoder.setup/tsconfig.test.json",
-		"test": "npm run compile-site-scripts && node ../../node_modules/typescript/bin/tsc6 -p tsconfig.test.json && node --test out-test/test/*.test.js && node test/content-parser.mts",
-		"vscode:prepublish": "npm run build",
+		"test": "pnpm run compile-site-scripts && node ../../node_modules/typescript/bin/tsc6 -p tsconfig.test.json && node --test out-test/test/*.test.js && node test/content-parser.mts",
+		"vscode:prepublish": "pnpm run build",
 		"compile-site-scripts": "node build-site-scripts.mts",
 		"compile-webview": "node build-webview.mts",
 		"test-render": "node test/render.mts"
@@ -268,6 +268,8 @@
 	"devDependencies": {
 		"@shikijs/langs": "3.23.0",
 		"@types/hast": "3.0.4",
+		"@types/mdast": "4.0.4",
+		"@types/unist": "3.0.3",
 		"@types/react": "18.3.31",
 		"@types/react-dom": "18.3.7",
 		"esbuild": "0.28.2",
@@ -291,15 +293,10 @@
 		"remark-smartypants": "3.0.3",
 		"unified": "11.0.5",
 		"unist-util-visit": "5.2.0",
-		"vfile": "6.0.3"
-	},
-	"overrides": {
-		"katex": "$katex"
+		"vfile": "6.0.3",
+		"vscode-uri": "3.1.0"
 	},
 	"extensionDependencies": [
 		"becoder.becoder-setup"
-	],
-	"allowScripts": {
-		"esbuild@0.28.2": true
-	}
+	]
 }

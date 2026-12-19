@@ -18,7 +18,7 @@ export function collectInputFiles(): string[] {
 
 	for (const dir of dirs) {
 		const base = dir === '' ? root : path.join(root, dir);
-		for (const file of ['package.json', 'package-lock.json', '.npmrc']) {
+		for (const file of ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.pnpmfile.mjs']) {
 			const filePath = path.join(base, file);
 			if (fs.existsSync(filePath)) {
 				files.push(filePath);
@@ -26,7 +26,7 @@ export function collectInputFiles(): string[] {
 		}
 	}
 
-	files.push(path.join(root, '.nvmrc'));
+	files.push(path.join(root, '.nvmrc'), path.join(import.meta.dirname, 'pnpm', 'nativeBuildEnv.ts'));
 
 	return files;
 }
@@ -43,15 +43,13 @@ const packageJsonRelevantKeys = new Set([
 	'optionalDependencies',
 	'peerDependencies',
 	'peerDependenciesMeta',
-	'overrides',
-	'allowScripts',
+	'packageManager',
+	'nativeBuild',
 	'engines',
 	'workspaces',
 	'bundledDependencies',
 	'bundleDependencies',
 ]);
-
-const packageLockJsonIgnoredKeys = new Set(['version']);
 
 function normalizeFileContent(filePath: string): string {
 	const raw = fs.readFileSync(filePath, 'utf8');
@@ -66,18 +64,6 @@ function normalizeFileContent(filePath: string): string {
 			}
 		}
 		return JSON.stringify(filtered, null, '\t') + '\n';
-	}
-	if (basename === 'package-lock.json') {
-		const json = JSON.parse(raw);
-		for (const key of packageLockJsonIgnoredKeys) {
-			delete json[key];
-		}
-		if (json.packages?.['']) {
-			for (const key of packageLockJsonIgnoredKeys) {
-				delete json.packages[''][key];
-			}
-		}
-		return JSON.stringify(json, null, '\t') + '\n';
 	}
 	return raw;
 }
@@ -124,7 +110,7 @@ export function readSavedState(): PostinstallState | undefined {
 
 export function isUpToDate(): boolean {
 	const saved = readSavedState();
-	if (!saved) {
+	if (!saved || !fs.existsSync(path.join(root, 'node_modules', '.modules.yaml')) || !fs.existsSync(path.join(root, 'build', 'node_modules', '.modules.yaml'))) {
 		return false;
 	}
 	const current = computeState();

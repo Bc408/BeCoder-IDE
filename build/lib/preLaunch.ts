@@ -6,14 +6,16 @@ import path from 'path';
 import { spawn } from 'child_process';
 import { promises as fs } from 'fs';
 import { shouldDownloadElectron } from './electronVersion.ts';
+import { isUpToDate } from '../npm/installStateHash.ts';
+import { getPnpmCommand } from './pnpm.ts';
 
-const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const rootDir = path.resolve(import.meta.dirname, '..', '..');
 
-function runProcess(command: string, args: ReadonlyArray<string> = []) {
+function runPnpm(args: ReadonlyArray<string>) {
+	const pnpm = getPnpmCommand();
 	return new Promise<void>((resolve, reject) => {
-		const child = spawn(command, args, { cwd: rootDir, stdio: 'inherit', env: process.env, shell: process.platform === 'win32' });
-		child.on('exit', err => !err ? resolve() : process.exit(err ?? 1));
+		const child = spawn(pnpm.command, [...pnpm.args, ...args], { cwd: rootDir, stdio: 'inherit', shell: pnpm.shell });
+		child.on('exit', code => code === 0 ? resolve() : process.exit(code ?? 1));
 		child.on('error', reject);
 	});
 }
@@ -28,21 +30,27 @@ async function exists(subdir: string) {
 }
 
 async function ensureNodeModules() {
-	if (!(await exists('node_modules'))) {
-		await runProcess(npm, ['ci']);
+	if (isUpToDate()) {
+		return;
 	}
+	// pnpm ci cleans the workspace. Never do that implicitly on a developer's checkout.
+	if (await exists('node_modules') || await exists('build/node_modules')) {
+		throw new Error('Dependencies are stale or incomplete. Run `node build/npm/fast-install.ts` to reinstall the locked workspaces before launching.');
+	}
+	await runPnpm(['run', 'preinstall']);
+	await runPnpm(['install', '--frozen-lockfile']);
 }
 
 async function getElectron() {
 	// Avoid replacing a working runtime while Windows may still have its files open.
 	if (shouldDownloadElectron(rootDir)) {
-		await runProcess(npm, ['run', 'electron']);
+		await runPnpm(['run', 'electron']);
 	}
 }
 
 async function ensureCompiled() {
 	if (!(await exists('out'))) {
-		await runProcess(npm, ['run', 'compile']);
+		await runPnpm(['run', 'compile']);
 	}
 }
 

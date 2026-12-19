@@ -137,7 +137,7 @@ function stylelint(sources: string[] = Array.from(stylelintFilter), explicit = f
 
 /**
  * Resolves the source globs to lint from the CLI argument, if any. Accepts a
- * single file, a folder, or a glob (passed via `npm run stylelint -- <path>` or
+ * single file, a folder, or a glob (passed via `pnpm run stylelint <path>` or
  * `--path=<path>`). A `.css` file or an explicit glob is used as-is; a folder is
  * expanded to `<folder>/**\/*.css`. With no argument the default
  * `src/**\/*.css` set is linted. Returns the resolved globs plus whether an

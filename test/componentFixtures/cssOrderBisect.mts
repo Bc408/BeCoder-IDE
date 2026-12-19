@@ -26,7 +26,7 @@
  * render manifest's `output` (requested via `--input '{"outputStylesheetFiles":true}'`),
  * so this script only ever deals in document indices and image hashes.
  *
- * Prerequisites: start the serve, e.g. `npm run serve-out-rspack`, then run:
+ * Prerequisites: start the serve, e.g. `pnpm run serve-out-rspack`, then run:
  *   node test/componentFixtures/cssOrderBisect.mts \
  *     --fixture-id-regex "aiCustomizationManagementEditor/LocalHarness/Dark"
  *

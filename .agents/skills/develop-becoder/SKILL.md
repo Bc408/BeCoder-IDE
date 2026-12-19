@@ -107,7 +107,7 @@ Typical order:
 9. Setup build;
 10. direct Setup verification.
 
-Treat a nonzero exit or external timeout as a failed attempt. Record its evidence, diagnose and repair it within the authorized scope, rerun the affected check, and do not continue to packaging while any required source check remains red. Never use `npm run compile` as TypeScript validation.
+Treat a nonzero exit or external timeout as a failed attempt. Record its evidence, diagnose and repair it within the authorized scope, rerun the affected check, and do not continue to packaging while any required source check remains red. Never use `pnpm run compile` as TypeScript validation.
 
 After a source fix, rerun the smallest checks invalidated by that fix. Before declaring source validation complete, rerun the final required matrix so its evidence corresponds to the final worktree rather than an earlier intermediate state.
 

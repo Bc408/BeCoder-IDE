@@ -1,33 +1,32 @@
 /*---------------------------------------------------------------------------------------------
- * Copyright (c) 2026 BeCoder contributors.
- * Licensed under GPL-3.0-or-later; see LICENSE in this extension.
+ *  Copyright (c) 2026 BeCoder contributors.
+ *  Licensed under the GPL-3.0-or-later license. See LICENSE in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import typescriptEslint from '@typescript-eslint/eslint-plugin';
-import tsParser from '@typescript-eslint/parser';
+import { plugin as typescriptEslint, parser as tsParser } from 'typescript-eslint';
 
 export default [{
-    files: ['**/*.ts'],
+	files: ['**/*.ts'],
 }, {
-    plugins: {
-        '@typescript-eslint': typescriptEslint,
-    },
+	plugins: {
+		'@typescript-eslint': typescriptEslint,
+	},
 
-    languageOptions: {
-        parser: tsParser,
-        ecmaVersion: 2022,
-        sourceType: 'module',
-    },
+	languageOptions: {
+		parser: tsParser,
+		ecmaVersion: 2022,
+		sourceType: 'module',
+	},
 
-    rules: {
-        '@typescript-eslint/naming-convention': ['warn', {
-            selector: 'import',
-            format: ['camelCase', 'PascalCase'],
-        }],
+	rules: {
+		'@typescript-eslint/naming-convention': ['warn', {
+			selector: 'import',
+			format: ['camelCase', 'PascalCase'],
+		}],
 
-        curly: 'warn',
-        eqeqeq: 'warn',
-        'no-throw-literal': 'warn',
-        semi: 'warn',
-    },
+		curly: 'warn',
+		eqeqeq: 'warn',
+		'no-throw-literal': 'warn',
+		semi: 'warn',
+	},
 }];

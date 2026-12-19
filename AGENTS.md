@@ -18,21 +18,21 @@ Before proposing or starting implementation for a new stage or nontrivial change
 
 Run commands from the repository root:
 
-- `npm ci` installs pinned dependencies.
-- `npm run typecheck-client` checks core TypeScript.
-- `npm run compile-oi-extensions` builds bundled OI extensions.
+- `pnpm run preinstall` prepares Electron headers before the first `pnpm ci`, which installs the locked desktop and build workspaces. Use Node.js from `.nvmrc` and the pnpm version pinned by `packageManager` in `package.json`.
+- `pnpm run typecheck-client` checks core TypeScript.
+- `pnpm run compile-oi-extensions` builds bundled OI extensions.
 - `./scripts/code.sh --locale zh-cn --user-data-dir ./tmp/becoder-dev` launches an isolated development instance.
-- `npm run test-node -- --run <test-file>` runs a focused Node test.
+- `pnpm run test-node --run <test-file>` runs a focused Node test.
 - `./scripts/test.sh --glob '**/feature*.test.js'` runs focused Electron tests.
-- `npm run test-browser-no-install` runs browser tests.
-- `npm run gulp vscode-win32-x64-min` creates the staged Windows application used to build the BeCoder Setup.
+- `pnpm run test-browser-no-install` runs browser tests.
+- `pnpm run gulp vscode-win32-x64-min` creates the staged Windows application used to build the BeCoder Setup.
 
-Before tests, use the build watch task when available; otherwise run the owning typecheck or extension Gulp task. Do not use `npm run compile` for TypeScript validation. `.github/copilot-instructions.md` is a short BeCoder entry point and must not override this file, `VISION.md` or the project owner's latest explicit requirements.
+Before tests, use the build watch task when available; otherwise run the owning typecheck or extension Gulp task. Do not use `pnpm run compile` for TypeScript validation. `.github/copilot-instructions.md` is a short BeCoder entry point and must not override this file, `VISION.md` or the project owner's latest explicit requirements.
 
 ### BeCoder Build Workflow
 
-- The standard Windows validation sequence is `npm run typecheck-client`, `npm run compile-oi-extensions`, then `npm run gulp vscode-win32-x64-min`.
-- The Codex command runner timeout is external to npm and Gulp. Use a 120-second timeout for type checking and OI extension compilation, and a 300-second (5-minute) timeout for the staged Windows application build.
+- The standard Windows validation sequence is `pnpm run typecheck-client`, `pnpm run compile-oi-extensions`, then `pnpm run gulp vscode-win32-x64-min`.
+- The Codex command runner timeout is external to pnpm and Gulp. Use a 120-second timeout for type checking and OI extension compilation, and a 300-second (5-minute) timeout for the staged Windows application build.
 - A non-zero exit code or an external timeout is a failed attempt. Record the exact command, output, and failure class. During project-owner-authorized development, diagnose and correct failures within the authorized scope, then rerun the smallest affected check before resuming the validation sequence. Do not treat a failed or stale attempt as passing evidence, and do not claim package or runtime acceptance until the required final checks succeed.
 - A build-only request authorizes only the requested build and its direct validation. Do not clean caches, delete artifacts, initialize Git, stage files, commit, push, or change user environment variables unless explicitly requested.
 - When package verification is explicitly in scope, run the direct package verifier with `-IncludeCompiler $true` after the staged build. Build and directly verify Setup when release packaging is requested. A staged-build-only request stops after that build; it does not implicitly authorize these later steps. Runtime GUI verification is separate and must not be claimed from a successful Gulp or Setup build alone.
@@ -49,7 +49,7 @@ For project-owner-authorized atomic visual tasks, default to the lightweight del
 
 Before formal validation, perform a read-only preflight of the complete command list:
 
-- Derive command entry points from this file, the relevant `package.json` scripts, or executables that actually exist. Prefer npm scripts and `node_modules\.bin`; do not guess dependency-internal paths.
+- Derive command entry points from this file, the relevant `package.json` scripts, or executables that actually exist. Prefer pnpm scripts and `node_modules\.bin`; do not guess dependency-internal paths.
 - Confirm every executable, Node module, project file, configuration file, and input path before invoking the target validator.
 - Classify changed paths by Git status. Content parsers and linters must receive only existing ordinary files; deleted paths and directories require separate treatment.
 - Avoid complex ad hoc PowerShell one-liners. When shell logic is unavoidable, check its parsing, interpolation, quoting, encoding, and Windows-path behavior before formal validation.
@@ -60,7 +60,7 @@ A missing entry point or dependency, invalid shell syntax, or incorrect input en
 
 ## Coding Style & Naming Conventions
 
-Use tabs, single quotes for non-localized strings, braces for control flow, and `async`/`await`. Use PascalCase for types and enum values; camelCase for functions and variables. Localize visible text through `vs/nls`, preserve copyright headers, and register disposables immediately. Run `npm run eslint`, `npm run stylelint`, and `npm run valid-layers-check` where relevant.
+Use tabs, single quotes for non-localized strings, braces for control flow, and `async`/`await`. Use PascalCase for types and enum values; camelCase for functions and variables. Localize visible text through `vs/nls`, preserve copyright headers, and register disposables immediately. Run `pnpm run eslint`, `pnpm run stylelint`, and `pnpm run valid-layers-check` where relevant.
 
 ## Testing Guidelines
 

@@ -10,6 +10,9 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { suite, test } from 'node:test';
+import { load } from 'js-yaml';
+import { dirs, separateRoots, workspaceMembers } from '../../npm/dirs.ts';
+import { collectImporterPackages, getLockedVersion, parsePackageKey, readPnpmLockfile } from '../pnpmLock.ts';
 
 interface IExtensionManifest {
 	readonly name?: string;
@@ -41,9 +44,27 @@ interface IExtensionManifest {
 const repositoryRoot = path.resolve(import.meta.dirname, '..', '..', '..');
 const extensionsRoot = path.join(repositoryRoot, 'extensions');
 
-test('root dependency installation includes the independently built OJ Connect project', async () => {
-	const { dirs } = await import('../../npm/dirs.ts');
-	assert.ok(dirs.includes('extensions/becoder.oj-connect'), 'Root postinstall must install OJ Connect build dependencies on a clean checkout');
+const desktopLock = readPnpmLockfile(path.join(repositoryRoot, 'pnpm-lock.yaml'));
+
+function lockedPackages(importer: string): Set<string> {
+	return new Set(Array.from(collectImporterPackages(desktopLock, importer), key => parsePackageKey(key).name));
+}
+
+test('the desktop workspace includes OJ Connect and keeps build tooling on the Node ABI', () => {
+	const oj = 'extensions/becoder.oj-connect';
+	assert.ok(workspaceMembers.includes(oj));
+	assert.ok(desktopLock.importers[oj]);
+	assert.deepStrictEqual(separateRoots, ['build']);
+	assert.ok(!desktopLock.importers['build']);
+	assert.ok(readPnpmLockfile(path.join(repositoryRoot, 'build', 'pnpm-lock.yaml')).importers['.']);
+	const desktop = readJson<{ packageManager: string; nativeBuild: { runtime: string; target: string } }>(path.join(repositoryRoot, 'package.json'));
+	const build = readJson<{ packageManager: string; nativeBuild: { runtime: string } }>(path.join(repositoryRoot, 'build', 'package.json'));
+	assert.match(desktop.packageManager, /^pnpm@\d+\.\d+\.\d+$/);
+	assert.strictEqual(build.packageManager, desktop.packageManager);
+	assert.strictEqual(build.nativeBuild.runtime, 'node');
+	assert.strictEqual(desktop.nativeBuild.runtime, 'electron');
+	assert.match(desktop.nativeBuild.target, /^\d+\.\d+\.\d+$/);
+	assert.strictEqual(getLockedVersion('', 'electron'), desktop.nativeBuild.target);
 });
 
 test('OJ Connect is an independently built, localized built-in with a native browser bridge', () => {
@@ -52,7 +73,7 @@ test('OJ Connect is an independently built, localized built-in with a native bro
 	assert.strictEqual(`${manifest.publisher}.${manifest.name}`, 'becoder.oj-connect');
 	assert.strictEqual(manifest.main, './out/extension.js');
 	const rootPackage = JSON.parse(fs.readFileSync(path.join(repositoryRoot, 'package.json'), 'utf8'));
-	assert.ok(rootPackage.scripts['compile-oi-extensions'].includes('npm --prefix extensions/becoder.oj-connect run vscode:prepublish'));
+	assert.ok(rootPackage.scripts['compile-oi-extensions'].includes('pnpm --dir extensions/becoder.oj-connect run vscode:prepublish'));
 	const classification = fs.readFileSync(path.join(repositoryRoot, 'build/lib/extensions.ts'), 'utf8');
 	assert.match(classification, /prebuiltOIDistributionExtensions[\s\S]*?'becoder\.oj-connect'/);
 	const english = JSON.parse(fs.readFileSync(path.join(extensionRoot, 'package.nls.json'), 'utf8'));
@@ -430,8 +451,9 @@ suite('OI extension boundary', () => {
 	});
 
 	test('drops removed upgrade install targets and the unused sessions window icon route', () => {
-		const npmDirs = fs.readFileSync(path.join(repositoryRoot, 'build', 'npm', 'dirs.ts'), 'utf8');
-		assert.doesNotMatch(npmDirs, /'extensions\/(?:copilot|debug-auto-launch|debug-server-ready|vscode-test-resolver)'/);
+		for (const dir of dirs) {
+			assert.doesNotMatch(dir, /^extensions\/(?:copilot|debug-auto-launch|debug-server-ready|vscode-test-resolver)(?:\/|$)/);
+		}
 		const codeWindow = fs.readFileSync(path.join(repositoryRoot, 'src', 'vs', 'platform', 'windows', 'electron-main', 'windowImpl.ts'), 'utf8');
 		const nativeHost = fs.readFileSync(path.join(repositoryRoot, 'src', 'vs', 'platform', 'native', 'electron-main', 'nativeHostMainService.ts'), 'utf8');
 		const windowActions = fs.readFileSync(path.join(repositoryRoot, 'src', 'vs', 'workbench', 'electron-browser', 'actions', 'windowActions.ts'), 'utf8');
@@ -730,8 +752,10 @@ suite('OI extension boundary', () => {
 		assert.doesNotMatch(publisher, /server-(?:win32|linux|darwin|alpine)|cli-(?:win32|linux|darwin|alpine)|web-standalone/);
 
 		const preinstall = fs.readFileSync(path.join(repositoryRoot, 'build', 'npm', 'preinstall.ts'), 'utf8');
-		assert.match(preinstall, /if \(!fs\.existsSync\(rcFile\)\) \{\s*return undefined;\s*\}/);
-		assert.equal((preinstall.match(/'install', '--ensure'/g) ?? []).length, 2);
+		assert.doesNotMatch(preinstall, /\bremote\b/i);
+		assert.match(preinstall, /await installNodeGypHeaders\(process\.env\.npm_config_node_gyp!, config\.disturl, electronVersion\)/);
+		const headerInstaller = fs.readFileSync(path.join(repositoryRoot, 'build', 'npm', 'nodeGypHeaders.ts'), 'utf8');
+		assert.match(headerInstaller, /'install', '--ensure', '--dist-url', distUrl, target/);
 
 		const launchConfiguration = fs.readFileSync(path.join(repositoryRoot, '.vscode', 'launch.json'), 'utf8');
 		for (const removedLaunchName of [
@@ -836,29 +860,21 @@ suite('OI extension boundary', () => {
 		const packageManifest = readJson<{
 			dependencies?: Record<string, string>;
 			devDependencies?: Record<string, string>;
-			overrides?: Record<string, unknown>;
-			allowScripts?: Record<string, boolean>;
 		}>(path.join(repositoryRoot, 'package.json'));
-		assert.ok(!(Object.hasOwn((packageManifest.dependencies ?? {}), 'cpu-features')));
-		assert.ok(!(Object.hasOwn((packageManifest.devDependencies ?? {}), 'cpu-features')));
-		assert.ok(!(Object.hasOwn((packageManifest.overrides ?? {}), 'cpu-features')));
-		assert.ok(!(Object.hasOwn((packageManifest.allowScripts ?? {}), 'cpu-features')));
-		assert.ok(!(Object.hasOwn((packageManifest.dependencies ?? {}), 'ssh2')));
-		assert.ok(!(Object.hasOwn((packageManifest.devDependencies ?? {}), '@types/ssh2')));
-		assert.ok(!(Object.hasOwn((packageManifest.allowScripts ?? {}), 'ssh2')));
+		const workspace = load(fs.readFileSync(path.join(repositoryRoot, 'pnpm-workspace.yaml'), 'utf8')) as {
+			overrides?: Record<string, string>;
+			allowBuilds: Record<string, boolean>;
+		};
+		const packages = lockedPackages('.');
+		for (const name of ['cpu-features', 'ssh2']) {
+			assert.ok(!Object.hasOwn(packageManifest.dependencies ?? {}, name));
+			assert.ok(!Object.hasOwn(packageManifest.devDependencies ?? {}, name));
+			assert.ok(!Object.hasOwn(workspace.overrides ?? {}, name));
+			assert.ok(!Object.entries(workspace.allowBuilds).some(([key, allowed]) => allowed && (key === name || key.startsWith(`${name}@`))));
+			assert.ok(!packages.has(name), `The desktop dependency graph must not include ${name}`);
+		}
+		assert.ok(!Object.hasOwn(packageManifest.devDependencies ?? {}, '@types/ssh2'));
 		assert.ok(!fs.existsSync(path.join(repositoryRoot, 'build', 'npm', 'stubs', 'cpu-features')));
-
-		const packageLock = readJson<{
-			packages?: Record<string, {
-				version?: string;
-				resolved?: string;
-				optional?: boolean;
-				dependencies?: Record<string, string>;
-				optionalDependencies?: Record<string, string>;
-			}>;
-		}>(path.join(repositoryRoot, 'package-lock.json'));
-		assert.ok(!packageLock.packages?.['node_modules/ssh2']);
-		assert.ok(!packageLock.packages?.['node_modules/cpu-features']);
 
 		for (const removedPath of [
 			'src/vs/workbench/contrib/terminalContrib/inlineHint',
@@ -1662,13 +1678,9 @@ suite('OI extension boundary', () => {
 		assert.strictEqual(clangdComponent.spdxIdentifier, clangdComponent.license);
 		assert.match(fs.readFileSync(path.join(extensionsRoot, 'becoder.gcc-diagnostics/NOTICE'), 'utf8'), /becoder.shared\/node\/compilerConfiguration/);
 		assert.doesNotMatch(readme, /download it|compile_commands\.json file|Format on Type/);
-		const lockfile = readJson<{ packages?: Record<string, unknown> }>(
-			path.join(extensionPath, 'package-lock.json'));
-		assert.ok(!(Object.hasOwn((lockfile.packages ?? {}), 'node_modules/@clangd/install')));
-		assert.ok(!(Object.hasOwn((lockfile.packages ?? {}), 'node_modules/clang-format')));
-		const compatibilityDependencies = (lockfile as { dependencies?: Record<string, unknown> }).dependencies ?? {};
-		assert.ok(!(Object.hasOwn(compatibilityDependencies, '@clangd/install')));
-		assert.ok(!(Object.hasOwn(compatibilityDependencies, 'clang-format')));
+		const packages = lockedPackages('extensions/llvm-vs-code-extensions.vscode-clangd');
+		assert.ok(!packages.has('@clangd/install'));
+		assert.ok(!packages.has('clang-format'));
 		const vscodeIgnore = fs.readFileSync(path.join(extensionPath, '.vscodeignore'), 'utf8');
 		assert.doesNotMatch(vscodeIgnore, /!\*\.png|!doc-assets/);
 
@@ -2223,15 +2235,31 @@ suite('OI extension boundary', () => {
 		assert.ok(releaseWorkflow.indexOf('needs: build') < releaseWorkflow.indexOf('gh release create'));
 		assert.match(releaseWorkflow, /^permissions:\s*\n\s{2}contents: read\s*$/m);
 		assert.match(releaseWorkflow, /^\s{4}permissions:\s*\n\s{6}contents: write\s*$/m);
+		assert.match(buildWorkflow, /^\s{2}workflow_dispatch:\s*$/m);
+		assert.match(buildWorkflow, /^permissions:\s*\n\s{2}contents: read\s*$/m);
+		assert.doesNotMatch(buildWorkflow, /^\s{2}(?:push|pull_request|schedule):|contents: write|actions\/upload-artifact|gh release create|git push/m);
+		assert.ok(buildWorkflow.includes('$product.commit -cne $env:GITHUB_SHA'));
+		assert.ok(releaseWorkflow.includes('$product.commit -cne $env:RELEASE_COMMIT'));
 		for (const workflow of [releaseWorkflow, buildWorkflow]) {
 			assert.match(workflow, /\. build\/azure-pipelines\/win32\/exec\.ps1/);
-			for (const command of ['npm run typecheck-client', 'npm run compile-oi-extensions', 'npm run valid-layers-check', 'npm run gulp vscode-win32-x64-min', 'npm run gulp -- vscode-win32-x64-becoder-setup']) {
-				assert.ok(workflow.includes(`exec { ${command} }`));
+			assert.match(workflow, /lfs: true/);
+			assert.match(workflow, /node-version-file: \.nvmrc/);
+			assert.match(workflow, /package-manager-cache: false/);
+			assert.match(workflow, /pnpm\/action-setup@[a-f0-9]{40}[^\n]*\n\s*with:\s*\n\s*cache: false/);
+			for (const command of [
+				'pnpm run preinstall', 'pnpm ci', 'node build/npm/check-allow-scripts.ts', 'git diff --exit-code -- pnpm-lock.yaml build/pnpm-lock.yaml',
+				'pnpm run electron', 'node scripts/test-becoder-native.cts', 'pnpm run typecheck-client',
+				'pnpm run compile-oi-extensions', 'pnpm --dir extensions/becoder.oj-connect run test',
+				'pnpm -C build run typecheck', 'pnpm run test-build-scripts', 'pnpm run valid-layers-check', 'pnpm run gulp vscode-win32-x64-min',
+				'pnpm run gulp vscode-win32-x64-becoder-setup'
+			]) {
+				assert.ok(workflow.includes(`exec { ${command} }`), `Missing required build step: ${command}`);
 			}
-			assert.doesNotMatch(workflow, /--target=42\.6\.0/);
-			assert.match(workflow, /--target=\$electronTarget/);
-			assert.ok(workflow.includes('$nodePtyPrebuild'));
-			assert.ok(workflow.includes('node_modules\\node-pty\\build\\Release'));
+			const runnerTest = workflow.indexOf('exec { pnpm --dir extensions/danielpinto8zz6.c-cpp-compile-run run test }');
+			assert.ok(runnerTest > workflow.indexOf('verify-becoder-package.ps1') && runnerTest < workflow.indexOf('exec { pnpm run gulp vscode-win32-x64-becoder-setup }'), 'Runner tests need the verified staged compiler and helper before Setup.');
+			assert.match(workflow, /verify-becoder-package\.ps1 -PackagePath \$packageRoot -IncludeCompiler \$true/);
+			assert.match(workflow, /verify-becoder-setup\.ps1 -SetupPath \$setup -StagedPackagePath \$packageRoot/);
+			assert.doesNotMatch(workflow, /\b(?:npm (?:ci|rebuild|run)|npx)\b|\$nodePtyPrebuild/);
 		}
 	});
 });

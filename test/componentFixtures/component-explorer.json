@@ -17,7 +17,7 @@
 	},
 	"server": {
 		"type": "http",
-		"cmd": "npm run serve-out-rspack",
+		"cmd": "pnpm run serve-out-rspack",
 		"cwd": "../../",
 		"wait": {
 			"stdout": "http://localhost:(?<port>\\d+)/"

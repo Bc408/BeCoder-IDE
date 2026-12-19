@@ -56,9 +56,9 @@
 
 完整发行任务使用以下真实入口，执行前按 [AGENTS.md](../AGENTS.md) 核对范围、依赖、输入及命令：
 
-1. `npm run typecheck-client`、`npm run compile-oi-extensions`，再执行 `npm run gulp vscode-win32-x64-min`。
+1. `pnpm run typecheck-client`、`pnpm run compile-oi-extensions`，再执行 `pnpm run gulp vscode-win32-x64-min`。
 2. 对该次 staged 应用运行 [verify-becoder-package.ps1](../build/azure-pipelines/win32/verify-becoder-package.ps1)，参数包含 `-PackagePath` 和 `-IncludeCompiler $true`。
-3. `npm run gulp -- vscode-win32-x64-becoder-setup` 构建 `.build/win32-x64/becoder-setup/BeCoderSetup-x64-<版本>.exe`。
+3. `pnpm run gulp vscode-win32-x64-becoder-setup` 构建 `.build/win32-x64/becoder-setup/BeCoderSetup-x64-<版本>.exe`。
 4. 对该次 Setup 运行 [verify-becoder-setup.ps1](../build/azure-pipelines/win32/verify-becoder-setup.ps1)，明确传入 `-SetupPath` 与 `-StagedPackagePath`。
 
 仅请求构建时不自动扩展到以上全部步骤。直接验证器会检查各自范围，成功不代表 GUI、真实模型、账号或项目负责人验收；最终 Setup 交由负责人接受，未授权不启动日常安装。涉及安装、删除、替换或路径规则的改动，按[文件系统安全审查](../.agents/skills/develop-becoder/references/filesystem-safety-review.md)核对所有权及越界保护。
@@ -67,6 +67,6 @@
 
 发布工作流 [release.yml](../.github/workflows/release.yml)仅手动触发；构建工作流 [build-windows.yml](../.github/workflows/build-windows.yml)也是手动入口。发布条件、负责人授权及稳定版本标签规则统一由 [develop-becoder](../.agents/skills/develop-becoder/SKILL.md)维护，更新 main 或创建标签不会自动授权云端重建。
 
-两个云工作流的原生绑定补建命令从 [.npmrc](../.npmrc) 读取 Electron 目标版本，并通过 `exec.ps1` 传播各验证与原生命令的失败；当前版本为 `43.10.1`。云端构建只证明其实际检出的精确提交，不证明后续分支修改，也不替代运行验收。
+两个工作流都按 [package.json](../package.json) 的 `packageManager` 安装 pnpm，通过 `pnpm ci` 冻结安装两个工作区。原生依赖使用 `nativeBuild.target` 指定的 Electron（当前为 `43.10.1`）；工作流运行真实原生模块与 ConPTY 探针，检查 staged 应用的提交号，校验应用包后使用包内 GCC 和输入助手运行 Runner 测试，最后构建并验证安装程序。独立构建不使用依赖缓存，不上传安装包，不创建标签或 Release。云端构建只证明其实际检出的精确提交，不证明后续分支修改，也不替代运行验收。
 
 Setup 验证保留完整、脱敏的系统集成差异。受监测系统集成注册表根的前后快照本身不能确定写入进程；验证器结合这些快照中的产品名称、值名与安装路径判断关联，阻断产品相关键和环境变量变化，仅在原生安装阶段允许准确的机器级卸载键。Portable 安装日志与安装脚本的注册表／外部执行限制另行检查。未关联到产品的宿主变化保留为诊断，不作为 Setup 写入证据；这不等于证明整个 Windows 注册表未发生变化。

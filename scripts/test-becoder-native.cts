@@ -15,44 +15,39 @@ const root = path.resolve(__dirname, '..');
 const modules = path.join(root, 'node_modules');
 const nativePackages = ['@vscode/sqlite3', '@vscode/spdlog', '@parcel/watcher', 'native-keymap', '@vscode/policy-watcher', '@vscode/windows-registry', 'node-pty'];
 
-function checkPackage(name) {
-	const installed = require(path.join(modules, name, 'package.json'));
-	const locked = require('../package-lock.json').packages[`node_modules/${name}`];
-	assert.ok(locked, `Missing lock entry for ${name}`);
-	assert.strictEqual(installed.name, name);
-	assert.strictEqual(installed.version, locked.version, `${name} / lock mismatch`);
-	console.log(`${name}@${installed.version}`);
-}
-
-function checkVersions() {
+// Read the lock once in Node, before launching the Electron main process. The
+// latter only needs to load native bindings and check its actual runtime ABI.
+function checkPackages() {
+	const { readLockfileImporter, resolveDependencyVersion } = require('../build/lib/pnpmLock.ts');
+	const importer = readLockfileImporter(fs.readFileSync(path.join(root, 'pnpm-lock.yaml'), 'utf8'), '.');
+	assert.ok(importer, 'Missing root lockfile importer');
 	const manifest = require('../package.json');
-	const lock = require('../package-lock.json').packages;
-	const npmrc = fs.readFileSync(path.join(root, '.npmrc'), 'utf8');
-	const target = /^target="(\d+\.\d+\.\d+)"$/m.exec(npmrc)?.[1];
-	assert.match(npmrc, /^runtime="electron"$/m);
-	assert.ok(target, 'Missing Electron target in .npmrc');
-	assert.strictEqual(process.versions.electron, target, 'Electron runtime / .npmrc mismatch');
-	assert.strictEqual(manifest.devDependencies.electron, target, 'Electron manifest / .npmrc mismatch');
-	assert.strictEqual(lock['node_modules/electron'].version, target, 'Electron lock / .npmrc mismatch');
-	assert.match(process.versions.modules, /^\d+$/);
-	console.log(`Electron ${target}, ABI ${process.versions.modules}, Node ${process.versions.node}`);
-
+	const { runtime, target } = manifest.nativeBuild;
+	assert.strictEqual(runtime, 'electron');
+	assert.strictEqual(manifest.devDependencies.electron, target, 'Electron manifest / nativeBuild mismatch');
 	const xterm = Object.keys(manifest.dependencies).filter(name => name.startsWith('@xterm/'));
 	assert.ok(xterm.includes('@xterm/xterm') && xterm.includes('@xterm/headless'));
 	for (const name of ['electron', ...nativePackages, ...xterm]) {
-		checkPackage(name);
+		const dependency = importer.dependencies?.[name] ?? importer.optionalDependencies?.[name] ?? importer.devDependencies?.[name];
+		assert.ok(dependency, `Missing lock entry for ${name}`);
+		const locked = resolveDependencyVersion(name, dependency.version);
+		const installed = require(path.join(modules, name, 'package.json'));
+		assert.strictEqual(installed.name, name);
+		assert.strictEqual(installed.version, locked.version, `${name} / lock mismatch`);
+		if (name === 'electron') {
+			assert.strictEqual(installed.version, target, 'Electron lock / nativeBuild mismatch');
+		}
+		console.log(`${name}@${installed.version}`);
 	}
 }
 
 function checkBindings() {
-	// A JS wrapper alone is insufficient. Parcel can load either its own build or the optional platform package.
-	const bindings = Object.keys(require.cache).filter(file => file.endsWith('.node'));
-	if (bindings.some(file => file.startsWith(path.join(modules, '@parcel/watcher-win32-x64') + path.sep))) {
-		checkPackage('@parcel/watcher-win32-x64');
-	}
+	// The isolated linker exposes packages via junctions, while require.cache
+	// records the resolved files. Only the workspace's native builds count.
+	const bindings = Object.keys(require.cache).filter(file => file.endsWith('.node')).map(file => fs.realpathSync(file));
 	for (const name of nativePackages) {
-		const owners = name === '@parcel/watcher' ? [name, '@parcel/watcher-win32-x64'] : [name];
-		const binding = bindings.find(file => owners.some(owner => file.startsWith(path.join(modules, owner) + path.sep)));
+		const owner = fs.realpathSync(path.join(modules, name));
+		const binding = bindings.find(file => file.startsWith(owner + path.sep));
 		assert.ok(binding, `No native binding loaded for ${name}`);
 		console.log(`${name}: ${path.relative(modules, binding)}`);
 	}
@@ -154,7 +149,10 @@ async function run(app) {
 	app.disableHardwareAcceleration();
 	await app.whenReady();
 	assert.strictEqual(app.getPath('userData'), profile);
-	checkVersions();
+	const { target } = require('../package.json').nativeBuild;
+	assert.strictEqual(process.versions.electron, target, 'Electron runtime / nativeBuild mismatch');
+	assert.match(process.versions.modules, /^\d+$/);
+	console.log(`Electron ${target}, ABI ${process.versions.modules}, Node ${process.versions.node}`);
 	assert.strictEqual(typeof require('@vscode/sqlite3').Database, 'function');
 	assert.strictEqual(typeof require('@vscode/spdlog').createRotatingLogger, 'function');
 	assert.strictEqual(typeof require('@parcel/watcher').subscribe, 'function');
@@ -169,6 +167,7 @@ async function run(app) {
 assert.strictEqual(process.platform, 'win32');
 assert.strictEqual(process.arch, 'x64');
 if (!process.versions.electron) {
+	checkPackages();
 	launch();
 } else {
 	const { app } = require('electron');

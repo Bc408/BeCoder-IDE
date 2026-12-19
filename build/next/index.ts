@@ -1054,7 +1054,7 @@ async function watch(): Promise<void> {
 // ============================================================================
 
 function printUsage(): void {
-	console.log(`Usage: npx tsx build/next/index.ts <command> [options]
+	console.log(`Usage: node build/next/index.ts <command> [options]
 
 Commands:
 	transpile          Transpile TypeScript to JavaScript (single-file, fast)
@@ -1074,13 +1074,13 @@ Options for 'bundle':
 	--source-map-base-url <url>  Rewrite sourceMappingURL to CDN URL
 
 Examples:
-	npx tsx build/next/index.ts transpile
-	npx tsx build/next/index.ts transpile --watch
-	npx tsx build/next/index.ts transpile --out out-build
-	npx tsx build/next/index.ts transpile --out out-build --exclude-tests
-	npx tsx build/next/index.ts bundle
-	npx tsx build/next/index.ts bundle --minify --nls
-	npx tsx build/next/index.ts bundle --nls --out out-vscode-min
+	node build/next/index.ts transpile
+	node build/next/index.ts transpile --watch
+	node build/next/index.ts transpile --out out-build
+	node build/next/index.ts transpile --out out-build --exclude-tests
+	node build/next/index.ts bundle
+	node build/next/index.ts bundle --minify --nls
+	node build/next/index.ts bundle --nls --out out-vscode-min
 `);
 }
 

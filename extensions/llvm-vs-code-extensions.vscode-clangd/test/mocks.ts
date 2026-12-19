@@ -4,6 +4,7 @@ export class MockTextDocument implements vscode.TextDocument {
   readonly uri: vscode.Uri;
   readonly fileName: string;
   readonly isUntitled: boolean = false;
+  readonly encoding: string = 'utf8';
   readonly languageId: string;
   readonly version: number = 0;
   readonly isDirty: boolean = false;

@@ -9,6 +9,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { suite, test } from 'node:test';
 import { create } from 'tar';
+import { writePnpmLockfile } from './pnpmLockfileFixture.ts';
 import { ensureOSProxyResolverPlatformPackage, getOSProxyResolverExcludeFilter, getOSProxyResolverPlatformFiles, osProxyResolverPlatforms } from '../osProxyResolver.ts';
 
 suite('osProxyResolver', () => {
@@ -38,18 +39,25 @@ suite('osProxyResolver', () => {
 		]);
 	});
 
+	test('uses the locked optional dependency from the virtual store without downloading it', t => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-proxy-store-'));
+		t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+		const modules = path.join(root, 'node_modules');
+		const name = '@vscode/os-proxy-resolver-win32-x64-msvc';
+		const source = path.join(modules, '.pnpm', 'node_modules', name);
+		fs.mkdirSync(source, { recursive: true });
+		fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify({ name, version: '0.2.0' }));
+		writePnpmLockfile(path.join(root, 'pnpm-lock.yaml'), { [name]: { version: '0.2.0' } });
+		ensureOSProxyResolverPlatformPackage('win32', 'x64', modules, { packPackage: () => assert.fail('unexpected download') });
+		assert.strictEqual(fs.realpathSync(path.join(modules, name)), fs.realpathSync(source));
+	});
+
 	test('materializes a missing target platform package', () => {
 		const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vscode-os-proxy-resolver-platform-test-'));
 		const nodeModulesRoot = path.join(repoRoot, 'node_modules');
 		try {
 			fs.mkdirSync(nodeModulesRoot, { recursive: true });
-			fs.writeFileSync(path.join(repoRoot, 'package-lock.json'), JSON.stringify({
-				packages: {
-					'node_modules/@vscode/os-proxy-resolver-darwin-x64': {
-						version: '0.2.0',
-					}
-				}
-			}));
+			writePnpmLockfile(path.join(repoRoot, 'pnpm-lock.yaml'), { '@vscode/os-proxy-resolver-darwin-x64': { version: '0.2.0' } });
 
 			ensureOSProxyResolverPlatformPackage('darwin', 'x64', nodeModulesRoot, {
 				packPackage: (_packageName, _version, tempDir) => {

@@ -41,6 +41,9 @@ export const unicodeFilter = Object.freeze<string[]>([
 	'!**/test/**',
 	'!**/*.test.ts',
 	'!**/*.{d.ts,json,md}',
+	// pnpm preserves registry deprecation messages verbatim, including emoji.
+	'!pnpm-lock.yaml',
+	'!build/pnpm-lock.yaml',
 	'!**/*.mp3',
 	'!**/*.tiff',
 	'!**/*.provisionprofile',

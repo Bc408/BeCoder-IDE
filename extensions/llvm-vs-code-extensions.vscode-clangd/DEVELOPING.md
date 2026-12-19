@@ -5,13 +5,13 @@
 在本扩展目录使用现有 scripts：
 
 ```powershell
-npm run check-ts
-npm run vscode:prepublish
+pnpm run check-ts
+pnpm run vscode:prepublish
 ```
 
-`check-ts` 做 TypeScript 检查，`vscode:prepublish` 先检查再用 esbuild 生成生产 bundle；`npm run compile` 只生成带 source map 的 bundle，既不 typecheck，也不启动 watch。不要为修改此扩展自动运行 `npm install` 或重写 lock。
+`check-ts` 做 TypeScript 检查，`vscode:prepublish` 先检查再用 esbuild 生成生产 bundle；`pnpm run compile` 只生成带 source map 的 bundle，既不 typecheck，也不启动 watch。不要为修改此扩展自动运行 `pnpm install` 或重写 lock。
 
-`npm run test:node` 先检查类型并构建当前测试，运行共享配置、文档身份、单服务生命周期和完整编辑范围测试。`npm run test-compile` 构建原生测试与开发 bundle，不清理既有 `out`。
+`pnpm run test:node` 先检查类型并构建当前测试，运行共享配置、文档身份、单服务生命周期和完整编辑范围测试。`pnpm run test-compile` 构建原生测试与开发 bundle，不清理既有 `out`。
 
 只有已授权的原生验证才启动测试宿主。从仓库根执行：
 

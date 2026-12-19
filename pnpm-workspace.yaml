@@ -1,0 +1,108 @@
+packages:
+- .vscode/extensions/vscode-extras
+- .vscode/extensions/vscode-pr-pinger
+- .vscode/extensions/vscode-selfhost-import-aid
+- .vscode/extensions/vscode-selfhost-test-provider
+- extensions
+- extensions/aadityanarayan.code-snap
+- extensions/becoder.beacon
+- extensions/becoder.cph
+- extensions/becoder.gcc-diagnostics
+- extensions/becoder.notebook
+- extensions/becoder.oj-connect
+- extensions/becoder.setup
+- extensions/danielpinto8zz6.c-cpp-compile-run
+- extensions/ipynb
+- extensions/json-language-features
+- extensions/json-language-features/server
+- extensions/llvm-vs-code-extensions.vscode-clangd
+- extensions/markdown-language-features
+- extensions/markdown-language-features/test-workspace/checkbox-count-extension
+- extensions/markdown-math
+- extensions/mathematic.vscode-pdf
+- extensions/mermaid-markdown-features
+- extensions/notebook-renderers
+- test/automation
+- test/componentFixtures/playwright
+- test/monaco
+- test/sanity
+- test/smoke
+pnpmfile: .pnpmfile.mjs
+nodeLinker: isolated
+hoistWorkspacePackages: false
+strictPeerDependencies: false
+autoInstallPeers: false
+dedupePeerDependents: false
+fetchTimeout: 180000
+engineStrict: false
+minimumReleaseAge: 10080
+minimumReleaseAgeExclude:
+- '@playwright/*'
+- '@typescript/*'
+- '@vscode/*'
+- '@xterm/*'
+- electron
+- native-keymap
+- node-pty
+- playwright*
+- typescript
+- vscode-*-languageservice
+- vscode-textmate
+strictDepBuilds: true
+sideEffectsCache: false
+verifyDepsBeforeRun: false
+pmOnFail: download
+skills:
+  dirs: []
+optimisticRepeatInstall: false
+ignoredOptionalDependencies:
+- '@parcel/watcher-*'
+allowBuilds:
+  '@parcel/watcher@2.5.6': true
+  '@playwright/browser-chromium@1.61.1': true
+  '@vscode/deviceid@0.1.5': true
+  '@vscode/fs-copyfile@2.0.0': true
+  '@vscode/native-watchdog@1.4.6': true
+  '@vscode/policy-watcher@1.7.0': true
+  '@vscode/ripgrep@1.17.1': true
+  '@vscode/spdlog@0.15.8': true
+  '@vscode/sqlite3@5.1.12-vscode': true
+  '@vscode/vsce-sign@2.1.1': false
+  '@vscode/windows-ca-certs@0.3.4': true
+  '@vscode/windows-mutex@0.5.3': true
+  '@vscode/windows-process-tree@0.8.0': true
+  '@vscode/windows-registry@1.3.0': true
+  core-js@2.6.12: false
+  electron@43.10.1: false
+  es5-ext@0.10.64: false
+  esbuild@0.27.2: true
+  esbuild@0.28.1: true
+  esbuild@0.28.2: true
+  fsevents@1.2.13: true
+  fsevents@2.3.2: true
+  fsevents@2.3.3: true
+  husky@0.13.4: false
+  kerberos@2.1.1: true
+  keytar@7.9.0: false
+  native-is-elevated@0.9.0: true
+  native-keymap@3.5.0: true
+  node-pty@1.2.0-beta.19: true
+  windows-foreground-love@0.6.1: true
+# Its declaration imports React directly. Resolve the types from the consuming
+# webview, not from a different React major in the shared virtual store.
+packageExtensions:
+  react-textarea-autosize@8.5.9:
+    peerDependencies:
+      '@types/react': ^18 || ^19
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+overrides:
+  node-gyp-build: 4.8.1
+  ip-address: ^10.7.4
+  kerberos@2.1.1>node-addon-api: 7.1.0
+  serialize-javascript: ^7.0.3
+  yauzl: ^3.3.1
+  lodash-es: 4.18.1
+  '@vscode/web-editors@0.0.2-150>@vscode/hubrpc': 0.0.2-54
+  rehype-katex>katex: 0.18.10

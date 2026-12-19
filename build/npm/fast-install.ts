@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as child_process from 'child_process';
+import { getPnpmCommand } from '../lib/pnpm.ts';
 import { root, isUpToDate, forceInstallMessage } from './installStateHash.ts';
 
 if (!process.argv.includes('--force') && isUpToDate()) {
@@ -11,12 +12,18 @@ if (!process.argv.includes('--force') && isUpToDate()) {
 	process.exit(0);
 }
 
-const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-const result = child_process.spawnSync(npm, ['install'], {
-	cwd: root,
-	stdio: 'inherit',
-	shell: true,
-	env: { ...process.env, VSCODE_FORCE_INSTALL: '1' },
-});
-
-process.exit(result.status ?? 1);
+const pnpm = getPnpmCommand();
+// Dependency scripts run before the root lifecycle. Prepare Electron headers first.
+for (const args of [['run', 'preinstall'], ['ci']]) {
+	const result = child_process.spawnSync(pnpm.command, [...pnpm.args, ...args], {
+		cwd: root,
+		stdio: 'inherit',
+		shell: pnpm.shell,
+	});
+	if (result.error) {
+		throw result.error;
+	}
+	if (result.status !== 0) {
+		process.exit(result.status ?? 1);
+	}
+}

@@ -4,9 +4,16 @@
  *--------------------------------------------------------------------------------------------*/
 import path from 'path';
 import * as fs from 'fs';
-import * as child_process from 'child_process';
 import * as os from 'os';
-import { isUpToDate, forceInstallMessage } from './installStateHash.ts';
+import { checkPackageManager, getPinnedPnpmVersion } from '../lib/pnpm.ts';
+import { installNodeGypHeaders } from './nodeGypHeaders.ts';
+import { parseNativeBuildConfig } from './pnpm/nativeBuildEnv.ts';
+
+if (!process.env.npm_config_node_gyp) {
+	// pnpm passes the node-gyp that it builds native modules with to the scripts it runs.
+	console.error('\x1b[1;31m*** Run this script with `pnpm run preinstall`: it installs the headers with the node-gyp that pnpm passes in npm_config_node_gyp ***\x1b[0;0m');
+	throw new Error();
+}
 
 if (!process.env['VSCODE_SKIP_NODE_VERSION_CHECK']) {
 	// Get the running Node.js version
@@ -37,26 +44,12 @@ if (!process.env['VSCODE_SKIP_NODE_VERSION_CHECK']) {
 	}
 }
 
-if (process.env.npm_execpath?.includes('yarn')) {
-	console.error('\x1b[1;31m*** Seems like you are using `yarn` which is not supported in this repo any more, please use `npm i` instead. ***\x1b[0;0m');
-	throw new Error();
-}
-
-const npmUserAgent = process.env.npm_config_user_agent;
-const npmVersionMatch = npmUserAgent?.match(/npm\/(\d+)\.(\d+)\.(\d+)/);
-if (npmVersionMatch) {
-	const npmMajor = parseInt(npmVersionMatch[1]);
-	if (npmMajor >= 12) {
-		console.error(`\x1b[1;31m*** Please use npm version < 12.0.0. Currently using v${npmUserAgent}.\x1b[0;0m`);
-		throw new Error();
+const packageManagerError = checkPackageManager(process.env.npm_config_user_agent, getPinnedPnpmVersion(path.join(import.meta.dirname, '..', '..')), process.env.pnpm_config_pm_on_fail);
+if (packageManagerError) {
+	for (const line of packageManagerError.split('\n')) {
+		console.error(`\x1b[1;31m*** ${line}\x1b[0;0m`);
 	}
-}
-
-// Fast path: if nothing changed since last successful install, skip everything.
-// This makes `npm i` near-instant when dependencies haven't changed.
-if (!process.env['VSCODE_FORCE_INSTALL'] && isUpToDate()) {
-	console.log(`\x1b[32mAll dependencies up to date.\x1b[0m ${forceInstallMessage}`);
-	process.exit(0);
+	throw new Error();
 }
 
 if (process.platform === 'win32') {
@@ -68,11 +61,11 @@ if (process.platform === 'win32') {
 	}
 }
 
-installHeaders();
+await installHeaders();
 
 if (process.arch !== os.arch()) {
 	console.error(`\x1b[1;31m*** ARCHITECTURE MISMATCH: The node.js process is ${process.arch}, but your OS architecture is ${os.arch()}. ***\x1b[0;0m`);
-	console.error(`\x1b[1;31m*** This can greatly increase the build time of vs code. ***\x1b[0;0m`);
+	console.error(`\x1b[1;31m*** This can greatly increase the build time of BeCoder. ***\x1b[0;0m`);
 }
 
 function hasSupportedVisualStudioVersion() {
@@ -119,53 +112,23 @@ function hasSupportedVisualStudioVersion() {
 	return availableVersions.length;
 }
 
-function installHeaders() {
-	const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-	child_process.execSync(`${npm} ${process.env.npm_command || 'ci'}`, {
-		env: process.env,
-		cwd: path.join(import.meta.dirname, 'gyp'),
-		stdio: 'inherit'
-	});
-
-	// The node gyp package got installed using the above npm command using the gyp/package.json
-	// file checked into our repository. So from that point it is safe to construct the path
-	// to that executable
-	const node_gyp = process.platform === 'win32'
-		? path.join(import.meta.dirname, 'gyp', 'node_modules', '.bin', 'node-gyp.cmd')
-		: path.join(import.meta.dirname, 'gyp', 'node_modules', '.bin', 'node-gyp');
-	const nodeGypEnv = { ...process.env };
-	// npm exports the project's Electron target configuration into lifecycle
-	// scripts. node-gyp gives those environment variables precedence over the
-	// explicit target passed below, which makes the Node headers install request
-	// a non-existent node-v<electron-version>-headers archive.
-	delete nodeGypEnv.npm_config_target;
-	delete nodeGypEnv.npm_config_disturl;
-	delete nodeGypEnv.npm_config_runtime;
-	const nodeGypDevDir = path.join(import.meta.dirname, '..', '..', '.build', 'node-gyp');
-
-	const local = getHeaderInfo(path.join(import.meta.dirname, '..', '..', '.npmrc'));
-	const remote = getHeaderInfo(path.join(import.meta.dirname, '..', '..', 'remote', '.npmrc'));
-
-	if (local !== undefined) {
-		// Both disturl and target come from a file checked into our repository
-		child_process.execFileSync(node_gyp, ['install', '--ensure', '--devdir', nodeGypDevDir, '--dist-url', local.disturl, local.target], { shell: true, env: nodeGypEnv });
+async function installHeaders() {
+	const root = path.join(import.meta.dirname, '..', '..');
+	const file = path.join(root, 'package.json');
+	const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+	const config = parseNativeBuildConfig(manifest.nativeBuild, file);
+	if (config?.runtime !== 'electron' || !config.target || manifest.devDependencies.electron !== config.target) {
+		throw new Error('The Electron dependency must match nativeBuild.target.');
 	}
+	const electronVersion = config.target;
+	await installNodeGypHeaders(process.env.npm_config_node_gyp!, config.disturl, electronVersion);
 
-	if (remote !== undefined) {
-		// Both disturl and target come from a file checked into our repository
-		child_process.execFileSync(node_gyp, ['install', '--ensure', '--devdir', nodeGypDevDir, '--dist-url', remote.disturl, remote.target], { shell: true, env: nodeGypEnv });
-	}
-
-	// Overlay any custom headers shipped in build/npm/gyp/custom-headers on top of
-	// the downloaded Electron headers. This is used to work around upstream issues:
-	//   - v8-source-location.h: remove dependency on std::source_location (GCC 11+ requirement)
-	//     Refs https://chromium-review.googlesource.com/c/v8/v8/+/6879784
-	// MSVC uses the original V8 headers on both fresh and cached Windows installations.
-	if (local !== undefined && process.platform === 'linux') {
-		// Only patch the headers installed by this checkout, never the shared user cache.
-		const localHeaderPath = path.join(nodeGypDevDir, local.target, 'include', 'node');
-		if (fs.existsSync(localHeaderPath)) {
-			copyCustomHeaders(path.join(import.meta.dirname, 'gyp', 'custom-headers'), localHeaderPath);
+	// MSVC uses the unmodified headers. Only overlay GCC compatibility headers in
+	// our own Linux build cache, never in a shared node-gyp cache.
+	if (process.platform === 'linux') {
+		const target = path.join(root, '.build', 'node-gyp', electronVersion, 'include', 'node');
+		if (fs.existsSync(target)) {
+			copyCustomHeaders(path.join(import.meta.dirname, 'gyp', 'custom-headers'), target);
 		}
 	}
 }
@@ -182,27 +145,4 @@ function copyCustomHeaders(sourceDir: string, targetDir: string): void {
 			fs.copyFileSync(sourcePath, targetPath);
 		}
 	}
-}
-
-function getHeaderInfo(rcFile: string): { disturl: string; target: string } | undefined {
-	if (!fs.existsSync(rcFile)) {
-		return undefined;
-	}
-
-	const lines = fs.readFileSync(rcFile, 'utf8').split(/\r\n|\n/g);
-	let disturl: string | undefined;
-	let target: string | undefined;
-	for (const line of lines) {
-		let match = line.match(/\s*disturl=*\"(.*)\"\s*$/);
-		if (match !== null && match.length >= 1) {
-			disturl = match[1];
-		}
-		match = line.match(/\s*target=*\"(.*)\"\s*$/);
-		if (match !== null && match.length >= 1) {
-			target = match[1];
-		}
-	}
-	return disturl !== undefined && target !== undefined
-		? { disturl, target }
-		: undefined;
 }

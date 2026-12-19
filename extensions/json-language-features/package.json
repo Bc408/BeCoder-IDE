@@ -29,9 +29,9 @@
     }
   },
   "scripts": {
-    "compile": "npx gulp compile-extension:json-language-features-client compile-extension:json-language-features-server",
-    "watch": "npx gulp watch-extension:json-language-features-client watch-extension:json-language-features-server",
-    "install-client-next": "npm install vscode-languageclient@next"
+    "compile": "pnpm exec gulp compile-extension:json-language-features-client compile-extension:json-language-features-server",
+    "watch": "pnpm exec gulp watch-extension:json-language-features-client watch-extension:json-language-features-server",
+    "install-client-next": "pnpm add vscode-languageclient@next"
   },
   "categories": [
     "Programming Languages"
@@ -227,7 +227,8 @@
     "vscode-languageclient": "^10.1.1"
   },
   "devDependencies": {
-    "@types/node": "24.x"
+    "@types/node": "24.x",
+    "glob": "^14.0.6"
   },
   "repository": {
     "type": "git",

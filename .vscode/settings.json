@@ -58,7 +58,7 @@
 	"files.readonlyInclude": {
 		"**/node_modules/**/*.*": true,
 		"**/yarn.lock": true,
-		"**/package-lock.json": true,
+		"**/pnpm-lock.yaml": true,
 		"**/Cargo.lock": true,
 		"out/**": true,
 		"out-build/**": true,
@@ -181,6 +181,7 @@
 		}
 	],
 	// --- Tools ---
+	"npm.packageManager": "pnpm",
 	"npm.exclude": "**/extensions/**",
 	"eslint.useFlatConfig": true,
 	"emmet.excludeLanguages": [],

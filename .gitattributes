@@ -8,6 +8,9 @@ ThirdPartyNotices.txt eol=crlf
 *.ps1 eol=lf
 *.sh eol=lf
 *.rtf -text
+.pnpmfile.mjs text eol=lf
+pnpm-lock.yaml text eol=lf
+pnpm-workspace.yaml text eol=lf
 resources/oi-defaults/toolchains/*.zip filter=lfs diff=lfs merge=lfs -text
 resources/oi-defaults/onboarding/helloCoder.cpp text eol=lf
 resources/oi-defaults/portable-data/.becoder-open-hello-coder text eol=lf

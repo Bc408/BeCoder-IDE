@@ -215,9 +215,9 @@
     "markdown.markdownItPlugins": true
   },
   "scripts": {
-    "compile": "gulp compile-extension:mermaid-markdown-features && npm run build-webview",
-    "watch": "npm run build-webview && gulp watch-extension:mermaid-markdown-features",
-    "vscode:prepublish": "npm run build-ext && npm run build-webview",
+    "compile": "gulp compile-extension:mermaid-markdown-features && pnpm run build-webview",
+    "watch": "pnpm run build-webview && gulp watch-extension:mermaid-markdown-features",
+    "vscode:prepublish": "pnpm run build-ext && pnpm run build-webview",
     "build-ext": "gulp compile-extension:mermaid-markdown-features",
     "build-webview": "node ./esbuild.webview.mts",
     "compile-web": "npm-run-all2 -lp bundle-web typecheck-web",
@@ -244,11 +244,5 @@
     "@vscode/web-editors": "0.0.2-150",
     "dompurify": "^3.4.10",
     "mermaid": "^11.16.1"
-  },
-  "overrides": {
-    "@vscode/web-editors@0.0.2-150": {
-      "@vscode/hubrpc": "0.0.2-54"
-    },
-    "lodash-es": "4.18.1"
   }
 }

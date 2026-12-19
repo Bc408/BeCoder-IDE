@@ -36,7 +36,7 @@ test('release payload accepts only the seeded data and onboarding source', async
 	assert.throws(() => assertCleanBeCoderPackage(root), /Unexpected release payload/);
 });
 
-test('release verification reads Acorn at the actual ASAR root', async t => {
+test('release verification checks ASAR modules and unpacked runtime assets', async t => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bc-release-'));
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	const repository = path.resolve(import.meta.dirname, '../../..'), app = path.join(root, 'resources/app');
@@ -45,12 +45,32 @@ test('release verification reads Acorn at the actual ASAR root', async t => {
 	for (const directory of ['grammars', 'fonts']) {
 		fs.cpSync(path.join(repository, 'extensions/becoder.oj-connect/dist', directory), path.join(app, 'extensions/becoder.oj-connect/dist', directory), { recursive: true });
 	}
-	const packages = path.join(os.tmpdir(), path.basename(root) + '-modules');
+	const packages = fs.mkdtempSync(path.join(os.tmpdir(), 'bc-release-modules-'));
 	t.after(() => fs.rmSync(packages, { recursive: true, force: true }));
 	fs.mkdirSync(path.join(packages, 'acorn'), { recursive: true });
 	fs.writeFileSync(path.join(packages, 'acorn/package.json'), JSON.stringify({ name: 'acorn', version: '8.16.0', license: 'MIT' }));
+	for (const file of ['vscode-textmate/release/main.js', 'vscode-textmate/release/wasm/main.js', 'vscode-oniguruma/release/main.js', '@xterm/xterm/lib/xterm.js']) {
+		fs.cpSync(path.join(repository, 'node_modules', file), path.join(packages, file));
+	}
+	const unpacked = path.join(app, 'node_modules.asar.unpacked');
+	for (const file of ['vscode-oniguruma/release/onig.wasm', 'vscode-textmate/release/wasm/vscode-textmate.wasm']) {
+		fs.cpSync(path.join(repository, 'node_modules', file), path.join(unpacked, file));
+	}
+	for (const file of [
+		'extensions/aadityanarayan.code-snap/node_modules/dom-to-image-even-more/dist/dom-to-image-more.min.js',
+		'extensions/aadityanarayan.code-snap/node_modules/dom-to-image-even-more/LICENSE',
+		'extensions/node_modules/typescript/LICENSE.txt',
+		'extensions/node_modules/typescript/ThirdPartyNoticeText.txt',
+	]) {
+		fs.cpSync(path.join(repository, file), path.join(app, file));
+	}
 	const require = createRequire(import.meta.url);
 	await require('asar').createPackage(packages, path.join(app, 'node_modules.asar'));
-	const result = spawnSync(process.execPath, [path.join(repository, 'build/azure-pipelines/win32/verify-becoder-release-payload.ts'), root], { encoding: 'utf8', windowsHide: true });
+	const verify = () => spawnSync(process.execPath, [path.join(repository, 'build/azure-pipelines/win32/verify-becoder-release-payload.ts'), root], { encoding: 'utf8', windowsHide: true });
+	const result = verify();
 	assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+	fs.writeFileSync(path.join(unpacked, 'vscode-oniguruma/release/onig.wasm'), 'corrupt');
+	const corrupt = verify();
+	assert.strictEqual(corrupt.status, 1);
+	assert.match(corrupt.stderr, /WASM asset differs: vscode-oniguruma\/release\/onig\.wasm/);
 });

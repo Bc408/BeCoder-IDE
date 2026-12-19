@@ -16,85 +16,89 @@ const moduleNames = [
 	'@xterm/addon-serialize',
 	'@xterm/addon-unicode11',
 	'@xterm/addon-webgl',
+	'@xterm/headless',
 ];
 
-const backendOnlyModuleNames = [
-	'@xterm/headless'
-];
-
-const vscodeDir = process.argv.length >= 3 ? process.argv[2] : process.cwd();
-if (!path.basename(vscodeDir).match(/.*vscode.*/)) {
-	console.error('The cwd is not "vscode" root');
-	return;
+const vscodeDir = path.resolve(process.argv[2] ?? process.cwd());
+const pkg = require(path.join(vscodeDir, 'package.json'));
+if (pkg.name !== 'becoder-ide-dev' || !pkg.packageManager?.startsWith('pnpm@')) {
+	throw new Error('Expected the BeCoder workspace root');
 }
 
 function getLatestModuleVersion(moduleName) {
 	return new Promise((resolve, reject) => {
-		cp.exec(`npm view ${moduleName} versions --json`, { cwd: vscodeDir }, (err, stdout, stderr) => {
+		cp.exec(`pnpm view ${moduleName} versions --json`, { cwd: vscodeDir }, (err, stdout, stderr) => {
 			if (err) {
-				reject(err);
+				return reject(err);
 			}
 			let versions = JSON.parse(stdout);
 			// Fix format if there is only a single version published
 			if (typeof versions === 'string') {
 				versions = [versions];
 			}
-			resolve(versions[versions.length - 1]);
+			// Unlike npm, pnpm lists the versions in string order (`6.1.0-beta.99` after `6.1.0-beta.327`)
+			resolve([...versions].sort(compareVersions)[versions.length - 1]);
 		});
 	});
 }
 
+/**
+ * Compares two versions by semver precedence (build metadata is ignored).
+ */
+function compareVersions(a, b) {
+	const parse = version => {
+		const { major, minor, patch, prerelease } = /^(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?:-(?<prerelease>[^+]+))?/.exec(version).groups;
+		return { release: [major, minor, patch].map(Number), prerelease: prerelease ? prerelease.split('.') : [] };
+	};
+	const x = parse(a);
+	const y = parse(b);
+	for (let i = 0; i < 3; i++) {
+		if (x.release[i] !== y.release[i]) {
+			return x.release[i] - y.release[i];
+		}
+	}
+	// A release has a higher precedence than its prereleases
+	if (x.prerelease.length === 0 || y.prerelease.length === 0) {
+		return y.prerelease.length - x.prerelease.length;
+	}
+	for (let i = 0; i < Math.max(x.prerelease.length, y.prerelease.length); i++) {
+		const p = x.prerelease[i];
+		const q = y.prerelease[i];
+		if (p === q) {
+			continue;
+		}
+		if (p === undefined || q === undefined) {
+			return p === undefined ? -1 : 1;
+		}
+		const pNumeric = /^\d+$/.test(p);
+		const qNumeric = /^\d+$/.test(q);
+		if (pNumeric && qNumeric) {
+			return Number(p) - Number(q);
+		}
+		if (pNumeric !== qNumeric) {
+			return pNumeric ? -1 : 1;
+		}
+		return p < q ? -1 : 1;
+	}
+	return 0;
+}
+
 async function update() {
-	console.log('Fetching latest versions');
-	const allModules = moduleNames.concat(backendOnlyModuleNames);
-	const versionPromises = [];
-	for (const m of allModules) {
-		versionPromises.push(getLatestModuleVersion(m));
-	}
-	const latestVersionsArray = await Promise.all(versionPromises);
-	const latestVersions = {};
-	for (const [i, v] of latestVersionsArray.entries()) {
-		latestVersions[allModules[i]] = v;
-	}
-
-	console.log('Detected versions:');
-	for (const m of moduleNames.concat(backendOnlyModuleNames)) {
-		console.log(`  ${m}@${latestVersions[m]}`);
-	}
-
-	const pkg = require(path.join(vscodeDir, 'package.json'));
-
-	const modulesWithVersion = [];
-	for (const m of moduleNames) {
-		const moduleWithVersion = `${m}@${latestVersions[m]}`;
-		if (pkg.dependencies[m] === latestVersions[m]) {
-			console.log(`Skipping ${moduleWithVersion}, already up to date`);
-			continue;
+	const versions = await Promise.all(moduleNames.map(getLatestModuleVersion));
+	const updates = [];
+	for (const [index, moduleName] of moduleNames.entries()) {
+		const version = versions[index];
+		if (!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(version)) {
+			throw new Error('Unexpected version for ' + moduleName);
 		}
-		modulesWithVersion.push(moduleWithVersion);
-	}
-
-	if (modulesWithVersion.length > 0) {
-		for (const cwd of [vscodeDir]) {
-			console.log(`${path.join(cwd, 'package.json')}: Updating\n  ${modulesWithVersion.join('\n  ')}`);
-			cp.execSync(`npm install ${modulesWithVersion.join(' ')}`, { cwd });
+		if (pkg.dependencies[moduleName] !== '^' + version) {
+			updates.push(moduleName + '@^' + version);
 		}
 	}
-
-	const backendOnlyModulesWithVersion = [];
-	for (const m of backendOnlyModuleNames) {
-		const moduleWithVersion = `${m}@${latestVersions[m]}`;
-		if (pkg.dependencies[m] === latestVersions[m]) {
-			console.log(`Skipping ${moduleWithVersion}, already up to date`);
-			continue;
-		}
-		backendOnlyModulesWithVersion.push(moduleWithVersion);
-	}
-	if (backendOnlyModulesWithVersion.length > 0) {
-		for (const cwd of [vscodeDir]) {
-			console.log(`${path.join(cwd, 'package.json')}: Updating\n  ${backendOnlyModulesWithVersion.join('\n  ')}`);
-			cp.execSync(`npm install ${backendOnlyModulesWithVersion.join(' ')}`, { cwd });
-		}
+	if (updates.length > 0) {
+		const { getPnpmCommand } = require('../build/lib/pnpm.ts');
+		const pnpm = getPnpmCommand();
+		cp.execFileSync(pnpm.command, [...pnpm.args, 'add', '--workspace-root', ...updates], { cwd: vscodeDir, shell: pnpm.shell, stdio: 'inherit' });
 	}
 }
 

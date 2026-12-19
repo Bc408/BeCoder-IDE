@@ -1,28 +1,28 @@
 # VS Code Smoke Test
 
-Make sure you are on **Node v12.x**.
+Use the Node.js version from `.nvmrc` and pnpm pinned in the root `package.json`.
 
 ## Quick Overview
 
 ```bash
 # Build extensions in the VS Code repo (if needed)
-npm i && npm run compile
+pnpm run preinstall && pnpm ci && pnpm run compile
 
 # Dev (Electron)
-npm run smoketest
+pnpm run smoketest
 
 # Dev (Web - Must be run on distro)
-npm run smoketest -- --web --browser [chromium|webkit]
+pnpm run smoketest --web --browser [chromium|webkit]
 
 # Build (Electron)
-npm run smoketest -- --build <path to latest version>
-example: npm run smoketest -- --build /Applications/Visual\ Studio\ Code\ -\ Insiders.app
+pnpm run smoketest --build <path to latest version>
+example: pnpm run smoketest --build /Applications/Visual\ Studio\ Code\ -\ Insiders.app
 
 # Build (Web - read instructions below)
-npm run smoketest -- --build <path to server web build (ends in -web)> --web --browser [chromium|webkit]
+pnpm run smoketest --build <path to server web build (ends in -web)> --web --browser [chromium|webkit]
 
 # Remote (Electron)
-npm run smoketest -- --build <path to latest version> --remote
+pnpm run smoketest --build <path to latest version> --remote
 ```
 
 \* This step is necessary only when running without `--build` and OSS doesn't already exist in the `.build/electron` directory.
@@ -34,9 +34,7 @@ You must always run the smoketest version that matches the release you are testi
 ```bash
 git fetch
 git checkout release/1.22
-npm i && npm run compile
-cd test/smoke
-npm i
+pnpm run preinstall && pnpm ci && pnpm run compile
 ```
 
 #### Web
@@ -64,7 +62,7 @@ xattr -d com.apple.quarantine <path to server with web folder zip>
 
 ```bash
 cd test/smoke
-npm run watch
+pnpm run watch
 ```
 
 ## Troubleshooting

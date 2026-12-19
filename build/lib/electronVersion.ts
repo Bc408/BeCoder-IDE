@@ -5,18 +5,16 @@
 
 import fs from 'fs';
 import path from 'path';
+import { readNativeBuildConfig } from '../npm/pnpm/nativeBuildEnv.ts';
 
 const root = path.dirname(path.dirname(import.meta.dirname));
 
 export function getElectronVersion(rootDir: string = root): { electronVersion: string; msBuildId?: string } {
-	const file = path.join(rootDir, '.npmrc');
-	const npmrc = fs.readFileSync(file, 'utf8');
-	const electronVersion = /^target="(\d+\.\d+\.\d+)"$/m.exec(npmrc)?.[1];
-	const msBuildId = /^ms_build_id="(\d+)"$/m.exec(npmrc)?.[1];
-	if (!/^runtime="electron"$/m.test(npmrc) || !electronVersion || (/^ms_build_id=/m.test(npmrc) && !msBuildId)) {
-		throw new Error(`Expected runtime="electron", target and a valid optional ms_build_id in ${file}`);
+	const config = readNativeBuildConfig(rootDir);
+	if (config?.runtime !== 'electron' || !config.target) {
+		throw new Error(`Expected an Electron nativeBuild target in ${path.join(rootDir, 'package.json')}`);
 	}
-	return msBuildId ? { electronVersion, msBuildId } : { electronVersion };
+	return config.msBuildId ? { electronVersion: config.target, msBuildId: config.msBuildId } : { electronVersion: config.target };
 }
 
 export function shouldDownloadElectron(repoRoot = root, environment: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): boolean {

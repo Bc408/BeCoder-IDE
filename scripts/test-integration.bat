@@ -167,9 +167,9 @@ call :should_run_suite colorize || goto skip_colorize
 echo.
 echo ### Colorize tests
 if defined GREP_PATTERN (
-	call npm run test-extension -- -l vscode-colorize-tests --grep "%GREP_PATTERN%"
+	call pnpm run test-extension -l vscode-colorize-tests --grep "%GREP_PATTERN%"
 ) else (
-	call npm run test-extension -- -l vscode-colorize-tests
+	call pnpm run test-extension -l vscode-colorize-tests
 )
 if %errorlevel% neq 0 exit /b %errorlevel%
 :skip_colorize
@@ -185,9 +185,9 @@ call :should_run_suite markdown || goto skip_markdown
 echo.
 echo ### Markdown tests
 if defined GREP_PATTERN (
-	call npm run test-extension -- -l markdown-language-features --grep "%GREP_PATTERN%"
+	call pnpm run test-extension -l markdown-language-features --grep "%GREP_PATTERN%"
 ) else (
-	call npm run test-extension -- -l markdown-language-features
+	call pnpm run test-extension -l markdown-language-features
 )
 if %errorlevel% neq 0 exit /b %errorlevel%
 :skip_markdown
@@ -203,9 +203,9 @@ call :should_run_suite ipynb || goto skip_ipynb
 echo.
 echo ### Ipynb tests
 if defined GREP_PATTERN (
-	call npm run test-extension -- -l ipynb --grep "%GREP_PATTERN%"
+	call pnpm run test-extension -l ipynb --grep "%GREP_PATTERN%"
 ) else (
-	call npm run test-extension -- -l ipynb
+	call pnpm run test-extension -l ipynb
 )
 if %errorlevel% neq 0 exit /b %errorlevel%
 :skip_ipynb
@@ -214,9 +214,9 @@ call :should_run_suite notebook-renderers || goto skip_notebook_renderers
 echo.
 echo ### Notebook Output tests
 if defined GREP_PATTERN (
-	call npm run test-extension -- -l notebook-renderers --grep "%GREP_PATTERN%"
+	call pnpm run test-extension -l notebook-renderers --grep "%GREP_PATTERN%"
 ) else (
-	call npm run test-extension -- -l notebook-renderers
+	call pnpm run test-extension -l notebook-renderers
 )
 if %errorlevel% neq 0 exit /b %errorlevel%
 :skip_notebook_renderers
@@ -225,9 +225,9 @@ call :should_run_suite configuration-editing || goto skip_configuration_editing
 echo.
 echo ### Configuration editing tests
 if defined GREP_PATTERN (
-	call npm run test-extension -- -l configuration-editing --grep "%GREP_PATTERN%"
+	call pnpm run test-extension -l configuration-editing --grep "%GREP_PATTERN%"
 ) else (
-	call npm run test-extension -- -l configuration-editing
+	call pnpm run test-extension -l configuration-editing
 )
 if %errorlevel% neq 0 exit /b %errorlevel%
 :skip_configuration_editing
@@ -236,9 +236,9 @@ call :should_run_suite github-authentication || goto skip_github_authentication
 echo.
 echo ### GitHub Authentication tests
 if defined GREP_PATTERN (
-	call npm run test-extension -- -l github-authentication --grep "%GREP_PATTERN%"
+	call pnpm run test-extension -l github-authentication --grep "%GREP_PATTERN%"
 ) else (
-	call npm run test-extension -- -l github-authentication
+	call pnpm run test-extension -l github-authentication
 )
 if %errorlevel% neq 0 exit /b %errorlevel%
 :skip_github_authentication

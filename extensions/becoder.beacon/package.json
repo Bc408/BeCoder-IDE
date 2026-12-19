@@ -164,13 +164,10 @@
 		"typecheck": "node ../../node_modules/typescript/bin/tsc6 -p tsconfig.json",
 		"build": "node build.mjs",
 		"test": "node --test dist-test/startup.test.cjs dist-test/session.test.cjs dist-test/files.test.cjs dist-test/context.test.cjs dist-test/semanticContext.test.cjs dist-test/visiblePages.test.cjs dist-test/toolInformation.test.cjs dist-test/drafts.test.cjs dist-test/models.test.cjs dist-test/web.test.cjs dist-test/attachments.test.cjs dist-test/settings.test.cjs dist-test/requestRecovery.test.cjs dist-test/providerTests.test.cjs dist-test/promptEvaluation.test.cjs dist-test/prompts.test.cjs dist-test/contextBudget.test.cjs dist-test/compaction.test.cjs dist-test/productInfo.test.cjs dist-test/promptQuality.test.cjs dist-test/contextQuality.test.cjs dist-test/translationContent.test.cjs dist-test/translation.test.cjs dist-test/microsoftTranslation.test.cjs",
-		"vscode:prepublish": "npm run typecheck && npm run build",
+		"vscode:prepublish": "pnpm run typecheck && pnpm run build",
 		"lint": "node ../../node_modules/eslint/bin/eslint.js --config eslint.config.mjs src webview test build.mjs --max-warnings 0",
 		"test-render": "node test/render.mjs && node test/content-render.mts",
 		"test-attachments-render": "node test/attachments-render.mjs"
-	},
-	"overrides": {
-		"katex": "$katex"
 	},
 	"devDependencies": {
 		"@ai-sdk/deepseek": "3.0.50",
@@ -178,6 +175,8 @@
 		"@ai-sdk/openai-compatible": "3.0.55",
 		"@shikijs/langs": "3.23.0",
 		"@types/hast": "3.0.4",
+		"@types/mdast": "4.0.4",
+		"@types/unist": "3.0.3",
 		"@types/react": "19.3.0",
 		"@types/react-dom": "19.3.0",
 		"ai": "7.0.111",
@@ -202,13 +201,11 @@
 		"remark-smartypants": "3.0.3",
 		"unified": "11.0.5",
 		"unist-util-visit": "5.2.0",
-		"vfile": "6.0.3"
+		"vfile": "6.0.3",
+		"zod": "4.6.5"
 	},
 	"repository": {
 		"type": "git",
 		"url": "https://github.com/Bc408/BeCoder-IDE.git"
-	},
-	"allowScripts": {
-		"esbuild@0.28.2": true
 	}
 }

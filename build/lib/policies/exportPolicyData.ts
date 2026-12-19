@@ -11,7 +11,7 @@ const rootPath = resolve(import.meta.dirname, '..', '..', '..');
 
 // Ensure sources are transpiled
 console.log('Transpiling client sources...');
-execSync('npm run transpile-client', { cwd: rootPath, stdio: 'inherit' });
+execSync('pnpm run transpile-client', { cwd: rootPath, stdio: 'inherit' });
 
 // BeCoder has no distro-owned extension policies. Keep policy export local and deterministic.
 process.env['DISTRO_PRODUCT_JSON'] ??= resolve(rootPath, 'product.json');

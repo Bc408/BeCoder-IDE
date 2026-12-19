@@ -129,9 +129,9 @@
 	"scripts": {
 		"compile": "node ../../node_modules/typescript/bin/tsc6 -p ./ && node ../../node_modules/typescript/bin/tsc6 -p tsconfig.webview.json",
 		"compile-webview": "node build-webview.mjs",
-		"test-focus": "npm run compile-webview && node ../../node_modules/typescript/bin/tsc6 -p ./tsconfig.test.json && node --test out-test/test/focus.test.js out-test/test/webview.test.js",
+		"test-focus": "pnpm run compile-webview && node ../../node_modules/typescript/bin/tsc6 -p ./tsconfig.test.json && node --test out-test/test/focus.test.js out-test/test/webview.test.js",
 		"compile-parsers": "node build-parsers.mts",
-		"vscode:prepublish": "npm run compile && npm run compile-parsers && npm run compile-webview"
+		"vscode:prepublish": "pnpm run compile && pnpm run compile-parsers && pnpm run compile-webview"
 	},
 	"devDependencies": {
 		"esbuild": "0.28.2",
@@ -145,8 +145,5 @@
 	"repository": {
 		"type": "git",
 		"url": "https://github.com/Bc408/BeCoder-IDE.git"
-	},
-	"allowScripts": {
-		"esbuild@0.28.2": true
 	}
 }

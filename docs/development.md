@@ -16,11 +16,15 @@ C/C++ 编辑与导航先读[当前能力说明](../extensions/llvm-vs-code-exten
 
 ## 准备环境
 
-在 Windows 上使用 PowerShell，安装与 [.nvmrc](../.nvmrc) 一致的 Node.js（当前为 24.22.3，使用 npm 11）。原生模块编译需要 Python 与 Visual Studio C++ 构建工具；Electron 目标由 [.npmrc](../.npmrc) 固定，不随意切换为系统 Node ABI。
+在 Windows 上使用 PowerShell，安装与 [.nvmrc](../.nvmrc) 一致的 Node.js（当前为 24.22.3）、Python 和 Visual Studio C++ 构建工具。使用根 [package.json](../package.json) 的 `packageManager` 固定的 pnpm（当前为 12.16.0）。首次安装 pnpm 时可执行 `npm install --global pnpm@12.16.0`，允许该包的安装脚本创建 Windows 启动器。
 
 ```powershell
-npm ci
+pnpm --version
+pnpm run preinstall
+pnpm ci
 ```
+
+`pnpm run preinstall` 预先准备 Electron 头文件和 Windows 链接库。`pnpm ci` 根据根目录与 `build/` 的两份 `pnpm-lock.yaml` 冻结安装，根安装会自动安装构建工具。主工作区的原生模块面向根 `package.json` 的 `nativeBuild.target`（Electron），`build/` 的原生模块面向运行构建脚本的 Node.js。切换旧 npm 检出时，不复用旧 `node_modules`；保留本地改动，在干净的检出中安装。开发启动脚本仅在依赖目录不存在时自动安装。若已有依赖不完整或已过期，先保存本地依赖改动，再执行 `node build/npm/fast-install.ts` 按锁文件重新安装。
 
 工具链归档由 Git LFS 管理，获取源码时应一并取回；保留 [resources/oi-defaults](../resources/oi-defaults/BUNDLED-COMPONENTS.json) 中的版本、来源、哈希及许可证记录。不要把本机解压工具链当作源文件提交。
 
@@ -31,14 +35,14 @@ npm ci
 完整 Windows 源码验证与 staged 应用构建按以下顺序进行：
 
 ```powershell
-npm run typecheck-client
-npm run compile-oi-extensions
-npm run gulp vscode-win32-x64-min
+pnpm run typecheck-client
+pnpm run compile-oi-extensions
+pnpm run gulp vscode-win32-x64-min
 ```
 
 类型检查与扩展编译的单次外部超时为 120 秒，staged 构建为 300 秒。构建将写入仓库同级的 `VSCode-win32-x64` 目录，先保存并关闭在该目录运行的 BeCoder。只做文档修改时，使用文档检查即可，不为此默认重建应用。
 
-不要用 `npm run compile` 代替类型检查。失败或超时的命令必须查明并记录，修复后重跑受影响检查；旧结果不能替代新源码的验证。生成目录（如 `out/`、`.build/`）由构建维护，不直接编辑或提交。
+不要用 `pnpm run compile` 代替类型检查。失败或超时的命令必须查明并记录，修复后重跑受影响检查；旧结果不能替代新源码的验证。生成目录（如 `out/`、`.build/`）由构建维护，不直接编辑或提交。
 
 ## 本地调试与打包
 

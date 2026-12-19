@@ -15,14 +15,14 @@ const plans = {
 const key = process.argv[2];
 if (!Object.hasOwn(plans, key)) { throw new Error('Unknown validation step'); }
 const [script, timeout, ...args] = plans[key];
-const npm = path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js');
-if (!fs.statSync(npm).isFile()) { throw new Error('npm entry point missing'); }
+const { getPnpmCommand } = require('../../../build/lib/pnpm.ts');
+const pnpm = getPnpmCommand();
 const evidence = path.join(root, '.build/runner-validation');
 fs.mkdirSync(evidence, { recursive: true });
 const log = fs.createWriteStream(path.join(evidence, `${key}.log`));
 const started = Date.now();
-const child = spawn(process.execPath, [npm, 'run', script, ...args], { cwd: root, windowsHide: true });
-console.log(`npm run ${script} ${args.join(' ')}; timeout=${timeout}ms; pid=${child.pid}`);
+const child = spawn(pnpm.command, [...pnpm.args, 'run', script, ...args], { cwd: root, windowsHide: true, shell: pnpm.shell });
+console.log(`pnpm run ${script} ${args.join(' ')}; timeout=${timeout}ms; pid=${child.pid}`);
 child.stdout.pipe(log, { end: false });
 child.stderr.pipe(log, { end: false });
 let timedOut = false;
@@ -34,7 +34,7 @@ const timer = setTimeout(() => {
 child.on('error', error => { clearTimeout(timer); console.error(error); process.exitCode = 1; log.end(); });
 child.on('close', code => {
 	clearTimeout(timer);
-	const result = { command: `npm run ${script} ${args.join(' ')}`.trim(), cwd: root, timeout, exitCode: code, timedOut, durationMs: Date.now() - started };
+	const result = { command: `pnpm run ${script} ${args.join(' ')}`.trim(), cwd: root, timeout, exitCode: code, timedOut, durationMs: Date.now() - started };
 	fs.appendFileSync(path.join(evidence, 'ledger.jsonl'), JSON.stringify(result) + '\n');
 	log.end(() => {
 		console.log(JSON.stringify(result));

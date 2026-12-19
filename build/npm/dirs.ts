@@ -4,45 +4,53 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { existsSync } from 'fs';
-import path from 'path';
 
-const root = path.resolve(import.meta.dirname, '../..');
-
-function isNpmProject(dir: string): boolean {
-	return existsSync(path.join(root, dir, 'package.json'));
-}
-
-/**
- * Complete list of directories where npm should be executed to install node modules
- */
-export const dirs = [
+// The root workspace shares a lockfile and builds native modules for Electron.
+export const workspaceMembers = [
 	'',
-	'build',
-	'build/rspack',
-	'build/vite',
+	'.vscode/extensions/vscode-extras',
+	'.vscode/extensions/vscode-pr-pinger',
+	'.vscode/extensions/vscode-selfhost-import-aid',
+	'.vscode/extensions/vscode-selfhost-test-provider',
 	'extensions',
+	'extensions/aadityanarayan.code-snap',
 	'extensions/becoder.beacon',
 	'extensions/becoder.cph',
+	'extensions/becoder.gcc-diagnostics',
+	'extensions/becoder.notebook',
 	'extensions/becoder.oj-connect',
-	'extensions/aadityanarayan.code-snap',
+	'extensions/becoder.setup',
 	'extensions/danielpinto8zz6.c-cpp-compile-run',
 	'extensions/ipynb',
 	'extensions/json-language-features',
 	'extensions/json-language-features/server',
 	'extensions/llvm-vs-code-extensions.vscode-clangd',
 	'extensions/markdown-language-features',
+	'extensions/markdown-language-features/test-workspace/checkbox-count-extension',
 	'extensions/markdown-math',
+	'extensions/mathematic.vscode-pdf',
 	'extensions/mermaid-markdown-features',
 	'extensions/notebook-renderers',
 	'test/automation',
+	'test/componentFixtures/playwright',
 	'test/monaco',
+	'test/sanity',
 	'test/smoke',
-	'.vscode/extensions/vscode-selfhost-import-aid',
-	'.vscode/extensions/vscode-selfhost-test-provider',
-	'.vscode/extensions/vscode-extras',
-	'.vscode/extensions/vscode-pr-pinger',
-].filter(isNpmProject);
+];
 
-dirs.push(...[
-	'.build/distro/npm',
-].filter(isNpmProject));
+// Extension dependencies are laid out separately from desktop dependencies in the product.
+export const layoutRoots = ['extensions'];
+
+// Build tooling runs under the host Node.js ABI and has its own frozen lockfile.
+export const separateRoots = ['build'];
+export const separateRootMembers: Readonly<Record<string, readonly string[]>> = {
+	'build': ['build/rspack', 'build/vite'],
+};
+
+export const distroRoots = existsSync(import.meta.dirname + '/../../.build/distro/npm/package.json') ? ['.build/distro/npm'] : [];
+
+export const dirs = [
+	...workspaceMembers,
+	...separateRoots.flatMap(folder => [folder, ...separateRootMembers[folder] ?? []]),
+	...distroRoots,
+];

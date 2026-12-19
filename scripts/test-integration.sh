@@ -227,7 +227,7 @@ if should_run_suite colorize; then
 echo
 echo "### Colorize tests"
 echo
-npm run test-extension -- -l vscode-colorize-tests "${GREP_ARGS[@]}"
+pnpm run test-extension -l vscode-colorize-tests "${GREP_ARGS[@]}"
 kill_app
 fi
 
@@ -243,7 +243,7 @@ if should_run_suite markdown; then
 echo
 echo "### Markdown tests"
 echo
-npm run test-extension -- -l markdown-language-features "${GREP_ARGS[@]}"
+pnpm run test-extension -l markdown-language-features "${GREP_ARGS[@]}"
 kill_app
 fi
 
@@ -259,7 +259,7 @@ if should_run_suite ipynb; then
 echo
 echo "### Ipynb tests"
 echo
-npm run test-extension -- -l ipynb "${GREP_ARGS[@]}"
+pnpm run test-extension -l ipynb "${GREP_ARGS[@]}"
 kill_app
 fi
 
@@ -267,7 +267,7 @@ if should_run_suite notebook-renderers; then
 echo
 echo "### Notebook Output tests"
 echo
-npm run test-extension -- -l notebook-renderers "${GREP_ARGS[@]}"
+pnpm run test-extension -l notebook-renderers "${GREP_ARGS[@]}"
 kill_app
 fi
 
@@ -275,7 +275,7 @@ if should_run_suite configuration-editing; then
 echo
 echo "### Configuration editing tests"
 echo
-npm run test-extension -- -l configuration-editing "${GREP_ARGS[@]}"
+pnpm run test-extension -l configuration-editing "${GREP_ARGS[@]}"
 kill_app
 fi
 
@@ -283,7 +283,7 @@ if should_run_suite github-authentication; then
 echo
 echo "### GitHub Authentication tests"
 echo
-npm run test-extension -- -l github-authentication "${GREP_ARGS[@]}"
+pnpm run test-extension -l github-authentication "${GREP_ARGS[@]}"
 kill_app
 fi
 

@@ -195,7 +195,7 @@ const electronAssetResolver = localElectronArchive
 			return new Response(null, { status: 404 });
 		}
 		if (!msBuildId) {
-			throw new Error('An Electron artifact feed requires an explicit ms_build_id in .npmrc');
+			throw new Error('An Electron artifact feed requires an explicit nativeBuild.msBuildId in package.json');
 		}
 		const version = `${electronVersion}-${msBuildId}`;
 		const filePath = await downloadFeedPackage(root, 'electron-feed', { feed: electronFeed, name, version });

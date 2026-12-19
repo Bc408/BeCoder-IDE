@@ -39,9 +39,9 @@
 		{
 			"label": "Install Dependencies",
 			"type": "shell",
-			"command": "npm install",
+			"command": "node build/npm/fast-install.ts --force",
 			"windows": {
-				"command": "cmd /c \"npm install\""
+				"command": "cmd /c \"node build/npm/fast-install.ts --force\""
 			},
 			"presentation": {
 				"reveal": "always",
@@ -312,7 +312,7 @@
 			"label": "Kill VS Code - Build, Npm, VS Code - Build",
 			"dependsOn": [
 				"Kill VS Code - Build",
-				"npm: install",
+				"Install Dependencies",
 				"VS Code - Build"
 			],
 			"group": "build",
@@ -391,7 +391,7 @@
 		{
 			"label": "Launch Monaco Editor Vite",
 			"type": "shell",
-			"command": "npm run dev",
+			"command": "pnpm run dev",
 			"options": {
 				"cwd": "./build/vite/"
 			},
@@ -457,7 +457,7 @@
 		{
 			"label": "Component Explorer Server",
 			"type": "shell",
-			"command": "npx component-explorer serve -p ./test/componentFixtures/component-explorer.json -vv --kill-if-running",
+			"command": "pnpm exec component-explorer serve -p ./test/componentFixtures/component-explorer.json -vv --kill-if-running",
 			"isBackground": true,
 			"problemMatcher": {
 				"owner": "component-explorer",
@@ -478,9 +478,9 @@
 		{
 			"label": "Install & Watch",
 			"type": "shell",
-			"command": "npm install && npm run watch-transpile",
+			"command": "node build/npm/fast-install.ts --force && pnpm run watch-transpile",
 			"windows": {
-				"command": "cmd /c \"npm install && npm run watch-transpile\""
+				"command": "cmd /c \"node build/npm/fast-install.ts --force && pnpm run watch-transpile\""
 			},
 			"presentation": {
 				"focus": false,

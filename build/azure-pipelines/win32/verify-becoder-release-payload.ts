@@ -30,7 +30,35 @@ for (const directory of ['dist/grammars', 'dist/fonts']) {
 }
 const require = createRequire(import.meta.url);
 const asar = require('asar') as { extractFile(archive: string, file: string): Buffer };
-const acorn = JSON.parse(asar.extractFile(path.join(packagePath, 'resources/app/node_modules.asar'), 'acorn/package.json').toString('utf8'));
+const app = path.join(packagePath, 'resources/app');
+const archive = path.join(app, 'node_modules.asar');
+function readModule(file: string): Buffer {
+	try {
+		// asar splits nested directories using the host platform's path separator.
+		return asar.extractFile(archive, path.normalize(file));
+	} catch (cause) {
+		throw new Error('Failed to read ASAR module: ' + file, { cause });
+	}
+}
+const acorn = JSON.parse(readModule('acorn/package.json').toString('utf8'));
 assert.strictEqual(acorn.version, '8.16.0');
 assert.strictEqual(acorn.license, 'MIT');
-console.log('Release payload is clean; OJ grammar/font assets and packaged Acorn match approved sources.');
+// The packaged AMD loader resolves these through the ASAR. The WASM loaders use
+// unpacked files, and the CodeSnap webview needs an extension-relative script.
+for (const file of ['vscode-textmate/release/main.js', 'vscode-textmate/release/wasm/main.js', 'vscode-oniguruma/release/main.js', '@xterm/xterm/lib/xterm.js']) {
+	assert.ok(readModule(file).length > 0, 'Empty ASAR module: ' + file);
+}
+for (const file of ['vscode-oniguruma/release/onig.wasm', 'vscode-textmate/release/wasm/vscode-textmate.wasm']) {
+	const source = fs.readFileSync(path.join(repositoryRoot, 'node_modules', file));
+	assert.ok(source.length > 0 && source.equals(fs.readFileSync(path.join(app, 'node_modules.asar.unpacked', file))), 'WASM asset differs: ' + file);
+}
+for (const file of [
+	'extensions/aadityanarayan.code-snap/node_modules/dom-to-image-even-more/dist/dom-to-image-more.min.js',
+	'extensions/aadityanarayan.code-snap/node_modules/dom-to-image-even-more/LICENSE',
+	'extensions/node_modules/typescript/LICENSE.txt',
+	'extensions/node_modules/typescript/ThirdPartyNoticeText.txt',
+]) {
+	const source = fs.readFileSync(path.join(repositoryRoot, file));
+	assert.ok(source.length > 0 && source.equals(fs.readFileSync(path.join(app, file))), 'Extension asset differs: ' + file);
+}
+console.log('Release payload is clean; OJ assets, Acorn, syntax highlighting, terminal, CodeSnap and TypeScript notices verified.');

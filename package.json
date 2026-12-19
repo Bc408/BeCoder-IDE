@@ -32,7 +32,7 @@
     "postinstall": "node build/npm/postinstall.ts",
     "compile": "pnpm run compile-client",
     "compile-client": "pnpm run gulp compile",
-    "compile-oi-extensions": "pnpm --dir extensions/becoder.oj-connect run vscode:prepublish && pnpm --dir extensions/danielpinto8zz6.c-cpp-compile-run run vscode:prepublish && pnpm --dir extensions/llvm-vs-code-extensions.vscode-clangd run vscode:prepublish && pnpm --dir extensions/becoder.setup run vscode:prepublish && pnpm --dir extensions/becoder.gcc-diagnostics run vscode:prepublish && pnpm --dir extensions/becoder.cph run vscode:prepublish && pnpm --dir extensions/becoder.beacon run vscode:prepublish && pnpm --dir extensions/becoder.notebook run vscode:prepublish && pnpm --dir extensions/mathematic.vscode-pdf run vscode:prepublish",
+    "compile-oi-extensions": "pnpm --dir extensions/becoder.oj-connect run vscode:prepublish && pnpm --dir extensions/danielpinto8zz6.c-cpp-compile-run run vscode:prepublish && pnpm --dir extensions/llvm-vs-code-extensions.vscode-clangd run vscode:prepublish && pnpm --dir extensions/becoder.setup run vscode:prepublish && pnpm --dir extensions/becoder.gcc-diagnostics run vscode:prepublish && pnpm --dir extensions/becoder.cph run vscode:prepublish && pnpm --dir extensions/becoder.beacon run vscode:prepublish && pnpm --dir extensions/becoder.notebook run vscode:prepublish && pnpm --dir extensions/becoder.pdf run vscode:prepublish",
     "build-fast": "npm-run-all2 -lp transpile-client build-fast-extensions",
     "build-fast-extensions": "pnpm run gulp copy-codicons compile-extensions compile-extension-media",
     "typecheck-client": "tsc --project ./src/tsconfig.json --noEmit --skipLibCheck",

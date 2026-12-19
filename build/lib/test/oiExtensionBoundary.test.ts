@@ -848,12 +848,12 @@ suite('OI extension boundary', () => {
 			const manifest = readJson<{ publisher: string; name: string; contributes?: { customEditors?: { viewType: string; selector?: { filenamePattern: string }[] }[] } }>(manifestPath);
 			for (const editor of manifest.contributes?.customEditors ?? []) {
 				assert.ok(!['imagePreview.previewEditor', 'vscode.videoPreview', 'vscode.audioPreview'].includes(editor.viewType));
-				if (editor.selector?.some(selector => selector.filenamePattern.toLowerCase() === '*.pdf')) {
+				if (editor.viewType === 'pdf.view' || editor.selector?.some(selector => selector.filenamePattern.toLowerCase() === '*.pdf')) {
 					pdfProviders.push(`${manifest.publisher}.${manifest.name}`);
 				}
 			}
 		}
-		assert.deepStrictEqual(pdfProviders, ['mathematic.vscode-pdf']);
+		assert.deepStrictEqual(pdfProviders, ['becoder.pdf']);
 	});
 
 	test('owns the Stage 4.6 dependency, terminal, SCM, and workspace boundary', () => {
@@ -992,7 +992,7 @@ suite('OI extension boundary', () => {
 			'becoder.one-monokai',
 			'llvm-vs-code-extensions.vscode-clangd',
 			'adpyke.codesnap',
-			'mathematic.vscode-pdf',
+			'becoder.pdf',
 			'vscode.cpp',
 			'ms-ceintl.vscode-language-pack-zh-hans'
 		]);
@@ -1133,7 +1133,7 @@ suite('OI extension boundary', () => {
 			'becoder.gcc-diagnostics',
 			'llvm-vs-code-extensions.vscode-clangd',
 			'adpyke.codesnap',
-			'mathematic.vscode-pdf',
+			'becoder.pdf',
 			'becoder.one-monokai',
 			'vscode.cpp',
 			'vscode.mermaid-markdown-features',
@@ -1185,6 +1185,16 @@ suite('OI extension boundary', () => {
 		assert.strictEqual(ucrt64?.packageInventory, 'resources/oi-defaults/toolchains/ucrt64-packages.json');
 		assert.ok(ucrt64?.correspondingSource);
 		const languagePack = components.find(component => component.id === 'ms-ceintl.vscode-language-pack-zh-hans');
+		const pdf = components.find(component => component.id === 'becoder.pdf');
+		assert.strictEqual(pdf?.version, '1.0.0');
+		assert.strictEqual(pdf.source, 'https://github.com/microsoft/vscode/tree/1.150.0/extensions/pdf-preview');
+		assert.strictEqual(pdf.spdxIdentifier, 'MIT AND Apache-2.0');
+		assert.strictEqual(pdf.licensePath, 'extensions/becoder.pdf/LICENSE');
+		assert.strictEqual(pdf.thirdPartyNoticesPath, 'extensions/becoder.pdf/ThirdPartyNotices.txt');
+		const pdfNotices = fs.readFileSync(path.join(repositoryRoot, pdf.thirdPartyNoticesPath), 'utf8').replaceAll('\r', '');
+		assert.ok(pdfNotices.includes(pdf.source));
+		assert.ok(pdfNotices.includes('pdfjs-dist 6.4.299'));
+		assert.ok(pdfNotices.includes(fs.readFileSync(path.join(repositoryRoot, 'licenses/MIT-VSCode.txt'), 'utf8').trim().replaceAll('\r', '')));
 		const mermaid = components.find(component => component.id === 'vscode.mermaid-markdown-features');
 		assert.strictEqual(mermaid?.version, '10.0.0');
 		assert.strictEqual(mermaid?.source, 'https://github.com/microsoft/vscode/tree/1.150.0/extensions/mermaid-markdown-features');
@@ -1366,7 +1376,10 @@ suite('OI extension boundary', () => {
 		const notices = fs.readFileSync(path.join(repositoryRoot, 'ThirdPartyNotices.txt'), 'utf8');
 		assert.match(notices, /BeCoder Runner 0\.3\.0/);
 		assert.match(notices, /CodeSnap 1\.3\.4[\s\S]*Copyright \(c\) 2019 Adrien Pyke/);
-		assert.match(notices, /Mathematic PDF Viewer 0\.2\.5 with Mozilla PDF\.js 6\.2\.108[\s\S]*extensions\/mathematic\.vscode-pdf\/ThirdPartyNotices\.txt/);
+		for (const file of ['ThirdPartyNotices.txt', 'extensions/becoder.oj-connect/ThirdPartyNotices.txt']) {
+			const text = fs.readFileSync(path.join(repositoryRoot, file), 'utf8');
+			assert.match(text, /BeCoder PDF 1\.0\.0 \(Code - OSS PDF Preview 1\.150\.0 and Mozilla PDF\.js 6\.4\.299\)[\s\S]*extensions\/becoder\.pdf\/ThirdPartyNotices\.txt/);
+		}
 		assert.match(notices, /Mermaid Markdown Features 10\.0\.0[\s\S]*extensions\/mermaid-markdown-features\/ThirdPartyNotices\.txt/);
 		assert.match(notices, /clangd 22\.1\.6 Windows binary bundle/);
 		assert.match(notices, /BeCoder UCRT64 GCC 16\.2\.0 bundle/);
@@ -1424,82 +1437,116 @@ suite('OI extension boundary', () => {
 		assert.doesNotMatch(updateConfigurationSource, /new VS Code versions|Microsoft online service|Code will check for updates/);
 	});
 
-	test('owns a protected offline read-only PDF problem statement viewer', () => {
-		const extensionPath = path.join(extensionsRoot, 'mathematic.vscode-pdf');
+	test('ships the protected PDF editor with localized native title actions and the existing file association', () => {
+		const extensionPath = path.join(extensionsRoot, 'becoder.pdf');
 		const manifest = readJson<{
-			name?: string;
-			publisher?: string;
-			version?: string;
-			main?: string;
-			engines?: { vscode?: string };
-			activationEvents?: readonly string[];
-			contributes?: {
-				configurationDefaults?: Record<string, unknown>;
-				customEditors?: readonly { viewType?: string; selector?: readonly { filenamePattern?: string }[] }[];
-				configuration?: { properties?: Record<string, { enum?: readonly number[] }> };
+			name: string;
+			publisher: string;
+			version: string;
+			license: string;
+			l10n: string;
+			devDependencies: Record<string, string>;
+			main: string;
+			engines: { vscode: string };
+			activationEvents: readonly string[];
+			contributes: {
+				configurationDefaults: Record<string, unknown>;
+				customEditors: readonly unknown[];
+				configuration: { properties: Record<string, { default: unknown; enum: unknown[] }> };
+				commands: { command: string; title: string; icon?: string }[];
+				menus: Record<string, { command: string; when: string; group: string }[]>;
+				keybindings: { command: string; key: string; when: string }[];
 			};
 		}>(path.join(extensionPath, 'package.json'));
-		assert.strictEqual(`${manifest.publisher}.${manifest.name}`, 'mathematic.vscode-pdf');
-		assert.strictEqual(manifest.version, '0.2.5');
-		assert.strictEqual(manifest.main, './src/extension.js');
-		assert.strictEqual(manifest.engines?.vscode, '^1.130.0');
+		assert.strictEqual(`${manifest.publisher}.${manifest.name}`, 'becoder.pdf');
+		assert.strictEqual(manifest.version, '1.0.0');
+		assert.strictEqual(manifest.license, 'MIT AND Apache-2.0');
+		assert.strictEqual(manifest.l10n, './l10n');
+		assert.strictEqual(manifest.devDependencies['pdfjs-dist'], '6.4.299');
+		assert.strictEqual(manifest.main, './out/extension.js');
+		assert.strictEqual(manifest.engines.vscode, '^1.130.0');
 		assert.deepStrictEqual(manifest.activationEvents, ['onCustomEditor:pdf.view']);
-		assert.deepStrictEqual(manifest.contributes?.configurationDefaults, {
-			'workbench.editorAssociations': { '*.pdf': 'pdf.view' }
-		});
-		assert.deepStrictEqual(manifest.contributes?.customEditors, [{
+		const { configurationDefaults, configuration, customEditors, commands, menus, keybindings } = manifest.contributes;
+		assert.deepStrictEqual(configurationDefaults, { 'workbench.editorAssociations': { '*.pdf': 'pdf.view' } });
+		assert.deepStrictEqual(customEditors, [{
 			viewType: 'pdf.view',
 			displayName: '%becoder.editorName%',
 			priority: 'default',
 			selector: [{ filenamePattern: '*.pdf' }]
 		}]);
-		assert.deepStrictEqual(manifest.contributes?.configuration?.properties?.['pdf.sidebarViewOnLoad'].enum, [0, 1, 2]);
-		assertSameLocalizationKeys('mathematic.vscode-pdf');
-
-		const extensionSource = fs.readFileSync(path.join(extensionPath, 'src', 'extension.js'), 'utf8');
-		assert.match(extensionSource, /registerCustomEditorProvider/);
-		assert.match(extensionSource, /localResourceRoots: \[resourceRoot, this\.extensionRoot\]/);
-		assert.match(extensionSource, /path\.extname\(relativePath\)\.toLowerCase\(\) !== '\.pdf'/);
-		assert.doesNotMatch(extensionSource, /globalState|showInformationMessage|openExternal|writeFile|createWriteStream/);
-
-		const viewerSource = fs.readFileSync(path.join(extensionPath, 'assets', 'main.mjs'), 'utf8');
-		for (const disabledOption of [
-			'supportsDownloading\', false',
-			'supportsPrinting\', false',
-			'annotationEditorMode\', -1',
-			'annotationMode\', 1',
-			'enableScripting\', false',
-			'enableXfa\', false',
-			'enableSignatureEditor\', false'
-		]) {
-			assert.ok(viewerSource.includes(disabledOption), `PDF viewer does not enforce ${disabledOption}`);
+		assert.strictEqual(configuration.properties['pdf.defaultZoomValue'].default, 'auto');
+		assert.strictEqual(configuration.properties['pdf.sidebarViewOnLoad'].default, 0);
+		assert.deepStrictEqual(configuration.properties['pdf.sidebarViewOnLoad'].enum, [0, 1, 2]);
+		assertSameLocalizationKeys('becoder.pdf');
+		const labels = readJson<Record<string, string>>(path.join(extensionPath, 'package.nls.zh-cn.json'));
+		const active = 'activeCustomEditorId == \'pdf.view\'';
+		for (const name of ['sidebar', 'zoomOut', 'zoomIn', 'goToSection', 'saveAs', 'rotate']) {
+			const id = `pdfPreview.${name}`;
+			const action = menus['editor/title'].find(entry => entry.command === id);
+			assert.ok(action?.group.startsWith('navigation@') && action.when.includes(active), id);
+			const command = commands.find(entry => entry.command === id);
+			assert.ok(command?.icon && labels[command.title.slice(1, -1)], `Missing native title or icon: ${id}`);
 		}
-		assert.doesNotMatch(viewerSource, /sandboxBundleSrc|openExternal|fetch\(/);
-		assert.match(viewerSource, /event\.preventDefault\(\)/);
+		assert.ok(keybindings.some(binding => binding.command === 'pdfPreview.find' && binding.key === 'ctrl+f' && binding.when.includes(active)));
+	});
 
-		for (const forbiddenPayload of [
-			'assets/pdf.js/build/pdf.sandbox.mjs',
-			'assets/pdf.js/web/wasm/quickjs-eval.wasm',
-			'assets/pdf.js/web/wasm/quickjs-eval.js',
-			'assets/pdf.js/web/compressed.tracemonkey-pldi-09.pdf',
-			'assets/pdf.js/web/debugger.mjs',
-			'assets/pdf.js/web/debugger.css'
-		]) {
-			assert.ok(!fs.existsSync(path.join(extensionPath, ...forbiddenPayload.split('/'))), `PDF viewer retains ${forbiddenPayload}`);
+	test('isolates the PDF webview, preserves read-only navigation and exposes only loaded text to Beacon', () => {
+		const source = (file: string) => fs.readFileSync(path.join(extensionsRoot, 'becoder.pdf', file), 'utf8');
+		const host = source('src/extension.ts');
+		assert.match(host, /implements vscode\.CustomReadonlyEditorProvider/);
+		assert.match(host, /registerCustomEditorProvider\('pdf\.view'/);
+		assert.match(host, /joinPath\(extensionRoot, 'preview-out'\)/);
+		assert.match(host, /localResourceRoots: \[root\]/);
+		assert.match(host, /default-src 'none'; script-src 'nonce-.*?; worker-src blob:; connect-src \$\{webview\.cspSource\};/);
+		assert.match(host, /workspace\.fs\.readFile\(this\.resource\)/);
+		assert.match(host, /resource\.scheme !== 'file'/);
+		assert.match(host, /url\.origin !== 'https:\/\/pdf\.invalid'/);
+		assert.match(host, /url\.pathname\.startsWith\('\/sibling\/'\)/);
+		assert.ok(host.includes('\\.pdf$/i.test(name)') && host.includes('lstat(uri.fsPath)'));
+		assert.doesNotMatch(host, /globalState|showInformationMessage|openExternal|writeFile|createWriteStream|viewer\.html|hover\.(js|css)/);
+		for (const method of ['captureSelection', 'listPages', 'readPage']) {
+			assert.ok(host.includes(`manager.${method}(`), `Missing PDF API: ${method}`);
 		}
-		for (const requiredLicense of [
-			'LICENSE',
-			'ThirdPartyNotices.txt',
-			'assets/pdf.js/LICENSE',
-			'assets/pdf.js/web/cmaps/LICENSE',
-			'assets/pdf.js/web/iccs/LICENSE',
-			'assets/pdf.js/web/standard_fonts/LICENSE_LIBERATION',
-			'assets/pdf.js/web/standard_fonts/LICENSE_FOXIT',
-			'assets/pdf.js/web/wasm/LICENSE_OPENJPEG',
-			'assets/pdf.js/web/wasm/LICENSE_JBIG2',
-			'assets/pdf.js/web/wasm/LICENSE_QCMS'
+		assert.match(host, /bridge\.invalidate\(\)/);
+		assert.match(host, /bridge\.dispose\(\)/);
+		const preview = source('preview-src/index.ts');
+		assert.match(preview, /annotationMode: AnnotationMode\.ENABLE,/);
+		assert.match(preview, /annotationEditorMode: AnnotationEditorType\.DISABLE/);
+		assert.match(preview, /enableXfa: false/);
+		assert.match(preview, /useWorkerFetch: false/);
+		assert.match(preview, /fetch\(`\$\{assets\}pdf\.worker\.min\.mjs`\)/);
+		assert.match(preview, /installPdfSelectionCapture\(document, window,/);
+		assert.match(preview, /installPdfPageReading\(window,/);
+		assert.match(preview, /new Sidebar\(/);
+		assert.match(preview, /event\.preventDefault\(\)/);
+		assert.match(preview, /addLinkAttributes[\s\S]*?https:\/\/pdf\.invalid\/sibling\//);
+		assert.match(preview, /new PDFFindController\(/);
+		assert.doesNotMatch([preview, source('preview-src/sidebar.ts'), source('build.mjs')].join('\n'), /sandboxBundleSrc|PDFScriptingManager|enableScripting:\s*true|openExternal|installHovers|becoder\.shared\/browser\/hover/);
+		assert.doesNotMatch(source('preview-src/selection.mjs'), /\bfetch\(|\bgetDocument\(|\breadFile\(/);
+	});
+
+	test('builds the PDF reader independently and retains the complete licensed offline asset sets without QuickJS', () => {
+		const folder = 'extensions/becoder.pdf';
+		assert.ok(workspaceMembers.includes(folder));
+		assert.strictEqual(getLockedVersion(folder, 'pdfjs-dist'), '6.4.299');
+		const root = readJson<{ scripts: Record<string, string> }>(path.join(repositoryRoot, 'package.json'));
+		assert.ok(root.scripts['compile-oi-extensions'].includes(`pnpm --dir ${folder} run vscode:prepublish`));
+		const packaging = fs.readFileSync(path.join(repositoryRoot, 'build/lib/extensions.ts'), 'utf8');
+		assert.match(packaging, /prebuiltOIDistributionExtensions = new Set\(\[[^\]]*'becoder\.pdf'/);
+		const build = fs.readFileSync(path.join(repositoryRoot, folder, 'build.mjs'), 'utf8');
+		for (const input of ['src/extension.ts', 'preview-src/index.ts', 'build/pdf.worker.min.mjs', 'web/images', 'LICENSE', 'cmaps', 'standard_fonts', 'iccs', 'wasm']) {
+			assert.ok(build.includes(`'${input}'`), `Missing PDF build input: ${input}`);
+		}
+		assert.match(build, /!file\.includes\('quickjs-eval'\)/);
+		const notices = fs.readFileSync(path.join(repositoryRoot, folder, 'ThirdPartyNotices.txt'), 'utf8');
+		const verifier = fs.readFileSync(path.join(repositoryRoot, 'build/azure-pipelines/win32/verify-becoder-package.ps1'), 'utf8');
+		for (const file of [
+			'LICENSE', 'cmaps/LICENSE', 'iccs/LICENSE', 'standard_fonts/LICENSE_FOXIT', 'standard_fonts/LICENSE_LIBERATION',
+			'wasm/LICENSE_JBIG2', 'wasm/LICENSE_PDFJS_JBIG2', 'wasm/LICENSE_OPENJPEG', 'wasm/LICENSE_PDFJS_OPENJPEG', 'wasm/LICENSE_QCMS', 'wasm/LICENSE_PDFJS_QCMS'
 		]) {
-			assert.ok(fs.statSync(path.join(extensionPath, ...requiredLicense.split('/'))).size > 0, `PDF viewer is missing ${requiredLicense}`);
+			const asset = `preview-out/pdfjs/${file}`;
+			assert.ok(notices.includes(asset), `Missing PDF license notice: ${asset}`);
+			assert.ok(verifier.includes(`${folder}/${asset}`.replaceAll('/', '\\')), `Unverified PDF license: ${asset}`);
 		}
 	});
 

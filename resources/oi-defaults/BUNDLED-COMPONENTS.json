@@ -149,15 +149,17 @@
 			"correspondingSourcePath": "extensions/aadityanarayan.code-snap"
 		},
 		{
-			"id": "mathematic.vscode-pdf",
-			"version": "0.2.5",
-			"source": "https://github.com/mathematic-inc/vscode-pdf/tree/768efbaf615b39813d08df68217994f9b5495f0e",
-			"modificationStatus": "Modified and integrated as BeCoder's protected, offline, read-only competitive-programming PDF viewer with explicit text-selection transfer into Beacon drafts and on-demand physical-page text reading from already loaded open documents; support prompts, printing, downloading, annotations, attachments, layers, external links, and embedded PDF scripting are disabled.",
-			"license": "Apache-2.0",
-			"spdxIdentifier": "Apache-2.0",
-			"copyrightNotice": "Copyright 2021 Mathematic Inc; PDF.js and bundled resource copyrights belong to their identified contributors; BeCoder modifications copyright their contributors.",
-			"licensePath": "extensions/mathematic.vscode-pdf/LICENSE",
-			"thirdPartyNoticesPath": "extensions/mathematic.vscode-pdf/ThirdPartyNotices.txt"
+			"id": "becoder.pdf",
+			"version": "1.0.0",
+			"source": "https://github.com/microsoft/vscode/tree/1.150.0/extensions/pdf-preview",
+			"modificationStatus": "Adapted for BeCoder's protected pdf.view editor, workbench commands and themed page, outline and search sidebar. Retains BeCoder selection and open-page text APIs. Bundles pdfjs-dist 6.4.299 for offline rendering, including CMaps, standard fonts, ICC profiles and WASM decoders without QuickJS.",
+			"license": "MIT AND Apache-2.0",
+			"spdxIdentifier": "MIT AND Apache-2.0",
+			"copyrightNotice": "Copyright (c) Microsoft Corporation; Copyright 2024 Mozilla Foundation; Copyright (c) BeCoder contributors. Additional resource notices are retained with PDF.js.",
+			"licensePath": "extensions/becoder.pdf/LICENSE",
+			"thirdPartyNoticesPath": "extensions/becoder.pdf/ThirdPartyNotices.txt",
+			"correspondingSource": "https://github.com/Bc408/BeCoder-IDE",
+			"correspondingSourcePath": "extensions/becoder.pdf"
 		},
 		{
 			"id": "becoder.one-monokai",

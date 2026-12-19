@@ -3342,14 +3342,14 @@ License text: extensions/aadityanarayan.code-snap/LICENSE
 
 ---------------------------------------------------------
 
-Mathematic PDF Viewer 0.2.5 with Mozilla PDF.js 6.2.108
-https://github.com/mathematic-inc/vscode-pdf
-
-Apache License 2.0 and bundled third-party resource licenses
-Copyright 2021 Mathematic Inc and the contributors identified by the retained licenses
-Source snapshot: https://github.com/mathematic-inc/vscode-pdf/tree/768efbaf615b39813d08df68217994f9b5495f0e
-License text: extensions/mathematic.vscode-pdf/LICENSE
-Dependency notices: extensions/mathematic.vscode-pdf/ThirdPartyNotices.txt
+BeCoder PDF 1.0.0 (Code - OSS PDF Preview 1.150.0 and Mozilla PDF.js 6.4.299)
+Modified preview: https://github.com/microsoft/vscode/tree/1.150.0/extensions/pdf-preview
+MIT License, Copyright (c) Microsoft Corporation. See licenses/MIT-VSCode.txt.
+Renderer: https://www.npmjs.com/package/pdfjs-dist/v/6.4.299
+Apache License 2.0, Copyright 2024 Mozilla Foundation and BeCoder contributors.
+BeCoder adaptations: https://github.com/Bc408/BeCoder-IDE (extensions/becoder.pdf)
+Apache license text: extensions/becoder.pdf/LICENSE
+Dependency notices and resource licenses: extensions/becoder.pdf/ThirdPartyNotices.txt
 
 ---------------------------------------------------------
 

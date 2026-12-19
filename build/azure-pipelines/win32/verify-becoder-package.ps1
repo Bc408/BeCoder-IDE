@@ -33,30 +33,28 @@ $requiredFiles = @(
 	'resources\app\product.json',
 	'resources\app\extensions\aadityanarayan.code-snap\package.json',
 	'resources\app\extensions\aadityanarayan.code-snap\LICENSE',
-	'resources\app\extensions\mathematic.vscode-pdf\package.json',
-	'resources\app\extensions\mathematic.vscode-pdf\package.nls.json',
-	'resources\app\extensions\mathematic.vscode-pdf\package.nls.zh-cn.json',
-	'resources\app\extensions\mathematic.vscode-pdf\LICENSE',
-	'resources\app\extensions\mathematic.vscode-pdf\ThirdPartyNotices.txt',
-	'resources\app\extensions\mathematic.vscode-pdf\src\extension.js',
-	'resources\app\extensions\mathematic.vscode-pdf\assets\main.mjs',
-	'resources\app\extensions\mathematic.vscode-pdf\assets\main.css',
-	'resources\app\extensions\mathematic.vscode-pdf\assets\pdf.js\LICENSE',
-	'resources\app\extensions\mathematic.vscode-pdf\assets\pdf.js\build\pdf.mjs',
-	'resources\app\extensions\mathematic.vscode-pdf\assets\pdf.js\build\pdf.worker.mjs',
-	'resources\app\extensions\mathematic.vscode-pdf\assets\pdf.js\web\viewer.html',
-	'resources\app\extensions\mathematic.vscode-pdf\assets\pdf.js\web\viewer.mjs',
-	'resources\app\extensions\mathematic.vscode-pdf\assets\pdf.js\web\locale\zh-CN\viewer.ftl',
-	'resources\app\extensions\mathematic.vscode-pdf\assets\pdf.js\web\cmaps\LICENSE',
-	'resources\app\extensions\mathematic.vscode-pdf\assets\pdf.js\web\iccs\LICENSE',
-	'resources\app\extensions\mathematic.vscode-pdf\assets\pdf.js\web\standard_fonts\LICENSE_LIBERATION',
-	'resources\app\extensions\mathematic.vscode-pdf\assets\pdf.js\web\standard_fonts\LICENSE_FOXIT',
-	'resources\app\extensions\mathematic.vscode-pdf\assets\pdf.js\web\wasm\LICENSE_QCMS',
-	'resources\app\extensions\mathematic.vscode-pdf\assets\pdf.js\web\wasm\LICENSE_PDFJS_QCMS',
-	'resources\app\extensions\mathematic.vscode-pdf\assets\pdf.js\web\wasm\LICENSE_OPENJPEG',
-	'resources\app\extensions\mathematic.vscode-pdf\assets\pdf.js\web\wasm\LICENSE_PDFJS_OPENJPEG',
-	'resources\app\extensions\mathematic.vscode-pdf\assets\pdf.js\web\wasm\LICENSE_JBIG2',
-	'resources\app\extensions\mathematic.vscode-pdf\assets\pdf.js\web\wasm\LICENSE_PDFJS_JBIG2',
+	'resources\app\extensions\becoder.pdf\package.json',
+	'resources\app\extensions\becoder.pdf\package.nls.json',
+	'resources\app\extensions\becoder.pdf\package.nls.zh-cn.json',
+	'resources\app\extensions\becoder.pdf\l10n\bundle.l10n.zh-cn.json',
+	'resources\app\extensions\becoder.pdf\LICENSE',
+	'resources\app\extensions\becoder.pdf\ThirdPartyNotices.txt',
+	'resources\app\extensions\becoder.pdf\out\extension.js',
+	'resources\app\extensions\becoder.pdf\preview-out\index.js',
+	'resources\app\extensions\becoder.pdf\preview-out\index.css',
+	'resources\app\extensions\becoder.pdf\preview-out\images\loading-icon.gif',
+	'resources\app\extensions\becoder.pdf\preview-out\pdfjs\pdf.worker.min.mjs',
+	'resources\app\extensions\becoder.pdf\preview-out\pdfjs\LICENSE',
+	'resources\app\extensions\becoder.pdf\preview-out\pdfjs\cmaps\LICENSE',
+	'resources\app\extensions\becoder.pdf\preview-out\pdfjs\iccs\LICENSE',
+	'resources\app\extensions\becoder.pdf\preview-out\pdfjs\standard_fonts\LICENSE_LIBERATION',
+	'resources\app\extensions\becoder.pdf\preview-out\pdfjs\standard_fonts\LICENSE_FOXIT',
+	'resources\app\extensions\becoder.pdf\preview-out\pdfjs\wasm\LICENSE_QCMS',
+	'resources\app\extensions\becoder.pdf\preview-out\pdfjs\wasm\LICENSE_PDFJS_QCMS',
+	'resources\app\extensions\becoder.pdf\preview-out\pdfjs\wasm\LICENSE_OPENJPEG',
+	'resources\app\extensions\becoder.pdf\preview-out\pdfjs\wasm\LICENSE_PDFJS_OPENJPEG',
+	'resources\app\extensions\becoder.pdf\preview-out\pdfjs\wasm\LICENSE_JBIG2',
+	'resources\app\extensions\becoder.pdf\preview-out\pdfjs\wasm\LICENSE_PDFJS_JBIG2',
 	'resources\app\extensions\becoder.setup\LICENSE',
 	'resources\app\extensions\becoder.setup\package.json',
 	'resources\app\extensions\becoder.setup\package.nls.json',
@@ -178,7 +176,7 @@ $sevenZipVerifier = Join-Path $repositoryRoot 'build\lib\sevenZip.ts'
 $releasePayloadVerifier = Join-Path $PSScriptRoot 'verify-becoder-release-payload.ts'
 & node $releasePayloadVerifier $PackagePath
 if ($LASTEXITCODE -ne 0) {
-	throw 'The release payload contains runtime data or mismatched OJ assets/dependencies.'
+	throw 'The release payload contains runtime data or mismatched OJ/PDF assets or dependencies.'
 }
 $sevenZipSource = Join-Path $repositoryRoot 'node_modules\7zip-bin'
 & node $sevenZipVerifier (Join-Path $PackagePath 'resources\app\node_modules.asar') $sevenZipSource
@@ -214,7 +212,7 @@ foreach ($requiredNotice in @(
 	'BeCoder Runner 0.3.0',
 	'BeCoder CPH 0.1.0',
 	'CodeSnap 1.3.4',
-	'Mathematic PDF Viewer 0.2.5 with Mozilla PDF.js 6.2.108',
+	'BeCoder PDF 1.0.0 (Code - OSS PDF Preview 1.150.0 and Mozilla PDF.js 6.4.299)',
 	'clangd 22.1.6 Windows binary bundle',
 	'BeCoder UCRT64 GCC 16.2.0 bundle',
 	'jsonc-parser 3.3.1'
@@ -223,66 +221,57 @@ foreach ($requiredNotice in @(
 		throw "The packaged third-party notices are missing the required entry: $requiredNotice"
 	}
 }
-$pdfViewerPath = Join-Path $appPath 'extensions\mathematic.vscode-pdf'
+$pdfViewerPath = Join-Path $appPath 'extensions\becoder.pdf'
 $pdfViewerManifest = Get-Content -LiteralPath (Join-Path $pdfViewerPath 'package.json') -Raw | ConvertFrom-Json
 $pdfCustomEditor = @($pdfViewerManifest.contributes.customEditors)[0]
-if ("$($pdfViewerManifest.publisher).$($pdfViewerManifest.name)" -ne 'mathematic.vscode-pdf' -or
-	$pdfViewerManifest.version -ne '0.2.5' -or
-	$pdfViewerManifest.main -ne './src/extension.js' -or
+if ("$($pdfViewerManifest.publisher).$($pdfViewerManifest.name)" -ne 'becoder.pdf' -or
+	$pdfViewerManifest.version -ne '1.0.0' -or
+	$pdfViewerManifest.license -ne 'MIT AND Apache-2.0' -or
+	$pdfViewerManifest.main -ne './out/extension.js' -or
+	$pdfViewerManifest.l10n -ne './l10n' -or
 	$pdfViewerManifest.engines.vscode -ne '^1.130.0' -or
 	(@($pdfViewerManifest.activationEvents) -join ',') -ne 'onCustomEditor:pdf.view' -or
 	$pdfViewerManifest.contributes.configurationDefaults.'workbench.editorAssociations'.'*.pdf' -ne 'pdf.view' -or
+	@($pdfViewerManifest.contributes.customEditors).Count -ne 1 -or
 	$pdfCustomEditor.viewType -ne 'pdf.view' -or
 	$pdfCustomEditor.priority -ne 'default' -or
 	(@($pdfCustomEditor.selector.filenamePattern) -join ',') -ne '*.pdf' -or
+	$pdfViewerManifest.contributes.configuration.properties.'pdf.defaultZoomValue'.default -ne 'auto' -or
 	(@($pdfViewerManifest.contributes.configuration.properties.'pdf.sidebarViewOnLoad'.enum) -join ',') -ne '0,1,2') {
 	throw 'The packaged PDF viewer does not retain the approved identity, compatibility, or read-only editor contribution.'
 }
-$pdfExtensionSource = Get-Content -LiteralPath (Join-Path $pdfViewerPath 'src\extension.js') -Raw
-foreach ($requiredBoundary in @('registerCustomEditorProvider', 'localResourceRoots: [resourceRoot, this.extensionRoot]', "path.extname(relativePath).toLowerCase() !== '.pdf'")) {
+$pdfTitleCommands = @($pdfViewerManifest.contributes.menus.'editor/title' | Where-Object { $_.when -like "*activeCustomEditorId == 'pdf.view'*" } | ForEach-Object { $_.command })
+foreach ($command in @('pdfPreview.sidebar', 'pdfPreview.zoomIn', 'pdfPreview.zoomOut', 'pdfPreview.goToSection', 'pdfPreview.rotate', 'pdfPreview.saveAs')) {
+	if ($pdfTitleCommands -notcontains $command) {
+		throw "The PDF editor is missing a native title action: $command"
+	}
+}
+$pdfExtensionSource = Get-Content -LiteralPath (Join-Path $pdfViewerPath 'out\extension.js') -Raw
+foreach ($requiredBoundary in @('registerCustomEditorProvider', 'pdf.view', 'preview-out', 'localResourceRoots', "default-src 'none'", 'worker-src blob:', 'captureSelection', 'listPages', 'readPage', 'becoderPdfDocumentReady', 'https://pdf.invalid', 'lstat')) {
 	if (-not $pdfExtensionSource.Contains($requiredBoundary)) {
-		throw "The packaged PDF viewer is missing its local read-only boundary: $requiredBoundary"
+		throw "The packaged PDF reader is missing a host boundary: $requiredBoundary"
 	}
 }
-foreach ($forbiddenBoundary in @('globalState', 'showInformationMessage', 'openExternal', 'writeFile', 'createWriteStream')) {
+foreach ($forbiddenBoundary in @('globalState', 'showInformationMessage', 'openExternal', 'writeFile', 'createWriteStream', 'hover.js', 'hover.css', 'viewer.html')) {
 	if ($pdfExtensionSource.Contains($forbiddenBoundary)) {
-		throw "The packaged PDF viewer contains a forbidden prompt, external-link, or write boundary: $forbiddenBoundary"
+		throw "The packaged PDF reader contains a forbidden host operation or obsolete resource: $forbiddenBoundary"
 	}
 }
-$pdfWebviewSource = Get-Content -LiteralPath (Join-Path $pdfViewerPath 'assets\main.mjs') -Raw
-foreach ($requiredBoundary in @(
-	"supportsDownloading', false",
-	"supportsPrinting', false",
-	"annotationEditorMode', -1",
-	"annotationMode', 1",
-	"enableScripting', false",
-	"enableXfa', false",
-	"enableSignatureEditor', false",
-	'event.preventDefault()'
-)) {
+# The bundled renderer fetches its local worker. Check the shipped assets against
+# pdfjs-dist in verify-becoder-release-payload.ts, not against the build output.
+$pdfWebviewSource = Get-Content -LiteralPath (Join-Path $pdfViewerPath 'preview-out\index.js') -Raw
+foreach ($requiredBoundary in @('6.4.299', 'pdf.worker.min.mjs', 'cmaps/', 'standard_fonts/', 'iccs/', 'wasm/', 'becoderPdfCaptureSelection', 'becoderPdfReadPage', 'pdf-nav-pages', 'pdf-nav-outline', 'pdf-nav-search')) {
 	if (-not $pdfWebviewSource.Contains($requiredBoundary)) {
-		throw "The packaged PDF viewer does not enforce its read-only webview boundary: $requiredBoundary"
+		throw "The packaged PDF preview is missing a runtime dependency or message: $requiredBoundary"
 	}
 }
-foreach ($forbiddenBoundary in @('sandboxBundleSrc', 'openExternal', 'fetch(')) {
-	if ($pdfWebviewSource.Contains($forbiddenBoundary)) {
-		throw "The packaged PDF viewer restores a forbidden scripting, external-link, or network boundary: $forbiddenBoundary"
-	}
+if ($pdfWebviewSource.Contains('data-becoder-tooltip') -or $pdfWebviewSource.Contains('becoder-hover')) {
+	throw 'The PDF preview must not bundle the shared hover widget.'
 }
-foreach ($forbiddenPayload in @(
-	'assets\pdf.js\build\pdf.sandbox.mjs',
-	'assets\pdf.js\web\wasm\quickjs-eval.wasm',
-	'assets\pdf.js\web\wasm\quickjs-eval.js',
-	'assets\pdf.js\web\compressed.tracemonkey-pldi-09.pdf',
-	'assets\pdf.js\web\debugger.mjs',
-	'assets\pdf.js\web\debugger.css'
-)) {
+foreach ($forbiddenPayload in @('assets', 'dist', 'src', 'preview-src', 'node_modules')) {
 	if (Test-Path -LiteralPath (Join-Path $pdfViewerPath $forbiddenPayload)) {
-		throw "The packaged PDF viewer contains forbidden non-reading payload: $forbiddenPayload"
+		throw "The packaged PDF reader contains obsolete or development files: $forbiddenPayload"
 	}
-}
-if ((Get-Content -LiteralPath (Join-Path $pdfViewerPath 'assets\pdf.js\build\pdf.mjs') -Raw) -notmatch 'Version = "6\.2\.108"') {
-	throw 'The packaged PDF viewer does not contain the approved PDF.js 6.2.108 snapshot.'
 }
 $gccDiagnosticsPath = Join-Path $appPath 'extensions\becoder.gcc-diagnostics'
 $gccDiagnosticsManifest = Get-Content -LiteralPath (Join-Path $gccDiagnosticsPath 'package.json') -Raw | ConvertFrom-Json
@@ -526,6 +515,7 @@ if (-not $grammarLicense.Contains('Copyright (c) 2019 Jeff Hykin')) {
 	throw 'The packaged Better C++ Syntax license is missing its upstream copyright notice.'
 }
 
+$pdfProviders = @()
 $grammarOwners = @()
 $packagedExtensions = @()
 Get-ChildItem -LiteralPath (Join-Path $appPath 'extensions') -Directory | ForEach-Object {
@@ -534,10 +524,18 @@ Get-ChildItem -LiteralPath (Join-Path $appPath 'extensions') -Directory | ForEac
 	if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
 		$manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
 		$packagedExtensions += [PSCustomObject]@{ Id = "$($manifest.publisher).$($manifest.name)"; Version = $manifest.version }
+		foreach ($editor in @($manifest.contributes.customEditors)) {
+			if ($editor.viewType -eq 'pdf.view' -or @($editor.selector.filenamePattern) -contains '*.pdf') {
+				$pdfProviders += "$($manifest.publisher).$($manifest.name)"
+			}
+		}
 		@($manifest.contributes.grammars) | Where-Object { $_.scopeName -eq 'source.cpp' } | ForEach-Object {
 			$grammarOwners += [PSCustomObject]@{ Extension = $extensionDirectoryName; GrammarPath = $_.path }
 		}
 	}
+}
+if ($pdfProviders.Count -ne 1 -or $pdfProviders[0] -ne 'becoder.pdf') {
+	throw "The application must have exactly one PDF editor (becoder.pdf). Found: $($pdfProviders -join ', ')"
 }
 if ($grammarOwners.Count -ne 1 -or
 	$grammarOwners[0].Extension -ne 'cpp' -or
@@ -600,7 +598,7 @@ $expectedProtectedExtensions = @(
 	'becoder.one-monokai',
 	'llvm-vs-code-extensions.vscode-clangd',
 	'adpyke.codesnap',
-	'mathematic.vscode-pdf',
+	'becoder.pdf',
 	'vscode.cpp',
 	'ms-ceintl.vscode-language-pack-zh-hans'
 )
@@ -912,7 +910,7 @@ $expectedComponentIds = @(
 	'becoder.gcc-diagnostics',
 	'llvm-vs-code-extensions.vscode-clangd',
 	'adpyke.codesnap',
-	'mathematic.vscode-pdf',
+	'becoder.pdf',
 	'becoder.one-monokai',
 	'vscode.cpp',
 	'vscode.mermaid-markdown-features',
@@ -962,7 +960,7 @@ $electronComponent = @($componentInventory.components) | Where-Object { $_.id -e
 $ucrt64Component = @($componentInventory.components) | Where-Object { $_.id -eq 'becoder-ucrt64' }
 $languagePackComponent = @($componentInventory.components) | Where-Object { $_.id -eq 'ms-ceintl.vscode-language-pack-zh-hans' }
 $mermaidComponent = @($componentInventory.components) | Where-Object { $_.id -eq 'vscode.mermaid-markdown-features' }
-$pdfViewerComponent = @($componentInventory.components) | Where-Object { $_.id -eq 'mathematic.vscode-pdf' }
+$pdfViewerComponent = @($componentInventory.components) | Where-Object { $_.id -eq 'becoder.pdf' }
 $acornComponent = @($componentInventory.components) | Where-Object { $_.id -eq 'acorn' }
 if ($acornComponent.version -ne '8.16.0' -or $acornComponent.spdxIdentifier -ne 'MIT' -or $acornComponent.licensePath -ne 'licenses/MIT-Acorn.txt' -or $packageManifest.dependencies.acorn -ne '8.16.0') {
 	throw 'The bundled component inventory does not preserve the production Acorn dependency and license.'
@@ -994,11 +992,11 @@ if ($mermaidComponent.version -ne '10.0.0' -or
 	$mermaidComponent.thirdPartyNoticesPath -ne 'extensions/mermaid-markdown-features/ThirdPartyNotices.txt') {
 	throw 'The bundled component inventory does not preserve the Mermaid Markdown license boundary.'
 }
-if ($pdfViewerComponent.version -ne '0.2.5' -or
-	$pdfViewerComponent.source -ne 'https://github.com/mathematic-inc/vscode-pdf/tree/768efbaf615b39813d08df68217994f9b5495f0e' -or
-	$pdfViewerComponent.spdxIdentifier -ne 'Apache-2.0' -or
-	$pdfViewerComponent.licensePath -ne 'extensions/mathematic.vscode-pdf/LICENSE' -or
-	$pdfViewerComponent.thirdPartyNoticesPath -ne 'extensions/mathematic.vscode-pdf/ThirdPartyNotices.txt') {
+if ($pdfViewerComponent.version -ne '1.0.0' -or
+	$pdfViewerComponent.source -ne 'https://github.com/microsoft/vscode/tree/1.150.0/extensions/pdf-preview' -or
+	$pdfViewerComponent.spdxIdentifier -ne 'MIT AND Apache-2.0' -or
+	$pdfViewerComponent.licensePath -ne 'extensions/becoder.pdf/LICENSE' -or
+	$pdfViewerComponent.thirdPartyNoticesPath -ne 'extensions/becoder.pdf/ThirdPartyNotices.txt') {
 	throw 'The bundled component inventory does not preserve the PDF viewer provenance and license boundary.'
 }
 $ucrt64Inventory = Get-Content -LiteralPath (Join-Path $appPath 'resources\oi-defaults\toolchains\ucrt64-packages.json') -Raw | ConvertFrom-Json

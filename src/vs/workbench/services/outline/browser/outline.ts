@@ -26,14 +26,14 @@ export const enum OutlineTarget {
 export interface IOutlineService {
 	_serviceBrand: undefined;
 	readonly onDidChange: Event<void>;
-	canCreateOutline(editor: IEditorPane): boolean;
+	canCreateOutline(editor: IEditorPane, target: OutlineTarget): boolean;
 	createOutline(editor: IEditorPane, target: OutlineTarget, token: CancellationToken): Promise<IOutline<any> | undefined>;
 	registerOutlineCreator(creator: IOutlineCreator<any, any>): IDisposable;
 	notifyOutlineChanged(): void;
 }
 
 export interface IOutlineCreator<P extends IEditorPane, E> {
-	matches(candidate: IEditorPane): candidate is P;
+	matches(candidate: IEditorPane, target: OutlineTarget): candidate is P;
 	createOutline(editor: P, target: OutlineTarget, token: CancellationToken): Promise<IOutline<E> | undefined>;
 }
 

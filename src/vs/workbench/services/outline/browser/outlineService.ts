@@ -24,9 +24,9 @@ class OutlineService implements IOutlineService {
 		this._onDidChange.fire();
 	}
 
-	canCreateOutline(pane: IEditorPane): boolean {
+	canCreateOutline(pane: IEditorPane, target: OutlineTarget): boolean {
 		for (const factory of this._factories) {
-			if (factory.matches(pane)) {
+			if (factory.matches(pane, target)) {
 				return true;
 			}
 		}
@@ -35,7 +35,7 @@ class OutlineService implements IOutlineService {
 
 	async createOutline(pane: IEditorPane, target: OutlineTarget, token: CancellationToken): Promise<IOutline<any> | undefined> {
 		for (const factory of this._factories) {
-			if (factory.matches(pane)) {
+			if (factory.matches(pane, target)) {
 				return await factory.createOutline(pane, target, token);
 			}
 		}

@@ -121,6 +121,7 @@ import './contrib/becoder/electron-browser/beaconContext.contribution.js';
 import './contrib/becoder/electron-browser/ojStatementCache.contribution.js';
 import './contrib/becoder/electron-browser/beCoderNotebook.contribution.js';
 import './contrib/becoder/electron-browser/beCoderRunner.contribution.js';
+import './contrib/becoder/browser/pdfBreadcrumbs.contribution.js';
 
 // Extensions Management
 import './contrib/extensions/electron-browser/extensions.contribution.js';

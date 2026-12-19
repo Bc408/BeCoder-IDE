@@ -51,11 +51,11 @@ export const prebuiltOIDistributionExtensions = new Set([
 	'becoder.beacon',
 	'becoder.cph',
 	'becoder.notebook',
+	'becoder.pdf',
 	'MS-CEINTL.vscode-language-pack-zh-hans',
 	'adpyke.codesnap',
 	'danielpinto8zz6.c-cpp-compile-run',
 	'llvm-vs-code-extensions.vscode-clangd',
-	'mathematic.vscode-pdf',
 ]);
 
 function minifyExtensionResources(input: Stream): Stream {

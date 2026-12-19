@@ -130,7 +130,7 @@ suite('Bundled settings localization', () => {
 	});
 	test('covers the actual Windows extension payload without restoring excluded features', () => {
 		assert.deepStrictEqual(extensionConfigurations.map(({ folder }) => folder), [
-			'aadityanarayan.code-snap', 'becoder.beacon', 'becoder.cph', 'becoder.notebook', 'becoder.oj-connect', 'becoder.setup', 'danielpinto8zz6.c-cpp-compile-run', 'ipynb', 'json-language-features', 'markdown-language-features', 'markdown-math', 'mathematic.vscode-pdf', 'mermaid-markdown-features'
+			'aadityanarayan.code-snap', 'becoder.beacon', 'becoder.cph', 'becoder.notebook', 'becoder.oj-connect', 'becoder.pdf', 'becoder.setup', 'danielpinto8zz6.c-cpp-compile-run', 'ipynb', 'json-language-features', 'markdown-language-features', 'markdown-math', 'mermaid-markdown-features'
 		]);
 		const keys = extensionConfigurations.flatMap(({ manifest }) => configurations(manifest).flatMap(configuration => Object.keys(configuration.properties)));
 		assert.strictEqual(new Set(keys).size, keys.length, 'Each setting belongs to a single extension');

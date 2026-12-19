@@ -35,7 +35,7 @@ suite('D1 统一安装、扫描和加载策略: dedupExtensions', () => {
 
 	const protectedExtensions = [
 		'becoder.becoder-setup', 'becoder.runner', 'becoder.gcc-diagnostics', 'becoder.cph', 'becoder.beacon', 'becoder.oj-connect', 'becoder.notebook',
-		'llvm-vs-code-extensions.vscode-clangd', 'vscode.cpp', 'mathematic.vscode-pdf', 'adpyke.codesnap', 'becoder.one-monokai', 'ms-ceintl.vscode-language-pack-zh-hans'
+		'llvm-vs-code-extensions.vscode-clangd', 'vscode.cpp', 'becoder.pdf', 'adpyke.codesnap', 'becoder.one-monokai', 'ms-ceintl.vscode-language-pack-zh-hans'
 	];
 	const logService = new NullLogService();
 

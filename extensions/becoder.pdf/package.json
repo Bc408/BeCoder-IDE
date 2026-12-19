@@ -1,0 +1,300 @@
+{
+	"name": "pdf",
+	"displayName": "%becoder.displayName%",
+	"description": "%becoder.description%",
+	"version": "1.0.0",
+	"publisher": "becoder",
+	"license": "MIT AND Apache-2.0",
+	"engines": {
+		"vscode": "^1.130.0"
+	},
+	"categories": [
+		"Visualization",
+		"Other"
+	],
+	"keywords": [
+		"pdf",
+		"viewer",
+		"reader",
+		"contest",
+		"problem statement"
+	],
+	"activationEvents": [
+		"onCustomEditor:pdf.view"
+	],
+	"l10n": "./l10n",
+	"main": "./out/extension.js",
+	"scripts": {
+		"vscode:prepublish": "pnpm run typecheck && node build.mjs",
+		"typecheck": "node ../../node_modules/typescript/bin/tsc6 -p . --noEmit && node ../../node_modules/typescript/bin/tsc6 -p preview-src --noEmit"
+	},
+	"contributes": {
+		"configurationDefaults": {
+			"workbench.editorAssociations": {
+				"*.pdf": "pdf.view"
+			}
+		},
+		"configuration": {
+			"title": "%becoder.configurationTitle%",
+			"type": "object",
+			"properties": {
+				"pdf.defaultZoomValue": {
+					"title": "%pdf.defaultZoomValue.title%",
+					"enumItemLabels": [
+						"%becoder.zoom.auto%",
+						"%becoder.zoom.actual%",
+						"%becoder.zoom.page%",
+						"%becoder.zoom.width%",
+						"50%",
+						"75%",
+						"100%",
+						"125%",
+						"150%",
+						"200%"
+					],
+					"type": "string",
+					"default": "auto",
+					"scope": "resource",
+					"enum": [
+						"auto",
+						"page-actual",
+						"page-fit",
+						"page-width",
+						"50",
+						"75",
+						"100",
+						"125",
+						"150",
+						"200"
+					],
+					"enumDescriptions": [
+						"%becoder.zoom.auto%",
+						"%becoder.zoom.actual%",
+						"%becoder.zoom.page%",
+						"%becoder.zoom.width%",
+						"50%",
+						"75%",
+						"100%",
+						"125%",
+						"150%",
+						"200%"
+					],
+					"description": "%becoder.defaultZoom%"
+				},
+				"pdf.sidebarViewOnLoad": {
+					"title": "%pdf.sidebarViewOnLoad.title%",
+					"enumItemLabels": [
+						"%becoder.sidebar.none%",
+						"%becoder.sidebar.thumbnails%",
+						"%becoder.sidebar.outline%"
+					],
+					"type": "number",
+					"default": 0,
+					"scope": "resource",
+					"enum": [
+						0,
+						1,
+						2
+					],
+					"enumDescriptions": [
+						"%becoder.sidebar.none%",
+						"%becoder.sidebar.thumbnails%",
+						"%becoder.sidebar.outline%"
+					],
+					"description": "%becoder.sidebarView%"
+				}
+			}
+		},
+		"customEditors": [
+			{
+				"viewType": "pdf.view",
+				"displayName": "%becoder.editorName%",
+				"priority": "default",
+				"selector": [
+					{
+						"filenamePattern": "*.pdf"
+					}
+				]
+			}
+		],
+		"commands": [
+			{
+				"command": "pdfPreview.zoomIn",
+				"title": "%command.zoomIn%",
+				"category": "%command.category%",
+				"icon": "$(zoom-in)"
+			},
+			{
+				"command": "pdfPreview.zoomOut",
+				"title": "%command.zoomOut%",
+				"category": "%command.category%",
+				"icon": "$(zoom-out)"
+			},
+			{
+				"command": "pdfPreview.selectZoom",
+				"title": "%command.selectZoom%",
+				"category": "%command.category%"
+			},
+			{
+				"command": "pdfPreview.goToPage",
+				"title": "%command.goToPage%",
+				"category": "%command.category%"
+			},
+			{
+				"command": "pdfPreview.goToSection",
+				"title": "%command.goToSection%",
+				"category": "%command.category%",
+				"icon": "$(list-tree)"
+			},
+			{
+				"command": "pdfPreview.find",
+				"title": "%command.find%",
+				"category": "%command.category%"
+			},
+			{
+				"command": "pdfPreview.findNext",
+				"title": "%command.findNext%",
+				"category": "%command.category%"
+			},
+			{
+				"command": "pdfPreview.findPrevious",
+				"title": "%command.findPrevious%",
+				"category": "%command.category%"
+			},
+			{
+				"command": "pdfPreview.saveAs",
+				"title": "%command.saveAs%",
+				"category": "%command.category%",
+				"icon": "$(save-as)"
+			},
+			{
+				"command": "pdfPreview.sidebar",
+				"title": "%command.sidebar%",
+				"category": "%command.category%",
+				"icon": "$(layout-sidebar-left)"
+			},
+			{
+				"command": "pdfPreview.rotate",
+				"title": "%command.rotate%",
+				"category": "%command.category%",
+				"icon": "$(refresh)"
+			}
+		],
+		"menus": {
+			"commandPalette": [
+				{
+					"command": "pdfPreview.zoomIn",
+					"when": "activeCustomEditorId == 'pdf.view'"
+				},
+				{
+					"command": "pdfPreview.zoomOut",
+					"when": "activeCustomEditorId == 'pdf.view'"
+				},
+				{
+					"command": "pdfPreview.selectZoom",
+					"when": "activeCustomEditorId == 'pdf.view'"
+				},
+				{
+					"command": "pdfPreview.goToPage",
+					"when": "activeCustomEditorId == 'pdf.view'"
+				},
+				{
+					"command": "pdfPreview.goToSection",
+					"when": "activeCustomEditorId == 'pdf.view'"
+				},
+				{
+					"command": "pdfPreview.find",
+					"when": "activeCustomEditorId == 'pdf.view'"
+				},
+				{
+					"command": "pdfPreview.findNext",
+					"when": "activeCustomEditorId == 'pdf.view'"
+				},
+				{
+					"command": "pdfPreview.findPrevious",
+					"when": "activeCustomEditorId == 'pdf.view'"
+				},
+				{
+					"command": "pdfPreview.saveAs",
+					"when": "activeCustomEditorId == 'pdf.view'"
+				},
+				{
+					"command": "pdfPreview.sidebar",
+					"when": "activeCustomEditorId == 'pdf.view'"
+				},
+				{
+					"command": "pdfPreview.rotate",
+					"when": "activeCustomEditorId == 'pdf.view'"
+				}
+			],
+			"editor/title": [
+				{
+					"command": "pdfPreview.zoomOut",
+					"when": "activeCustomEditorId == 'pdf.view'",
+					"group": "navigation@10"
+				},
+				{
+					"command": "pdfPreview.zoomIn",
+					"when": "activeCustomEditorId == 'pdf.view'",
+					"group": "navigation@11"
+				},
+				{
+					"command": "pdfPreview.goToSection",
+					"when": "activeCustomEditorId == 'pdf.view' && pdfPreview.hasOutline",
+					"group": "navigation@12"
+				},
+				{
+					"command": "pdfPreview.saveAs",
+					"when": "activeCustomEditorId == 'pdf.view'",
+					"group": "navigation@13"
+				},
+				{
+					"command": "pdfPreview.sidebar",
+					"when": "activeCustomEditorId == 'pdf.view'",
+					"group": "navigation@9"
+				},
+				{
+					"command": "pdfPreview.rotate",
+					"when": "activeCustomEditorId == 'pdf.view'",
+					"group": "navigation@14"
+				}
+			]
+		},
+		"keybindings": [
+			{
+				"command": "pdfPreview.find",
+				"key": "ctrl+f",
+				"mac": "cmd+f",
+				"when": "activeCustomEditorId == 'pdf.view' && editorAreaFocus"
+			},
+			{
+				"command": "pdfPreview.findNext",
+				"key": "f3",
+				"mac": "cmd+g",
+				"when": "activeCustomEditorId == 'pdf.view' && editorAreaFocus"
+			},
+			{
+				"command": "pdfPreview.findPrevious",
+				"key": "shift+f3",
+				"mac": "shift+cmd+g",
+				"when": "activeCustomEditorId == 'pdf.view' && editorAreaFocus"
+			},
+			{
+				"command": "pdfPreview.goToPage",
+				"key": "ctrl+g",
+				"when": "activeCustomEditorId == 'pdf.view' && editorAreaFocus"
+			},
+			{
+				"command": "pdfPreview.goToSection",
+				"key": "ctrl+shift+o",
+				"mac": "cmd+shift+o",
+				"when": "activeCustomEditorId == 'pdf.view' && editorAreaFocus"
+			}
+		]
+	},
+	"devDependencies": {
+		"esbuild": "0.28.1",
+		"pdfjs-dist": "6.4.299",
+		"@types/vscode-webview": "1.57.0"
+	}
+}

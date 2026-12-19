@@ -19,7 +19,7 @@ packages:
 - extensions/markdown-language-features
 - extensions/markdown-language-features/test-workspace/checkbox-count-extension
 - extensions/markdown-math
-- extensions/mathematic.vscode-pdf
+- extensions/becoder.pdf
 - extensions/mermaid-markdown-features
 - extensions/notebook-renderers
 - test/automation

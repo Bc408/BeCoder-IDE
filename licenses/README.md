@@ -29,7 +29,7 @@ BeCoder 主产品的公开许可标识是 **GPL-3.0-or-later**，完整条款见
 | One Monokai | MIT，保留 Joshua Azemoh 版权 | [LICENSE](../extensions/becoder.one-monokai/LICENSE) |
 | vscode-clangd | MIT；共同编译参数校验为 GPL-3.0-or-later，见 [NOTICE](../extensions/llvm-vs-code-extensions.vscode-clangd/NOTICE) 和 [共享源码](../extensions/becoder.shared/node/compilerConfiguration.ts)；扩展和 clangd 二进制是两个许可入口 | [扩展 LICENSE](../extensions/llvm-vs-code-extensions.vscode-clangd/LICENSE)；二进制见下表 |
 | CodeSnap | MIT，保留 Adrien Pyke 版权；BeCoder 修改默认复制及结果通知，保存模式继续可用 | [LICENSE](../extensions/aadityanarayan.code-snap/LICENSE)、[修改说明](../extensions/aadityanarayan.code-snap/CHANGELOG.md)、[本仓库源码](../extensions/aadityanarayan.code-snap) |
-| PDF Viewer / PDF.js | Apache-2.0；CMaps、ICC、字体和 WASM 组件保留各自附加许可 | [LICENSE](../extensions/mathematic.vscode-pdf/LICENSE)、[第三方声明与资源许可清单](../extensions/mathematic.vscode-pdf/ThirdPartyNotices.txt) |
+| [BeCoder PDF 阅读器](../extensions/becoder.pdf/README.md) | Code - OSS 1.150.0 `pdf-preview`（MIT）；BeCoder 选区与页面文本桥接、`pdfjs-dist` 6.4.299（Apache-2.0）；CMaps、ICC、标准字体和 WASM 另附许可 | [Microsoft MIT](MIT-VSCode.txt)、[Apache-2.0](../extensions/becoder.pdf/LICENSE)、[第三方声明与随包资源许可](../extensions/becoder.pdf/ThirdPartyNotices.txt) |
 | Better C++ Syntax | MIT，保留 Jeff Hykin 版权 | [语法许可](../extensions/cpp/better-cpp-syntax-license.txt) |
 | Seti / Mermaid Markdown / 简体中文语言包 | Code - OSS MIT 与各扩展保留的第三方声明 | [Seti 声明](../extensions/theme-seti/ThirdPartyNotices.txt)、[Mermaid 声明](../extensions/mermaid-markdown-features/ThirdPartyNotices.txt)、[语言包 LICENSE](../extensions/MS-CEINTL.vscode-language-pack-zh-hans/LICENSE.md)、[语言包声明](../extensions/MS-CEINTL.vscode-language-pack-zh-hans/ThirdPartyNotices.txt) |
 

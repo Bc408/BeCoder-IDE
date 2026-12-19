@@ -109,6 +109,9 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		super();
 		// Read in the cache on statup
 		this.cache = new Set<string>(JSON.parse(this.storageService.get(EditorResolverService.cacheStorageID, StorageScope.PROFILE, JSON.stringify([]))));
+		// On a fresh profile the built-in PDF provider has not contributed its association yet.
+		// Wait for registration without overriding the user's choice of editor.
+		this.cache.add('*.pdf');
 		this.storageService.remove(EditorResolverService.cacheStorageID, StorageScope.PROFILE);
 
 		this._register(this.storageService.onWillSaveState(() => {

@@ -64,7 +64,6 @@ tmp/**
 src/vs/base/common/lit-html/**
 src/vs/base/common/signals-core/**
 extensions/aadityanarayan.code-snap/**
-extensions/mathematic.vscode-pdf/assets/pdf.js/**
 
 # These bundled extensions use their own coding conventions and validation.
 extensions/becoder.beacon/**

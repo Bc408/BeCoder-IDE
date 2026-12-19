@@ -31,6 +31,33 @@ for (const directory of ['dist/grammars', 'dist/fonts']) {
 const require = createRequire(import.meta.url);
 const asar = require('asar') as { extractFile(archive: string, file: string): Buffer };
 const app = path.join(packagePath, 'resources/app');
+// Compare to the installed distribution, not preview-out: a partial copy in the
+// extension build must fail even when the packaging step copied it faithfully.
+const pdf = 'extensions/becoder.pdf';
+const distribution = path.dirname(createRequire(path.join(repositoryRoot, pdf, 'package.json')).resolve('pdfjs-dist/package.json'));
+const preview = path.join(app, pdf, 'preview-out');
+assert.strictEqual(JSON.parse(fs.readFileSync(path.join(distribution, 'package.json'), 'utf8')).version, '6.4.299');
+const pdfAssets = new Map([
+	['pdfjs/LICENSE', 'LICENSE'],
+	['pdfjs/pdf.worker.min.mjs', 'build/pdf.worker.min.mjs'],
+]);
+for (const directory of ['cmaps', 'standard_fonts', 'iccs', 'wasm', 'web/images']) {
+	const source = files(path.join(distribution, directory));
+	assert.ok(source.length, 'Empty PDF.js resource directory: ' + directory);
+	for (const file of source) {
+		if (directory === 'wasm' && /^quickjs-eval\.(js|wasm)$/.test(file)) {
+			continue;
+		}
+		const target = directory === 'web/images' ? 'images' : `pdfjs/${directory}`;
+		pdfAssets.set(path.join(target, file), path.join(directory, file));
+	}
+}
+assert.deepStrictEqual(files(preview), ['index.js', 'index.css', ...pdfAssets.keys()].map(file => path.normalize(file)).sort(), 'Unexpected or missing PDF preview files');
+for (const [target, source] of pdfAssets) {
+	const expected = fs.readFileSync(path.join(distribution, source));
+	assert.ok(expected.length && expected.equals(fs.readFileSync(path.join(preview, target))), 'PDF.js asset differs: ' + target);
+}
+
 const archive = path.join(app, 'node_modules.asar');
 function readModule(file: string): Buffer {
 	try {
@@ -61,4 +88,4 @@ for (const file of [
 	const source = fs.readFileSync(path.join(repositoryRoot, file));
 	assert.ok(source.length > 0 && source.equals(fs.readFileSync(path.join(app, file))), 'Extension asset differs: ' + file);
 }
-console.log('Release payload is clean; OJ assets, Acorn, syntax highlighting, terminal, CodeSnap and TypeScript notices verified.');
+console.log('Release payload is clean; OJ and PDF assets, Acorn, syntax highlighting, terminal, CodeSnap and TypeScript notices verified.');

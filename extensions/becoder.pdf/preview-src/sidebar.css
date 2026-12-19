@@ -1,0 +1,295 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) BeCoder contributors.
+ *  Licensed under the Apache License, Version 2.0. See ../LICENSE.
+ *--------------------------------------------------------------------------------------------*/
+
+.pdf-nav {
+	--nav-border: var(--vscode-sideBar-border, var(--vscode-contrastBorder, var(--vscode-widget-border, color-mix(in srgb, currentColor 16%, transparent))));
+	--nav-accent: var(--vscode-focusBorder, Highlight);
+	position: absolute;
+	inset: 0 auto 0 0;
+	width: var(--pdf-sidebar-width, 0px);
+	display: flex;
+	flex-direction: column;
+	container-type: inline-size;
+	background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+	color: var(--vscode-sideBar-foreground, var(--vscode-foreground));
+	box-shadow: inset -1px 0 var(--nav-border);
+	font: var(--vscode-font-weight, 400) var(--vscode-font-size, 13px)/1.4 var(--vscode-font-family, sans-serif);
+	user-select: none;
+}
+
+.pdf-nav[hidden],
+.pdf-nav [hidden],
+.pdf-nav-notice:empty {
+	display: none;
+}
+
+.pdf-nav * {
+	box-sizing: border-box;
+}
+
+.pdf-nav-header,
+.pdf-nav-query {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 3px;
+	padding: 6px 9px;
+}
+
+.pdf-nav-header {
+	border-bottom: 1px solid var(--nav-border);
+}
+
+.pdf-nav-action {
+	display: grid;
+	place-items: center;
+	width: 28px;
+	height: 28px;
+	min-width: 0;
+	padding: 0;
+	background: transparent;
+	border: 1px solid transparent;
+	border-radius: 5px;
+	color: inherit;
+	cursor: pointer;
+}
+
+.pdf-nav-action svg {
+	width: 18px;
+	height: 18px;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.5;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+.pdf-nav-header .pdf-nav-action:last-child {
+	margin-inline-start: auto;
+}
+
+.pdf-nav-action:hover {
+	background: var(--vscode-toolbar-hoverBackground);
+	border-color: var(--vscode-contrastActiveBorder, transparent);
+}
+
+.pdf-nav-action[aria-pressed="true"] {
+	background: var(--vscode-inputOption-activeBackground, var(--vscode-toolbar-activeBackground));
+	color: var(--vscode-inputOption-activeForeground, inherit);
+	border-color: var(--vscode-inputOption-activeBorder, var(--nav-accent));
+}
+
+.pdf-nav-action:focus-visible,
+.pdf-nav-input:focus,
+.pdf-nav-list:focus-visible .has-cursor {
+	outline: 1px solid var(--nav-accent);
+	outline-offset: -1px;
+}
+
+.pdf-nav-sash {
+	position: absolute;
+	inset: 0 -2px 0 auto;
+	width: 5px;
+	cursor: col-resize;
+	touch-action: none;
+	outline: none;
+}
+
+.pdf-nav-sash:hover,
+.pdf-nav-sash:active,
+.pdf-nav-sash:focus-visible {
+	background: var(--vscode-sash-hoverBorder, var(--nav-accent));
+}
+
+.pdf-nav-list,
+.pdf-nav-search {
+	flex: 1;
+	min-height: 0;
+}
+
+.pdf-nav-list {
+	overflow: hidden auto;
+	overscroll-behavior: contain;
+	overflow-anchor: none;
+	scrollbar-width: thin;
+	outline: none;
+}
+
+.pdf-nav-content {
+	position: relative;
+}
+
+.pdf-nav-row {
+	position: absolute;
+	inset-inline: 0;
+	padding: 6px 12px;
+	overflow: hidden;
+	cursor: pointer;
+}
+
+.pdf-nav-row:hover {
+	background: var(--vscode-list-hoverBackground);
+	color: var(--vscode-list-hoverForeground, inherit);
+	outline: 1px dashed var(--vscode-contrastActiveBorder, transparent);
+	outline-offset: -1px;
+}
+
+.pdf-nav-row[aria-selected="true"] {
+	background: var(--vscode-list-inactiveSelectionBackground, var(--vscode-list-activeSelectionBackground));
+	color: var(--vscode-list-inactiveSelectionForeground, inherit);
+	box-shadow: inset 3px 0 var(--nav-accent);
+}
+
+.pdf-nav-list:focus .pdf-nav-row[aria-selected="true"] {
+	background: var(--vscode-list-activeSelectionBackground);
+	color: var(--vscode-list-activeSelectionForeground, inherit);
+}
+
+.pdf-nav-pages .pdf-nav-row {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 5px;
+	padding-block: 10px 6px;
+}
+
+.pdf-nav-sheet {
+	display: grid;
+	place-items: center;
+	width: 100%;
+	height: calc(100% - 24px);
+	grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+	text-align: center;
+	font-size: 12px;
+}
+
+.pdf-nav-canvas {
+	display: block;
+	max-width: 100%;
+	max-height: 100%;
+	box-shadow: 0 0 0 1px var(--nav-border), 0 2px 5px var(--vscode-widget-shadow, transparent);
+}
+
+.pdf-nav-number,
+.pdf-nav-location,
+.pdf-nav-status {
+	font-size: 12px;
+	line-height: 18px;
+	font-variant-numeric: tabular-nums;
+}
+
+.pdf-nav-outline .pdf-nav-row {
+	display: flex;
+	align-items: center;
+}
+
+.pdf-nav-outline .pdf-nav-number {
+	margin-inline-start: auto;
+	padding-inline-start: 8px;
+}
+
+.pdf-nav-row[aria-disabled="true"] {
+	cursor: default;
+	color: var(--vscode-disabledForeground);
+}
+
+.pdf-nav-twist {
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 22px;
+	height: 28px;
+}
+
+[aria-expanded] > .pdf-nav-twist::before {
+	content: '';
+	width: 6px;
+	height: 6px;
+	border: solid currentColor;
+	border-width: 0 1.5px 1.5px 0;
+	transform: rotate(-45deg);
+}
+
+[aria-expanded="true"] > .pdf-nav-twist::before {
+	transform: rotate(45deg);
+}
+
+.pdf-nav-title,
+.pdf-nav-location {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.pdf-nav-notice,
+.pdf-nav-status {
+	padding: 4px 12px 8px;
+	color: var(--vscode-descriptionForeground, inherit);
+	overflow-wrap: anywhere;
+}
+
+.pdf-nav-outline[tabindex="-1"] {
+	flex: none;
+}
+
+.pdf-nav-search {
+	display: flex;
+	flex-direction: column;
+}
+
+.pdf-nav-query {
+	padding-block: 10px 2px;
+	gap: 1px;
+}
+
+.pdf-nav-input {
+	min-width: 0;
+	flex: 1;
+	height: 27px;
+	padding: 2px 6px;
+	border: 1px solid var(--vscode-input-border, var(--nav-border));
+	border-radius: 3px;
+	background: var(--vscode-input-background);
+	color: var(--vscode-input-foreground);
+	font: inherit;
+	user-select: text;
+}
+
+.pdf-nav-input::placeholder {
+	color: var(--vscode-input-placeholderForeground);
+}
+
+.pdf-nav-query .pdf-nav-action {
+	width: 24px;
+	height: 24px;
+}
+
+.pdf-nav-snippet {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+	line-height: 19px;
+}
+
+.pdf-nav-hit {
+	background: var(--vscode-list-filterMatchBackground, var(--vscode-editor-findMatchHighlightBackground));
+	color: inherit;
+	font-weight: 600;
+	outline: 1px solid var(--vscode-list-filterMatchBorder, var(--vscode-contrastActiveBorder, transparent));
+	border-bottom: 1px solid currentColor;
+}
+
+@container (max-width: 215px) {
+	.pdf-nav-query {
+		flex-wrap: wrap;
+		justify-content: flex-end;
+	}
+
+	.pdf-nav-input {
+		flex-basis: 100%;
+	}
+}

@@ -15,14 +15,18 @@ const variables = `:root{--vscode-font-family:Segoe UI,sans-serif;--vscode-foreg
 const pageHtml = (body, css, script, surface = '') => `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-hover-test' 'wasm-unsafe-eval' 'self'; worker-src blob:; connect-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:;"><link rel="stylesheet" href="${css}"><style>${variables}</style></head><body class="vscode-dark" data-surface="${surface}">${body}${script}</body></html>`;
 const moduleScript = '<script nonce="hover-test" type="module">import {installHovers} from "/unit/hover.js"; window.hovers=installHovers({nativeTitles:"#toolbarContainer [title]"});</script>';
 const unit = `<style>body{margin:0;height:320px;font-family:Segoe UI,sans-serif}.clip{position:absolute;right:8px;bottom:8px;width:48px;height:32px;overflow:hidden}button{height:30px;min-width:40px}#multi{position:absolute;left:12px;top:100px}#plain{position:absolute;left:12px;top:40px}#long{position:absolute;left:12px;top:160px}</style><button id="plain" data-becoder-tooltip="连接设置" aria-label="连接设置" aria-describedby="existing"><svg width="14" height="14"></svg></button><span id="existing">既有说明</span><button id="multi" data-becoder-tooltip="第一行&#10;第二行">多行</button><button id="long" data-becoder-tooltip="${'D:/很长的路径/'.repeat(25)}">路径</button><div class="clip"><button id="edge" data-becoder-tooltip="侧栏边缘的提示">边缘</button></div><div id="toolbarContainer"><button id="native" title="放大"></button></div><span id="annotation" title="文档注释">文档</span>`;
+// Use the host's real viewer markup so this fixture cannot mask selection-root drift.
+const pdfRoot = path.join(root, 'extensions/becoder.pdf');
+const pdfBody = /<body\b[^>]*>([\s\S]*?)<script\b/.exec(fs.readFileSync(path.join(pdfRoot, 'src/extension.ts'), 'utf8'))?.[1];
+assert.ok(pdfBody, 'Missing PDF webview body');
 const routes = {
 	'/beacon': pageHtml('<div id="root"></div>', '/beacon/beacon.css', '<script nonce="hover-test" src="/beacon/beacon.js"></script>'),
 	'/settings': pageHtml('<div id="root"></div>', '/beacon/beacon.css', '<script nonce="hover-test" src="/beacon/beacon.js"></script>', 'configuration'),
 	'/cph': pageHtml('<div id="app"></div>', '/cph/judge.css', '<script nonce="hover-test" src="/cph/judge.js"></script>'),
-	'/pdf': pageHtml('<div id="toolbarContainer"><button id="zoomIn" title="放大"><span>放大</span></button></div><div class="annotationLayer"><span title="原有文档注释">注释</span></div>', '/pdf/hover.css', '<script nonce="hover-test" src="/pdf/hover.js" type="module"></script>'),
+	'/pdf': pageHtml(pdfBody, '/pdf/index.css', '<script nonce="hover-test" src="/pdf/index.js" type="module"></script>'),
 	'/unit': pageHtml(unit, '/unit/hover.css', moduleScript)
 };
-const folders = { '/unit/': output, '/beacon/': path.join(root, 'extensions/becoder.beacon/dist'), '/cph/': path.join(root, 'extensions/becoder.cph/dist'), '/pdf/': path.join(root, 'extensions/mathematic.vscode-pdf/dist') };
+const folders = { '/unit/': output, '/beacon/': path.join(root, 'extensions/becoder.beacon/dist'), '/cph/': path.join(root, 'extensions/becoder.cph/dist'), '/pdf/': path.join(pdfRoot, 'preview-out') };
 const server = createServer((request, response) => {
 	if (routes[request.url]) { response.setHeader('Content-Type', 'text/html'); response.end(routes[request.url]); return; }
 	for (const [prefix, folder] of Object.entries(folders)) {
@@ -93,7 +97,7 @@ try {
 			getState: () => undefined, setState: () => {},
 			postMessage: message => {
 				window.hostMessages.push(message);
-				if (message.type === 'ready') { setTimeout(() => window.postMessage({ type: 'snapshot', activeId: 'test', configured: true, busy: false, permission: 'none', attachments: [], messages: [], history: [], saveFailed: false, historyUnreadable: false, error: '', connection }, '*'), 0); }
+				if (message.type === 'ready' && location.pathname !== '/pdf') { setTimeout(() => window.postMessage({ type: 'snapshot', activeId: 'test', configured: true, busy: false, permission: 'none', attachments: [], messages: [], history: [], saveFailed: false, historyUnreadable: false, error: '', connection }, '*'), 0); }
 				if (message.command === 'ready') { setTimeout(() => window.postMessage({ command: 'state', state: { revision: 'test', source: 'main.cpp', name: 'Example', local: true, busy: false, message: '', cases: [{ id: 0, testcase: { id: 0, input: '1', output: '2' }, result: null }] } }, '*'), 0); }
 			}
 		});
@@ -111,11 +115,58 @@ try {
 	assert.equal(await hover.textContent(), '设置'); await page.screenshot({ path: path.join(output, 'cph-hover.png') });
 	await page.getByRole('button', { name: '设置', exact: true }).click(); await page.waitForFunction(() => window.hostMessages.some(message => message.command === 'settings'));
 	await page.getByRole('button', { name: '再次运行', exact: true }).hover(); await hover.waitFor({ state: 'visible' }); assert.equal(await hover.textContent(), '再次运行');
-	await page.goto(origin + '/pdf'); await page.locator('#zoomIn').hover(); await hover.waitFor({ state: 'visible' });
-	assert.equal(await hover.textContent(), '放大'); assert.equal(await page.locator('.annotationLayer span').getAttribute('title'), '原有文档注释');
-	await page.screenshot({ path: path.join(output, 'pdf-hover.png') });
+	// PDF title actions now belong to the workbench. The preview keeps native
+	// sidebar titles and must not mount the shared hover or replace document text.
+	const sheet = await browser.newPage();
+	await sheet.setContent('<p>BeCoder</p><p style="break-before: page">BeCoder and BeCoder</p>');
+	const pdf = await sheet.pdf();
+	await sheet.close();
+	await page.setViewportSize({ width: 960, height: 720 });
+	await page.goto(origin + '/pdf');
+	await page.waitForFunction(() => window.hostMessages.some(message => message.type === 'ready'));
+	await page.evaluate(bytes => window.postMessage({ type: 'load', data: new Uint8Array(bytes), version: 1, sidebar: 1, zoom: 'page-fit', fragment: '' }, '*'), [...pdf]);
+	await page.waitForFunction(() => window.hostMessages.some(message => message.type === 'becoderPdfDocumentReady' || message.type === 'error'));
+	assert.equal(await page.evaluate(() => window.hostMessages.find(message => message.type === 'becoderPdfDocumentReady')?.pageCount), 2);
+	const sidebar = page.getByRole('complementary', { name: '文档导航' });
+	const pages = sidebar.getByRole('button', { name: '页面缩略图' });
+	await pages.hover();
+	assert.equal(await pages.getAttribute('aria-pressed'), 'true');
+	assert.equal(await pages.getAttribute('title'), '页面缩略图');
+	assert.equal(await pages.getAttribute('data-becoder-tooltip'), null);
+	assert.equal(await hover.count(), 0);
+	assert.equal(await sidebar.evaluate(node => getComputedStyle(node).backgroundColor), 'rgb(33, 37, 43)');
+	const text = page.locator('.textLayer').getByText('BeCoder', { exact: true });
+	await text.evaluate(node => {
+		const range = document.createRange();
+		range.selectNodeContents(node);
+		const selection = window.getSelection();
+		selection.removeAllRanges();
+		selection.addRange(range);
+		node.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+		selection.removeAllRanges();
+		window.postMessage({ action: 'becoderPdfCaptureSelection', request: 'capture', version: 1 }, '*');
+	});
+	await page.waitForFunction(() => window.hostMessages.some(message => message.type === 'becoderPdfSelection'));
+	assert.equal(await page.evaluate(() => window.hostMessages.find(message => message.type === 'becoderPdfSelection').text), 'BeCoder');
+	await page.evaluate(() => window.postMessage({ action: 'becoderPdfReadPage', request: 'page', version: 1, pageNumber: 1 }, '*'));
+	await page.waitForFunction(() => window.hostMessages.some(message => message.type === 'becoderPdfPage'));
+	assert.equal(await page.evaluate(() => window.hostMessages.find(message => message.type === 'becoderPdfPage').text?.trim()), 'BeCoder');
+	await sidebar.getByRole('button', { name: '文档目录' }).click();
+	await sidebar.getByText('此文档没有目录').waitFor();
+	await sidebar.getByRole('button', { name: '全文搜索' }).click();
+	await sidebar.getByRole('textbox').fill('BeCoder');
+	await sidebar.locator('mark').filter({ hasText: 'BeCoder' }).nth(2).waitFor();
+	// Clicking a later match must update both the rendered highlight and the find cursor.
+	await sidebar.locator('#pdf-nav-results-2').click();
+	const secondPage = page.locator('.page[data-page-number="2"]');
+	await secondPage.locator('.highlight.selected').waitFor();
+	assert.equal(await secondPage.locator('.highlight').nth(1).evaluate(node => node.classList.contains('selected')), true);
+	await sidebar.getByRole('textbox').press('Shift+Enter');
+	await sidebar.locator('#pdf-nav-results-1[aria-selected=true]').waitFor();
+	assert.equal(await secondPage.locator('.highlight').first().evaluate(node => node.classList.contains('selected')), true);
+	await page.screenshot({ path: path.join(output, 'pdf-sidebar.png') });
 	assert.deepEqual(errors, []);
-	console.log('Shared hovers passed: geometry, clipping, keyboard, dynamic text, theme, reduced motion, retirement, disposal, production Beacon/CPH/PDF integration.');
+	console.log('Shared hovers passed: geometry, clipping, keyboard, dynamic text, theme, reduced motion, retirement, disposal, production Beacon/CPH integration, native PDF sidebar and text selection.');
 } finally {
 	await browser?.close(); await new Promise(resolve => server.close(resolve));
 }

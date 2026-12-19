@@ -182,6 +182,26 @@ suite('EditorResolverService', () => {
 		}
 	});
 
+	test('a PDF opened on first launch waits for the bundled editor without a cached association', async () => {
+		const extensionsRegistered = new Barrier();
+		const instantiationService = workbenchInstantiationService({}, disposables);
+		instantiationService.stub(IExtensionService, new class extends TestExtensionService {
+			override whenInstalledExtensionsRegistered() {
+				return extensionsRegistered.wait();
+			}
+		});
+		const [part, service] = await createEditorResolverService(instantiationService);
+		registerEditor(service, DEFAULT_EDITOR_ASSOCIATION.id);
+		const resolution = resolveTypeId(service, part, { resource: URI.file('/contest.pdf') });
+		disposables.add(service.registerEditor('*.pdf', {
+			id: 'pdf.view', label: 'PDF', priority: RegisteredEditorPriority.default
+		}, {}, {
+			createEditorInput: ({ resource }) => ({ editor: constructDisposableFileEditorInput(resource, 'pdf.view', disposables) })
+		}));
+		extensionsRegistered.open();
+		assert.strictEqual(await resolution, 'pdf.view');
+	});
+
 	test('Editor registered while waiting for extensions on startup is resolved #325506', async () => {
 		const extensionsRegistered = new Barrier();
 		const instantiationService = workbenchInstantiationService({

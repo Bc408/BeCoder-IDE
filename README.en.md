@@ -24,7 +24,7 @@ BeCoder brings problem reading, coding, local sample testing, submission and jud
 | Problem translation | New configurations use keyless Microsoft Translator by default, with configured models also available; retain the original, formulas and code, cancel requests or retranslate |
 | Local sample testing | Explicitly import problem samples into CPH for the same source; import more problem sources from the browser, edit samples, run them in batches and compare output |
 | Home and browser | Search, open an OJ or create C/C++ files and NoteBooks from Home; switch between website login, problems and source in one workbench |
-| Reading and notes | Offline PDF reading, Markdown / Mermaid and BeCoder NoteBook with user-run C/C++ code blocks |
+| Reading and notes | [Offline PDF reading](extensions/becoder.pdf/README.md) with thumbnails, an outline and full-text search, Markdown / Mermaid and BeCoder NoteBook with user-run C/C++ code blocks |
 | Code screenshots | CodeSnap's shutter copies a PNG image to the system clipboard by default and confirms success; saving to a chosen location remains configurable |
 | Beacon | DeepSeek, Alibaba Cloud Bailian, Moonshot, Ollama and custom Responses services; streamed responses, formulas, image input and controllable file access and web search |
 | Familiar editing | Simplified Chinese / English, One Monokai, Modern UI and compact layout; extensions through Open VSX or local VSIX files |
@@ -158,7 +158,7 @@ Many of BeCoder's core experiences build on the work of open-source authors. Spe
 | [C/C++ Compile Run](https://github.com/danielpinto8zz6/c-cpp-compile-run) | Daniel Pinto and contributors | The upstream foundation for BeCoder Runner's compile-and-run workflow |
 | [CodeSnap](https://github.com/kufii/CodeSnap) | Adrien Pyke (adpyke) and contributors | Code screenshots and sharing |
 | [One Monokai Theme](https://github.com/azemoh/vscode-one-monokai) | Joshua Azemoh and contributors | The foundation for BeCoder One Monokai's colors and syntax presentation |
-| [PDF Viewer](https://github.com/mathematic-inc/vscode-pdf) / [PDF.js](https://github.com/mozilla/pdf.js) | Mathematic Inc, Mozilla and contributors | The integrated PDF problem viewer and document rendering |
+| [Code - OSS PDF Preview](https://github.com/microsoft/vscode/tree/1.150.0/extensions/pdf-preview) / [PDF.js](https://github.com/mozilla/pdf.js) | Microsoft, Mozilla and contributors | Preview and offline rendering for the BeCoder PDF reader |
 
 Special thanks to [KevinHuangIsLearning](https://github.com/KevinHuangIsLearning) and the contributors to [ShortestPath IDE](https://github.com/KevinHuangIsLearning/shortestpath-ide). Its exploration of integrating competitive-programming workflows into Code - OSS inspired BeCoder's product direction and user experience.
 

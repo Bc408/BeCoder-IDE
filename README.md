@@ -24,7 +24,7 @@ BeCoder 将看题、写代码、本地样例测试、交题和查看评测结果
 | 题面翻译 | 新配置默认使用免密钥的微软翻译，也可选择已配置的大模型；保留原文、公式和代码，支持取消与重新翻译 |
 | 本地样例测试 | 题面显式关联同一源码的 CPH 样例；也可从浏览器导入更多题源，编辑样例、批量运行并对比输出 |
 | 主页与浏览器 | 从统一主页搜索、打开 OJ 或新建 C/C++、NoteBook；网站登录、题面与源码在同一工作台切换 |
-| 阅读与笔记 | 离线 PDF 阅读、Markdown / Mermaid，以及可运行 C/C++ 程序块的 BeCoder NoteBook |
+| 阅读与笔记 | [离线 PDF 阅读](extensions/becoder.pdf/README.md)（缩略图、目录与全文搜索）、Markdown / Mermaid，以及可运行 C/C++ 程序块的 BeCoder NoteBook |
 | 代码截图 | CodeSnap 摄像头默认复制 PNG 图片到系统剪贴板，成功后通知；也可设置为选择位置保存 |
 | Beacon | 接入 DeepSeek、阿里云百炼、月之暗面、Ollama 与自定义 Responses 服务，支持流式回答、公式、图片输入和可控的文件访问与联网 |
 | 熟悉的编辑体验 | 简体中文 / 英文、One Monokai、Modern UI 与紧凑布局；通过 Open VSX 或本地 VSIX 安装扩展 |
@@ -158,7 +158,7 @@ BeCoder 的许多核心体验建立在开源作者的工作之上。特别感谢
 | [C/C++ Compile Run](https://github.com/danielpinto8zz6/c-cpp-compile-run) | Daniel Pinto 及贡献者 | BeCoder Runner 编译与运行流程的上游基础 |
 | [CodeSnap](https://github.com/kufii/CodeSnap) | Adrien Pyke（adpyke）及贡献者 | 代码截图与分享功能 |
 | [One Monokai Theme](https://github.com/azemoh/vscode-one-monokai) | Joshua Azemoh 及贡献者 | BeCoder One Monokai 配色与语法视觉主题的基础 |
-| [PDF Viewer](https://github.com/mathematic-inc/vscode-pdf) / [PDF.js](https://github.com/mozilla/pdf.js) | Mathematic Inc、Mozilla 及贡献者 | 内置 PDF 题面阅读器与文档渲染能力 |
+| [Code - OSS PDF Preview](https://github.com/microsoft/vscode/tree/1.150.0/extensions/pdf-preview) / [PDF.js](https://github.com/mozilla/pdf.js) | Microsoft、Mozilla 及贡献者 | BeCoder PDF 阅读器的预览与离线渲染基础 |
 
 特别感谢 [KevinHuangIsLearning](https://github.com/KevinHuangIsLearning) 及 [ShortestPath IDE](https://github.com/KevinHuangIsLearning/shortestpath-ide) 的贡献者。该项目将竞赛编程工作流整合进 Code - OSS 的探索，为 BeCoder 的产品方向与使用体验带来了启发。
 

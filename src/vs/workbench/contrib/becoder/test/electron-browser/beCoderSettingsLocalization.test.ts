@@ -25,7 +25,7 @@ import { SettingValueType } from '../../../../services/preferences/common/prefer
 suite('BeCoder shipped setting labels', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const root = path.resolve(FileAccess.asFileUri('vs/base/common/network.js').fsPath, '../../../../..');
-	const folders = ['aadityanarayan.code-snap', 'becoder.beacon', 'becoder.cph', 'becoder.notebook', 'becoder.oj-connect', 'becoder.setup', 'danielpinto8zz6.c-cpp-compile-run', 'ipynb', 'json-language-features', 'markdown-language-features', 'markdown-math', 'mathematic.vscode-pdf', 'mermaid-markdown-features'];
+	const folders = ['aadityanarayan.code-snap', 'becoder.beacon', 'becoder.cph', 'becoder.notebook', 'becoder.oj-connect', 'becoder.pdf', 'becoder.setup', 'danielpinto8zz6.c-cpp-compile-run', 'ipynb', 'json-language-features', 'markdown-language-features', 'markdown-math', 'mermaid-markdown-features'];
 	const readJson = <T>(file: string): T => JSON.parse(fs.readFileSync(file, 'utf8')) as T;
 	const languagePack = path.join(root, 'extensions/MS-CEINTL.vscode-language-pack-zh-hans');
 	const pack = readJson<{ contributes: { localizations: { translations: { id: string; path: string }[] }[] } }>(path.join(languagePack, 'package.json'));

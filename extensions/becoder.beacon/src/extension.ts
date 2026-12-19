@@ -23,7 +23,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	let settingsStamp = '';
 	let alive = true;
 	const native = new BeaconContextClient(withPdfPages(async (operation, input) => vscode.commands.executeCommand('_becoder.beacon.context', operation, input), () => {
-		const pdf = vscode.extensions.getExtension<PdfPageApi>('mathematic.vscode-pdf');
+		const pdf = vscode.extensions.getExtension<PdfPageApi>('becoder.pdf');
 		return pdf?.isActive && typeof pdf.exports?.listPages === 'function' && typeof pdf.exports?.readPage === 'function' ? pdf.exports : undefined;
 	}));
 	const connectionLog = vscode.window.createOutputChannel(vscode.l10n.t('Beacon Connections'));
@@ -260,7 +260,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			return { uri: notebook?.uri ?? editor.document.uri, contents: editor.document.getText(editor.selection), name: vscode.l10n.t('Editor selection'), isCurrent: () => vscode.window.activeTextEditor === editor && !editor.document.isClosed && editor.document.version === version && (editor.selection === selection || selection.isEqual(editor.selection)) };
 		})),
 		vscode.commands.registerCommand('becoder.beacon.askPdfSelection', () => addSelection(async () => {
-			const extension = vscode.extensions.getExtension<{ captureSelection(): Promise<{ uri: string; contents: string; isCurrent(): boolean } | undefined> }>('mathematic.vscode-pdf');
+			const extension = vscode.extensions.getExtension<{ captureSelection(): Promise<{ uri: string; contents: string; isCurrent(): boolean } | undefined> }>('becoder.pdf');
 			const selection = extension && await (await extension.activate()).captureSelection();
 			if (!selection) { return; }
 			const uri = vscode.Uri.parse(selection.uri);

@@ -219,7 +219,7 @@ export class OutlinePane extends ViewPane implements IOutlinePane {
 
 		this._editorControlDisposables.clear();
 
-		if (!pane || !this._outlineService.canCreateOutline(pane) || !resource) {
+		if (!pane || !this._outlineService.canCreateOutline(pane, OutlineTarget.OutlinePane) || !resource) {
 			return this._showMessage(localize('no-editor', "The active editor cannot provide outline information."));
 		}
 

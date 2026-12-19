@@ -47,6 +47,7 @@ export default defineConfig(
 	{
 		ignores: [
 			...ignores,
+			'extensions/becoder.pdf/preview-out/**',
 			'!**/.eslint-plugin-local/**/*'
 		],
 	},
@@ -278,13 +279,12 @@ export default defineConfig(
 		}
 	},
 	{
-		files: ['extensions/mathematic.vscode-pdf/src/extension.js', 'extensions/mathematic.vscode-pdf/assets/main.mjs'],
-		rules: {
-			'header/header': ['error', 'block', { pattern: '^(?=[\\s\\S]*Copyright 2021 Mathematic Inc)(?=[\\s\\S]*Apache License, Version 2\\.0)[\\s\\S]*$' }]
-		}
-	},
-	{
-		files: ['extensions/mathematic.vscode-pdf/src/selectionBridge.js', 'extensions/mathematic.vscode-pdf/assets/selection.mjs', 'extensions/mathematic.vscode-pdf/test/selection.test.cjs', 'extensions/mathematic.vscode-pdf/test/selection-dom.test.mjs'],
+		files: [
+			'extensions/becoder.pdf/src/selectionBridge.js',
+			'extensions/becoder.pdf/preview-src/selection.mjs',
+			'extensions/becoder.pdf/preview-src/sidebar*.ts',
+			'extensions/becoder.pdf/test/{selection.test.cjs,selection-dom.test.mjs}',
+		],
 		rules: {
 			'header/header': ['error', 'block', { pattern: '^(?=[\\s\\S]*Copyright \\(c\\) BeCoder contributors\\.)(?=[\\s\\S]*Apache License, Version 2\\.0)[\\s\\S]*$' }]
 		}
@@ -315,7 +315,6 @@ export default defineConfig(
 		files: [
 			'extensions/becoder.cph/build-webview.mjs',
 			'extensions/becoder.shared/{browser/hover.ts,eslint.config.mjs,test/hovers.browser.test.mjs}',
-			'extensions/mathematic.vscode-pdf/{assets/hover.ts,build.mjs}',
 		],
 		rules: {
 			'header/header': ['error', 'block', { pattern: '^(?=[\\s\\S]*Copyright \\(c\\) BeCoder contributors\\.)(?=[\\s\\S]*Licensed under (?:the )?MIT(?: License)?\\.)[\\s\\S]*$' }]

@@ -1,0 +1,18 @@
+{
+	"PDF Page": "PDF 页码",
+	"Go to Page": "转到页面",
+	"PDF Zoom": "PDF 缩放",
+	"Select Zoom Level": "选择缩放级别",
+	"Page {0} of {1}": "第 {0} 页，共 {1} 页",
+	"Fit Width": "适合宽度",
+	"Fit Page": "适合页面",
+	"Select zoom level": "选择缩放级别",
+	"Type a page number between 1 and {0}": "输入 1 到 {0} 之间的页码",
+	"This document has no page {0}.": "文档中不存在第 {0} 页。",
+	"Page {0}": "第 {0} 页",
+	"Go to a section of the document": "转到文档章节",
+	"The password is incorrect. Enter the password of {0}.": "密码错误。请输入 {0} 的密码。",
+	"Enter the password of {0}.": "请输入 {0} 的密码。",
+	"The PDF is protected with a password.": "此 PDF 受密码保护。",
+	"The file is not a valid PDF document.": "此文件不是有效的 PDF 文档。"
+}

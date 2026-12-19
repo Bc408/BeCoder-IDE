@@ -15,7 +15,7 @@
 | [NoteBook](../extensions/becoder.notebook/README.md) | 独立笔记、源码关联、行号、程序块与 input 运行 |
 | [Beacon](../extensions/becoder.beacon/README.md) | 模型配置、对话、工作区、模式与可用上下文 |
 | [CPH 题目解析覆盖](../extensions/becoder.cph/test/fixtures/OJ-SOURCES.md) | 样例导入站点、解析证据与限制；不代表交题范围 |
-| [PDF 阅读器](../extensions/mathematic.vscode-pdf/README.md) | 阅读功能与只读边界 |
+| [PDF 阅读器](../extensions/becoder.pdf/README.md) | 翻页、目录、搜索、文字选区与 Beacon 读取边界 |
 
 ## 开发与维护
 

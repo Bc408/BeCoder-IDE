@@ -4,6 +4,8 @@
 
 使用说明描述当前源码，正式需求说明产品边界，验证记录说明某次检查与验收；已发布安装包的能力以对应版本为准。负责人最新决定优先。
 
+[BeCoder 2.4.0 更新说明](../.github/releases/2.4.0.md) · [下载正式版](https://github.com/Bc408/BeCoder-IDE/releases/latest)
+
 ## 使用 BeCoder
 
 | 文档 | 内容 |
@@ -15,7 +17,7 @@
 | [NoteBook](../extensions/becoder.notebook/README.md) | 独立笔记、源码关联、行号、程序块与 input 运行 |
 | [Beacon](../extensions/becoder.beacon/README.md) | 模型配置、对话、工作区、模式与可用上下文 |
 | [CPH 题目解析覆盖](../extensions/becoder.cph/test/fixtures/OJ-SOURCES.md) | 样例导入站点、解析证据与限制；不代表交题范围 |
-| [PDF 阅读器](../extensions/becoder.pdf/README.md) | 翻页、目录、搜索、文字选区与 Beacon 读取边界 |
+| [PDF 阅读器](../extensions/becoder.pdf/README.md) | 跳页、章节面包屑、全文搜索、文字选区与 Beacon 读取边界 |
 
 ## 开发与维护
 
@@ -24,7 +26,6 @@
 | [产品方向](../VISION.md) | 产品目的、体验目标与模块职责 |
 | [仓库规则](../AGENTS.md) · [开发指南](development.md) | 开发授权、检查、构建与贡献 |
 | [发行与安装维护](distribution.md) | 当前安装规则、数据所有权、载荷与发行入口 |
-| [取题、编码与 Beacon 启动设计](superpowers/specs/2026-12-15-programming-workflow-reliability-design.md) | [分模块实施计划与验证记录](superpowers/plans/2026-12-15-programming-workflow-reliability.md)，实际窗口体验待验收 |
 | [C/C++ 语言服务决策](c-cpp-language-services-decisions.md) | clangd 进程的保留与释放、GCC 实时诊断的触发与复用、验证边界 |
 | [Beacon 需求与架构](beacon/README.md) | 需求、工具合同、架构及实现／验证状态 |
 | [OJ Connect 产品与开发](oj-connect/README.md) | 当前五站范围、扩展与宿主职责及技术依据 |

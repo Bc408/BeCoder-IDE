@@ -4,21 +4,17 @@
 
 本文维护当前安装与载荷约束，取代已完成的安装器、gch 和包体积专项执行记录。具体实现以 [Inno Setup 脚本](../build/win32/becoder.iss)、[工具链组装](../build/lib/becoderToolchain.ts)及直接验证器为依据；本文不是一次新构建、安装或运行验收的证明。
 
-## 2.3.0 安装体验基线
+## BeCoder 2.4.0
 
-2026-12-03，负责人已人工验收最终 `2.3.0` 安装包，先将 `555e1dab` 提交并推送到 `BeCoder_Perf`，随后明确授权正式同步到 `main`。本次发布记录保留 `Bc408` 为主作者，添加 Codex 共同署名，两个分支保持同一优化基线。专项 7＋6 补齐离线许可与第三方声明，统一安装器品牌和协议正文排版；初始界面语言跟随 Setup 选择，并修复启动写入 `argv.json` 导致语言无法切换的 P1。安装模式页底部的重复说明已按负责人要求中英文移除，实际权限和快捷方式规则保持。本轮明确不进行载荷裁剪。
+BeCoder `2.4.0` 基于 Code - OSS `1.150.0`，扩展 API 兼容号为 `1.150.0`，桌面运行时为 Electron `43.10.1`。开发环境使用 Node.js `24.22.3` 与 pnpm `12.16.0`，见[开发指南](development.md)。用户安装 Setup 无需另装这些开发工具。
 
-源码、stage、包、最终英文隔离安装与负责人验收的精确边界，以及最终 Setup 大小和 SHA-256 见[专项 7＋6 结项记录](special-76-installation-payload-2026-12-02.md)。本次云端同步指分支提交，不创建版本标签或 GitHub Release，也不触发云端重建。
+[更新说明](../.github/releases/2.4.0.md)列出相对 `v2.3.0` 的变化。正式发布以同一提交为准：
 
-## 维护分支与历史交付
+1. 将发行提交同步到 `BeCoder_Perf` 和 `main`，对该提交运行[独立 Windows 构建测试](https://github.com/Bc408/BeCoder-IDE/actions/workflows/build-windows.yml)。测试不发布安装包。
+2. 独立测试全部通过后，从 `main` 手动运行 [Release BeCoder Setup](https://github.com/Bc408/BeCoder-IDE/actions/workflows/release.yml)，传入版本 `2.4.0` 和已测试的完整提交 SHA。若提交改变，重新验证，不复用旧结果。
+3. 发布工作流重新构建并验证，再创建 `v2.4.0` 标签和正式 Release。唯一上传的安装资产为 `BeCoderSetup-x64-2.4.0.exe`，工作流回读标签、资产状态并下载比对 SHA-256。
 
-迁移候选 `2.4.0` 基于 Code - OSS `1.150.0`，扩展 API 兼容号为 `1.150.0`，运行时为 Electron `43.10.1`。原维护分支基线为 `2.3.1`。本节保留已完成的 `2.3.0` 发行记录。在上述安装体验基线后，`BeCoder_Perf` 已完成 A–D 维护，专项 D 于 2026-12-04 经负责人验收并正式提交、推送至 `70c0459d`；专项 E 随后完成文档整理、双语 README 和十张真实应用截图。
-
-2026-12-04，提交 `e092dcebf2d8e063d75c54189939b35a270c538d` 的[独立 Windows 全套构建测试](https://github.com/Bc408/BeCoder-IDE/actions/runs/47350637724)通过，包含源码检查、OI 扩展编译、OJ 与构建回归、staged 应用、包校验及 Setup 构建和隔离安装验证。此前失败及短路径测试夹具的修正分别保留，不用旧产物代替新检查。
-
-负责人随后授权将收尾提交同步到 `BeCoder_Perf` 与 `main`，手动运行 `Release BeCoder Setup`，重新构建并验证最终提交，并将新云端 Setup 发布为稳定版 `v2.3.0` 的唯一安装资产。正式发行内容见[发布说明](../.github/releases/2.3.0.md)；发布是否完成以对应[工作流](https://github.com/Bc408/BeCoder-IDE/actions/workflows/release.yml)和[Release](https://github.com/Bc408/BeCoder-IDE/releases/tag/v2.3.0)的实际结果为准。构建与安装验证不替代目标机器上的界面和运行验收。
-
-各版本准备快照、云构建、专项结项与原始审查统一从[维护与历史记录](maintenance-history.md)追溯。当前安装和载荷规则以下文为准，历史中的失败、待验收或授权只对应原记录时点。
+发布状态以工作流结果和 [GitHub Releases](https://github.com/Bc408/BeCoder-IDE/releases) 为准。历史交付及阶段性验证见[维护记录](maintenance-history.md)。
 
 ## 安装模式与数据所有权
 

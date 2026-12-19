@@ -4,7 +4,18 @@
 
 本文只索引专项、版本和采证记录。历史文档中的“当前”“待验收”和授权仅对应各自时点，不覆盖当前使用说明，也不授权新一轮构建、提交或发行。
 
-## 2.3.0 基线后的维护
+## 2.4.0 开发与发行
+
+| 范围 | 记录与边界 |
+| --- | --- |
+| [取题、编码与 Beacon 启动设计](superpowers/specs/2026-12-15-programming-workflow-reliability-design.md) | [分模块实施计划与验证记录](superpowers/plans/2026-12-15-programming-workflow-reliability.md)，实际窗口体验待验收 |
+| 内核与构建 | [内核升级设计](superpowers/specs/2026-12-18-becoder-240-design.md)与[执行计划](superpowers/plans/2026-12-18-becoder-240-kernel.md)记录迁移过程。后续提交 `1afd1f1b` 转用 pnpm，当前命令见[开发指南](development.md) |
+| 阶段验证 | `d18d19d2` 的[独立 Windows 构建](https://github.com/Bc408/BeCoder-IDE/actions/runs/50470897935)通过，不覆盖后续工作台调整 `5c3cfa50` 和 PDF 阅读器替换 `857ded10` |
+| 正式发行 | [2.4.0 更新说明](../.github/releases/2.4.0.md)与[发行流程](distribution.md)；按最终提交核对构建及发布结果 |
+
+## 2.3.0 发行准备与交付
+
+2026-12-03，负责人验收安装体验基线 `555e1dab`，同步分支时未发布安装包。离线许可、安装器排版、初始语言和覆盖规则见下方专项 7＋6 记录。完成 A–E 后，`08ce4556` 的[发布工作流](https://github.com/Bc408/BeCoder-IDE/actions/runs/47358388075)于 2026-12-04 通过，[v2.3.0](https://github.com/Bc408/BeCoder-IDE/releases/tag/v2.3.0) 发布 `BeCoderSetup-x64-2.3.0.exe`。后续开发中的 `2.3.1` 为维护基线，并非独立正式版。
 
 | 专项 | 记录与边界 |
 | --- | --- |

@@ -29,11 +29,15 @@ BeCoder 将看题、写代码、本地样例测试、交题和查看评测结果
 | Beacon | 接入 DeepSeek、阿里云百炼、月之暗面、Ollama 与自定义 Responses 服务，支持流式回答、公式、图片输入和可控的文件访问与联网 |
 | 熟悉的编辑体验 | 简体中文 / 英文、One Monokai、Modern UI 与紧凑布局；通过 Open VSX 或本地 VSIX 安装扩展 |
 
-Beacon 需要自行配置模型服务；模型与网络能力取决于服务商。编辑、编译和样例测试无需配置 AI。Beacon当前能力见[扩展说明](extensions/becoder.beacon/README.md)，安装与核心编程流程见[使用指南](docs/getting-started.md)。
+Beacon 需要自行配置模型服务；模型与网络能力取决于服务商。编辑、编译和样例测试无需配置 AI。Beacon 当前能力见[扩展说明](extensions/becoder.beacon/README.md)，安装与核心编程流程见[使用指南](docs/getting-started.md)。
+
+**[2.4.0 更新说明](.github/releases/2.4.0.md)** · 内置 PDF 阅读器支持侧栏检索和章节跳转，改进了题面翻译、提交结果核对与 Beacon 长对话体验。
 
 ## 安装与首次运行
 
 支持 **64 位 Windows 10 及以上版本**。从 [GitHub Releases](https://github.com/Bc408/BeCoder-IDE/releases) 下载 Setup，选择应用版或 Portable 版。两种模式均包含编译器与语言服务，安装时均请求管理员权限。
+
+**升级前请备份整个旧安装目录。** 确认覆盖后，Setup 会删除该目录中的所有文件，包括 `data` 和 `coding`。
 
 1. 选择专用安装目录：仅使用 ASCII 字符，路径不超过 70 个字符，不能直接使用磁盘根目录。
 2. 首次启动后，打开随附的 `coding/helloCoder.cpp`，点击编辑器右上角的运行按钮，查看程序输出。
@@ -78,6 +82,10 @@ BC 是专用运行面板；需要执行系统命令时，打开独立的原生�
 *在 CPH 中运行样例，并对照输入、期望输出与实际输出。*
 
 本地样例通过不等于官网评测通过。准备好后，在内置浏览器完成网站登录，聚焦源码按 **Ctrl+Alt+S**，或点击题面的提交图标，主动提交并查看本次评测。浏览器导入 CPH 支持更多题源，其范围与 OJ Connect 的五站交题能力分别维护。
+
+### PDF：查找题目与切换章节
+
+打开本地 PDF，按 **Ctrl+F** 在侧栏搜索正文，点击匹配项定位原文。按 **Ctrl+G** 跳页；有书签的文档还可按 **Ctrl+Shift+O** 选择章节，或点击编辑器顶部的章节路径跳转。纯扫描图片不支持文字检索。
 
 ### Notebook：把思路、程序和实验放在一起
 

@@ -31,9 +31,13 @@ BeCoder brings problem reading, coding, local sample testing, submission and jud
 
 Beacon requires your own model configuration. Model and network features depend on the provider; editing, compilation and ordinary sample testing do not require AI. See [Beacon usage](extensions/becoder.beacon/README.md) for current capabilities and the [user guide (Chinese)](docs/getting-started.md) for installation and core programming workflows.
 
+**[What’s new in 2.4.0 (Chinese)](.github/releases/2.4.0.md)** · Search PDFs in the sidebar, jump between chapters and benefit from improvements to statement translation, submission tracking and long Beacon conversations.
+
 ## Installation and first run
 
 BeCoder supports **64-bit Windows 10 and later**. Download Setup from [GitHub Releases](https://github.com/Bc408/BeCoder-IDE/releases) and choose the application or Portable mode. Both include the compiler and language service, and both request administrator privileges during installation.
+
+**Back up the entire old installation folder before upgrading.** If you confirm replacement, Setup deletes everything in that folder, including `data` and `coding`.
 
 1. Choose a dedicated installation folder. Its path must use ASCII characters, be no longer than 70 characters and must not be a drive root.
 2. On first launch, open the bundled `coding/helloCoder.cpp`, click the Run button at the top right of the editor and read the program output.
@@ -78,6 +82,10 @@ Get Problem does not automatically import CPH samples. Use the statement's langu
 *Run samples in CPH and compare input, expected output and actual output.*
 
 Passing local samples does not establish that a solution will pass the OJ. When ready, sign in through the built-in browser, focus your source and press **Ctrl+Alt+S**, or click the statement's submit icon, to submit and follow that attempt's result. Browser CPH imports cover more problem sources; their coverage is maintained separately from OJ Connect's five-site submission support.
+
+### PDF: find a problem or jump to a chapter
+
+Open a local PDF and press **Ctrl+F** to search its text in the sidebar. Select a result to go to the match, or press **Ctrl+G** to jump to a page. For PDFs with bookmarks, press **Ctrl+Shift+O** to choose a chapter or click the chapter breadcrumbs above the document. Image-only scans are not searchable.
 
 ### Notebook: keep explanations, code and experiments together
 

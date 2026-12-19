@@ -71,9 +71,11 @@ test('compiler path mapping works across every possible split and preserves prog
 
 for (const standard of ['c++11', 'c++14', 'c++17', 'c++20', 'c++23']) {
 	test(`real GCC mirror preserves includes, macros, timestamp and debug under ${standard}`, { timeout: 110000 }, async t => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-源码 space-'));
+		// Runner puts compiler scratch files under global storage, separate from the user's source.
+		// Keep the Unicode workspace, but don't force its name into the assembler's TEMP path.
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'becoder-mirror-'));
 		t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-		const directory = path.join(root, '题目');
+		const directory = path.join(root, '源码 space', '题目');
 		fs.mkdirSync(path.join(directory, 'nested'), { recursive: true });
 		fs.writeFileSync(path.join(directory, 'nested', 'value.h'), 'constexpr int nestedValue=42;\n');
 		fs.writeFileSync(path.join(directory, 'local.h'), '#include"nested/value.h"\nconstexpr int v=nestedValue;\n');

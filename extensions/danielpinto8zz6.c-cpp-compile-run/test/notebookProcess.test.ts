@@ -21,6 +21,50 @@ import { buildCompilerArguments, privateRunnerEnvironment } from '../src/compila
 import type { RunnerSettings } from '../src/compiler';
 import { BeaconEvidence } from '../src/beaconEvidence';
 
+for (const scenario of ['released', 'replaced', 'locked', 'fatal'] as const) {
+	test('Notebook rechecks its private directory during cleanup: ' + scenario, async t => {
+		const remove = fsSync.promises.rm;
+		let attempts = 0;
+		let session = '';
+		const failure = Object.assign(new Error('simulated program.exe lock'), { code: scenario === 'fatal' ? 'EIO' : 'EPERM' });
+		t.mock.method(fsSync.promises, 'rm', async (directory: string, options: fsSync.RmOptions) => {
+			assert.equal(path.dirname(directory), tmpdir());
+			assert.match(path.basename(directory), /^bcnb-/);
+			if (++attempts === 1) {
+				session = directory;
+				t.after(async () => { await remove(session, { recursive: true, force: true }); });
+				if (scenario === 'replaced') {
+					const moved = session + '-original';
+					await fs.rename(session, moved);
+					t.after(async () => { await remove(moved, { recursive: true, force: true }); });
+					await fs.mkdir(session);
+					await fs.writeFile(path.join(session, 'sentinel'), 'replacement');
+				}
+				throw failure;
+			}
+			if (scenario === 'locked' || scenario === 'fatal') { throw failure; }
+			await remove(directory, options);
+		});
+		const request = { code: '', language: 'cpp' as const, codeNumber: 1, cwd: process.cwd(), cellId: 'cleanup' };
+		const result = scenario === 'locked'
+			? await notebookProcess.runNotebookProgramGroup({ ...request, inputs: [{ text: '', name: 'one' }] }, AbortSignal.abort(), { phase() {}, output() {}, finished() {} }, 'unused', () => assert.fail())
+			: await runNotebookProgram({ ...request, input: '', inputName: '' }, AbortSignal.abort(), { phase() {}, output() {} }, 'unused', () => assert.fail());
+		assert.equal(result.status, 'cancelled');
+		if (scenario === 'released') {
+			assert.equal(result.cleanupError, undefined);
+			assert.equal(attempts, 2);
+			await assert.rejects(fs.stat(session), { code: 'ENOENT' });
+		} else if (scenario === 'replaced') {
+			assert.match(result.cleanupError!, /identity changed/);
+			assert.equal(attempts, 1);
+			assert.equal(await fs.readFile(path.join(session, 'sentinel'), 'utf8'), 'replacement');
+		} else {
+			assert.match(result.cleanupError!, /simulated program\.exe lock/);
+			assert.ok(scenario === 'fatal' ? attempts === 1 : attempts > 1 && attempts <= 6);
+		}
+	});
+}
+
 test('Notebook compilation uses a short named source while runtime retains notebook cwd', async () => {
 	const request = { code: 'captured', language: 'cpp' as const, input: '', inputName: '', cellId: 'code', cwd: process.cwd(), notebookPath: path.join(process.cwd(), '动态规划.bcnb'), codeNumber: 2 };
 	const result = await runNotebookProgram(request, new AbortController().signal, { phase: () => {}, output: () => {} }, 'unused', source => ({

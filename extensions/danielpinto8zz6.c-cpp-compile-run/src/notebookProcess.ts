@@ -6,7 +6,9 @@
 import type { CompilationFacts, ExecutionDiagnostic, ExecutionCleanup, InputExecutionFacts, ProgramExit, ProcessExit } from 'becoder-execution';
 import type { CompilationSourceSnapshot } from './compilationSnapshot';
 import { safeExecutionObserver, type ExecutionObserver as RuntimeEvidence } from './executionResults';
+import type { BigIntStats } from 'fs';
 import * as fs from 'fs/promises';
+import { setTimeout as delay } from 'timers/promises';
 import * as path from 'path';
 import { tmpdir } from 'os';
 import { createHash } from 'crypto';
@@ -26,12 +28,38 @@ interface NotebookCompilationSession { directory: string; plan?: NotebookPlan; c
 export interface NotebookProgramGroupRequest extends Omit<NotebookRunRequest, 'input' | 'inputName' | 'inputCellId'> { inputs: { text: string; name: string; cellNumber?: number; cellId?: string }[] }
 export interface NotebookProgramCallbacks { phase(index: number, phase: 'compiling' | 'running'): void; output(index: number, phase: 'compiling' | 'running', stream: 'stdout' | 'stderr' | 'merged', text: string): void; finished(index: number, result: NotebookRunResult): void; evidence?: RuntimeEvidence }
 export interface IExecutionProgramResult { results: NotebookRunResult[]; status: 'completed' | 'compile-error' | 'cancelled' | 'failed'; cleanupError?: string }
+
+// A Windows Job can outlive its helper briefly while the OS releases program.exe.
+// Only retry removal of the original private directory, never a replacement at the same path.
+async function retireNotebookDirectory(directory: string, identity: BigIntStats, remove: boolean): Promise<void> {
+	const retryDelays = [20, 50, 100, 200];
+	for (let attempt = 0; ; attempt++) {
+		const current = await fs.lstat(directory, { bigint: true });
+		if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== identity.dev || current.ino !== identity.ino) {
+			throw new Error('Notebook private directory identity changed.');
+		}
+		if (!remove) {
+			return;
+		}
+		try {
+			await fs.rm(directory, { recursive: true });
+			return;
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			if (attempt >= retryDelays.length || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'ENOTEMPTY')) {
+				throw error;
+			}
+			await delay(retryDelays[attempt]);
+		}
+	}
+}
+
 export async function runNotebookProgram(request: NotebookRunRequest, signal: AbortSignal, callbacks: NotebookRunCallbacks, helper: string, prepare: PrepareNotebook, limits: NotebookRunLimits = defaultLimits, reuse?: NotebookCompilationSession): Promise<NotebookRunResult> {
 	const captured = structuredClone(request);
 	callbacks = { ...callbacks, evidence: safeExecutionObserver(callbacks.evidence) };
 	const result: NotebookRunResult = { status: 'unable-to-start', code: captured.code, input: captured.input, inputName: captured.inputName, compileStdout: '', compileStderr: '', output: '', helperStderr: '', runtimeLimitMs: limits.maxRuntimeMs, outputLimitBytes: limits.maxOutputBytes, truncated: false, omittedBytes: 0, startedAt: Date.now(), endedAt: Date.now() };
 	const session = reuse?.directory ?? await fs.mkdtemp(path.join(tmpdir(), 'bcnb-'));
-	const identity = await fs.lstat(session);
+	const identity = await fs.lstat(session, { bigint: true });
 	let compilation: CompilationFacts | undefined;
 	let compilationRequested = false;
 	let programExit: ProgramExit | undefined;
@@ -181,7 +209,7 @@ export async function runNotebookProgram(request: NotebookRunRequest, signal: Ab
 	}
 	finally {
 		result.endedAt = Date.now();
-		try { const current = await fs.lstat(session); if (current.isSymbolicLink() || current.dev !== identity.dev || current.ino !== identity.ino) { result.cleanupError = 'Notebook private directory identity changed.'; } else if (!reuse) { await fs.rm(session, { recursive: true }); } }
+		try { await retireNotebookDirectory(session, identity, !reuse); }
 		catch (error) { result.cleanupError = error instanceof Error ? error.message : String(error); }
 		if (compilation?.status === 'succeeded') {
 			callbacks.evidence?.event({
@@ -198,7 +226,7 @@ export async function runNotebookProgram(request: NotebookRunRequest, signal: Ab
 
 export async function runNotebookProgramGroup(request: NotebookProgramGroupRequest, signal: AbortSignal, callbacks: NotebookProgramCallbacks, helper: string, prepare: PrepareNotebook, limits: NotebookRunLimits = defaultLimits): Promise<IExecutionProgramResult> {
 	const captured = structuredClone(request), results: NotebookRunResult[] = [];
-	const directory = await fs.mkdtemp(path.join(tmpdir(), 'bcnb-')), identity = await fs.lstat(directory);
+	const directory = await fs.mkdtemp(path.join(tmpdir(), 'bcnb-')), identity = await fs.lstat(directory, { bigint: true });
 	const reuse: NotebookCompilationSession = { directory }, observer = safeExecutionObserver(callbacks.evidence);
 	let status: IExecutionProgramResult['status'] = 'completed', cleanupError: string | undefined;
 	let observedStart = false;
@@ -232,8 +260,8 @@ export async function runNotebookProgramGroup(request: NotebookProgramGroupReque
 			if (result.status === 'unable-to-start') { status = 'failed'; if (reuse.compiled?.code !== 0) { break; } }
 		}
 	} finally {
-		try { const current = await fs.lstat(directory); if (current.isSymbolicLink() || current.dev !== identity.dev || current.ino !== identity.ino) { cleanupError = 'Notebook private directory identity changed.'; } else { await fs.rm(directory, { recursive: true }); } }
-		catch (error) { cleanupError = String(error); }
+		try { await retireNotebookDirectory(directory, identity, true); }
+		catch (error) { cleanupError = error instanceof Error ? error.message : String(error); }
 		observer?.finish({ status: status === 'compile-error' ? 'compile-failed' : status, diagnostics: [], cleanup: [cleanupError ? { scope: { kind: 'batch' }, status: 'failed', message: cleanupError } : { scope: { kind: 'batch' }, status: 'succeeded' }] });
 	}
 	return { results, status, ...(cleanupError ? { cleanupError } : {}) };

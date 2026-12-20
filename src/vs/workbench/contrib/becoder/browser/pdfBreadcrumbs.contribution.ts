@@ -26,7 +26,7 @@ class Bookmark {
 	constructor(
 		readonly index: number,
 		readonly title: string,
-		readonly pageLabel: string | undefined,
+		readonly pageLabel: string,
 		readonly parent: Bookmark | undefined,
 	) { }
 }
@@ -56,7 +56,7 @@ export class PdfBreadcrumbs extends Disposable implements IOutline<Bookmark> {
 	private readonly changed = this._register(new Emitter<OutlineChangeEvent>());
 	readonly onDidChange = this.changed.event;
 	private version = -1;
-	private entries: Bookmark[] = [];
+	private entries: (Bookmark | undefined)[] = [];
 	private roots: Bookmark[] = [];
 	activeElement: Bookmark | undefined;
 
@@ -73,7 +73,7 @@ export class PdfBreadcrumbs extends Disposable implements IOutline<Bookmark> {
 				if (message.version === this.version && this.entries.length) {
 					return;
 				}
-				const entries: Bookmark[] = [];
+				const entries: (Bookmark | undefined)[] = [];
 				const roots: Bookmark[] = [];
 				for (const item of message.entries) {
 					// Parents precede children. Reject malformed snapshots rather than building cycles.
@@ -81,7 +81,13 @@ export class PdfBreadcrumbs extends Disposable implements IOutline<Bookmark> {
 						return;
 					}
 					const parent = entries[item.parent];
-					const entry = new Bookmark(entries.length, item.title, typeof item.pageLabel === 'string' ? item.pageLabel : undefined, parent);
+					// Keep the preview's original indices. A non-navigable group passes its nearest
+					// navigable ancestor to its children instead of adding a row to the picker.
+					if (typeof item.pageLabel !== 'string' || !item.pageLabel) {
+						entries.push(parent);
+						continue;
+					}
+					const entry = new Bookmark(entries.length, item.title, item.pageLabel, parent);
 					entries.push(entry);
 					(parent?.children ?? roots).push(entry);
 				}
@@ -124,7 +130,7 @@ export class PdfBreadcrumbs extends Disposable implements IOutline<Bookmark> {
 			keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: entry => entry.title },
 			accessibilityProvider: {
 				getWidgetAriaLabel: () => 'PDF',
-				getAriaLabel: entry => entry.pageLabel ? `${entry.title}, ${entry.pageLabel}` : entry.title,
+				getAriaLabel: entry => `${entry.title}, ${entry.pageLabel}`,
 			},
 		},
 		quickPickDataSource: { getQuickPickElements: () => [] },

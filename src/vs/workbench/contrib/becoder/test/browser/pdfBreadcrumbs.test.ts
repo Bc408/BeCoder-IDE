@@ -12,7 +12,7 @@ import { PdfBreadcrumbs } from '../../browser/pdfBreadcrumbs.contribution.js';
 suite('PDF breadcrumbs', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	const entries = [
-		{ title: 'Chapter', parent: -1 },
+		{ title: 'Chapter', parent: -1, pageLabel: 'Page 1' },
 		{ title: 'Example', parent: 0, pageLabel: 'Page 2' },
 		{ title: 'Example', parent: 0, pageLabel: 'Page 3' },
 		{ title: 'Appendix', parent: -1, pageLabel: 'Page 6' },
@@ -30,7 +30,7 @@ suite('PDF breadcrumbs', () => {
 		return { model, receive, sent, path };
 	}
 
-	test('keeps folders and duplicate titles in document order, reveals only on confirmation', () => {
+	test('keeps navigable chapters and duplicate titles in document order, reveals only on confirmation', () => {
 		const { model, receive, sent, path } = pane();
 		receive({ type: 'pdfOutline', entries, version: 1, index: 1 });
 		assert.deepStrictEqual(path(), ['Chapter', 'Example']);
@@ -39,9 +39,43 @@ suite('PDF breadcrumbs', () => {
 		const children = [...model.config.treeDataSource.getChildren(roots[0])];
 		assert.deepStrictEqual(children.map(child => child.pageLabel), ['Page 2', 'Page 3']);
 		model.preview().dispose();
-		model.reveal(roots[0]);
 		model.reveal(children[1]);
 		assert.deepStrictEqual(sent, [{ type: 'pdfRequestOutline' }, { type: 'pdfRevealBookmark', version: 1, index: 2 }]);
+	});
+
+	test('promotes chapters through destination-less groups without renumbering PDF targets', () => {
+		const { model, receive, sent, path } = pane();
+		receive({
+			type: 'pdfOutline', version: 1, index: 0,
+			entries: [
+				{ title: '目录', parent: -1, pageLabel: '第 1 页' },
+				{ title: '分组', parent: -1 },
+				{ title: '1. 模拟', parent: 1, pageLabel: '第 6 页' },
+				{ title: '分组', parent: 2 },
+				{ title: '分组', parent: 3 },
+				{ title: '1.1 多项式输出', parent: 4, pageLabel: '第 6 页' },
+				{ title: '1.2 蛇形方阵', parent: 2, pageLabel: '第 9 页' },
+				{ title: '分组', parent: -1 },
+				{ title: '2. 高精度', parent: 7, pageLabel: '第 14 页' },
+			],
+		});
+		const tree = model.config.treeDataSource;
+		const roots = [...tree.getChildren(model)];
+		assert.deepStrictEqual(roots.map(item => item.title), ['目录', '1. 模拟', '2. 高精度']);
+		assert.deepStrictEqual(path(), ['目录']);
+		const children = [...tree.getChildren(roots[1])];
+		assert.deepStrictEqual(children.map(item => item.title), ['1.1 多项式输出', '1.2 蛇形方阵']);
+		receive({ type: 'pdfActiveBookmark', version: 1, index: 5 });
+		assert.deepStrictEqual(path(), ['1. 模拟', '1.1 多项式输出']);
+		model.reveal(children[0]);
+		assert.deepStrictEqual(sent, [{ type: 'pdfRequestOutline' }, { type: 'pdfRevealBookmark', version: 1, index: 5 }]);
+	});
+
+	test('groups without any page destinations leave only the file breadcrumb', () => {
+		const { model, receive, path } = pane();
+		receive({ type: 'pdfOutline', version: 1, entries: [{ title: 'Group', parent: -1 }, { title: 'Link', parent: 0 }], index: -1 });
+		assert.ok(model.isEmpty);
+		assert.deepStrictEqual(path(), []);
 	});
 
 	test('an open picker survives a model refresh but cannot navigate a replaced editor', () => {

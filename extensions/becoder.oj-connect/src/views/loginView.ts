@@ -7,24 +7,35 @@ import * as vscode from 'vscode';
 import { randomBytes } from 'crypto';
 import type { OjAdapter } from '../adapters/adapter';
 import type { SiteId } from '../domain';
-import { openAccount, loginRows, loginPresentation, mergeLoginRow, sites, type LoginRow } from './loginModel';
+import { openAccount, loginRows, loginPresentation, mergeLoginRow, sites, type LoginCheckSource, type LoginRow } from './loginModel';
 import { loginContent } from './loginContent';
 import { siteNames, userError } from '../messages';
 
+interface LoginRound {
+	readonly source: LoginCheckSource;
+	readonly controller: AbortController;
+	promise: Promise<void>;
+	next?: LoginCheckSource;
+	following?: Promise<void>;
+}
+
 export class LoginView implements vscode.WebviewViewProvider, vscode.Disposable {
 	private rows: LoginRow[];
-	private readonly rounds = new Map<SiteId, { controller: AbortController; promise: Promise<void>; again: boolean }>();
+	private readonly rounds = new Map<SiteId, LoginRound>();
+	private verificationNotice: symbol | undefined;
 	private disposed = false;
 	private view: vscode.WebviewView | undefined;
 	private subscriptions: vscode.Disposable[] = [];
 	private readonly preferenceWrites = new Map<'groupByContest' | 'statementOnLeft', { desired: boolean }>();
 	private readonly states = { 'signed-in': vscode.l10n.t('Signed in'), 'signed-out': vscode.l10n.t('Signed out'), unknown: vscode.l10n.t('Not checked'), unavailable: vscode.l10n.t('Not connected yet') };
 	private readonly checks = { idle: '', checking: vscode.l10n.t('Checking…'), complete: '', failed: vscode.l10n.t('Temporarily unable to confirm') };
-	private readonly confirmation = { label: vscode.l10n.t('Unconfirmed'), detail: vscode.l10n.t('Last confirmed identity. This check could not confirm the account. Refresh to retry.') };
+	private readonly confirmation = { lastConfirmed: vscode.l10n.t('Last confirmed:'), detail: vscode.l10n.t('Showing the last confirmed account. Could not verify it this time.') };
 	constructor(private readonly context: vscode.ExtensionContext, private readonly adapters: readonly OjAdapter[], private readonly execute: (command: string) => Promise<unknown>, private readonly open: (url: string) => Promise<void>, private readonly onSignedIn: (site: SiteId) => void = () => undefined) {
 		this.rows = sites.map(site => ({ site, state: adapters.some(adapter => adapter.site === site) ? 'unknown' : 'unavailable', checkState: adapters.some(adapter => adapter.site === site) ? 'idle' : 'complete' }));
 	}
 	resolveWebviewView(view: vscode.WebviewView): void {
+		if (this.disposed) { return; }
+		if (this.view && this.view !== view) { this.cancelRound(); }
 		this.subscriptions.splice(0).forEach(value => value.dispose());
 		this.view = view;
 		const resources = vscode.Uri.joinPath(this.context.extensionUri, 'resources');
@@ -52,34 +63,70 @@ export class LoginView implements vscode.WebviewViewProvider, vscode.Disposable 
 			this.rows = this.rows.map(row => ({ site: row.site, state: this.adapters.some(adapter => adapter.site === row.site) ? 'unknown' : 'unavailable', checkState: this.adapters.some(adapter => adapter.site === row.site) ? 'idle' : 'complete' }));
 		}
 		const selected = sites.filter(site => options.reset || !options.sites || options.sites.includes(site));
+		const source: LoginCheckSource = options.manual === true && !options.reset ? 'manual' : 'automatic';
+		let showProgress = false;
 		const checking = Promise.all(selected.map(site => {
+			if (!this.adapters.some(adapter => adapter.site === site)) { return; }
 			const current = this.rounds.get(site);
-			if (current) { current.again = true; return current.promise; }
-			return this.startRound(site);
+			if (!current) {
+				if (source === 'manual') { showProgress = true; }
+				return this.startRound(site, source);
+			}
+			if (source === 'automatic') {
+				// A later account event needs a fresh read, but never demotes a pending manual check.
+				current.next ??= source;
+				return current.promise;
+			}
+			if (current.source === 'manual') { return current.promise; }
+			// Do not promote the background response. All clicks wait for one actual manual check.
+			if (current.next !== 'manual') { showProgress = true; }
+			current.next = 'manual';
+			return current.promise.then(() => current.following);
 		})).then(() => undefined);
-		return options.manual ? Promise.resolve(vscode.window.withProgress({ location: { viewId: 'becoder.ojConnect.accounts' } }, async () => {
-			await checking;
-			await Promise.all(selected.map(site => this.rounds.get(site)?.promise));
-		})) : checking;
+		return showProgress ? Promise.resolve(vscode.window.withProgress({ location: { viewId: 'becoder.ojConnect.accounts' } }, () => checking)) : checking;
 	}
-	private cancelRound(): void { const old = [...this.rounds.values()]; this.rounds.clear(); old.forEach(round => round.controller.abort()); }
-	private startRound(site: SiteId): Promise<void> {
-		if (!this.adapters.some(adapter => adapter.site === site)) { return Promise.resolve(); }
-		const round = { controller: new AbortController(), promise: Promise.resolve(), again: false };
+	private cancelRound(): void {
+		this.verificationNotice = undefined;
+		const old = [...this.rounds.values()];
+		this.rounds.clear();
+		old.forEach(round => round.controller.abort());
+	}
+	private async offerVerification(): Promise<void> {
+		if (this.verificationNotice || this.disposed) { return; }
+		const notice = Symbol();
+		this.verificationNotice = notice;
+		const verify = vscode.l10n.t('Go to Verification');
+		try {
+			const choice = await vscode.window.showWarningMessage(vscode.l10n.t('Codeforces requires verification on its official website to confirm your sign-in status.'), verify);
+			if (choice === verify && this.verificationNotice === notice) {
+				await this.execute('_becoder.ojConnect.codeforces.verifyLogin');
+			}
+		} catch (error) {
+			if (this.verificationNotice === notice) { void vscode.window.showErrorMessage(vscode.l10n.t('OJ Connect: {0}', userError(error))); }
+		} finally {
+			if (this.verificationNotice === notice) { this.verificationNotice = undefined; }
+		}
+	}
+	private startRound(site: SiteId, source: LoginCheckSource): Promise<void> {
+		const round: LoginRound = { source, controller: new AbortController(), promise: Promise.resolve() };
 		this.rounds.set(site, round);
-		this.rows = this.rows.map(row => row.site === site ? { ...row, checkState: 'checking', unconfirmed: row.unconfirmed || row.checkState === 'failed' } : row);
+		this.rows = this.rows.map(row => row.site === site ? { ...row, checkState: 'checking' } : row);
 		this.update();
-		round.promise = loginRows(this.adapters, round.controller.signal, row => {
+		round.promise = loginRows(this.adapters, round.controller.signal, (row, needsVerification) => {
 			if (this.disposed || this.rounds.get(site) !== round || round.controller.signal.aborted) { return; }
 			const previous = this.rows.find(value => value.site === row.site)!;
 			const display = mergeLoginRow(previous, row);
+			if (site === 'codeforces') {
+				if (row.checkState === 'complete') { this.verificationNotice = undefined; }
+				else if (source === 'manual' && needsVerification) { void this.offerVerification(); }
+			}
 			this.rows = this.rows.map(value => value.site === row.site ? display : value);
 			this.update();
 			if (row.state === 'signed-in' && (previous.state !== 'signed-in' || previous.label !== row.label || previous.profileUrl !== row.profileUrl)) { this.onSignedIn(row.site); }
-		}, [site]).then(() => undefined).finally(() => {
+		}, [site], source).then(() => undefined).finally(() => {
 			if (this.rounds.get(site) !== round) { return; }
 			this.rounds.delete(site);
-			if (!this.disposed && !round.controller.signal.aborted && round.again) { void this.startRound(site); }
+			if (!this.disposed && !round.controller.signal.aborted && round.next) { round.following = this.startRound(site, round.next); }
 		});
 		return round.promise;
 	}

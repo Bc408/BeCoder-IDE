@@ -16,6 +16,8 @@ import { IEditorService } from '../../../../services/editor/common/editorService
 import { GroupDirection, IEditorGroup, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { editorGroupToColumn } from '../../../../services/editor/common/editorGroupColumn.js';
 import { IBrowserViewWorkbenchService } from '../../common/browserView.js';
+import { registerRecordLayout, releaseRecordLayout } from '../../../webviewPanel/browser/webviewWorkbenchService.js';
+import { GroupModelChangeKind } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 
 interface IOjProblemLayoutRequest {
@@ -70,6 +72,69 @@ function layoutRequest(request: IOjProblemLayoutRequest): { resource: URI; check
 	}
 	return { resource, checkGet };
 }
+
+/** Capture before source resolution, compiler prompts or network waits. Never open a source here. */
+CommandsRegistry.registerCommand('_becoder.ojConnect.captureRecordLayout', (accessor, request: { sourceUri?: string; statementOnLeft: boolean }) => {
+	const { groups, browsers } = layoutServices(accessor);
+	const origin = groups.activeGroup, part = groups.getPart(origin);
+	const resource = request.sourceUri === undefined ? undefined : layoutRequest({ sourceUri: request.sourceUri }).resource;
+	const direction = request.statementOnLeft === true ? GroupDirection.LEFT : GroupDirection.RIGHT;
+	// A statement button can precede (asynchronous) source resolution. Its own
+	// focused reading page must stay selected; never guess a different source.
+	const source = resource && (origin.findEditors(resource).length ? origin : part.groups.find(group => group.findEditors(resource).length));
+	const sourceInput = source && resource && source.findEditors(resource)[0];
+	const reading = source ? part.findGroup({ direction }, source) : origin;
+	const readingInput = reading?.activeEditor;
+	const browser = readingInput ? [...browsers.getKnownBrowserViews().values()].find(input => input === readingInput) : undefined;
+	const model = browser?.model;
+	const id = generateUuid(), listeners = new DisposableStore();
+	let changed = false;
+	const invalidate = () => { changed = true; listeners.dispose(); };
+	// An away-and-back switch is also a later user choice, even if the final
+	// column, URL and active input happen to look identical.
+	listeners.add(groups.onDidChangeActiveGroup(invalidate));
+	listeners.add(groups.onDidMoveGroup(invalidate));
+	listeners.add(groups.onDidAddGroup(invalidate));
+	listeners.add(groups.onDidRemoveGroup(invalidate));
+	// Model selection is synchronous; onDidActiveEditorChange waits for the pane to load.
+	for (const group of [source, reading]) {
+		if (!group) { continue; }
+		listeners.add(group.onDidModelChange(event => {
+			if (event.kind === GroupModelChangeKind.EDITOR_ACTIVE || event.kind === GroupModelChangeKind.EDITORS_SELECTION) { invalidate(); }
+		}));
+	}
+	if (model) {
+		listeners.add(model.onWillNavigate(invalidate));
+		listeners.add(model.onDidNavigate(invalidate));
+		listeners.add(model.onDidClose(invalidate));
+		listeners.add(model.onWillDispose(invalidate));
+		listeners.add(model.onDidChangeLoadingState(event => { if (event.loading) { invalidate(); } }));
+	}
+	const live = (group: IEditorGroup | undefined): group is IEditorGroup => !!group && groups.getGroup(group.id) === group && groups.getPart(group) === part;
+	registerRecordLayout(groups, {
+		id, dispose: () => listeners.dispose(),
+		resolve: () => {
+			if (!changed && source === origin && groups.activeGroup === source && live(source) && resource && sourceInput && !sourceInput.isDisposed()
+				&& source.activeEditor === sourceInput && source.findEditors(resource).includes(sourceInput) && part.findGroup({ direction }, source) === reading
+				&& (!reading || live(reading) && reading !== source && reading.activeEditor === readingInput && !reading.isLocked)
+				&& browser?.model === model) {
+				if (reading) { return { group: reading, inactive: false }; }
+				try { return { group: part.addGroup(source, direction), inactive: false }; }
+				catch { /* A failed split must not lose a confirmed receipt. */ }
+			}
+			// A changed or closed pair must not create a split, move a tab or
+			// select the receipt over the user's new editor (including one group).
+			// An empty group always selects its first tab, even for inactive opens.
+			const group = live(reading) && reading.count ? reading : live(source) && source.count ? source : groups.activeGroup;
+			return { group, inactive: true };
+		}
+	});
+	return id;
+});
+
+CommandsRegistry.registerCommand('_becoder.ojConnect.releaseRecordLayout', (accessor, id: string) => {
+	releaseRecordLayout(accessor.get(IEditorGroupsService), id);
+});
 
 async function prepareLayout(services: ILayoutServices, request: IOjProblemLayoutRequest): Promise<IOjProblemLayout> {
 	const { resource, checkGet } = layoutRequest(request);

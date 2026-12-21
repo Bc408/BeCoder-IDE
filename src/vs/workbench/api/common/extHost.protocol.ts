@@ -911,6 +911,8 @@ export type WebviewHandle = string;
 export interface WebviewPanelShowOptions {
 	readonly viewColumn?: EditorGroupColumn;
 	readonly preserveFocus?: boolean;
+	/** Internal, single-use placement for an asynchronous OJ Connect record. */
+	readonly recordLayoutId?: string;
 }
 
 export interface WebviewExtensionDescription {

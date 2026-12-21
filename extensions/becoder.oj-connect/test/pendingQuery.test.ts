@@ -7,6 +7,7 @@ import assert from 'assert';
 import { test, type TestContext } from 'node:test';
 import type { ProblemDocument, ProblemRef, RecordRef, RecordSnapshot, SubmissionOutcome } from '../src/domain';
 import type { SiteDirectories } from '../src/settings';
+import type { RecordPresentation } from '../src/presentation';
 import type { RecordCapture } from '../src/views/recordPanel';
 import type { IBeaconCollectionScope, IBeaconRecordWrite } from 'becoder-beacon';
 import { toBeaconVerdictRecord } from '../src/beaconRecords';
@@ -81,7 +82,8 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 	const errors: string[] = [], prepared: ProblemRef[] = [], sentInputs: unknown[] = [];
 	const queries: { attemptId: string; result: ReturnType<typeof deferred<SubmissionOutcome>> }[] = [];
 	const opened: { record: RecordRef; sourceUri: string }[] = [];
-	const recordPresentations: unknown[] = [];
+	const recordPresentations: RecordPresentation[] = [], previewPresentations: RecordPresentation[] = [];
+	const recordLayouts: unknown[] = [], releasedLayouts: unknown[] = [];
 	const reads: ReturnType<typeof deferred<ProblemDocument>>[] = [], shown: ProblemDocument[] = [], problemDisplayCollections: number[] = [];
 	const problemPanels = new Map<string, object>();
 	const problem = lanqiao ? { site: 'lanqiao' as const, nativeId: '254', url: 'https://www.lanqiao.cn/problems/254/learning/' } : { site: 'luogu' as const, nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' };
@@ -131,6 +133,8 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 		Uri: { parse: uri, file: (fsPath: string) => ({ scheme: 'file', fsPath, toString: () => options.importRoot ? pathToFileURL(fsPath).href : 'file:///' + fsPath }) }, ViewColumn: { One: 1 },
 		commands: {
 			registerCommand: (id: string, action: (...args: any[]) => Promise<any>) => { commands.set(id, action); return disposable(); }, executeCommand: async (id: string, ...args: unknown[]) => {
+				if (id === '_becoder.ojConnect.captureRecordLayout') { recordLayouts.push(args[0]); return 'record-' + recordLayouts.length; }
+				if (id === '_becoder.ojConnect.releaseRecordLayout') { releasedLayouts.push(args[0]); return; }
 				if (id === '_becoder.ojConnect.prepareLayout') {
 					layouts.push(structuredClone(args[0])); presentationOrder.push('prepare');
 					const value = args[0] as { sourceUri: string; statementOnLeft?: boolean }, sourceColumn = value.statementOnLeft ? 2 : 1;
@@ -214,9 +218,10 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 		if (id === 'vscode') { return vscode; }
 		if (id === './views/recordPanel') { return { RecordPanel: class {
 			constructor(_context: unknown, _adapters: unknown, _link: unknown, _release: unknown, private queryPending: (outcome: Extract<SubmissionOutcome, { kind: 'unconfirmed' }>, sourceUri: string, adopt: (record: RecordRef) => void, isOpen: () => boolean, scope?: IBeaconCollectionScope, onPresentation?: (layout: unknown) => void) => () => Promise<void>, capture: typeof captureRecord) { captureRecord = capture; }
-			async open(record: RecordRef, sourceUri: string, _scope: unknown, _attemptId: unknown, presentation: unknown) { if (failRecordOpen) { failRecordOpen = false; throw new Error('panel-open-failed'); } recordPresentations.push(presentation); opened.push({ record, sourceUri }); }
+			async open(record: RecordRef, sourceUri: string, _scope: unknown, _attemptId: unknown, presentation: RecordPresentation) { if (failRecordOpen) { failRecordOpen = false; throw new Error('panel-open-failed'); } recordPresentations.push(presentation); opened.push({ record, sourceUri }); }
 			dispose() { }
-			beginEvaluation(_value: unknown, sourceUri: string, scope?: IBeaconCollectionScope) {
+			beginEvaluation(_value: unknown, sourceUri: string, scope: IBeaconCollectionScope | undefined, presentation: RecordPresentation) {
+				previewPresentations.push(presentation);
 				const preview: typeof previews[number] = { closed: false, adopted: [] }; previews.push(preview);
 				return { update() { }, finish: (outcome?: SubmissionOutcome) => {
 					if (outcome?.kind === 'unconfirmed') { this.queryPending(outcome, sourceUri, record => { if (!preview.closed) { preview.adopted.push(record); } }, () => !preview.closed, scope, layout => { if (!preview.closed) { preview.layout = layout; } }); }
@@ -244,7 +249,7 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 	const extension = require('../src/extension'); const api = await extension.activate({ subscriptions, globalState: { get: () => undefined, update: async () => { } } });
 	t.after(async () => { await extension.deactivate(); subscriptions.forEach(value => value.dispose()); Module._load = original; delete require.cache[extensionPath]; delete require.cache[messagesPath]; });
 	return {
-		queries, opened, recordPresentations, notices, warnings, information, errors, prepared, sentInputs, previews, captures, problemCaptures, collections, collectionEvents, imports, inspections, statements, api, nativeSnippetCalls,
+		queries, opened, recordPresentations, previewPresentations, recordLayouts, releasedLayouts, notices, warnings, information, errors, prepared, sentInputs, previews, captures, problemCaptures, collections, collectionEvents, imports, inspections, statements, api, nativeSnippetCalls,
 		captureRecord: (snapshot: RecordSnapshot, attemptId?: string, sourceUri = source.uri.toString()) => captureRecord(snapshot.ref, sourceUri, options.scopeError ? undefined : options.scope, attemptId),
 		importCph: (document: ProblemDocument) => problemActions.importCph(document, () => { }),
 		resolveSource: (document: ProblemDocument) => problemActions.resolveSource!(document, () => { }),
@@ -539,6 +544,20 @@ test('structured sample refusal preserves the existing editor layout before any 
 	assert.deepStrictEqual(f.revealedSources, []);
 });
 
+test('capture precedes asynchronous source checks and survives a later source and side change', async t => {
+	const associationPending = deferred<{ url: string } | undefined>();
+	const f = await fixture(t, true, { associationPending });
+	const submitting = f.submit(); await f.settle();
+	assert.deepStrictEqual(f.recordLayouts, [{ sourceUri: 'file:///C:/practice/lanqiao/254.cpp', statementOnLeft: false }]);
+	assert.strictEqual(f.sentInputs.length, 0);
+	f.focusOtherSource(); f.setStatementOnLeft(true); associationPending.resolve(undefined);
+	await f.settle(); f.notices[0].resolve(undefined); await submitting;
+	assert.strictEqual(await f.previewPresentations[0].recordLayout, 'record-1');
+	assert.strictEqual(f.previewPresentations[0].statementOnLeft, false);
+	assert.deepStrictEqual(f.releasedLayouts, ['record-1']);
+	assert.deepStrictEqual(f.layouts, [], 'no active source preparation on a submission');
+});
+
 test('explicit continue query repositions its owning pending preview using the current side preference', async t => {
 	const f = await fixture(t, true);
 	const submitting = f.submit(); await f.settle();
@@ -558,7 +577,10 @@ test('an explicit query retains its side preference while reconciling a closed p
 	assert.deepStrictEqual(f.layouts, [], 'a closed preview must not refocus the editor before a receipt exists');
 	f.setStatementOnLeft(true);
 	f.queries[0].result.resolve(f.record('6aff1ff717e87398a15a4abf')); await querying;
-	assert.deepStrictEqual(f.recordPresentations, [{ statementOnLeft: false }], 'changing the setting while waiting applies only to the next explicit action');
+	assert.strictEqual(f.recordPresentations[0].statementOnLeft, false, 'changing the setting while waiting applies only to the next explicit action');
+	assert.strictEqual(await f.recordPresentations[0].recordLayout, 'record-2', 'a receipt uses the query capture, not the expired submission capture');
+	assert.deepStrictEqual(f.releasedLayouts, ['record-1', 'record-2']);
+	assert.deepStrictEqual(f.layouts, []);
 });
 
 test('draft confirmation rechecks the exact source before sending', async t => {
@@ -623,6 +645,8 @@ test('explicit statement submission rejects a conflicting saved source associati
 	await f.settle();
 	f.notices[0]?.resolve(undefined);
 	await rejected;
+	assert.deepStrictEqual(f.recordLayouts, [{ sourceUri: undefined, statementOnLeft: false }]);
+	assert.deepStrictEqual(f.releasedLayouts, ['record-1'], 'a refused submission retires its placement');
 	assert.deepStrictEqual(f.prepared, []);
 	assert.deepStrictEqual(f.sentInputs, []);
 });

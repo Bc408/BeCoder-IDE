@@ -263,7 +263,8 @@ test('a final authentication failure closes its temporary evaluation as not sent
 
 test('submission result presentation retains the invocation layout through asynchronous delivery', async () => {
 	const f = fixture(), layouts: unknown[] = [], opened: unknown[][] = [];
-	const layout = { statementOnLeft: true };
+	const pending = Promise.withResolvers<string>();
+	const layout = { statementOnLeft: true, recordLayout: pending.promise };
 	f.host.beginEvaluation = (...args: unknown[]) => { layouts.push(args[3]); return { update() { }, finish() { } }; };
 	f.host.openRecord = async (...args: unknown[]) => { opened.push(args); };
 	const prepare = f.luogu.prepare;
@@ -275,9 +276,13 @@ test('submission result presentation retains the invocation layout through async
 		};
 		return session;
 	};
-	await Reflect.apply(f.controller.submit, f.controller, [snapshot, undefined, undefined, layout]);
-	assert.deepStrictEqual(layouts, [{ statementOnLeft: true }]);
-	assert.deepStrictEqual(opened[0][4], { statementOnLeft: true });
+	const sending = f.controller.submit(snapshot, undefined, undefined, layout);
+	layout.statementOnLeft = false; layout.recordLayout = Promise.resolve('newer action');
+	await sending;
+	assert.strictEqual(f.released(), 1, 'a delayed native capture does not own the sending lock');
+	assert.deepStrictEqual(layouts, [{ statementOnLeft: true, recordLayout: pending.promise }]);
+	assert.strictEqual(opened[0][4], layouts[0], 'preview and receipt fallback share the original immutable placement');
+	pending.resolve('original');
 });
 
 test('a formal receipt is observed before a closed preview releases it without another query', async () => {

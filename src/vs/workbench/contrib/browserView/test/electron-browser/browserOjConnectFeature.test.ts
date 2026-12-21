@@ -27,7 +27,9 @@ function atCoderFixture(loading = false) {
 	const problem = { site: 'atcoder', nativeId: 'abc086/abc086_a', url: 'https://atcoder.jp/contests/abc086/tasks/abc086_a' };
 	const record = { problem, id: '55', url: 'https://atcoder.jp/contests/abc086/submissions/55' };
 	const snapshot = (rawStatus = 'Judging') => ({ ref: record, phase: rawStatus === 'Judging' ? 'judging' : 'finished', rawStatus, sourceVerification: 'not-checked' });
-	const stop = new Emitter<void>();
+	const stop = new Emitter<void>(), scopeChanged = new Emitter<void>();
+	let cfLogin = async (_manual: boolean): Promise<unknown> => ({ site: 'codeforces', state: 'unknown' });
+	let cfPage = async (): Promise<unknown> => assert.fail('unexpected account page');
 	const interaction = new Emitter<{ windowId: number; id: string }>();
 	const progress = new Emitter<{ windowId: number; viewId: string; phase: string }>();
 	const updates: unknown[][] = [], leases: string[] = [];
@@ -57,6 +59,7 @@ function atCoderFixture(loading = false) {
 		closeEditors: async (values: { editor: ReturnType<typeof create> }[]) => { for (const { editor } of values) { editors.editors.splice(editors.editors.indexOf(editor), 1); editor.dispose(); } }
 	};
 	const browsers = {
+		onDidChangeStorageScope: scopeChanged.event,
 		getKnownBrowserViews: () => new Map([...known].filter(([, input]) => !input.isTaskOnly)),
 		resolveStorageScope: async () => scope, getOrCreateLazy: (id: string, options: { url: string; isTaskOnly?: boolean }) => {
 			creations++; const input = create(id, options.url, scope, options.isTaskOnly); known.set(id, input); return input;
@@ -65,6 +68,15 @@ function atCoderFixture(loading = false) {
 	const main = {
 		getChannel: () => ({
 			listen: (name: string) => name === 'onDidRequireOjInteraction' ? interaction.event : name === 'onDidChangeAtCoderSubmission' ? progress.event : Event.None, call: async (name: string, args: unknown[]) => {
+				if (name === 'openCodeforcesSession') { return String(scope); }
+				if (name === 'readOjLogin' && args[2] === 'codeforces') { return cfLogin(args[4] === true); }
+				if (name === 'readCodeforcesLoginPage') {
+					const input = known.get(String(args[0]));
+					assert.ok(input?.isTaskOnly && !input.isDisposed());
+					assert.strictEqual(input.url, 'https://codeforces.com/');
+					assert.deepStrictEqual(args.slice(1), [mainWindow.vscodeWindowId, String(scope)]);
+					return cfPage();
+				}
 				if (name === 'beginOjSubmission') {
 					if (reconnecting) { throw new Error('oj-connect-network-reconnecting'); }
 					assert.deepStrictEqual(args, [mainWindow.vscodeWindowId, scope]);
@@ -89,6 +101,10 @@ function atCoderFixture(loading = false) {
 	const execute = (suffix: string, ...args: unknown[]): unknown => CommandsRegistry.getCommand('_becoder.ojConnect.atcoder.' + suffix)!.handler(undefined!, ...args);
 	return {
 		record, snapshot, known, editors, tabs: browsers.getKnownBrowserViews, execute, problemReads, problemWaits, statementReads, leases, progress, updates,
+		cf: async (suffix: string, ...args: unknown[]) => CommandsRegistry.getCommand('_becoder.ojConnect.codeforces.' + suffix)!.handler(undefined!, ...args),
+		setCfLogin: (value: typeof cfLogin) => { cfLogin = value; },
+		setCfPage: (value: typeof cfPage) => { cfPage = value; },
+		changeScope: () => { scope = BrowserViewStorageScope.Workspace; scopeChanged.fire(); },
 		setReconnecting: () => { reconnecting = true; },
 		openPage: async (target: unknown) => CommandsRegistry.getCommand('_becoder.ojConnect.openSubmissionPage')!.handler(undefined!, target),
 		get creations() { return creations; }, get recordReads() { return recordReads; },
@@ -111,7 +127,7 @@ function atCoderFixture(loading = false) {
 		},
 		read: async () => await execute('readRecord', record) as ReturnType<typeof snapshot>,
 		reset: () => stop.fire(),
-		dispose: () => { contribution.dispose(); stop.dispose(); interaction.dispose(); progress.dispose(); }
+		dispose: () => { contribution.dispose(); scopeChanged.dispose(); stop.dispose(); interaction.dispose(); progress.dispose(); }
 	};
 }
 
@@ -272,6 +288,72 @@ suite('OJ Connect source shortcut', () => {
 					await pending.complete(); await rejected; assert.strictEqual(f.creations, 0);
 				} finally { f.dispose(); }
 			}
+		});
+	}
+	test('CF manual refresh visits only after an explicit challenge and leaves ordinary tabs untouched', async () => {
+		const f = atCoderFixture(), unknown = { site: 'codeforces', state: 'unknown' };
+		try {
+			const problem = f.addCarrier('user', BrowserViewStorageScope.Global, 'https://codeforces.com/contest/4/problem/A');
+			f.editors.editors.push(problem);
+			await assert.rejects(f.cf('refreshLogin', 'invalid id'), /request-id/);
+			assert.deepStrictEqual(await f.cf('refreshLogin', 'offline'), unknown);
+			f.setCfLogin(async manual => manual ? { ...unknown, needsVerification: true } : unknown);
+			assert.deepStrictEqual(await f.cf('loginSummary'), unknown);
+			assert.strictEqual(f.creations, 0);
+			const signedIn = { site: 'codeforces', state: 'signed-in', label: 'reader' };
+			f.setCfPage(async () => signedIn);
+			assert.deepStrictEqual(await f.cf('refreshLogin', 'visit'), signedIn);
+			assert.strictEqual(f.creations, 1);
+			assert.ok([...f.known.values()].filter(input => input.isTaskOnly).every(input => input.isDisposed()));
+			assert.deepStrictEqual([...f.tabs().values()], [problem]);
+			await f.cf('verifyLogin');
+			assert.deepStrictEqual(f.editors.editors, [problem]);
+			assert.strictEqual(problem.url, 'https://codeforces.com/contest/4/problem/A');
+			assert.strictEqual(problem.isDisposed(), false);
+		} finally { f.dispose(); }
+	});
+	test('CF verification requires an explicit choice, opens once and never survives a scope change', async () => {
+		const f = atCoderFixture(), verification = { site: 'codeforces', state: 'unknown', needsVerification: true };
+		try {
+			f.setCfLogin(async () => verification);
+			f.setCfPage(async () => verification);
+			assert.deepStrictEqual(await f.cf('refreshLogin', 'challenge'), verification);
+			assert.strictEqual(f.editors.editors.length, 0);
+			f.changeScope();
+			await f.cf('verifyLogin');
+			assert.strictEqual(f.creations, 1);
+			assert.deepStrictEqual(await f.cf('refreshLogin', 'again'), verification);
+			await f.cf('verifyLogin'); await f.cf('verifyLogin');
+			assert.strictEqual(f.editors.editors.length, 1);
+			assert.strictEqual(f.editors.editors[0].isTaskOnly, false);
+			assert.strictEqual(f.editors.editors[0].url, 'https://codeforces.com/');
+			assert.strictEqual(f.creations, 3);
+			await f.cf('refreshLogin', 'last');
+			f.setCfLogin(async () => ({ site: 'codeforces', state: 'signed-out' }));
+			await f.cf('loginSummary'); await f.cf('verifyLogin');
+			assert.strictEqual(f.creations, 4, 'a later confirmed account state retires the verification action');
+		} finally { f.dispose(); }
+	});
+	for (const cause of ['stop', 'cancel', 'scope']) {
+		test(`CF manual visit drops a delayed account and closes its task on ${cause}`, async () => {
+			const f = atCoderFixture(), pending = new DeferredPromise<void>(), started = new DeferredPromise<void>();
+			try {
+				f.setCfLogin(async () => ({ site: 'codeforces', state: 'unknown', needsVerification: true }));
+				f.setCfPage(async () => { await started.complete(); await pending.p; return { site: 'codeforces', state: 'signed-in', label: 'old' }; });
+				const rejected = assert.rejects(f.cf('refreshLogin', 'manual'));
+				await started.p;
+				await assert.rejects(f.cf('refreshLogin', 'second'), /busy/);
+				await f.cf('cancelLoginRefresh', 'other');
+				const [task] = f.known.values();
+				assert.strictEqual(task.isDisposed(), false);
+				if (cause === 'stop') { f.reset(); }
+				else if (cause === 'scope') { f.changeScope(); }
+				else { await f.cf('cancelLoginRefresh', 'manual'); }
+				assert.strictEqual(task.isDisposed(), true);
+				await pending.complete(); await rejected;
+				assert.strictEqual(f.creations, 1);
+				assert.strictEqual(f.editors.editors.length, 0);
+			} finally { f.dispose(); }
 		});
 	}
 	test('CF account, submit, result and reconciliation use fixed Session commands without a browser', async () => {

@@ -16,6 +16,7 @@ import { codeforcesOrigin } from './codeforcesProtocol.js';
 // link text, page body or logout URL to identify the user.
 const readHeader = String.raw`(() => {
 	if (location.origin !== 'https://codeforces.com' || window !== window.top) { return 'invalid-document'; }
+	if (/^\s*(?:Just a moment|Attention Required)/i.test(document.title) || document.querySelector('form#challenge-form')) { return 'verification'; }
 	const headers = document.querySelectorAll('#header');
 	if (headers.length !== 1) { return 'missing-header'; }
 	const header = headers[0];
@@ -68,9 +69,65 @@ async function readAccountHeader(contents: Electron.WebContents): Promise<Displa
 			return { summary: { site: 'codeforces', state: 'signed-in', label: handle, profileUrl: codeforcesOrigin + '/profile/' + handle } };
 		}
 		// Only allow fixed diagnostic categories out of the renderer, not page content.
-		if (value === 'missing-header' || value === 'missing-controls' || value === 'conflicting-controls' || value === 'invalid-profile' || value === 'invalid-document') { return unknown(value); }
+		if (value === 'verification' || value === 'missing-header' || value === 'missing-controls' || value === 'conflicting-controls' || value === 'invalid-profile' || value === 'invalid-document') { return unknown(value); }
 		return unknown('read-timeout');
 	} catch { return unknown('read-failed'); }
+}
+
+/** Observe a single, temporary homepage visit. It never competes with user tabs in pages. */
+export async function readCodeforcesLoginPage(view: BrowserView, signal: AbortSignal): Promise<LoginSummary & { readonly needsVerification?: true }> {
+	const contents = view.getWebContentsView().webContents;
+	const fallback = unknown('unavailable').summary;
+	if (signal.aborted || contents.isDestroyed()) { return fallback; }
+	return new Promise(resolve => {
+		let generation = 0, done = false, verification = false;
+		const finish = (summary: LoginSummary & { readonly needsVerification?: true } = fallback) => {
+			if (done) { return; }
+			done = true;
+			clearTimeout(timer);
+			signal.removeEventListener('abort', stop);
+			contents.off('destroyed', stop);
+			contents.off('did-start-navigation', starting);
+			contents.off('did-navigate', navigate);
+			contents.off('dom-ready', ready);
+			contents.off('did-stop-loading', ready);
+			contents.off('did-fail-load', failed);
+			resolve(summary);
+		};
+		const stop = () => finish();
+		const navigate = () => { generation++; verification = false; };
+		const starting = (event: Electron.WebContentsDidStartNavigationEventParams) => {
+			if (event.isMainFrame && !event.isSameDocument) { navigate(); }
+		};
+		const failed = (_event: Electron.Event, code: number, _description: string, _url: string, main: boolean) => {
+			if (main && code !== -3) { stop(); }
+		};
+		const ready = async () => {
+			const current = ++generation;
+			if (done || contents.isDestroyed()) { return; }
+			const url = contents.getURL();
+			if (!url || url === 'about:blank') { return; }
+			const state = view.getState();
+			if (!url.startsWith(codeforcesOrigin + '/') || state.lastError || state.certificateError) { stop(); return; }
+			const result = await readAccountHeader(contents);
+			if (done || generation !== current || contents.isDestroyed() || contents.getURL() !== url) { return; }
+			verification = result.reason === 'verification';
+			// An incomplete DOM at dom-ready is not a final answer. The load may
+			// still populate the normal account controls before did-stop-loading.
+			if (result.summary.state !== 'unknown' || (!verification && !contents.isLoading())) { finish(result.summary); }
+		};
+		// Give the website time to finish normal navigation. Never interact with the challenge.
+		const timer = setTimeout(() => finish(verification ? { ...fallback, needsVerification: true } : fallback), 15000);
+		signal.addEventListener('abort', stop, { once: true });
+		contents.on('destroyed', stop);
+		contents.on('did-start-navigation', starting);
+		contents.on('did-navigate', navigate);
+		contents.on('dom-ready', ready);
+		// loadURL can already have completed while isLoadingMainFrame() is still true.
+		contents.on('did-stop-loading', ready);
+		contents.on('did-fail-load', failed);
+		if (!contents.isLoadingMainFrame()) { void ready(); }
+	});
 }
 
 export function forgetCodeforcesDisplay(session: BrowserSession, windowId?: number): void {
@@ -121,7 +178,11 @@ export function watchCodeforcesDisplay(view: BrowserView, windowId: number, chan
 			current: () => pages.get(session) === target && eligible(),
 			last: last?.windowId === windowId ? last.last : undefined,
 			read: () => target.pending ??= readAccountHeader(contents).then(result => {
-				if (target.current() && result.summary.state !== 'unknown') { target.last = result.summary; }
+				if (target.current()) {
+					if (result.summary.state !== 'unknown') { target.last = result.summary; }
+					// A verified page must notify the sidebar even if it returns to the same account.
+					else if (result.reason === 'verification') { target.last = undefined; }
+				}
 				return result;
 			}).finally(() => { target.pending = undefined; })
 		};

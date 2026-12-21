@@ -163,7 +163,7 @@ test('cancelled problem cache merge cannot create a late bound panel', async () 
 test('a synchronous evaluation owner retains early updates and suppresses a deferred panel after disposal', async () => {
 	const Module = require('module'), original = Module._load;
 	const entry = require.resolve('../src/views/recordPanel'); delete require.cache[entry];
-	const created: PanelState[] = [], resolve: ((value: { sourceColumn: number; readingColumn: number }) => void)[] = [];
+	const created: PanelState[] = [], first = Promise.withResolvers<string>(), second = Promise.withResolvers<string>();
 	Module._load = function (id: string, ...args: unknown[]) {
 		if (id === 'vscode') { return { window: { showWarningMessage: async () => undefined }, l10n: { t: (value: string) => value }, Uri: { parse: () => ({ fsPath: 'C:/p.cpp' }) } }; }
 		if (id === './webview') { return { labels: () => ({}), Panel: class { constructor(_context: unknown, readonly state: PanelState) { created.push(structuredClone(state)); } update() { } dispose() { } } }; }
@@ -171,15 +171,15 @@ test('a synchronous evaluation owner retains early updates and suppresses a defe
 	};
 	try {
 		const { RecordPanel } = require('../src/views/recordPanel');
-		const panels = new RecordPanel({}, [], async () => { }, async () => { }, undefined, undefined, async () => new Promise(accept => { resolve.push(accept); }));
+		const panels = new RecordPanel({}, [], async () => { }, async () => { }, undefined, undefined, async () => assert.fail('a preview must not prepare the source'));
 		const problem = { site: 'lanqiao', nativeId: '254', url: 'https://www.lanqiao.cn/problems/254/learning/' };
-		const owner = panels.beginEvaluation({ problem, phase: 'preparing', codeLength: '1 B' }, 'file:///C:/p.cpp', undefined, { statementOnLeft: true });
+		const owner = panels.beginEvaluation({ problem, phase: 'preparing', codeLength: '1 B' }, 'file:///C:/p.cpp', undefined, { statementOnLeft: true, recordLayout: first.promise });
 		assert.strictEqual(created.length, 0, 'a preview cannot create in an obsolete column while native group preparation is pending');
 		owner.update({ problem, phase: 'judging', codeLength: '1 B' });
-		resolve[0]({ sourceColumn: 2, readingColumn: 1 }); await new Promise(done => setImmediate(done));
+		first.resolve('initial'); await new Promise(done => setImmediate(done));
 		assert.strictEqual(created[0].submission?.phase, 'judging', 'early evaluation state survives deferred mounting');
-		panels.beginEvaluation({ problem, phase: 'preparing', codeLength: '1 B' }, 'file:///C:/p.cpp', undefined, { statementOnLeft: true });
-		panels.dispose(); resolve[1]({ sourceColumn: 2, readingColumn: 1 }); await new Promise(done => setImmediate(done));
+		panels.beginEvaluation({ problem, phase: 'preparing', codeLength: '1 B' }, 'file:///C:/p.cpp', undefined, { statementOnLeft: true, recordLayout: second.promise });
+		panels.dispose(); second.resolve('retired'); await new Promise(done => setImmediate(done));
 		assert.strictEqual(created.length, 1, 'disposal invalidates pending native presentation');
 	} finally { Module._load = original; delete require.cache[entry]; }
 });
@@ -187,7 +187,7 @@ test('a synchronous evaluation owner retains early updates and suppresses a defe
 test('an explicit result reopen supersedes its older deferred evaluation placement', async () => {
 	const Module = require('module'), original = Module._load;
 	const entry = require.resolve('../src/views/recordPanel'); delete require.cache[entry];
-	const columns: number[] = [], resolve: ((value: { sourceColumn: number; readingColumn: number }) => void)[] = [];
+	const columns: number[] = [], pending = Promise.withResolvers<string>(), explicit = Promise.withResolvers<{ sourceColumn: number; readingColumn: number }>();
 	Module._load = function (id: string, ...args: unknown[]) {
 		if (id === 'vscode') { return { window: { showWarningMessage: async () => undefined }, l10n: { t: (value: string) => value }, Uri: { parse: () => ({ fsPath: 'C:/p.cpp' }) } }; }
 		if (id === './webview') { return { labels: () => ({}), Panel: class { constructor(_context: unknown, readonly state: PanelState, _action: unknown, _close: unknown, column: number) { columns.push(column); } update() { } reveal(column: number) { columns.push(column); } dispose() { } } }; }
@@ -197,13 +197,13 @@ test('an explicit result reopen supersedes its older deferred evaluation placeme
 		const { RecordPanel } = require('../src/views/recordPanel');
 		const problem = { site: 'lanqiao', nativeId: '254', url: 'https://www.lanqiao.cn/problems/254/learning/' };
 		const record = { problem, id: '6aff1ff717e87398a15a4abf', url: 'https://www.lanqiao.cn/problems/254/submissions/6aff1ff717e87398a15a4abf/' };
-		const panels = new RecordPanel({}, [{ site: 'lanqiao', readRecord: async () => ({ ref: record, phase: 'finished', rawStatus: 'AC', sourceVerification: 'unavailable' }) }], async () => { }, async () => { }, undefined, undefined, async () => new Promise(accept => { resolve.push(accept); }));
-		const owner = panels.beginEvaluation({ problem, phase: 'preparing', codeLength: '1 B' }, 'file:///C:/p.cpp', undefined, { statementOnLeft: true });
+		const panels = new RecordPanel({}, [{ site: 'lanqiao', readRecord: async () => ({ ref: record, phase: 'finished', rawStatus: 'AC', sourceVerification: 'unavailable' }) }], async () => { }, async () => { }, undefined, undefined, () => explicit.promise);
+		const owner = panels.beginEvaluation({ problem, phase: 'preparing', codeLength: '1 B' }, 'file:///C:/p.cpp', undefined, { statementOnLeft: true, recordLayout: pending.promise });
 		owner.finish({ kind: 'record', record });
 		const reopening = panels.open(record, 'file:///C:/p.cpp', undefined, undefined, { statementOnLeft: false });
-		resolve[1]({ sourceColumn: 1, readingColumn: 2 }); await reopening;
+		explicit.resolve({ sourceColumn: 1, readingColumn: 2 }); await reopening;
 		assert.deepStrictEqual(columns, [2], 'the newer explicit action can mount the pending result immediately');
-		resolve[0]({ sourceColumn: 2, readingColumn: 1 }); await new Promise(done => setImmediate(done));
+		pending.resolve('superseded'); await new Promise(done => setImmediate(done));
 		assert.deepStrictEqual(columns, [2], 'an older native response cannot move or recreate the current result');
 		panels.dispose();
 	} finally { Module._load = original; delete require.cache[entry]; }
@@ -465,17 +465,17 @@ test('a definitely unsent evaluation closes its temporary page and cannot mount 
 	try {
 		const { RecordPanel } = require('../src/views/recordPanel');
 		const problem = { site: 'luogu' as const, nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' };
-		const placement = Promise.withResolvers<{ sourceColumn: number; readingColumn: number }>();
-		const panels = new RecordPanel({}, [], async () => { }, async () => { }, undefined, undefined, () => placement.promise);
+		const placement = Promise.withResolvers<string>();
+		const panels = new RecordPanel({}, [], async () => { }, async () => { }, undefined, undefined, async () => assert.fail());
 		t.after(() => panels.dispose());
 		const first = panels.beginEvaluation({ problem, phase: 'sending', codeLength: '10 B' }, '');
 		assert.strictEqual(created, 1);
 		first.finish({ kind: 'not-sent', reason: 'luogu-login-required' });
 		assert.strictEqual(disposed, 1, 'a definite no-send result must not leave a blank judging page');
 		first.update({ problem, phase: 'judging', codeLength: '10 B' });
-		const second = panels.beginEvaluation({ problem, phase: 'sending', codeLength: '10 B' }, 'file:///C:/p.cpp', undefined, { statementOnLeft: true });
+		const second = panels.beginEvaluation({ problem, phase: 'sending', codeLength: '10 B' }, 'file:///C:/p.cpp', undefined, { statementOnLeft: true, recordLayout: placement.promise });
 		second.finish({ kind: 'not-sent', reason: 'luogu-login-required' });
-		placement.resolve({ sourceColumn: 1, readingColumn: 2 }); await new Promise(resolve => setImmediate(resolve));
+		placement.resolve('unsent'); await new Promise(resolve => setImmediate(resolve));
 		assert.strictEqual(created, 1, 'late presentation resolution cannot create an unsent evaluation page');
 	} finally { Module._load = original; delete require.cache[entry]; }
 });
@@ -725,21 +725,21 @@ test('actual problem and result panels create and reuse the supplied reading sid
 	entries.forEach(entry => { delete require.cache[entry]; });
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-reading-panels-')), file = path.join(root, 'p1001.cpp'); fs.writeFileSync(file, 'dirty source stays');
 	const source = { uri: URI.file(file), isClosed: false, languageId: 'cpp' };
-	const native: { viewColumn: number; closed: boolean; revealCount: number }[] = [];
+	const native: { recordLayoutId?: string; viewColumn: number; closed: boolean; revealCount: number }[] = [];
 	const receivers: ((value: unknown) => void)[] = [];
 	const event = () => ({ dispose() { } });
 	let focused = 'source', merge!: () => void;
 	const merged = new Promise<void>(resolve => { merge = resolve; });
 	const vscode = {
-		env: { language: 'en' }, l10n: { t: (value: string) => value }, ViewColumn: { Beside: -2 },
+		env: { language: 'en' }, l10n: { t: (value: string) => value }, ViewColumn: { Beside: -2, Active: -1 },
 		Uri: { parse: URI.parse, joinPath: (...parts: unknown[]) => parts.join('/') },
 		workspace: { getConfiguration: () => ({ get: () => false }), onDidChangeConfiguration: event, onDidCloseTextDocument: event, onDidSaveTextDocument: event, onDidRenameFiles: event, onDidDeleteFiles: event },
 		window: {
 			activeTextEditor: { document: source, viewColumn: 9 },
-			createWebviewPanel: (_type: string, title: string, options: { viewColumn: number; preserveFocus: boolean }) => {
+			createWebviewPanel: (_type: string, title: string, options: { viewColumn: number; preserveFocus: boolean; recordLayoutId?: string }) => {
 				if (!options.preserveFocus) { focused = 'reading'; }
 				let close = () => { };
-				const panel = { title, viewColumn: options.viewColumn, closed: false, revealCount: 0, active: false,
+				const panel = { title, recordLayoutId: options.recordLayoutId, viewColumn: options.viewColumn, closed: false, revealCount: 0, active: false,
 					webview: { cspSource: 'self', asWebviewUri: (value: string) => value, postMessage: async () => true, onDidReceiveMessage: (listener: (value: unknown) => void) => { receivers.push(listener); return event(); } },
 					onDidDispose: (listener: () => void) => { close = listener; return event(); },
 					reveal(column?: number, preserveFocus?: boolean) { panel.viewColumn = column ?? panel.viewColumn; panel.revealCount++; if (!preserveFocus) { focused = 'reading'; } },
@@ -765,20 +765,41 @@ test('actual problem and result panels create and reuse the supplied reading sid
 		receivers[0]({ action: 'importCph' }); await new Promise(resolve => setImmediate(resolve));
 		assert.strictEqual(native[0].viewColumn, 1, 'an explicit sample import reapplies the captured reading preference to its existing statement');
 		const record = { problem: ref, id: '11', url: 'https://www.luogu.com.cn/record/11' };
-		const records = new RecordPanel({ extensionUri: 'extension' }, [{ site: 'luogu', readRecord: async () => ({ ref: record, phase: 'finished', rawStatus: 'AC', sourceVerification: 'unavailable' }) }], async () => { }, async () => { }, undefined, undefined, prepare);
+		let preparations = 0;
+		const records = new RecordPanel({ extensionUri: 'extension' }, [{ site: 'luogu', readRecord: async (ref: RecordRef) => ({ ref, phase: 'finished', rawStatus: 'AC', sourceVerification: 'unavailable' }) }], async () => { }, async () => { }, undefined, undefined, (...args: Parameters<typeof prepare>) => { preparations++; return prepare(...args); });
 		await records.open(record, source.uri.toString(), undefined, undefined, { statementOnLeft: false });
 		await records.open(record, source.uri.toString(), undefined, undefined, { statementOnLeft: true });
 		assert.strictEqual(native[1].viewColumn, 1); assert.strictEqual(native[1].revealCount, 1);
 		await records.open(record, source.uri.toString(), undefined, undefined, { statementOnLeft: false });
 		receivers[1]({ action: 'continueQuery' }); await new Promise(resolve => setImmediate(resolve));
 		assert.strictEqual(native[1].viewColumn, 1, 'explicit result querying reapplies the reading preference');
-		const evaluation = records.beginEvaluation({ problem: ref, phase: 'preparing', codeLength: '1 B' }, source.uri.toString(), undefined, { statementOnLeft: true });
+		const before = preparations, delayed = Promise.withResolvers<string>();
+		const evaluation = records.beginEvaluation({ problem: ref, phase: 'preparing', codeLength: '1 B' }, source.uri.toString(), undefined, { statementOnLeft: true, recordLayout: delayed.promise });
+		focused = 'another source'; delayed.resolve('preview');
 		await new Promise(resolve => setImmediate(resolve));
-		assert.strictEqual(native[2].viewColumn, 1, 'the synchronous submission preview starts in the prepared reading side');
-		focused = 'another source'; evaluation.update({ problem: ref, phase: 'judging', codeLength: '1 B' });
+		assert.strictEqual(native[2].recordLayoutId, 'preview');
+		assert.strictEqual(native[2].viewColumn, vscode.ViewColumn.Active, 'the ticket, not an old column or Beside, determines placement');
+		evaluation.update({ problem: ref, phase: 'judging', codeLength: '1 B' });
 		evaluation.finish({ kind: 'record', record }); await new Promise(resolve => setImmediate(resolve));
 		assert.strictEqual(focused, 'another source', 'evaluation and polling updates never refocus the source or reading panel');
-		assert.strictEqual(native[2].revealCount, 0);
+		await records.open(record, source.uri.toString(), undefined, undefined, { recordLayout: Promise.resolve('duplicate') });
+		assert.strictEqual(native[2].revealCount, 0, 'a repeated passive receipt does not reveal an existing tab');
+		const other = { ...record, id: '12', url: 'https://www.luogu.com.cn/record/12' };
+		await records.open(other, source.uri.toString(), undefined, undefined, { recordLayout: Promise.reject(new Error('unavailable')) });
+		assert.strictEqual(native[3].recordLayoutId, '', 'missing capture is background-only, not active layout preparation');
+		assert.strictEqual(preparations, before);
+		assert.strictEqual(focused, 'another source');
+		await records.open(other, source.uri.toString(), undefined, undefined, { statementOnLeft: false });
+		assert.strictEqual(native[3].revealCount, 1, 'explicit navigation still repositions a background receipt');
+		assert.strictEqual(native[3].viewColumn, 2);
+		const receipt = { ...record, id: '13', url: 'https://www.luogu.com.cn/record/13' };
+		const capture = Promise.withResolvers<string>();
+		const openingReceipt = records.open(receipt, source.uri.toString(), undefined, undefined, { recordLayout: capture.promise });
+		assert.strictEqual(native.length, 4, 'a receipt without a preview waits for its own capture');
+		focused = 'new reading page'; capture.resolve('receipt'); await openingReceipt;
+		assert.strictEqual(native[4].recordLayoutId, 'receipt');
+		assert.strictEqual(preparations, before + 1, 'only explicit navigation may prepare the source');
+		assert.strictEqual(focused, 'new reading page');
 		problems.dispose(); records.dispose();
 	} finally { Module._load = original; entries.forEach(entry => { delete require.cache[entry]; }); fs.rmSync(root, { recursive: true, force: true }); }
 });

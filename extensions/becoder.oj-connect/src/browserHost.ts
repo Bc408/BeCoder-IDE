@@ -7,6 +7,7 @@ import { officialTaskURL } from './adapters/atcoder/task';
 import type { AtCoderHost } from './adapters/atcoder/adapter';
 import { type ProblemRef, type ProblemDocument, type RecordRef, type RecordSnapshot, type LoginSummary, type SubmissionOutcome, validateProblem, validateRecord, validateOutcome, validateRecordRef, validateLanguageCatalogue, validateLanqiaoProgress } from './domain';
 import type { LanqiaoHost } from './adapters/lanqiao/adapter';
+import type { LoginRefreshResult } from './adapters/adapter';
 import type { CodeforcesHost } from './adapters/codeforces/adapter';
 import type { NowcoderHost } from './adapters/nowcoder/adapter';
 import type { LuoguHost } from './adapters/luogu/adapter';
@@ -140,6 +141,26 @@ export class CommandCodeforcesHost implements CodeforcesHost {
 	}
 	async loginSummary(): Promise<LoginSummary> {
 		return loginSummary(await this.call('loginSummary'), 'codeforces');
+	}
+	async refreshLogin(signal: AbortSignal): Promise<LoginRefreshResult> {
+		signal.throwIfAborted();
+		const requestId = randomUUID();
+		let abort: (() => void) | undefined;
+		try {
+			const raw = await new Promise<unknown>((resolve, reject) => {
+				abort = () => {
+					void this.call('cancelLoginRefresh', requestId).catch(() => undefined);
+					reject(new Error('codeforces-login-cancelled'));
+				};
+				signal.addEventListener('abort', abort, { once: true });
+				void this.call('refreshLogin', requestId).then(resolve, reject);
+			});
+			signal.throwIfAborted();
+			const value = object(raw);
+			if (!Object.hasOwn(value, 'needsVerification')) { return loginSummary(value, 'codeforces'); }
+			if (value.site !== 'codeforces' || value.state !== 'unknown' || value.needsVerification !== true || Object.keys(value).length !== 3) { invalid(); }
+			return { site: 'codeforces', state: 'unknown', needsVerification: true };
+		} finally { if (abort) { signal.removeEventListener('abort', abort); } }
 	}
 	async reconcile(attemptId: string): Promise<SubmissionOutcome> { const outcome = validateOutcome(await this.call('reconcile', attemptId)); this.outcome(outcome); return outcome; }
 	async cancel(handle: string): Promise<void> { await this.call('cancel', handle); }

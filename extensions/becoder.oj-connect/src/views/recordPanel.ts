@@ -12,7 +12,7 @@ import { RecordController } from '../recordController';
 import { Panel, labels } from './webview';
 import { lanqiaoRecovery, notifyError, siteNames, userError } from '../messages';
 import type { PanelState } from './model';
-import { readPresentation, type ImportPresentation, type SourceLayout } from '../presentation';
+import { readPresentation, type ImportPresentation, type RecordPresentation, type SourceLayout } from '../presentation';
 
 type PendingOutcome = Extract<SubmissionOutcome, { kind: 'unconfirmed' }>;
 interface RecordView { panel?: Panel; attemptId?: string; stop(): void; track(): Promise<void>; update(value: Partial<PanelState>): void; present(layout?: SourceLayout): void; presentationVersion: number; closed: boolean; retry?: () => Promise<void> }
@@ -30,20 +30,23 @@ export class RecordPanel implements vscode.Disposable {
 	private readonly views = new Set<RecordView>();
 	private disposed = false;
 	constructor(private readonly context: vscode.ExtensionContext, private readonly adapters: readonly OjAdapter[], private readonly openLink: (url: string) => Promise<void>, private readonly release: (record: RecordRef) => Promise<void>, private readonly queryPending?: (outcome: PendingOutcome, sourceUri: string, adopt: (record: RecordRef, initial?: RecordSnapshot) => void, isOpen: () => boolean, scope?: IBeaconCollectionScope, onPresentation?: (layout: SourceLayout) => void, onUnavailable?: (message: string) => void) => () => Promise<void>, private readonly capture?: (ref: RecordRef, sourceUri: string, scope: IBeaconCollectionScope | undefined, attemptId?: string) => RecordCapture, private readonly preparePresentation?: (sourceUri: string, presentation?: ImportPresentation) => Promise<SourceLayout | undefined>) { }
-	async open(input: RecordRef, sourceUri = '', scope?: IBeaconCollectionScope, attemptId?: string, presentation?: ImportPresentation, initial?: RecordSnapshot): Promise<void> {
+	async open(input: RecordRef, sourceUri = '', scope?: IBeaconCollectionScope, attemptId?: string, presentation?: RecordPresentation, initial?: RecordSnapshot): Promise<void> {
 		const ref = validateRecordRef(input), existing = this.panels.get(ref.url);
 		const snapshot = initial === undefined ? undefined : validateRecordForRef(ref, initial);
+		const passive = presentation?.recordLayout;
+		// A receipt can seed a tab, but never reveal it or supersede a pending explicit navigation.
+		if (existing && snapshot && !this.disposed && !existing.closed) { existing.attemptId = attemptId ?? existing.attemptId; this.seed(existing, ref, snapshot); }
+		if (passive && (existing || this.openings.has(ref.url))) { return; }
 		const opening = {}; this.openings.set(ref.url, opening);
 		try {
 			const version = existing ? ++existing.presentationVersion : undefined;
-			if (existing && snapshot && !this.disposed && !existing.closed) { existing.attemptId = attemptId ?? existing.attemptId; this.seed(existing, ref, snapshot); }
-			const display = readPresentation(presentation);
-			const layout = sourceUri && this.preparePresentation ? await this.preparePresentation(sourceUri, display).catch(() => undefined) : undefined;
+			const layout = !passive && sourceUri && this.preparePresentation ? await this.preparePresentation(sourceUri, readPresentation(presentation)).catch(() => undefined) : undefined;
+			const recordLayoutId = passive ? await passive.catch(() => '') : undefined;
 			if (this.disposed || this.openings.get(ref.url) !== opening || this.panels.get(ref.url) !== existing || existing?.closed || existing && existing.presentationVersion !== version) { return; }
 			if (existing) { existing.present(layout); return; }
 			if (!this.adapters.some(item => item.site === ref.problem.site)) { throw new Error(vscode.l10n.t('This site is not available yet.')); }
 			const initialState = resultState(snapshot);
-			const view = this.create({ kind: 'record', labels: labels(), record: ref, ...initialState, sourceName: this.sourceName(sourceUri, ref.problem.nativeId) }, sourceUri, scope, layout);
+			const view = this.create({ kind: 'record', labels: labels(), record: ref, ...initialState, sourceName: this.sourceName(sourceUri, ref.problem.nativeId) }, sourceUri, scope, layout, recordLayoutId);
 			view.attemptId = attemptId;
 			this.panels.set(ref.url, view);
 			if (initialState.tracking) { void view.track(); }
@@ -55,8 +58,8 @@ export class RecordPanel implements vscode.Disposable {
 		view.update({ record: ref, ...result });
 		if (result.tracking) { void view.track(); }
 	}
-	beginEvaluation(value: SubmissionEvaluation, sourceUri: string, scope?: IBeaconCollectionScope, presentation?: ImportPresentation) {
-		const view = this.create({ kind: 'record', labels: labels(), submission: value, sourceName: this.sourceName(sourceUri, value.problem.nativeId), tracking: true }, sourceUri, scope, undefined, readPresentation(presentation));
+	beginEvaluation(value: SubmissionEvaluation, sourceUri: string, scope?: IBeaconCollectionScope, presentation?: RecordPresentation) {
+		const view = this.create({ kind: 'record', labels: labels(), submission: value, sourceName: this.sourceName(sourceUri, value.problem.nativeId), tracking: true }, sourceUri, scope, undefined, presentation?.recordLayout ?? '');
 		view.attemptId = value.attemptId;
 		let settled = false;
 		const adopt = (input: RecordRef, initial?: RecordSnapshot) => {
@@ -98,7 +101,7 @@ export class RecordPanel implements vscode.Disposable {
 		};
 	}
 	private sourceName(sourceUri: string, fallback: string): string { return sourceUri ? path.basename(vscode.Uri.parse(sourceUri).fsPath) : fallback; }
-	private create(state: PanelState, sourceUri: string, scope?: IBeaconCollectionScope, layout?: SourceLayout, deferredPresentation?: ImportPresentation): RecordView {
+	private create(state: PanelState, sourceUri: string, scope?: IBeaconCollectionScope, layout?: SourceLayout, recordLayout?: string | Promise<string>): RecordView {
 		let active: AbortController | undefined, generation = 0;
 		const stop = () => { generation++; active?.abort(); active = undefined; };
 		const update = (value: Partial<PanelState>) => { if (!view.closed) { Object.assign(state, value); view.panel?.update(value); } };
@@ -148,7 +151,7 @@ export class RecordPanel implements vscode.Disposable {
 			if (layout) { view.present(layout); }
 			if (view.retry) { await view.retry(); } else { await track(); }
 		};
-		const mount = (layout?: SourceLayout) => {
+		const mount = (layout?: SourceLayout, recordLayoutId?: string) => {
 			if (view.closed || this.disposed) { return; }
 			const panel = new Panel(this.context, state, async value => {
 				if (value.action === 'continueQuery') {
@@ -163,15 +166,15 @@ export class RecordPanel implements vscode.Disposable {
 			}, () => {
 				view.closed = true; stop(); this.views.delete(view);
 				if (state.record) { if (this.panels.get(state.record.url) === view) { this.panels.delete(state.record.url); } void this.release(state.record).catch(() => undefined); }
-			}, layout?.readingColumn);
+			}, layout?.readingColumn, recordLayoutId);
 			view.panel = panel;
 		};
 		this.views.add(view);
-		if (deferredPresentation && sourceUri && this.preparePresentation) {
+		if (typeof recordLayout === 'object') {
 			const version = view.presentationVersion;
-			const present = (value?: SourceLayout) => { if (view.presentationVersion === version) { view.present(value); } };
-			void this.preparePresentation(sourceUri, deferredPresentation).then(present, () => present());
-		} else { mount(layout); }
+			const present = (id: string) => { if (!view.closed && view.presentationVersion === version) { mount(undefined, id); } };
+			void recordLayout.then(present, () => present(''));
+		} else { mount(layout, recordLayout); }
 		return view;
 	}
 	dispose(): void { this.disposed = true; for (const view of this.views) { view.closed = true; view.stop(); view.panel?.dispose(); } this.views.clear(); this.panels.clear(); this.openings.clear(); }

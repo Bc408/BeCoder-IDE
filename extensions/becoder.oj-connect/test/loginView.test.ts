@@ -426,7 +426,7 @@ test('all five sites share localized sign-in text and preserve the original acco
 					const row = dom.window.document.querySelector('[data-site="' + site + '"]');
 					assert.strictEqual(row.querySelector('.identity').textContent, expected);
 					assert.strictEqual(row.querySelector('.status').title, expected);
-					assert.strictEqual(row.querySelector('.confirmation').textContent, '');
+					assert.strictEqual(row.querySelector('.confirmation'), null);
 				}
 			} finally { dom.window.close(); }
 		}
@@ -606,14 +606,14 @@ test('same-session refresh retains the last confirmed account through failures a
 		assert.strictEqual(posts.at(-1).rows[0].text, 'Signed in · Alice', 'background checking retains the complete confirmed identity');
 		reads[1].reject(new Error('offline')); await checking;
 		assert.strictEqual(posts.at(-1).rows[0].text, 'Signed in · Alice');
-		assert.strictEqual(posts.at(-1).rows[0].badge, 'Unconfirmed');
-		assert.match(posts.at(-1).rows[0].title, /Alice.*Last confirmed identity/);
+		assert.ok(!Object.hasOwn(posts.at(-1).rows[0], 'badge'));
+		assert.match(posts.at(-1).rows[0].title, /Alice\nLast confirmed: .+\nShowing the last confirmed account/);
 		assert.strictEqual(posts.at(-1).rows[0].checkState, 'failed');
 		const recovering = login!.refresh();
 		assert.strictEqual(posts.at(-1).rows[0].text, 'Signed in · Alice');
-		assert.strictEqual(posts.at(-1).rows[0].badge, 'Unconfirmed', 'starting another check must not claim the previous failure has recovered');
+		assert.match(posts.at(-1).rows[0].title, /Last confirmed:/, 'retry keeps the tooltip until a real result arrives');
 		reads[2].resolve({ site: 'luogu', state: 'signed-in', label: 'Alice', profileUrl: 'https://www.luogu.com.cn/user/1' }); await recovering;
-		assert.strictEqual(posts.at(-1).rows[0].badge, '');
+		assert.strictEqual(posts.at(-1).rows[0].title, 'Signed in · Alice');
 		assert.deepStrictEqual(signedIn, ['luogu'], 'a transient failure does not restart signed-in work');
 		const switching = login!.refresh();
 		reads[3].resolve({ site: 'luogu', state: 'signed-in', label: 'Bob', profileUrl: 'https://www.luogu.com.cn/user/2' }); await switching;
@@ -625,8 +625,171 @@ test('same-session refresh retains the last confirmed account through failures a
 		const failedLogout = login!.refresh(); reads[5].reject(new Error('offline')); await failedLogout;
 		assert.doesNotMatch(posts.at(-1).rows[0].text, /Alice|Bob/, 'a later failure cannot resurrect a logged-out identity');
 		assert.strictEqual(posts.at(-1).rows[0].text, 'Temporarily unable to confirm', 'a failed check cannot confirm a previous logout');
-		assert.strictEqual(posts.at(-1).rows[0].badge, '');
 	} finally { login?.dispose(); Module._load = original; delete require.cache[modulePath]; }
+});
+
+const verification = { site: 'codeforces', state: 'unknown', needsVerification: true } as const;
+const account = { site: 'codeforces', state: 'signed-in', label: 'Alice' } as const;
+const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+
+async function withCodeforcesLogin(run: (fixture: {
+	login: import('../src/views/loginView').LoginView;
+	reads: { manual: boolean; signal: AbortSignal; resolve: (value: unknown) => void }[];
+	notices: ReturnType<typeof Promise.withResolvers<string | undefined>>[];
+	commands: unknown[][];
+	updates: { text: string; title: string; checkState: string }[];
+	progress: string[];
+	release: () => void;
+}) => Promise<void>): Promise<void> {
+	const Module = require('module'), original = Module._load, modulePath = require.resolve('../src/views/loginView');
+	delete require.cache[modulePath];
+	const disposable = () => ({ dispose() { } });
+	const notices: ReturnType<typeof Promise.withResolvers<string | undefined>>[] = [], commands: unknown[][] = [], progress: string[] = [];
+	const mock = {
+		l10n: { t: (value: string) => value === 'Go to Verification' ? '前往验证' : value }, workspace: defaultWorkspace, Uri: { joinPath: () => ({ toString: () => 'https://local.test/icon.png' }) },
+		window: {
+			withProgress: async (_options: unknown, work: () => Promise<void>) => { progress.push('start'); await work(); progress.push('end'); },
+			showWarningMessage: (message: string, ...actions: string[]) => {
+				assert.match(message, /Codeforces/);
+				assert.deepStrictEqual(actions, ['前往验证']);
+				const pending = Promise.withResolvers<string | undefined>();
+				notices.push(pending);
+				return pending.promise;
+			}
+		}
+	};
+	Module._load = function (id: string, ...args: unknown[]) { return id === 'vscode' ? mock : original.call(this, id, ...args); };
+	let login: import('../src/views/loginView').LoginView | undefined;
+	try {
+		const { LoginView } = require('../src/views/loginView');
+		const reads: { manual: boolean; signal: AbortSignal; resolve: (value: unknown) => void }[] = [];
+		const read = (manual: boolean, signal: AbortSignal) => new Promise(resolve => reads.push({ manual, signal, resolve }));
+		const adapter = { site: 'codeforces', loginSummary: (signal: AbortSignal) => read(false, signal), refreshLogin: (signal: AbortSignal) => read(true, signal) } as unknown as OjAdapter;
+		const updates: { text: string; title: string; checkState: string }[] = [];
+		let release!: () => void;
+		const view = {
+			webview: { options: {}, html: '', cspSource: 'https://local.test', asWebviewUri: (uri: unknown) => uri, postMessage: async ({ rows }: { rows: typeof updates }) => { updates.push(rows[sites.indexOf('codeforces')]); return true; }, onDidReceiveMessage: disposable },
+			onDidChangeVisibility: disposable, onDidDispose: (listener: () => void) => { release = listener; return disposable(); }
+		};
+		login = new LoginView({ extensionUri: {} }, [adapter], async (...args: unknown[]) => { commands.push(args); }, async () => assert.fail('only the dedicated command may open verification'));
+		login!.resolveWebviewView(view as unknown as import('vscode').WebviewView);
+		await run({ login: login!, reads, notices, commands, updates, progress, release });
+	} finally { login?.dispose(); Module._load = original; delete require.cache[modulePath]; }
+}
+
+test('manual clicks merge behind an automatic read without promoting it or repeating a manual check', async () => {
+	await withCodeforcesLogin(async ({ login, reads, notices, commands, updates, progress }) => {
+		reads[0].resolve(account); await flush();
+		const background = login.refresh();
+		void login.refresh();
+		const clicks = [login.refresh({ manual: true }), login.refresh({ manual: true })];
+		void login.refresh();
+		assert.deepStrictEqual(reads.map(read => read.manual), [false, false]);
+		reads[1].resolve(verification); await background;
+		assert.strictEqual(notices.length, 0, 'an automatic response cannot prompt, even with a verification field');
+		assert.deepStrictEqual(reads.map(read => read.manual), [false, false, true]);
+		assert.strictEqual(updates.at(-1)!.checkState, 'checking');
+		const hover = updates.at(-1)!.title;
+		assert.match(hover, /Alice\nLast confirmed: .+\nShowing the last confirmed account/);
+		clicks.push(login.refresh({ manual: true }));
+		assert.deepStrictEqual(progress, ['start']);
+		reads[2].resolve(verification); await Promise.all(clicks);
+		assert.deepStrictEqual(progress, ['start', 'end'], 'progress ends before the user chooses an action');
+		assert.strictEqual(reads.length, 3);
+		assert.strictEqual(updates.at(-1)!.text, 'Signed in · Alice');
+		assert.strictEqual(updates.at(-1)!.title, hover, 'manual failure preserves the same confirmation time');
+		assert.ok(updates.every(row => !Object.hasOwn(row, 'badge') && !Object.hasOwn(row, 'needsVerification')));
+		assert.strictEqual(notices.length, 1);
+		const repeated = login.refresh({ manual: true });
+		reads[3].resolve(verification); await repeated;
+		assert.strictEqual(notices.length, 1, 'an outstanding notice is reused');
+		assert.strictEqual(commands.length, 0);
+		notices[0].resolve('前往验证'); await flush();
+		assert.deepStrictEqual(commands, [['_becoder.ojConnect.codeforces.verifyLogin']]);
+		assert.strictEqual(reads.length, 4, 'opening the site relies on the native account-change event');
+	});
+});
+
+test('a real account event during a manual check stays automatic and does not extend manual progress', async () => {
+	await withCodeforcesLogin(async ({ login, reads, notices, progress }) => {
+		reads[0].resolve(account); await flush();
+		const first = login.refresh({ manual: true });
+		void login.refresh({ sites: ['codeforces'], manual: false });
+		const duplicate = login.refresh({ manual: true });
+		reads[1].resolve(account); await Promise.all([first, duplicate]);
+		assert.deepStrictEqual(progress, ['start', 'end']);
+		assert.deepStrictEqual(reads.map(read => read.manual), [false, true, false]);
+		reads[2].resolve(verification); await flush();
+		assert.strictEqual(notices.length, 0);
+		assert.strictEqual(reads.length, 3);
+	});
+});
+
+test('a normal unknown result, an automatic retry and a dismissed notification never open verification', async () => {
+	await withCodeforcesLogin(async ({ login, reads, notices, commands, updates }) => {
+		reads[0].resolve(verification); await flush();
+		const manual = login.refresh({ manual: true });
+		reads[1].resolve({ site: 'codeforces', state: 'unknown' }); await manual;
+		assert.strictEqual(notices.length, 0);
+		assert.strictEqual(updates.at(-1)!.title, 'Temporarily unable to confirm');
+		const retry = login.refresh({ manual: true });
+		reads[2].resolve(verification); await retry;
+		notices[0].resolve(undefined); await flush();
+		const automatic = login.refresh({ sites: ['codeforces'] });
+		reads[3].resolve(verification); await automatic;
+		assert.deepStrictEqual(reads.map(read => read.manual), [false, true, true, false]);
+		assert.strictEqual(notices.length, 1);
+		assert.strictEqual(commands.length, 0);
+	});
+});
+
+test('confirmed results, scope changes and disposal invalidate old verification choices without clearing a newer notice', async () => {
+	for (const event of ['signed-in', 'signed-out', 'reset', 'release', 'dispose']) {
+		await withCodeforcesLogin(async ({ login, reads, notices, commands, release }) => {
+			reads[0].resolve(account); await flush();
+			const first = login.refresh({ manual: true });
+			reads[1].resolve(verification); await first;
+			if (event === 'release') { release(); }
+			else if (event === 'dispose') { login.dispose(); }
+			else {
+				const fresh = event === 'reset' ? login.refresh({ reset: true, manual: true }) : login.refresh();
+				assert.strictEqual(reads[2].manual, false);
+				reads[2].resolve(event === 'reset' ? verification : { ...account, state: event }); await fresh;
+				const again = login.refresh({ manual: true });
+				reads[3].resolve(verification); await again;
+				assert.strictEqual(notices.length, 2);
+			}
+			notices[0].resolve('前往验证'); await flush();
+			assert.strictEqual(commands.length, 0, event);
+			if (notices[1]) {
+				notices[1].resolve('前往验证'); await flush();
+				assert.deepStrictEqual(commands, [['_becoder.ojConnect.codeforces.verifyLogin']]);
+			}
+		});
+	}
+});
+
+test('a detached manual read cannot reintroduce an identity, prompt or trailing check', async () => {
+	for (const event of ['reset', 'release', 'dispose']) {
+		await withCodeforcesLogin(async ({ login, reads, notices, updates, release }) => {
+			reads[0].resolve(account); await flush();
+			const manual = login.refresh({ manual: true });
+			void login.refresh({ sites: ['codeforces'] });
+			if (event === 'reset') {
+				const fresh = login.refresh({ reset: true });
+				assert.doesNotMatch(updates.at(-1)!.title, /Alice/);
+				reads[2].resolve({ site: 'codeforces', state: 'signed-out' }); await fresh;
+			} else if (event === 'release') { release(); }
+			else { login.dispose(); }
+			assert.strictEqual(reads[1].signal.aborted, true);
+			await manual;
+			const count = updates.length;
+			reads[1].resolve(verification); await flush();
+			assert.strictEqual(updates.length, count);
+			assert.strictEqual(notices.length, 0);
+			assert.strictEqual(reads.length, event === 'reset' ? 3 : 2);
+		});
+	}
 });
 
 test('a slow site does not hold a new check for a completed site and targeted refresh leaves other sites alone', async () => {
@@ -700,12 +863,32 @@ test('all five sites keep confirmed identity through an unknown read and drop it
 		const unknown = await read('unknown');
 		assert.deepStrictEqual(unknown, { site, state: 'unknown', checkState: 'failed' });
 		const signedIn = await read('signed-in');
+		assert.ok(Number.isFinite(signedIn.lastConfirmedAt));
 		const failed = mergeLoginRow(signedIn, unknown);
 		assert.deepStrictEqual(failed, { ...signedIn, checkState: 'failed', unconfirmed: true });
+		assert.deepStrictEqual(mergeLoginRow(failed, unknown), failed, 'repeated failures never advance the confirmation time');
+		assert.deepStrictEqual(mergeLoginRow(failed, signedIn), signedIn);
+		const switched = { ...signedIn, label: 'Bob', lastConfirmedAt: signedIn.lastConfirmedAt! + 1000 };
+		assert.deepStrictEqual(mergeLoginRow(failed, switched), switched);
 		const signedOut = mergeLoginRow(failed, await read('signed-out'));
 		assert.deepStrictEqual(signedOut, { site, state: 'signed-out', checkState: 'complete' });
-		assert.deepStrictEqual(mergeLoginRow(signedOut, unknown), unknown, site + ': do not preserve signed-out after a failed check');
+		assert.deepStrictEqual(mergeLoginRow(signedOut, unknown), { ...unknown, unconfirmed: true }, site + ': do not preserve signed-out after a failed check');
 		assert.deepStrictEqual(mergeLoginRow(signedOut, signedIn), signedIn);
+	}
+});
+
+test('only a manual Codeforces read may request a notice, and the hint never enters the displayed row', async () => {
+	for (const source of ['automatic', 'manual'] as const) {
+		const requests: string[] = [], prompts: string[] = [];
+		const adapters = sites.map(site => ({
+			site,
+			loginSummary: async () => { requests.push(site); return { ...verification, site }; },
+			refreshLogin: async () => { requests.push('manual:' + site); return { ...verification, site }; }
+		})) as unknown as OjAdapter[];
+		const rows = await loginRows(adapters, new AbortController().signal, (row, prompt) => { if (prompt) { prompts.push(row.site); } }, sites, source);
+		assert.deepStrictEqual(requests, sites.map(site => source === 'manual' && site === 'codeforces' ? 'manual:' + site : site));
+		assert.deepStrictEqual(prompts, source === 'manual' ? ['codeforces'] : []);
+		assert.ok(rows.every(row => row.checkState === 'failed' && !Object.hasOwn(row, 'needsVerification')));
 	}
 });
 
@@ -730,25 +913,34 @@ test('a new account event during a merged check is not dropped', async () => {
 	} finally { login?.dispose(); Module._load = original; delete require.cache[modulePath]; }
 });
 
-test('an unconfirmed account badge stays separate from the clipped identity and updates without replacing focus', () => {
+test('account rows expose checking independently and reveal the full last confirmation only in the tooltip and accessible description', () => {
 	const { JSDOM } = require('jsdom');
 	const names = { luogu: 'Luogu', atcoder: 'AtCoder', codeforces: 'Codeforces', nowcoder: 'Nowcoder', lanqiao: 'Lanqiao' };
 	const icons = Object.fromEntries(sites.map(site => [site, 'https://local.test/' + site + '.png'])) as typeof names;
-	const dom = new JSDOM(loginContent([{ site: 'luogu', state: 'signed-in', label: 'LongAccountName', checkState: 'failed' }, { site: 'atcoder', state: 'unknown', checkState: 'failed' }], names, { 'signed-in': 'Signed in', 'signed-out': 'Signed out', unknown: 'Not checked', unavailable: 'Unavailable' }, icons, 'https://local.test', 'nonce'), { runScripts: 'dangerously', beforeParse(window: any) { window.acquireVsCodeApi = () => ({ postMessage() { } }); } });
+	const lastConfirmedAt = new Date(2026, 0, 2, 15, 4, 5).getTime();
+	const rows = sites.map(site => ({ site, state: 'signed-in' as const, label: 'LongAccountName', checkState: site === 'atcoder' ? 'checking' as const : 'failed' as const, lastConfirmedAt, unconfirmed: true }));
+	const dom = new JSDOM(loginContent(rows, names, { 'signed-in': 'Signed in', 'signed-out': 'Signed out', unknown: 'Not checked', unavailable: 'Unavailable' }, icons, 'https://local.test', 'nonce'), { runScripts: 'dangerously', beforeParse(window: any) { window.acquireVsCodeApi = () => ({ postMessage() { } }); } });
 	try {
-		const document = dom.window.document, status = document.querySelector('.status') as HTMLElement, badge = status.querySelector('.confirmation') as HTMLElement;
-		assert.ok(badge, 'failure is rendered outside the identity ellipsis');
-		assert.strictEqual(status.querySelector('.identity')?.textContent, 'Signed in · LongAccountName');
-		assert.strictEqual(badge.textContent, 'Unconfirmed');
-		assert.strictEqual(dom.window.getComputedStyle(badge).flexShrink, '0', 'a long account cannot consume the badge width');
-		assert.strictEqual(document.querySelector('[data-site="atcoder"] .identity')?.textContent, 'Temporarily unable to confirm');
-		assert.strictEqual(document.querySelector('[data-site="atcoder"] .confirmation')?.textContent, '', 'an unconfirmed first check must not imply a known identity');
-		const button = document.querySelector('button') as HTMLButtonElement;
+		const document = dom.window.document as Document;
+		assert.strictEqual(document.querySelector('.confirmation'), null);
+		for (const site of sites) {
+			const row = document.querySelector(`[data-site="${site}"]`)!;
+			const status = row.querySelector<HTMLElement>('.status')!, button = row.querySelector('button')!;
+			assert.strictEqual(status.textContent, 'Signed in · LongAccountName');
+			assert.strictEqual(status.title, `Signed in · LongAccountName\nLast confirmed: ${new Date(lastConfirmedAt).toLocaleString()}\nShowing the last confirmed account. Could not verify it this time.`);
+			assert.strictEqual(button.getAttribute('aria-describedby'), status.id);
+			assert.strictEqual(status.getAttribute('aria-label'), (site === 'atcoder' ? 'Checking… ' : '') + status.title);
+			assert.strictEqual(status.getAttribute('aria-busy'), String(site === 'atcoder'));
+			assert.strictEqual(status.querySelector('.spinner')!.getAttribute('aria-hidden'), 'true');
+		}
+		const button = document.querySelector<HTMLButtonElement>('[data-site="atcoder"] button')!;
 		button.focus();
-		dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: { rows: [{ site: 'luogu', state: 'signed-in', checkState: 'complete', text: 'Signed in · Bob', badge: '', title: 'Signed in · Bob' }] } }));
-		assert.strictEqual(status.querySelector('.identity')?.textContent, 'Signed in · Bob');
-		assert.strictEqual(badge.textContent, '');
+		dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: { rows: [{ site: 'atcoder', state: 'signed-in', checkState: 'complete', text: 'Signed in · Bob', title: 'Signed in · Bob' }] } }));
+		const status = document.querySelector<HTMLElement>('[data-site="atcoder"] .status')!;
+		assert.strictEqual(status.textContent, 'Signed in · Bob');
 		assert.strictEqual(status.title, 'Signed in · Bob');
+		assert.strictEqual(status.getAttribute('aria-label'), status.title);
+		assert.strictEqual(status.getAttribute('aria-busy'), 'false');
 		assert.strictEqual(document.activeElement, button);
 	} finally { dom.window.close(); }
 });

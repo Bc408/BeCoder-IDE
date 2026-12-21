@@ -33,7 +33,7 @@ import { companionContestTitle, problemImportTarget } from './importTarget';
 import { OperationError } from './operationError';
 import { lanqiaoRecovery, notifyError, siteNames, userError } from './messages';
 import { OjPreferences } from './preferences';
-import { readPresentation, type ImportPresentation, type SourceLayout } from './presentation';
+import { readPresentation, type ImportPresentation, type RecordPresentation, type SourceLayout } from './presentation';
 import { validateLanguageCatalogue, validateProblemRef, validateOutcome, type LanguageCatalogue, type ProblemRef, type ProblemDocument, type RecordRef, type RecordSnapshot, type SubmissionOutcome, type ISourceSnapshot } from './domain';
 
 export async function readProblemLanguages(problem: ProblemRef, signal: AbortSignal): Promise<LanguageCatalogue> {
@@ -293,9 +293,22 @@ export async function activate(context: vscode.ExtensionContext) {
 		if (!ide) { throw new Error(vscode.l10n.t('The problem import service is unavailable.')); }
 		return (await ide.activate()).sources;
 	};
-	const openRecord = async (record: RecordRef, sourceUri: string, scope?: IBeaconCollectionScope, attemptId?: string, value?: ImportPresentation, initial?: RecordSnapshot) => {
+	const captureRecordPresentation = (sourceUri?: string): RecordPresentation => {
+		const value = presentation();
+		// Dispatch before even resolving the statement's source. A slow or unavailable
+		// layout service cannot delay submission or turn it into an active navigation.
+		const recordLayout = execute('_becoder.ojConnect.captureRecordLayout', { sourceUri, statementOnLeft: value.statementOnLeft })
+			.then(id => typeof id === 'string' ? id : '', () => '');
+		return { ...value, recordLayout };
+	};
+	const releaseRecordPresentation = (value: RecordPresentation) => {
+		// Covers cancellation, no-send and an already mounted/closed preview. The
+		// one-shot native open and release are ordered on the same extension host.
+		void value.recordLayout?.then(async id => { if (id) { await execute('_becoder.ojConnect.releaseRecordLayout', id); } }).catch(() => undefined);
+	};
+	const openRecord = async (record: RecordRef, sourceUri: string, scope?: IBeaconCollectionScope, attemptId?: string, value?: RecordPresentation, initial?: RecordSnapshot) => {
 		// The official receipt remains useful when its original local source was removed.
-		await records.open(record, sourceUri, scope, attemptId, presentation(value), initial);
+		await records.open(record, sourceUri, scope, attemptId, value ?? { recordLayout: Promise.resolve('') }, initial);
 	};
 	const requestProblem = async (fileName: string, site?: SiteId): Promise<ProblemRef | undefined> => {
 		const candidates = adapters.filter(adapter => !site || adapter.site === site);
@@ -354,7 +367,7 @@ export async function activate(context: vscode.ExtensionContext) {
 		// A query begun from a visible preview stays owned by it, even if closed while awaiting.
 		// A fresh explicit query after closure keeps the original command's open-record behavior.
 		const onRecord = value.isOpen?.() ? value.onRecord : undefined;
-		const display = presentation();
+		const display = onRecord ? presentation() : captureRecordPresentation(value.sourceUri);
 		// Once a query starts it owns recovery notices, even if it finishes before session release.
 		value.queries++;
 		value.query = (async () => {
@@ -385,14 +398,18 @@ export async function activate(context: vscode.ExtensionContext) {
 			}
 		})();
 		try { await value.query; }
-		finally { value.query = undefined; }
+		finally { value.query = undefined; releaseRecordPresentation(display); }
 	};
 	let preparingSubmission = false;
 	const submitDocument = async (source: vscode.TextDocument | (() => Promise<vscode.TextDocument | undefined>), problem?: ProblemRef) => {
 		if (preparingSubmission) { throw new OperationError('prepare', 'not-sent', 'A submission is already in progress.'); }
 		const owner = controller!;
 		owner.assertAvailable();
-		const value = presentation();
+		const value = captureRecordPresentation(typeof source === 'function' ? undefined : source.uri.toString());
+		try { await submitWithPresentation(owner, source, value, problem); }
+		finally { releaseRecordPresentation(value); }
+	};
+	const submitWithPresentation = async (owner: SubmissionController, source: vscode.TextDocument | (() => Promise<vscode.TextDocument | undefined>), value: RecordPresentation, problem?: ProblemRef) => {
 		let input: ISourceSnapshot, site: SiteId | undefined, scope: IBeaconCollectionScope | undefined;
 		let submission: ReturnType<SubmissionController['submit']>;
 		// Claim the window before statement lookup. Shortcuts snapshot synchronously at invocation.
@@ -524,7 +541,7 @@ export async function activate(context: vscode.ExtensionContext) {
 	const guard = (action: () => Promise<unknown>) => async () => {
 		try { await action(); }
 		catch (error) {
-			if (error instanceof OperationError && error.record) { await records.open(error.record); return; }
+			if (error instanceof OperationError && error.record) { await openRecord(error.record, ''); return; }
 			await notifyError(error);
 		}
 	};

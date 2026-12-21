@@ -7,12 +7,12 @@ import assert from 'assert';
 import { URI } from '../../../../base/common/uri.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { IExtensionDescription } from '../../../../platform/extensions/common/extensions.js';
+import { ExtensionIdentifier, IExtensionDescription } from '../../../../platform/extensions/common/extensions.js';
 import { NullLogService } from '../../../../platform/log/common/log.js';
 import { MainThreadWebviewManager } from '../../browser/mainThreadWebviewManager.js';
 import { NullApiDeprecationService } from '../../common/extHostApiDeprecationService.js';
 import { IExtHostRpcService } from '../../common/extHostRpcService.js';
-import { IWebviewContentOptions } from '../../common/extHost.protocol.js';
+import { IWebviewContentOptions, MainThreadWebviewPanelsShape } from '../../common/extHost.protocol.js';
 import { ExtHostWebviews } from '../../common/extHostWebview.js';
 import { ExtHostWebviewPanels } from '../../common/extHostWebviewPanels.js';
 import { IExtHostWorkspace } from '../../common/extHostWorkspace.js';
@@ -41,6 +41,32 @@ suite('ExtHostWebview', () => {
 			extensionLocation: URI.file('/ext/path')
 		} as IExtensionDescription, 'type', 'title', 1, {}));
 	}
+
+	test('only passive OJ records use private placement and follow the real background tab state', () => {
+		const calls: Parameters<MainThreadWebviewPanelsShape['$createWebviewPanel']>[] = [];
+		const rpc = SingleProxyRPCProtocol({
+			$createWebviewPanel(...args: Parameters<MainThreadWebviewPanelsShape['$createWebviewPanel']>) { calls.push(args); },
+			$disposeWebview() { /* noop */ }
+		});
+		const webviews = disposables.add(new ExtHostWebviews(rpc, undefined, new NullLogService(), NullApiDeprecationService));
+		const panels = disposables.add(new ExtHostWebviewPanels(rpc, webviews, undefined));
+		const create = (id: string, type: string, preserveFocus: boolean) => {
+			const extension = { extensionLocation: URI.file('/ext/path'), identifier: new ExtensionIdentifier(id) } as IExtensionDescription;
+			return disposables.add(panels.createWebviewPanel(extension, type, 'title', { viewColumn: 1, preserveFocus, recordLayoutId: 'ticket' }));
+		};
+		const owner = 'becoder.oj-connect', record = 'becoder.ojConnect.record';
+		const panel = create(owner, record, true);
+		assert.strictEqual(panel.active, false);
+		const handle = calls[0][1];
+		panels.$onDidChangeWebviewPanelViewStates({ [handle]: { active: false, visible: false, position: 1 as EditorGroupColumn } });
+		assert.deepStrictEqual([panel.visible, panel.active, panel.viewColumn], [false, false, 2]);
+		panels.$onDidChangeWebviewPanelViewStates({ [handle]: { active: true, visible: true, position: 1 as EditorGroupColumn } });
+		assert.deepStrictEqual([panel.visible, panel.active, panel.viewColumn], [true, true, 2]);
+		assert.strictEqual(create('other.extension', record, true).active, true);
+		create(owner, 'becoder.ojConnect.problem', true);
+		create(owner, record, false);
+		assert.deepStrictEqual(calls.map(call => call[4].recordLayoutId), ['ticket', undefined, undefined, undefined]);
+	});
 
 	test('Cannot register multiple serializers for the same view type', async () => {
 		const viewType = 'view.type';

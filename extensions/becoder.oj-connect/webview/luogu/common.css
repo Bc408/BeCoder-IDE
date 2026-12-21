@@ -135,20 +135,14 @@ a {
 
 .spinner {
 	display: inline-block;
-	border-left: 2px solid currentColor;
-	border-right: 2px solid currentColor;
-	border-top: 2px solid currentColor;
-	border-bottom: 2px solid transparent;
-	border-radius: 100%;
+	flex: none;
+	border: 2px solid currentColor;
+	border-bottom-color: transparent;
+	border-radius: 50%;
 	animation: spin 1.5s linear infinite;
 }
 @keyframes spin {
-	0% {
-		transform: rotate(0deg);
-	}
-	100% {
-		transform: rotate(360deg);
-	}
+	to { transform: rotate(360deg); }
 }
 
 article img {

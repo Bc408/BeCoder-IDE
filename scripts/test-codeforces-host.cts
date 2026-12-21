@@ -188,7 +188,7 @@ app.whenReady().then(async () => {
 			instantiationService: { createInstance: () => browserSession }, environmentMainService: {}, applicationStorageMainService: {}, _ensureWindowCloseSubscription() { },
 			_onDidChangeOjSession: { fire(event) { assert.equal(event.site, 'codeforces'); nativeEvents.push(event); identityChanges++; } }
 		};
-		for (const name of ['ojSession', 'openCodeforcesSession', 'codeforcesClient', 'readOjLogin', 'invalidateCodeforcesSession']) { nativeHost[name] = BrowserViewMainService.prototype[name]; }
+		for (const name of ['ojSession', 'openCodeforcesSession', 'codeforcesClient', 'readOjLogin', 'readCodeforcesLoginPage', 'invalidateCodeforcesSession']) { nativeHost[name] = BrowserViewMainService.prototype[name]; }
 		try {
 			await assert.rejects(nativeHost.openCodeforcesSession(99, 'global'), /owner/);
 			await assert.rejects(nativeHost.openCodeforcesSession(1, 'ephemeral'), /persistent/);
@@ -204,6 +204,7 @@ app.whenReady().then(async () => {
 			assert.equal((await nativeHost.readOjLogin(id, 1, 'codeforces')).label, 'fixture');
 			assert.equal(identityChanges, 0, 'ordinary cookie writes do not imply an account change');
 			challenge = true; assert.equal((await nativeHost.readOjLogin(id, 1, 'codeforces')).state, 'unknown');
+			assert.deepEqual(await nativeHost.readOjLogin(id, 1, 'codeforces', 'manual', true), { site: 'codeforces', state: 'unknown', needsVerification: true });
 			assert.equal(identityChanges, 0, 'a challenge does not imply logout');
 			challenge = false; owner = 'other';
 			assert.equal((await nativeHost.readOjLogin(id, 1, 'codeforces')).label, 'other'); assert.equal(identityChanges, 1);
@@ -249,6 +250,35 @@ app.whenReady().then(async () => {
 			};
 			try {
 				challenge = true; nativeEvents.length = 0;
+				// A task-only page observes the regular header without becoming a user tab or an identity event.
+				const listeners = () => ['destroyed', 'did-start-navigation', 'did-navigate', 'dom-ready', 'did-stop-loading', 'did-fail-load'].map(name => webContents.listenerCount(name));
+				const baseline = listeners();
+				const visit = () => nativeHost.readCodeforcesLoginPage('fixture', 1, id);
+				await assert.rejects(nativeHost.readCodeforcesLoginPage('fixture', 2, id), /owner/);
+				await assert.rejects(nativeHost.readCodeforcesLoginPage('fixture', 1, 'workspace:fixture'), /owner/);
+				header = '<form id="challenge-form"></form>';
+				await webContents.loadURL(profile);
+				const waiting = visit();
+				await assert.rejects(visit(), /busy/);
+				await webContents.executeJavaScriptInIsolatedWorld(1007, [{ code: 'void 0' }]);
+				header = signedInHeader;
+				await webContents.loadURL(profile);
+				assert.equal((await waiting).label, 'reader');
+				assert.deepEqual(listeners(), baseline);
+				assert.equal((await nativeHost.readOjLogin(id, 1, 'codeforces')).state, 'unknown');
+				header = signedOutHeader;
+				await webContents.loadURL(profile);
+				assert.equal((await visit()).state, 'signed-out');
+				header = '<form id="challenge-form"></form>';
+				await webContents.loadURL(profile);
+				assert.deepEqual(await visit(), { site: 'codeforces', state: 'unknown', needsVerification: true }, 'a persistent website challenge offers an explicit visit');
+				assert.deepEqual(listeners(), baseline);
+				const cancelled = visit();
+				nativeHost.ojReads.get('cf-account-page:1').cancel();
+				assert.deepEqual(await cancelled, { site: 'codeforces', state: 'unknown' });
+				assert.deepEqual(listeners(), baseline);
+				assert.equal(nativeHost.ojReads.size, 0);
+				assert.deepEqual(nativeEvents, []);
 				await BrowserViewMainService.prototype.watchOjSession.call(nativeHost, 'fixture', 1);
 				assert.equal((await showHeader('')).state, 'unknown', 'the profile URL, title and body are not identity evidence');
 				assert.equal((await showHeader(decorated.replace('/profile/reader', '/profile/another'))).state, 'unknown', 'different owners are ambiguous');
@@ -257,6 +287,10 @@ app.whenReady().then(async () => {
 				assert.equal((await showHeader(signedInHeader)).label, 'reader');
 				assert.deepEqual(nativeEvents, [{ windowId: 1, site: 'codeforces', summaryOnly: true }], 'ordinary navigation with the same header does not refresh or invalidate submissions');
 				assert.equal((await nativeHost.readOjLogin(id, 2, 'codeforces')).state, 'unknown', 'no other window can borrow this tab');
+				assert.equal((await nativeHost.readOjLogin(id, 1, 'codeforces', 'manual', true)).label, 'reader', 'an available account header wins before a new visit');
+				assert.equal((await showHeader('<form id="challenge-form"></form>')).state, 'unknown');
+				assert.equal((await showHeader(signedInHeader)).label, 'reader');
+				assert.equal(nativeEvents.length, 2, 'completing verification refreshes the same signed-in account');
 				assert.equal((await showHeader(signedInHeader.replaceAll('reader', 'other'))).label, 'other');
 				assert.equal((await showHeader(signedOutHeader)).state, 'signed-out');
 				const beforeRefresh = nativeEvents.length;

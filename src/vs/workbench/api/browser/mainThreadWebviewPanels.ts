@@ -9,6 +9,7 @@ import { Disposable, DisposableMap } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
+import { ExtensionIdentifier } from '../../../platform/extensions/common/extensions.js';
 import { IStorageService } from '../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../platform/uriIdentity/common/uriIdentity.js';
 import { DiffEditorInput } from '../../common/editor/diffEditorInput.js';
@@ -157,11 +158,12 @@ export class MainThreadWebviewPanels extends Disposable implements extHostProtoc
 		initData: extHostProtocol.IWebviewInitData,
 		showOptions: extHostProtocol.WebviewPanelShowOptions,
 	): void {
-		const targetGroup = this.getTargetGroupFromShowOptions(showOptions);
-		const mainThreadShowOptions: IWebViewShowOptions = showOptions ? {
-			preserveFocus: !!showOptions.preserveFocus,
-			group: targetGroup
-		} : {};
+		// A captured record is placed against live editor identities, never an old column.
+		const recordLayoutId = viewType === 'becoder.ojConnect.record' && ExtensionIdentifier.equals(extensionData.id, 'becoder.oj-connect') && showOptions?.preserveFocus
+			? showOptions.recordLayoutId : undefined;
+		const mainThreadShowOptions: IWebViewShowOptions = recordLayoutId !== undefined
+			? { preserveFocus: true, recordLayoutId }
+			: { preserveFocus: !!showOptions.preserveFocus, group: this.getTargetGroupFromShowOptions(showOptions) };
 
 		const extension = reviveWebviewExtension(extensionData);
 		const origin = this.webviewOriginStore.getOrigin(viewType, extension.id);
@@ -176,6 +178,10 @@ export class MainThreadWebviewPanels extends Disposable implements extHostProtoc
 		}, this.webviewPanelViewType.fromExternal(viewType), initData.title, undefined, mainThreadShowOptions);
 
 		this.addWebviewInput(handle, webview, { serializeBuffersForPostMessage: initData.serializeBuffersForPostMessage });
+		if (recordLayoutId !== undefined) {
+			// Inactive opens do not emit an active/visible editor change.
+			this.updateWebviewViewStates(this._editorService.activeEditor);
+		}
 	}
 
 	public $disposeWebview(handle: extHostProtocol.WebviewHandle): void {

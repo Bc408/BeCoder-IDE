@@ -18,11 +18,16 @@ export class Panel implements vscode.Disposable {
 	readonly panel: vscode.WebviewPanel;
 	private readonly subscriptions: vscode.Disposable[] = [];
 	private closed = false;
-	constructor(context: vscode.ExtensionContext, readonly state: PanelState, action: (value: PanelAction) => Promise<void>, onClose: () => void, readingColumn: vscode.ViewColumn = vscode.ViewColumn.Beside) {
+	constructor(context: vscode.ExtensionContext, readonly state: PanelState, action: (value: PanelAction) => Promise<void>, onClose: () => void, readingColumn: vscode.ViewColumn = vscode.ViewColumn.Beside, recordLayoutId?: string) {
 		const resources = vscode.Uri.joinPath(context.extensionUri, 'dist');
 		const configuration = vscode.workspace.getConfiguration('becoder.ojConnect');
 		state.acmMode = configuration.get<boolean>('acmMode', false) === true;
-		this.panel = vscode.window.createWebviewPanel('becoder.ojConnect.' + state.kind, state.kind === 'problem' ? state.problem!.title : state.record ? '#' + state.record.id : state.sourceName, { viewColumn: readingColumn, preserveFocus: true }, { enableScripts: true, localResourceRoots: [resources] });
+		// This private option is only forwarded for our record view. Do not serialize
+		// the ticket into the webview state or resolve a stale column in the extension.
+		const showOptions = state.kind === 'record' && recordLayoutId !== undefined
+			? { viewColumn: vscode.ViewColumn.Active, preserveFocus: true, recordLayoutId }
+			: { viewColumn: readingColumn, preserveFocus: true };
+		this.panel = vscode.window.createWebviewPanel('becoder.ojConnect.' + state.kind, state.kind === 'problem' ? state.problem!.title : state.record ? '#' + state.record.id : state.sourceName, showOptions, { enableScripts: true, localResourceRoots: [resources] });
 		const webview = this.panel.webview, nonce = randomBytes(20).toString('hex');
 		const resource = (name: string) => webview.asWebviewUri(vscode.Uri.joinPath(resources, name));
 		webview.html = `<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: ${webview.cspSource}; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource}; script-src 'nonce-${nonce}' 'wasm-unsafe-eval'; connect-src ${webview.cspSource}; worker-src blob:;"><link rel="stylesheet" href="${resource('katex.min.css')}"><link rel="stylesheet" href="${resource('webview.css')}"></head><body><main id="app"></main><script nonce="${nonce}">window.__OJ_STATE__=${safeState(state)};</script><script nonce="${nonce}" src="${resource('webview.js')}"></script></body></html>`;

@@ -16,14 +16,15 @@ import { ServiceCollection } from '../../../../../platform/instantiation/common/
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { GroupDirection, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { IBrowserViewWorkbenchService } from '../../common/browserView.js';
-import { EditorCloseContext } from '../../../../common/editor.js';
+import { EditorCloseContext, GroupModelChangeKind } from '../../../../common/editor.js';
+import { openRecordWebview } from '../../../webviewPanel/browser/webviewWorkbenchService.js';
 import { registerBrowserGetLayout } from '../../electron-browser/features/browserProblemLayout.js';
 import '../../electron-browser/features/browserProblemFeature.js';
 
 const sourceUri = URI.file('C:/practice/problem.cpp');
 const url = 'https://atcoder.jp/contests/abc086/tasks/abc086_a';
 type Input = { resource: URI; url?: string; dirty?: string; onWillDispose?: Event<void>; isDisposed?: () => boolean; model?: { url: string; storageScope: string; loading: boolean; onWillNavigate: Event<void>; onDidNavigate: Event<void>; onDidChangeLoadingState: Event<{ loading: boolean }>; onDidClose: Event<void>; onWillDispose: Event<void> } };
-type OpenOptions = { pinned?: boolean; preserveFocus?: boolean; activation?: EditorActivation };
+type OpenOptions = { inactive?: boolean; pinned?: boolean; preserveFocus?: boolean; activation?: EditorActivation };
 type CloseEvent = { groupId: number; editor: Input; context: EditorCloseContext; index: number; sticky: boolean };
 
 interface Group {
@@ -32,6 +33,8 @@ interface Group {
 	activeEditor: Input | undefined;
 	readonly count: number;
 	readonly onWillDispose: Event<void>;
+	readonly onDidModelChange: Event<{ kind: GroupModelChangeKind }>;
+	openEditor(input: Input, options: OpenOptions): Promise<void>;
 	readonly onWillCloseEditor: Event<CloseEvent>;
 	contains(input: Input): boolean;
 	findEditors(resource: URI): Input[];
@@ -54,7 +57,10 @@ function fixture(store: Pick<DisposableStore, 'add'>) {
 	const known = new Map<string, Input>();
 	const parts: Part[] = [];
 	const closeEvents = new Map<Group, Emitter<CloseEvent>>();
-	let activeGroup: Group;
+	const activeChanged = store.add(new Emitter<void>());
+	const recordOpens: { group: Group; input: Input; options: OpenOptions }[] = [];
+	let activeGroup: Group, focusCalls = 0;
+	const activate = (group: Group) => { if (activeGroup !== group) { activeGroup = group; activeChanged.fire(); } };
 	const closeEditor = (group: Group, input: Input, context = EditorCloseContext.UNKNOWN) => {
 		const index = group.editors.indexOf(input);
 		closeEvents.get(group)!.fire({ groupId: group.id, editor: input, context, index, sticky: false });
@@ -63,11 +69,21 @@ function fixture(store: Pick<DisposableStore, 'add'>) {
 	};
 	function makeGroup(part: Part, editors: Input[]): Group {
 		const willClose = store.add(new Emitter<CloseEvent>());
+		const changed = store.add(new Emitter<{ kind: GroupModelChangeKind }>());
+		let selected: Input | undefined = editors[0];
 		const group: Group = {
-			id: nextId++, editors, activeEditor: editors[0], get count() { return editors.length; }, onWillDispose: Event.None, onWillCloseEditor: willClose.event,
+			get activeEditor() { return selected; },
+			set activeEditor(value) { if (selected !== value) { selected = value; changed.fire({ kind: GroupModelChangeKind.EDITOR_ACTIVE }); } },
+			onDidModelChange: changed.event,
+			openEditor: async (input, options) => {
+				recordOpens.push({ group, input, options });
+				if (!editors.length || !options.inactive) { group.activeEditor = input; }
+				editors.push(input);
+			},
+			id: nextId++, editors, get count() { return editors.length; }, onWillDispose: Event.None, onWillCloseEditor: willClose.event,
 			contains: (input: Input) => editors.some(editor => editor === input || editor.resource.toString() === input.resource.toString()),
 			findEditors: (resource: URI) => editors.filter(editor => editor.resource.toString() === resource.toString()).map(editor => Object.assign(editor, { onWillDispose: editor.onWillDispose ?? Event.None, isDisposed: editor.isDisposed ?? (() => false) })),
-			focus: () => { activeGroup = group; },
+			focus: () => { focusCalls++; activate(group); },
 			moveEditor: (input: Input, target: Group, options?: OpenOptions) => {
 				moves.push({ input, target, options });
 				if (failMove) { return false; }
@@ -96,6 +112,7 @@ function fixture(store: Pick<DisposableStore, 'add'>) {
 	const main = makePart();
 	activeGroup = makeGroup(main, []);
 	const groups = {
+		onDidChangeActiveGroup: activeChanged.event, onDidAddGroup: Event.None, onDidRemoveGroup: Event.None, onDidMoveGroup: Event.None,
 		get activeGroup(): Group { return activeGroup; },
 		get groups(): Group[] { return parts.flatMap(part => part.groups); },
 		getGroup: (id: number): Group | undefined => groups.groups.find(group => group.id === id),
@@ -121,16 +138,122 @@ function fixture(store: Pick<DisposableStore, 'add'>) {
 			const input = { resource: URI.parse('vscode-browser://' + id), url: state.url }; known.set(id, input); return input;
 		}
 	};
-	const run = async (suffix: string, request: unknown) => {
+	const run = async <T = { sourceColumn: number; readingColumn: number }>(suffix: string, request: unknown) => {
 		const command = CommandsRegistry.getCommand('_becoder.ojConnect.' + suffix);
 		assert.ok(command, 'Native OJ presentation command is available');
 		const services = new ServiceCollection([IEditorGroupsService, groups as never], [IEditorService, editors as never], [IBrowserViewWorkbenchService, browsers as never]);
 		const instantiation = new InstantiationService(services, true);
-		try { return await instantiation.invokeFunction(accessor => command.handler(accessor, request) as unknown as Promise<{ sourceColumn: number; readingColumn: number }>); }
+		try { return await instantiation.invokeFunction(accessor => command.handler(accessor, request) as unknown as Promise<T>); }
 		finally { instantiation.dispose(); }
 	};
-	return { main, groups, browsers, known, opens, moves, run, makePart, closeEditor, add: (part: Part, inputs: Input[]) => makeGroup(part, inputs), activate: (group: Group) => { activeGroup = group; }, failMove: () => { failMove = true; }, setAfterOpen: (value: typeof afterOpen) => { afterOpen = value; } };
+	const capture = (statementOnLeft = false) => run<string>('captureRecordLayout', { sourceUri: sourceUri.toString(), statementOnLeft });
+	const openRecord = (id: string) => {
+		const input = { resource: URI.parse('webview://receipt/' + recordOpens.length) };
+		openRecordWebview(groups as never, id, input as never);
+		const opened = recordOpens.at(-1)!;
+		assert.strictEqual(opened.input, input);
+		assert.strictEqual(opened.options.pinned, true);
+		assert.strictEqual(opened.options.preserveFocus, true);
+		assert.strictEqual(opened.options.activation, EditorActivation.PRESERVE);
+		assert.strictEqual(focusCalls, 0);
+		assert.deepStrictEqual(opens, [], 'no source editor was opened');
+		assert.deepStrictEqual(moves, []);
+		return opened;
+	};
+	return { main, groups, browsers, known, opens, moves, run, makePart, closeEditor, capture, openRecord, add: (part: Part, inputs: Input[]) => makeGroup(part, inputs), activate, failMove: () => { failMove = true; }, setAfterOpen: (value: typeof afterOpen) => { afterOpen = value; } };
 }
+
+suite('OJ asynchronous record layout', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const original = () => ({ resource: sourceUri, dirty: 'unchanged' });
+	const other = () => ({ resource: URI.file('C:/practice/other.cpp') });
+	for (const statementOnLeft of [false, true]) {
+		test(`unchanged source creates the reading side only at panel insertion, left=${statementOnLeft}`, async () => {
+			const f = fixture(store), source = f.groups.activeGroup, input = original();
+			source.editors.push(input); source.activeEditor = input;
+			const id = await f.capture(statementOnLeft);
+			assert.strictEqual(f.main.groups.length, 1);
+			const opened = f.openRecord(id);
+			assert.strictEqual(f.groups.activeGroup, source);
+			assert.strictEqual(source.activeEditor, input);
+			assert.strictEqual(opened.group, f.main.groups[statementOnLeft ? 0 : 1]);
+			assert.strictEqual(opened.group.activeEditor, opened.input);
+			assert.strictEqual(opened.options.inactive, false);
+			const next = f.openRecord(await f.capture(statementOnLeft));
+			assert.strictEqual(next.group, opened.group);
+			assert.deepStrictEqual(next.group.editors, [opened.input, next.input]);
+			assert.strictEqual(next.group.activeEditor, next.input);
+		});
+	}
+	for (const change of ['source', 'source-back', 'reading', 'reading-back', 'focus', 'focus-back', 'closed-source', 'closed-reading', 'replaced-reading'] as const) {
+		test(`a late receipt after ${change} is pinned in the background without restoring a source or split`, async () => {
+			const f = fixture(store), source = f.groups.activeGroup, input = original(), newer = other();
+			source.editors.push(input, newer); source.activeEditor = input;
+			const page = { resource: URI.parse('webview://statement') }, reading = f.add(f.main, [page, other()]);
+			const id = await f.capture();
+			if (change === 'source' || change === 'source-back') { source.activeEditor = newer; if (change === 'source-back') { source.activeEditor = input; } }
+			if (change === 'reading' || change === 'reading-back') { reading.activeEditor = reading.editors[1]; if (change === 'reading-back') { reading.activeEditor = page; } }
+			if (change === 'focus' || change === 'focus-back') { f.activate(reading); if (change === 'focus-back') { f.activate(source); } }
+			if (change === 'closed-source') { f.closeEditor(source, input); }
+			if (change === 'closed-reading' || change === 'replaced-reading') { f.main.removeGroup(reading); }
+			if (change === 'replaced-reading') { f.add(f.main, [other()]); }
+			const active = f.groups.activeGroup, before = f.main.groups.map(group => group.activeEditor);
+			const opened = f.openRecord(id);
+			assert.strictEqual(opened.options.inactive, true);
+			assert.strictEqual(opened.group, f.main.groups.includes(reading) ? reading : source);
+			assert.strictEqual(f.groups.activeGroup, active);
+			assert.deepStrictEqual(f.main.groups.map(group => group.activeEditor), before);
+			assert.strictEqual(input.dirty, 'unchanged');
+		});
+	}
+	test('a switched single group, released ticket and superseded ticket cannot select a result', async () => {
+		const f = fixture(store), source = f.groups.activeGroup, input = original(), newer = other();
+		source.editors.push(input, newer); source.activeEditor = input;
+		const id = await f.capture(); source.activeEditor = newer;
+		assert.strictEqual(f.openRecord(id).options.inactive, true);
+		assert.strictEqual(f.main.groups.length, 1); assert.strictEqual(source.activeEditor, newer);
+		source.activeEditor = input;
+		const old = await f.capture(), latest = await f.capture();
+		assert.strictEqual(f.openRecord(old).options.inactive, true);
+		await f.run('releaseRecordLayout', latest);
+		assert.strictEqual(f.openRecord(latest).options.inactive, true);
+		assert.strictEqual(f.openRecord('').options.inactive, true);
+		assert.strictEqual(f.main.groups.length, 1); assert.strictEqual(source.activeEditor, input);
+	});
+	test('emptying the reading group while waiting does not make the receipt its first active editor', async () => {
+		const f = fixture(store), source = f.groups.activeGroup, input = original(), page = other();
+		source.editors.push(input); source.activeEditor = input;
+		const reading = f.add(f.main, [page]), id = await f.capture();
+		f.closeEditor(reading, page);
+		const opened = f.openRecord(id);
+		assert.strictEqual(opened.group, source); assert.strictEqual(opened.options.inactive, true);
+		assert.strictEqual(source.activeEditor, input); assert.strictEqual(reading.count, 0);
+	});
+	test('a failed split keeps the receipt behind the active source', async () => {
+		const f = fixture(store), source = f.groups.activeGroup, input = original();
+		source.editors.push(input); source.activeEditor = input;
+		f.main.addGroup = () => { throw new Error('cannot split'); };
+		const opened = f.openRecord(await f.capture());
+		assert.strictEqual(opened.options.inactive, true);
+		assert.strictEqual(opened.group, source); assert.strictEqual(source.activeEditor, input);
+	});
+	test('a statement-originated submission does not displace the focused statement while locating its source', async () => {
+		const f = fixture(store), page = { resource: URI.parse('webview://statement') }, reading = f.add(f.main, [page]);
+		f.activate(reading);
+		const opened = f.openRecord(await f.run<string>('captureRecordLayout', { statementOnLeft: false }));
+		assert.strictEqual(opened.options.inactive, true); assert.strictEqual(opened.group, reading);
+		assert.strictEqual(reading.activeEditor, page);
+	});
+	test('navigation in the same browser input invalidates foreground placement', async () => {
+		const f = fixture(store), source = f.groups.activeGroup, input = original(), navigation = store.add(new Emitter<void>());
+		source.editors.push(input); source.activeEditor = input;
+		const browser = { resource: URI.parse('vscode-browser://statement'), url, model: { url, loading: false, storageScope: 'global', onWillNavigate: navigation.event, onDidNavigate: Event.None, onDidChangeLoadingState: Event.None, onDidClose: Event.None, onWillDispose: Event.None } };
+		const reading = f.add(f.main, [browser]); f.known.set('statement', browser);
+		const id = await f.capture(); navigation.fire();
+		assert.strictEqual(f.openRecord(id).options.inactive, true);
+		assert.strictEqual(reading.activeEditor, browser);
+	});
+});
 
 suite('OJ source and reading layout', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();

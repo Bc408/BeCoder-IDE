@@ -5,7 +5,7 @@
 
 import type { ICodeforcesPrepared, ICodeforcesSourcePayload } from 'becoder-oj-connect';
 import { type ProblemRef, type ProblemDocument, type RecordRef, type RecordSnapshot, type LoginSummary, type SubmissionOutcome, validateProblemRef, validateRecord, validateRecordRef } from '../../domain';
-import type { OjAdapter, SubmissionSession } from '../adapter';
+import type { LoginRefreshResult, OjAdapter, SubmissionSession } from '../adapter';
 import { prepareSubmissionSession } from '../submissionSession';
 import { codeforcesProblem } from './task';
 
@@ -17,6 +17,7 @@ export interface CodeforcesHost {
 	release(handle: string): Promise<void>;
 	readProblem(problem: ProblemRef, signal?: AbortSignal): Promise<ProblemDocument>;
 	loginSummary(): Promise<LoginSummary>;
+	refreshLogin?(signal: AbortSignal): Promise<LoginRefreshResult>;
 	readRecord(record: RecordRef): Promise<RecordSnapshot>;
 	cancelRecord?(record: RecordRef): Promise<void>;
 	reconcile(attemptId: string): Promise<SubmissionOutcome>;
@@ -30,6 +31,13 @@ export class CodeforcesAdapter implements OjAdapter {
 	fileName(problem: ProblemRef): string { this.problem(problem); return problem.nativeId.replace('/', '_').toLowerCase() + '.cpp'; }
 	async readProblem(problem: ProblemRef, signal: AbortSignal): Promise<ProblemDocument> { signal.throwIfAborted(); this.problem(problem); const document = await this.host.readProblem(problem, signal); signal.throwIfAborted(); return document; }
 	async loginSummary(signal: AbortSignal): Promise<LoginSummary> { signal.throwIfAborted(); return this.host.loginSummary(); }
+	async refreshLogin(signal: AbortSignal): Promise<LoginRefreshResult> {
+		signal.throwIfAborted();
+		if (!this.host.refreshLogin) { return { site: this.site, state: 'unknown' }; }
+		const result = await this.host.refreshLogin(signal);
+		signal.throwIfAborted();
+		return result;
+	}
 	async readRecord(record: RecordRef, signal: AbortSignal): Promise<RecordSnapshot> {
 		signal.throwIfAborted(); this.problem(record.problem); validateRecordRef(record);
 		const cancel = () => { void this.host.cancelRecord?.(record).catch(() => undefined); };

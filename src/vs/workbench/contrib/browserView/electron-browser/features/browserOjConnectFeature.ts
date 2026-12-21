@@ -220,7 +220,7 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 		};
 		if (browsers.onDidChangeBrowserViews) { this._register(browsers.onDidChangeBrowserViews(watchBrowsers)); }
 		watchBrowsers();
-		const openPage = async (url: string, signal?: AbortSignal, scope?: BrowserViewStorageScope, mode: 'reuse' | 'fresh' | 'task' = 'reuse', waitForLoad = true): Promise<BrowserEditorInput> => {
+		const openPage = async (url: string, signal?: AbortSignal, scope?: BrowserViewStorageScope, mode: 'reuse' | 'fresh' | 'task' | 'account' = 'reuse', waitForLoad = true): Promise<BrowserEditorInput> => {
 			const epoch = lifecycleEpoch;
 			if (!active()) { throw new Error('oj-connect-extension-unavailable'); }
 			if (scope !== undefined && await browsers.resolveStorageScope() !== scope) { throw new Error('oj-connect-session-scope-changed'); }
@@ -238,7 +238,7 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 				signal?.throwIfAborted();
 				// Ephemeral tabs have intentionally isolated sessions. Never silently open a fresh account.
 				if (preferred?.model && !preferred.isDisposed() && preferred.model.storageScope === BrowserViewStorageScope.Ephemeral) { throw new Error('Open the target problem in the existing temporary browser session first.'); }
-				input = browsers.getOrCreateLazy(generateUuid(), mode === 'task' ? { url, isTaskOnly: true } : { url }); ownedInputs.add(input);
+				input = browsers.getOrCreateLazy(generateUuid(), mode === 'task' || mode === 'account' ? { url, isTaskOnly: true } : { url }); ownedInputs.add(input);
 				if (scope !== undefined) { openingScopes.set(input, scope); }
 			}
 			openingInputs.set(input, (openingInputs.get(input) ?? 0) + 1);
@@ -256,7 +256,10 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 					if (input.model && (!waitForLoad || !input.model.loading && originOf(input.model.url) === origin)) {
 						if (input.model.storageScope === BrowserViewStorageScope.Ephemeral) { throw new Error('OJ Connect requires a persistent browser session.'); }
 						if (scope !== undefined && input.model.storageScope !== scope) { throw new Error('oj-connect-session-scope-changed'); }
-						await watchSession(input.model); assertLifecycle(epoch); signal?.throwIfAborted();
+						// A one-shot login check is not an ordinary tab. Its header is read directly,
+						// never published as the latest user page or as an account-change event.
+						if (mode !== 'account') { await watchSession(input.model); }
+						assertLifecycle(epoch); signal?.throwIfAborted();
 						if (mode === 'reuse') { siteViews.set(origin, input); }
 						retain(input.model.id); return input;
 					}
@@ -314,6 +317,54 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 			const currentScope = await browsers.resolveStorageScope(); assertLifecycle(epoch); if (!active() || currentScope !== scope) { throw new Error('oj-connect-session-scope-changed'); }
 			return document;
 		};
+		let accountCheck: { requestId: string; controller: AbortController } | undefined;
+		let verificationScope: BrowserViewStorageScope | undefined;
+		const stopAccountCheck = () => {
+			verificationScope = undefined;
+			accountCheck?.controller.abort();
+			accountCheck = undefined;
+		};
+		if (browsers.onDidChangeStorageScope) { this._register(browsers.onDidChangeStorageScope(stopAccountCheck)); }
+		this._register(toDisposable(stopAccountCheck));
+		const refreshCodeforcesLogin = async (requestId: string) => {
+			if (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{1,100}$/.test(requestId)) { throw new Error('oj-login-request-id'); }
+			if (accountCheck) { throw new Error('oj-login-request-busy'); }
+			const controller = new AbortController(), signal = controller.signal;
+			accountCheck = { requestId, controller };
+			const current = () => {
+				signal.throwIfAborted();
+				if (!active()) { throw new Error('oj-connect-stopped'); }
+			};
+			try {
+				current(); const scope = await browsers.resolveStorageScope(); current();
+				const sessionId = await service.openCodeforcesSession(owner, scope); current();
+				const summary = await service.readOjLogin(sessionId, owner, 'codeforces', requestId, true); current();
+				if (await browsers.resolveStorageScope() !== scope) { throw new Error('oj-connect-session-scope-changed'); }
+				current();
+				if (summary.state !== 'unknown' || !summary.needsVerification) {
+					if (summary.state !== 'unknown') { verificationScope = undefined; }
+					return summary;
+				}
+				// Only manual refresh can initiate this bounded, non-interactive homepage visit.
+				const timer = setTimeout(() => controller.abort(), 20000);
+				try {
+					const input = await openPage('https://codeforces.com/', signal, scope, 'account', false);
+					const viewId = input.model!.id;
+					const close = () => {
+						if (ownedInputs.delete(input) && !input.isDisposed()) { input.dispose(); }
+					};
+					signal.addEventListener('abort', close, { once: true });
+					try {
+						current();
+						const result = await service.readCodeforcesLoginPage(viewId, owner, sessionId); current();
+						if (await browsers.resolveStorageScope() !== scope) { throw new Error('oj-connect-session-scope-changed'); }
+						current();
+						verificationScope = result.needsVerification ? scope : undefined;
+						return result;
+					} finally { signal.removeEventListener('abort', close); release({ viewId }); }
+				} finally { clearTimeout(timer); }
+			} finally { if (accountCheck?.controller === controller) { accountCheck = undefined; } }
+		};
 		const loginSummary = async (site: 'luogu' | 'atcoder' | 'nowcoder' | 'codeforces' | 'lanqiao', requestId = generateUuid()): Promise<LoginSummary> => {
 			if (site === 'lanqiao') {
 				if (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{1,100}$/.test(requestId)) { throw new Error('oj-login-request-id'); }
@@ -330,7 +381,11 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 					return result;
 				} finally { if (lanqiaoLoginReads.get(requestId) === read) { lanqiaoLoginReads.delete(requestId); } }
 			}
-			if (site === 'codeforces') { return service.readOjLogin(await codeforcesSessionId(), owner, site); }
+			if (site === 'codeforces') {
+				const summary = await service.readOjLogin(await codeforcesSessionId(), owner, site);
+				if (summary.state !== 'unknown') { verificationScope = undefined; }
+				return summary;
+			}
 			if (site === 'nowcoder') { return service.readOjLogin(await nowcoderSessionId(), owner, site); }
 			if (site === 'luogu') { return service.readOjLogin(await luoguSessionId(), owner, site); }
 			try { return await service.readAtCoderLogin(owner, await browsers.resolveStorageScope()); }
@@ -615,7 +670,7 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 		this.nowcoderBridge = createNowcoderBridge();
 		this.bridge = createBridge();
 		const closeBackground = () => { for (const input of ownedInputs) { if (!editors.editors.includes(input)) { input.dispose(); } } ownedInputs.clear(); };
-		const reset = () => { lifecycleEpoch++; preparationEpoch++; resetLanqiao(); stopRecords(); recordScopes.clear(); luoguSessions.clear(); nowcoderSessions.clear(); codeforcesSessions.clear(); attemptScopes.clear(); finishedRecords.clear(); busyViews.clear(); const previous = this.bridge, luogu = this.luoguBridge, nowcoder = this.nowcoderBridge, codeforces = this.codeforcesBridge; this.bridge = createBridge(); this.luoguBridge = createLuoguBridge(); this.nowcoderBridge = createNowcoderBridge(); this.codeforcesBridge = createCodeforcesBridge(); void codeforces.dispose(); void nowcoder.dispose(); void previous.dispose(); void luogu.dispose(); void service.cancelOjOperations(owner).catch(() => undefined); closeBackground(); };
+		const reset = () => { lifecycleEpoch++; stopAccountCheck(); preparationEpoch++; resetLanqiao(); stopRecords(); recordScopes.clear(); luoguSessions.clear(); nowcoderSessions.clear(); codeforcesSessions.clear(); attemptScopes.clear(); finishedRecords.clear(); busyViews.clear(); const previous = this.bridge, luogu = this.luoguBridge, nowcoder = this.nowcoderBridge, codeforces = this.codeforcesBridge; this.bridge = createBridge(); this.luoguBridge = createLuoguBridge(); this.nowcoderBridge = createNowcoderBridge(); this.codeforcesBridge = createCodeforcesBridge(); void codeforces.dispose(); void nowcoder.dispose(); void previous.dispose(); void luogu.dispose(); void service.cancelOjOperations(owner).catch(() => undefined); closeBackground(); };
 		this._register(extensions.onWillStop(reset));
 		this._register(extensions.onDidChangeExtensions(event => { if (event.removed.some(item => item.identifier.value.toLowerCase() === 'becoder.oj-connect')) { reset(); } }));
 		this._register(extensions.onDidChangeExtensionsStatus(ids => {
@@ -750,6 +805,18 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 		this._register(CommandsRegistry.registerCommand(codeforcesPrefix + 'readRecord', (_accessor, record: RecordRef) => this.codeforcesBridge.readRecord(record)));
 		this._register(CommandsRegistry.registerCommand(codeforcesPrefix + 'reconcile', (_accessor, attemptId: string) => this.codeforcesBridge.reconcile(attemptId)));
 		this._register(CommandsRegistry.registerCommand(codeforcesPrefix + 'readProblem', (_accessor, problem: ProblemRef, requestId?: string) => readProblem(problem, 'codeforces', requestId)));
+		this._register(CommandsRegistry.registerCommand(codeforcesPrefix + 'refreshLogin', (_accessor, requestId: string) => refreshCodeforcesLogin(requestId)));
+		this._register(CommandsRegistry.registerCommand(codeforcesPrefix + 'cancelLoginRefresh', (_accessor, requestId: string) => {
+			if (accountCheck && requestId === accountCheck.requestId) { stopAccountCheck(); }
+		}));
+		this._register(CommandsRegistry.registerCommand(codeforcesPrefix + 'verifyLogin', async () => {
+			const scope = verificationScope;
+			if (scope === undefined || !active()) { return; }
+			verificationScope = undefined;
+			const input = await openPage('https://codeforces.com/', undefined, scope, 'fresh', false);
+			const viewId = input.model!.id;
+			try { await reveal(input); } finally { release({ viewId }); }
+		}));
 		this._register(CommandsRegistry.registerCommand(codeforcesPrefix + 'loginSummary', () => loginSummary('codeforces')));
 		this._register(CommandsRegistry.registerCommand('_becoder.ojConnect.atcoder.readProblem', (_accessor, problem: ProblemRef, requestId?: string) => readProblem(problem, 'atcoder', requestId)));
 		this._register(CommandsRegistry.registerCommand('_becoder.ojConnect.atcoder.cancelStatementRead', (_accessor, requestId: string) => service.cancelOjStatementRead(owner, requestId)));

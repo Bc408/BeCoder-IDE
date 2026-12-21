@@ -72,7 +72,7 @@ pre.markdown-code .copyButton [data-copied='true'] {
 .statement-translation-count { padding-left: 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .statement-translation-actions { display: flex; flex-shrink: 0; flex-wrap: wrap; gap: 8px; }
 @media (max-width: 480px) {
-	.statement-translation-progress { display: grid; grid-template-columns: 16px minmax(0, 1fr); row-gap: 8px; align-items: start; }
+	.statement-translation-progress { display: grid; grid-template-columns: max-content minmax(0, 1fr); row-gap: 8px; align-items: start; }
 	.statement-translation-indicator { padding-top: 2px; }
 	.statement-translation-actions { grid-column: 2; justify-self: start; min-width: 0; }
 }

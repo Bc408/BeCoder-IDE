@@ -12,7 +12,7 @@ import { OperationError } from './operationError';
 import { defaultLanguage, type OjPreferences } from './preferences';
 import { resolveCompiler } from './compilerCatalogue';
 import type { IBeaconCollectionScope } from 'becoder-beacon';
-import { readPresentation, type ImportPresentation } from './presentation';
+import { readRecordPresentation, type RecordPresentation } from './presentation';
 
 export interface SubmissionHost {
 	readonly adapters: readonly OjAdapter[];
@@ -23,9 +23,9 @@ export interface SubmissionHost {
 	onLanguages?(problem: ProblemRef, options: readonly LanguageOption[]): void;
 	confirmDraft(fileName: string): Promise<boolean>;
 	runWithProgress<T>(fileName: string, operation: (progress: (value: SubmissionProgress) => void) => Promise<T>): Promise<T>;
-	openRecord(record: RecordRef, sourceUri: string, scope?: IBeaconCollectionScope, attemptId?: string, presentation?: ImportPresentation, initial?: RecordSnapshot): Promise<void>;
+	openRecord(record: RecordRef, sourceUri: string, scope?: IBeaconCollectionScope, attemptId?: string, presentation?: RecordPresentation, initial?: RecordSnapshot): Promise<void>;
 	/** Returning false from finish means the preview owns presentation; do not reopen it later. */
-	beginEvaluation?(value: SubmissionEvaluation, sourceUri: string, scope?: IBeaconCollectionScope, presentation?: ImportPresentation): { update(value: SubmissionEvaluation): void; finish(outcome?: SubmissionOutcome): boolean | void };
+	beginEvaluation?(value: SubmissionEvaluation, sourceUri: string, scope?: IBeaconCollectionScope, presentation?: RecordPresentation): { update(value: SubmissionEvaluation): void; finish(outcome?: SubmissionOutcome): boolean | void };
 	onRecord?(record: RecordSnapshot, sourceUri: string, scope: IBeaconCollectionScope | undefined, attemptId: string): void | PromiseLike<void>;
 }
 interface Request { controller: AbortController; session?: SubmissionSession; cancellation?: Promise<void>; cleanup?: Promise<void> }
@@ -56,10 +56,10 @@ export class SubmissionController {
 		if (this.disposed) { throw new OperationError('prepare', 'not-sent', 'OJ Connect is stopped.'); }
 		if (this.active) { throw new OperationError('prepare', 'not-sent', 'A submission is already in progress.'); }
 	}
-	async submit(input: ISourceSnapshot, explicitProblem?: ProblemRef, scope?: IBeaconCollectionScope, suppliedPresentation?: ImportPresentation, onProblemResolved?: (problem: ProblemRef) => void, verifyBeforeSend?: (problem: ProblemRef) => Promise<void>): Promise<SubmissionOutcome | undefined> {
+	async submit(input: ISourceSnapshot, explicitProblem?: ProblemRef, scope?: IBeaconCollectionScope, suppliedPresentation?: RecordPresentation, onProblemResolved?: (problem: ProblemRef) => void, verifyBeforeSend?: (problem: ProblemRef) => Promise<void>): Promise<SubmissionOutcome | undefined> {
 		this.assertAvailable();
 		const snapshot = Object.freeze({ ...input, source: input.source.replace(/\r\n/g, '\n') });
-		const presentation = suppliedPresentation === undefined ? undefined : readPresentation(suppliedPresentation);
+		const presentation = suppliedPresentation === undefined ? undefined : readRecordPresentation(suppliedPresentation);
 		if (!['c', 'cpp'].includes(snapshot.family) || !snapshot.source.trim() || !Number.isSafeInteger(snapshot.version)) { throw new OperationError('prepare', 'not-sent', 'Select a nonempty C/C++ source document.'); }
 		const filePath = fileURLToPath(snapshot.uri);
 		const request: Request = { controller: new AbortController() };

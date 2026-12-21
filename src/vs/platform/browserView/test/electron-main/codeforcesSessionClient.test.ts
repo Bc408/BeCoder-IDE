@@ -69,6 +69,26 @@ suite('Codeforces Session ownership and confirmation', () => {
 		assert.ok(traces.some(t => t.event === 'parse-failed' && t.reason === 'codeforces-account-unknown'));
 		assert.doesNotMatch(JSON.stringify(traces), /private|secret|fixture|second/);
 	});
+	test('only an explicit website challenge allows a manual check to request a browser visit', async () => {
+		const responses = [
+			new Response('denied', { status: 403 }),
+			new Response('checking', { status: 403, headers: { 'cf-mitigated': 'challenge' } }),
+			new Response('<title>Just a moment...</title>'),
+			new Response('malformed'),
+			new Response(cfHeader)
+		];
+		const client = new CodeforcesSessionClient({
+			onSessionChange: () => ({ dispose() { } }), getSigningCookie: async () => undefined,
+			fetch: async () => responses.shift()!, post: async () => assert.fail('no submission')
+		});
+		clients.push(client);
+		const unknown = { site: 'codeforces', state: 'unknown' };
+		assert.deepStrictEqual(await client.login(signal(), true), unknown);
+		assert.deepStrictEqual(await client.login(signal(), true), { ...unknown, needsVerification: true });
+		assert.deepStrictEqual(await client.login(signal(), true), { ...unknown, needsVerification: true });
+		assert.deepStrictEqual(await client.login(signal(), true), unknown);
+		assert.strictEqual((await client.login(signal(), true)).label, 'fixture');
+	});
 	test('a new client with the same account cannot restore old preparation or attempt permits', async () => {
 		const old = fixture(), prepared = await old.client.prepare(cfProblem, signal());
 		const result = await old.client.submit(cfProblem, payload, prepared.ownerKey, 'old-process', signal());

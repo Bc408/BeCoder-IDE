@@ -135,13 +135,16 @@ export class CodeforcesSessionClient {
 		this.observe(owner);
 		return owner;
 	}
-	async login(signal: AbortSignal): Promise<LoginSummary> {
+	async login(signal: AbortSignal, manual = false): Promise<LoginSummary & { readonly needsVerification?: true }> {
 		try {
 			if (!this.accountRead) { const controller = new AbortController(); const pending = this.account(controller.signal); this.accountRead = pending; void pending.finally(() => { if (this.accountRead === pending) { this.accountRead = undefined; } }).catch(() => undefined); }
 			const owner = await cancellable(this.accountRead, signal); signal.throwIfAborted();
 			return owner ? { site: 'codeforces', state: 'signed-in', label: owner, profileUrl: codeforcesOrigin + '/profile/' + owner } : { site: 'codeforces', state: 'signed-out' };
-		} catch {
+		} catch (error) {
 			signal.throwIfAborted();
+			if (manual && error instanceof Error && error.message === 'codeforces-browser-verification-required') {
+				return { site: 'codeforces', state: 'unknown', needsVerification: true };
+			}
 			return { site: 'codeforces', state: 'unknown' };
 		}
 	}

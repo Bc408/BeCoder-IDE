@@ -6,6 +6,16 @@
 export interface ImportPresentation { readonly readingGroupId?: number; readonly statementOnLeft?: boolean; readonly browserGetRequestId?: string }
 export interface SourceLayout { readonly sourceColumn: number; readonly readingColumn: number }
 
+/** Only asynchronous records carry a native, single-use placement. An empty
+ * ticket means background-only, never a fallback to the active navigation path. */
+export interface RecordPresentation extends ImportPresentation { readonly recordLayout?: Promise<string> }
+
+export function readRecordPresentation(input: RecordPresentation): RecordPresentation {
+	if (!input?.recordLayout) { return readPresentation(input); }
+	const { recordLayout, ...preferences } = input;
+	return Object.freeze({ ...readPresentation(preferences), recordLayout });
+}
+
 /** Keep one explicit action's browser origin and preference independent of later navigation. */
 export function readPresentation(input?: unknown): ImportPresentation {
 	if (input === undefined) { return {}; }

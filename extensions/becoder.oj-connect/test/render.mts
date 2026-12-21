@@ -11,6 +11,8 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { loginContent } = require('../out/views/loginContent.js');
+const { mergeLoginRow } = require('../out/views/loginModel.js');
+const accountConfirmedAt = new Date(2026, 0, 2, 15, 4, 5).getTime();
 const { defaultLanguage } = require('../out/preferences.js');
 const { compilerCatalogue } = require('../out/compilerCatalogue.js');
 const { renderMarkdownTree, renderHtmlTree } = require('../out/markdown.js');
@@ -50,10 +52,23 @@ const server = createServer(async (req, res) => {
 			const checkState = query.get('check'), retained = query.get('account') === 'retained';
 			const text = value => english ? value : translations[value] ?? value;
 			const names = { luogu: '洛谷', atcoder: 'AtCoder', nowcoder: '牛客', codeforces: 'Codeforces', lanqiao: '蓝桥' };
-			const rows = Object.keys(names).map(site => ({ site, checkState: checkState ?? 'complete', label: retained && site === 'luogu' ? query.has('long') ? 'fixture-user-with-a-long-account-name-0123456789' : 'fixture-user' : undefined, state: retained && site === 'luogu' ? 'signed-in' : checkState ? 'unknown' : site === 'luogu' ? 'signed-in' : site === 'lanqiao' ? 'unavailable' : site === 'codeforces' ? 'unknown' : 'signed-out' }));
+			const rows = Object.keys(names).map(site => {
+				if (retained) {
+					const account = { site, state: 'signed-in', checkState: 'complete', lastConfirmedAt: accountConfirmedAt, label: query.has('long') ? 'fixture-user-with-a-long-account-name-0123456789' : 'fixture-user' };
+					return checkState === 'failed' ? mergeLoginRow(account, { site, state: 'unknown', checkState }) : { ...account, checkState };
+				}
+				return { site, checkState: checkState ?? 'complete', state: checkState ? 'unknown' : site === 'luogu' ? 'signed-in' : site === 'lanqiao' ? 'unavailable' : site === 'codeforces' ? 'unknown' : 'signed-out' };
+			});
 			const icons = Object.fromEntries(Object.keys(names).map(site => [site, '/' + site + (site === 'luogu' || site === 'codeforces' ? '.svg' : '.png')]));
 			res.setHeader('Content-Type', 'text/html; charset=utf-8');
-			res.end(loginContent(rows, names, { 'signed-in': text('Signed in'), 'signed-out': text('Signed out'), unknown: text('Not checked'), unavailable: text('Not connected yet') }, icons, '\'self\'', 'fixture', { enabled: false, label: text('ACM Mode') }, { enabled: true, label: text('Create Subfolders for Contests') }, { enabled: false, label: text('Show Statement on the Left') }, { idle: '', checking: text('Checking…'), complete: '', failed: text('Temporarily unable to confirm') }, { label: text('Unconfirmed'), detail: text('Last confirmed identity. This check could not confirm the account. Refresh to retry.') }).replace('<style nonce="fixture">', '<style nonce="fixture">:root { --vscode-font-size:13px; --vscode-font-family:Segoe UI,sans-serif; }').replace('<script nonce="fixture">', '<script nonce="fixture">window.__messages=[];window.acquireVsCodeApi=()=>({postMessage:m=>window.__messages.push(m)});'));
+			const theme = `:root { --vscode-font-size:13px; --vscode-font-family:Segoe UI,sans-serif; --vscode-sideBar-background:#fff; --vscode-foreground:#222; --vscode-textLink-foreground:#005fb8; --vscode-descriptionForeground:#555; }
+				body { background:var(--vscode-sideBar-background); }
+				@media (prefers-color-scheme: dark) { :root { --vscode-sideBar-background:#1e1e1e; --vscode-foreground:#ddd; --vscode-textLink-foreground:#4daafc; --vscode-descriptionForeground:#aaa; } }`;
+			const html = loginContent(rows, names, { 'signed-in': text('Signed in'), 'signed-out': text('Signed out'), unknown: text('Not checked'), unavailable: text('Not connected yet') }, icons, '\'self\'', 'fixture',
+				{ enabled: false, label: text('ACM Mode') }, { enabled: true, label: text('Create Subfolders for Contests') }, { enabled: false, label: text('Show Statement on the Left') },
+				{ idle: '', checking: text('Checking…'), complete: '', failed: text('Temporarily unable to confirm') },
+				{ lastConfirmed: text('Last confirmed:'), detail: text('Showing the last confirmed account. Could not verify it this time.') });
+			res.end(html.replace('<style nonce="fixture">', '<style nonce="fixture">' + theme).replace('<script nonce="fixture">', '<script nonce="fixture">window.__messages=[];window.acquireVsCodeApi=()=>({postMessage:m=>window.__messages.push(m)});'));
 		} else if (/^\/((luogu|codeforces)\.svg|(atcoder|nowcoder|lanqiao)\.png)$/.test(req.url)) {
 			res.setHeader('Content-Type', req.url.endsWith('.svg') ? 'image/svg+xml' : 'image/png');
 			res.end(await readFile(path.resolve('resources', req.url.slice(1))));
@@ -162,18 +177,25 @@ try {
 			await picker.focus(); await picker.press(sourceLocale === 'en' ? 'ArrowUp' : 'ArrowDown'); await picker.press('Enter');
 			assert.deepStrictEqual(await page.evaluate(() => window.__messages.filter(value => value.data?.action === 'selectLocale').map(value => value.data)), [{ action: 'selectLocale', locale: target }]);
 			state.translation = { target, completed: 1, total: 2 }; await updateAcmState();
-			await page.locator('.statement-translation-progress .spinner').waitFor();
+			const spinner = page.locator('.statement-translation-progress .spinner');
+			await spinner.waitFor();
 			assert.equal(await page.locator('.statement-translation-copy strong').textContent(), target === 'en' ? 'Translating to English…' : '正在翻译为中文…');
 			assert.equal(await page.locator('.statement-translation-progress').getAttribute('lang'), target);
 			assert.equal(await page.locator('.problem-action-cph').getAttribute('title'), sourceLabels.importCph, 'only progress adopts the pending language');
-			assert.equal(await page.locator('.statement-translation-progress .spinner').count(), 1, 'translation activity has a visible compact indicator');
+			assert.equal(await spinner.count(), 1, 'translation activity has a visible compact indicator');
+			// Measure the untransformed border box: a rotating ellipse can have a square bounding rect.
+			const diameter = await spinner.evaluate(element => element.offsetHeight);
+			for (const width of [481, 480, 360]) {
+				await page.setViewportSize({ width, height: 820 });
+				assert.deepEqual(await spinner.evaluate(element => [element.offsetWidth, element.offsetHeight]), [diameter, diameter], `translation indicator stays round at ${width}px`);
+			}
 			for (const [phase, label] of [['waiting', 'translationWaiting'], ['receiving', 'translationReceiving'], ['validating', 'translationValidating'], ['saving', 'translationSaving']]) {
 				state.translation.phase = phase; await updateAcmState();
 				await page.getByRole('status').filter({ hasText: targetLabels[label] }).waitFor();
 			}
 			state.translation.phase = 'retry'; await updateAcmState();
 			await page.getByRole('button', { name: targetLabels.retryTranslation, exact: true }).waitFor();
-			assert.equal(await page.locator('.statement-translation-progress .spinner').count(), 0, 'waiting for a user decision is not generation activity');
+			assert.equal(await spinner.count(), 0, 'waiting for a user decision is not generation activity');
 			assert.equal(state.locale, sourceLocale, 'failed partial output does not replace the original');
 			await page.getByRole('button', { name: targetLabels.retryTranslation, exact: true }).click();
 			assert.deepEqual(await page.evaluate(() => window.__messages.at(-1).data), { action: 'retryTranslation' });
@@ -1320,34 +1342,59 @@ try {
 			const expected = text(checkState === 'checking' ? 'Checking…' : 'Temporarily unable to confirm');
 			assert.deepEqual(await page.locator('.status').allTextContents(), Array(5).fill(expected), 'SSR exposes the current probe state in both locales');
 			assert.equal(await page.locator(`[data-state="unknown"][data-check-state="${checkState}"]`).count(), 5);
-			const nextState = checkState === 'checking' ? 'failed' : 'checking';
+			const checking = checkState === 'checking';
+			assert.equal(await page.locator('.spinner:visible').count(), checking ? 5 : 0);
+			assert.equal(await page.locator('[role="status"][aria-busy="true"]').count(), checking ? 5 : 0);
+			const nextState = checking ? 'failed' : 'checking';
 			const nextText = text(nextState === 'checking' ? 'Checking…' : 'Temporarily unable to confirm');
 			await page.evaluate(({ checkState, text }) => window.dispatchEvent(new MessageEvent('message', { data: { rows: [{ site: 'lanqiao', state: 'unknown', checkState, text }] } })), { checkState: nextState, text: nextText });
 			assert.equal(await page.locator('[data-site="lanqiao"]').getAttribute('data-check-state'), nextState);
 			assert.equal(await page.locator('[data-site="lanqiao"] .status').textContent(), nextText);
 			assert.equal(await page.locator('[data-site="lanqiao"] .status').getAttribute('title'), nextText);
+			assert.equal(await page.locator('[data-site="lanqiao"] .status').getAttribute('aria-busy'), String(!checking));
+			assert.equal(await page.locator('.spinner:visible').count(), checking ? 4 : 1, 'a result only stops its own spinner');
+			assert.equal(await page.locator('[data-site="lanqiao"] .spinner').evaluate(element => element.getAnimations().length), checking ? 0 : 1);
 			await page.getByRole('button', { name: '蓝桥', exact: true }).click();
 			assert.deepEqual(await page.evaluate(() => window.__messages.filter(message => message.site)), [{ site: 'lanqiao' }]);
 			await page.screenshot({ path: path.join(output, `accounts-${locale}-${checkState}.png`) });
 			await page.goto(url + `accounts?locale=${locale}&check=${checkState}&account=retained`);
 			const retained = page.locator('[data-site="luogu"] .status');
-			const identity = text('Signed in') + ' · fixture-user', badge = checkState === 'failed' ? text('Unconfirmed') : '';
+			const identity = text('Signed in') + ' · fixture-user';
 			assert.equal(await retained.locator('.identity').textContent(), identity, 'a confirmed identity is stable during automatic checks');
-			assert.equal(await retained.locator('.confirmation').textContent(), badge);
-			assert.equal(await retained.getAttribute('title'), identity + (checkState === 'failed' ? ' · ' + text('Last confirmed identity. This check could not confirm the account. Refresh to retry.') : ''));
+			assert.equal(await page.locator('.confirmation').count(), 0, 'neither type of check adds a permanent account marker');
+			const detail = '\n' + text('Last confirmed:') + ' ' + new Date(accountConfirmedAt).toLocaleString() + '\n' + text('Showing the last confirmed account. Could not verify it this time.');
+			assert.equal(await retained.getAttribute('title'), identity + (checking ? '' : detail));
+			assert.equal(await retained.getAttribute('aria-label'), checking ? text('Checking…') + ' ' + identity : identity + detail);
 			await page.screenshot({ path: path.join(output, `accounts-${locale}-${checkState}-retained.png`) });
-			if (checkState === 'failed') {
-				for (const width of [240, 320]) {
-					await page.setViewportSize({ width, height: 300 });
-					await page.goto(url + `accounts?locale=${locale}&check=failed&account=retained&long=1`);
-					const identityElement = page.locator('[data-site="luogu"] .identity'), confirmation = page.locator('[data-site="luogu"] .confirmation');
-					assert.equal(await confirmation.textContent(), text('Unconfirmed'));
-					assert.ok(await identityElement.evaluate(element => element.scrollWidth > element.clientWidth), 'a long identity uses ellipsis');
-					assert.ok(await confirmation.evaluate(element => element.getBoundingClientRect().right <= innerWidth && element.scrollWidth <= element.clientWidth), 'the uncertainty remains fully visible beside the clipped identity');
-					assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-					assert.ok((await page.locator('[data-site="luogu"] .status').getAttribute('title')).includes('fixture-user-with-a-long-account-name-0123456789'), 'the hover text retains the full identity');
-					await page.screenshot({ path: path.join(output, `accounts-${locale}-failed-long-${width}.png`) });
+			await page.goto(url + `accounts?locale=${locale}&check=${checkState}&account=retained&long=1`);
+			const longIdentity = text('Signed in') + ' · fixture-user-with-a-long-account-name-0123456789';
+			assert.deepEqual(await page.locator('.status').allTextContents(), Array(5).fill(longIdentity));
+			assert.deepEqual(await page.locator('.status').evaluateAll(elements => elements.map(element => element.title)), Array(5).fill(longIdentity + (checking ? '' : detail)));
+			for (const colorScheme of ['light', 'dark']) {
+				await page.emulateMedia({ colorScheme, reducedMotion: 'no-preference' });
+				for (const width of [200, 240, 320, 500]) {
+					await page.setViewportSize({ width, height: 320 });
+					assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+					if (width <= 320) {
+						assert.ok(await page.locator('.identity').evaluateAll(elements => elements.every(element => element.scrollWidth > element.clientWidth && element.clientWidth > 0 && getComputedStyle(element).textOverflow === 'ellipsis')));
+					}
+					assert.equal(await page.locator('.spinner:visible').count(), checking ? 5 : 0);
+					if (checking) {
+						assert.ok(await page.locator('.spinner').evaluateAll((elements, expected) => elements.every(element => {
+							const style = getComputedStyle(element), rect = element.getBoundingClientRect();
+							return element.getAttribute('aria-hidden') === 'true' && style.borderTopColor === expected && style.width === '12px' && rect.left >= 0 && rect.right <= innerWidth && element.getAnimations().some(animation => animation.playState === 'running');
+						}), colorScheme === 'dark' ? 'rgb(77, 170, 252)' : 'rgb(0, 95, 184)'));
+					}
+					await page.screenshot({ path: path.join(output, `accounts-${locale}-${checkState}-${colorScheme}-${width}.png`) });
 				}
+			}
+			if (checking) {
+				await page.emulateMedia({ reducedMotion: 'reduce' });
+				assert.equal(await page.locator('.spinner:visible').count(), 5, 'reduced motion keeps a static checking cue');
+				assert.ok(await page.locator('.spinner').evaluateAll(elements => elements.every(element => !element.getAnimations().length)));
+				await page.emulateMedia({ reducedMotion: 'no-preference' });
+				await page.evaluate(() => document.body.classList.add('vscode-reduce-motion'));
+				assert.ok(await page.locator('.spinner').evaluateAll(elements => elements.every(element => !element.getAnimations().length)));
 			}
 		}
 	}

@@ -35,7 +35,7 @@ import { createHash } from 'crypto';
 import { createRequire } from 'module';
 import { NowcoderSessionClient } from './nowcoderSessionClient.js';
 import { assertNowcoderProblem } from '../common/nowcoderBridge.js';
-import { codeforcesDisplay, forgetCodeforcesDisplay, resetCodeforcesDisplay, watchCodeforcesDisplay } from './codeforcesAccountDisplay.js';
+import { codeforcesDisplay, forgetCodeforcesDisplay, readCodeforcesLoginPage, resetCodeforcesDisplay, watchCodeforcesDisplay } from './codeforcesAccountDisplay.js';
 import { CodeforcesSessionClient } from './codeforcesSessionClient.js';
 import { createCodeforcesPost } from './codeforcesTransport.js';
 import { createOjLanguageRead } from './ojLanguageTransport.js';
@@ -730,7 +730,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 
 	private invalidateCodeforcesSession(sessionId: string, windowId: number, source?: CodeforcesSessionClient, navigating?: BrowserView): void {
 		if (navigating) { resetCodeforcesDisplay(navigating); }
-		for (const request of this.ojReads.values()) { if (request.operation === 'readBrowserProblem' && request.sessionId === sessionId && request.site === 'codeforces') { request.cancel(); } }
+		for (const request of this.ojReads.values()) { if ((request.operation === 'readBrowserProblem' || request.operation === 'codeforcesLoginPage') && request.sessionId === sessionId && request.site === 'codeforces') { request.cancel(); } }
 		const windows = new Set([windowId]);
 		for (const entry of this.codeforcesClients.values()) {
 			if (entry.session.id !== sessionId) { continue; }
@@ -1065,7 +1065,25 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		if (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{1,100}$/.test(requestId)) { throw new Error('oj-login-request-id'); }
 		this.ojReads.get('login:' + windowId + ':' + requestId)?.cancel();
 	}
-	async readOjLogin(id: string, windowId: number, site: 'luogu' | 'atcoder' | 'nowcoder' | 'codeforces' | 'lanqiao', requestId = generateUuid()): Promise<LoginSummary> {
+	async readCodeforcesLoginPage(viewId: string, windowId: number, sessionId: string): Promise<LoginSummary & { readonly needsVerification?: true }> {
+		const view = this._getBrowserView(viewId);
+		const client = this.codeforcesClient(sessionId, windowId);
+		if (view.owner.mainWindowId !== windowId || view.session !== this.codeforcesClients.get(windowId + ':' + sessionId)?.session) { throw new Error('oj-connect-owner'); }
+		const key = 'cf-account-page:' + windowId;
+		if (this.ojReads.has(key)) { throw new Error('oj-login-request-busy'); }
+		const controller = new AbortController();
+		const cancel = () => controller.abort();
+		const closed = view.onDidClose(cancel);
+		this.ojReads.set(key, { windowId, sessionId, site: 'codeforces', operation: 'codeforcesLoginPage', cancel });
+		try {
+			const result = await readCodeforcesLoginPage(view, controller.signal);
+			if (controller.signal.aborted || this.codeforcesClient(sessionId, windowId) !== client) { return { site: 'codeforces', state: 'unknown' }; }
+			return result;
+		} finally {
+			closed.dispose(); this.ojReads.delete(key);
+		}
+	}
+	async readOjLogin(id: string, windowId: number, site: 'luogu' | 'atcoder' | 'nowcoder' | 'codeforces' | 'lanqiao', requestId = generateUuid(), manual = false): Promise<LoginSummary & { readonly needsVerification?: true }> {
 		if (site === 'lanqiao') {
 			const client = this.lanqiaoClient(id, windowId);
 			if (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{1,100}$/.test(requestId)) { throw new Error('oj-login-request-id'); }
@@ -1078,7 +1096,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		}
 		if (site === 'codeforces') {
 			const client = this.codeforcesClient(id, windowId);
-			const result = await client.login(new AbortController().signal);
+			const result = await client.login(new AbortController().signal, manual === true);
 			const key = windowId + ':' + id;
 			const entry = this.codeforcesClients.get(key);
 			if (entry?.client !== client) { return { site, state: 'unknown' }; }
@@ -1086,6 +1104,9 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			if (this.codeforcesClients.get(key) !== entry || this.codeforcesClient(id, windowId) !== client) { return { site, state: 'unknown' }; }
 			if (result.state === 'unknown') {
 				this.logService.info('[OJ Connect CF]', 'account-display', { windowId, state: display.summary.state, reason: display.reason });
+			}
+			if (result.needsVerification && display.summary.state === 'unknown' && display.reason !== 'superseded') {
+				return { ...display.summary, needsVerification: true };
 			}
 			return display.summary;
 		}

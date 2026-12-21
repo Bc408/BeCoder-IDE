@@ -4,8 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 import assert from 'assert';
 import { test } from 'node:test';
-import { CommandBrowserHost, CommandLuoguHost, CommandNowcoderHost, CommandLanqiaoHost } from '../src/browserHost';
+import { CommandBrowserHost, CommandCodeforcesHost, CommandLuoguHost, CommandNowcoderHost, CommandLanqiaoHost } from '../src/browserHost';
 import { openAccount } from '../src/views/loginModel';
+import { CodeforcesAdapter } from '../src/adapters/codeforces/adapter';
 import { LuoguAdapter } from '../src/adapters/luogu/adapter';
 import { NowcoderAdapter } from '../src/adapters/nowcoder/adapter';
 import type { ProblemRef } from '../src/domain';
@@ -61,6 +62,55 @@ test('Lanqiao login cancellation reaches the fixed command and ignores its late 
 	assert.deepStrictEqual(calls[1].args, calls[0].args);
 	reply.resolve({ site: 'lanqiao', state: 'signed-in' }); await Promise.resolve();
 	await assert.rejects(Reflect.apply(host.loginSummary, host, [controller.signal])); assert.strictEqual(calls.length, 2);
+});
+
+test('only manual Codeforces checks can return a verification request, never a second summary read', async () => {
+	const calls: { command: string; args: unknown[] }[] = [];
+	const verification = { site: 'codeforces', state: 'unknown', needsVerification: true };
+	let reply: unknown = verification;
+	const adapter = new CodeforcesAdapter(new CommandCodeforcesHost(async (command, ...args) => { calls.push({ command, args }); return reply; }));
+	const controller = new AbortController();
+	const automatic = await adapter.loginSummary(controller.signal);
+	assert.strictEqual(automatic.state, 'unknown');
+	assert.ok(!Object.hasOwn(automatic, 'needsVerification'));
+	assert.deepStrictEqual(calls[0], { command: '_becoder.ojConnect.codeforces.loginSummary', args: [] });
+	assert.deepStrictEqual(await adapter.refreshLogin(controller.signal), verification);
+	reply = { site: 'codeforces', state: 'signed-in', label: 'User', profileUrl: 'https://codeforces.com/profile/User' };
+	assert.deepStrictEqual(await adapter.refreshLogin(controller.signal), reply);
+	controller.abort();
+	assert.strictEqual(calls.length, 3, 'completed reads are neither cancelled nor retried');
+	for (const call of calls.slice(1)) {
+		assert.strictEqual(call.command, '_becoder.ojConnect.codeforces.refreshLogin');
+		assert.strictEqual(call.args.length, 1);
+		assert.match(String(call.args[0]), /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
+	}
+	assert.notStrictEqual(calls[1].args[0], calls[2].args[0]);
+	for (const invalid of [{ ...verification, site: 'luogu' }, { ...verification, state: 'signed-in' }, { ...verification, needsVerification: 1 }, { ...verification, label: 'User' }]) {
+		reply = invalid;
+		await assert.rejects(adapter.refreshLogin(new AbortController().signal), /invalid-host-response/);
+	}
+});
+
+test('cancelling a manual Codeforces refresh addresses only its own UUID and ignores late verification', async () => {
+	const calls: { command: string; args: unknown[] }[] = [];
+	const replies = [Promise.withResolvers<unknown>(), Promise.withResolvers<unknown>()];
+	const host = new CommandCodeforcesHost(async (command, ...args) => {
+		calls.push({ command, args });
+		return command.endsWith('.refreshLogin') ? replies[calls.length - 1].promise : undefined;
+	});
+	const first = new AbortController(), second = new AbortController();
+	const rejected = assert.rejects(host.refreshLogin(first.signal), /cancelled/);
+	const current = host.refreshLogin(second.signal);
+	first.abort();
+	await rejected;
+	assert.deepStrictEqual(calls[2], { command: '_becoder.ojConnect.codeforces.cancelLoginRefresh', args: calls[0].args });
+	assert.notDeepStrictEqual(calls[0].args, calls[1].args);
+	replies[0].resolve({ site: 'codeforces', state: 'unknown', needsVerification: true });
+	replies[1].resolve({ site: 'codeforces', state: 'signed-out' });
+	assert.strictEqual((await current).state, 'signed-out');
+	await assert.rejects(host.refreshLogin(first.signal), error => error === first.signal.reason);
+	second.abort();
+	assert.strictEqual(calls.length, 3);
 });
 
 test('account profile survives all three command hosts and opens the personal page', async () => {

@@ -24,6 +24,42 @@ import { WebviewIconPath, WebviewInput, WebviewInputInitInfo } from './webviewEd
 export interface IWebViewShowOptions {
 	readonly group?: IEditorGroup | GroupIdentifier | ACTIVE_GROUP_TYPE | SIDE_GROUP_TYPE;
 	readonly preserveFocus?: boolean;
+	readonly recordLayoutId?: string;
+}
+
+interface IRecordLayout {
+	readonly id: string;
+	resolve(): { group: IEditorGroup; inactive: boolean };
+	dispose(): void;
+}
+
+// The desktop layout owner supplies one live placement per window. A later action
+// supersedes it; an old or missing ticket can only add a background tab.
+const recordLayouts = new WeakMap<IEditorGroupsService, IRecordLayout>();
+
+export function registerRecordLayout(groups: IEditorGroupsService, layout: IRecordLayout): void {
+	recordLayouts.get(groups)?.dispose();
+	recordLayouts.set(groups, layout);
+}
+
+export function releaseRecordLayout(groups: IEditorGroupsService, id: string): void {
+	const layout = recordLayouts.get(groups);
+	if (layout?.id === id) {
+		recordLayouts.delete(groups);
+		layout.dispose();
+	}
+}
+
+export function openRecordWebview(groups: IEditorGroupsService, id: string, input: WebviewInput): void {
+	const layout = recordLayouts.get(groups);
+	let target = { group: groups.activeGroup, inactive: true };
+	if (layout?.id === id) {
+		try { target = layout.resolve(); }
+		finally { releaseRecordLayout(groups, id); }
+	}
+	// Go straight to the resolved group: no asynchronous column or group lookup
+	// between the final identity check and the insertion into the editor model.
+	void target.group.openEditor(input, { pinned: true, preserveFocus: true, activation: EditorActivation.PRESERVE, inactive: target.inactive });
 }
 
 export const IWebviewWorkbenchService = createDecorator<IWebviewWorkbenchService>('webviewEditorService');
@@ -214,7 +250,7 @@ export class WebviewEditorService extends Disposable implements IWebviewWorkbenc
 	private readonly _revivalPool = new RevivalPool();
 
 	constructor(
-		@IEditorGroupsService editorGroupsService: IEditorGroupsService,
+		@IEditorGroupsService private readonly editorGroupsService: IEditorGroupsService,
 		@IEditorService private readonly _editorService: IEditorService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@IWebviewService private readonly _webviewService: IWebviewService,
@@ -286,6 +322,10 @@ export class WebviewEditorService extends Disposable implements IWebviewWorkbenc
 	): WebviewInput {
 		const webview = this._webviewService.createWebviewOverlay(webviewInitInfo);
 		const webviewInput = this._instantiationService.createInstance(WebviewInput, { viewType, name: title, providedId: webviewInitInfo.providedViewType, iconPath }, webview);
+		if (showOptions.recordLayoutId !== undefined) {
+			openRecordWebview(this.editorGroupsService, showOptions.recordLayoutId, webviewInput);
+			return webviewInput;
+		}
 		this._editorService.openEditor(webviewInput, {
 			pinned: true,
 			preserveFocus: showOptions.preserveFocus,

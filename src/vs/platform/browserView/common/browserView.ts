@@ -590,7 +590,8 @@ export interface IBrowserViewService {
 	cancelOjLanguageRead(windowId: number, requestId: string): Promise<void>;
 	cancelOjOperations(windowId: number): Promise<void>;
 	cancelOjPreparations(windowId: number): Promise<void>;
-	readOjLogin(id: string, windowId: number, site: 'luogu' | 'atcoder' | 'nowcoder' | 'codeforces' | 'lanqiao', requestId?: string): Promise<LoginSummary>;
+	readOjLogin(id: string, windowId: number, site: 'luogu' | 'atcoder' | 'nowcoder' | 'codeforces' | 'lanqiao', requestId?: string, manual?: boolean): Promise<LoginSummary & { readonly needsVerification?: true }>;
+	readCodeforcesLoginPage(viewId: string, windowId: number, sessionId: string): Promise<LoginSummary & { readonly needsVerification?: true }>;
 	cancelOjLoginRead(windowId: number, requestId: string): Promise<void>;
 	prepareLuoguTask(id: string, windowId: number, problem: ProblemRef): Promise<{ languages: readonly LanguageOption[]; hasDraft: boolean; ownerKey: string }>;
 	submitLuoguTask(id: string, windowId: number, problem: ProblemRef, payload: ILuoguSourcePayload, ownerKey: string, requestId: string): Promise<SubmissionOutcome>;

@@ -199,6 +199,10 @@ export class BrowserEditorInput extends EditorInput {
 		return !!this._initialData.isDefaultLinkOpen;
 	}
 
+	get isTaskOnly(): boolean {
+		return !!this._initialData.isTaskOnly;
+	}
+
 	navigate(url: string, options?: INavigateOptions): void {
 		const destination = url.trim();
 		if (this._model) {

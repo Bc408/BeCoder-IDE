@@ -41,6 +41,17 @@ suite('AtCoder native submission progress', () => {
 			}
 		};
 	}
+	test('pre-dispatch diagnostics distinguish changed pages without logging arbitrary errors', async () => {
+		for (const reason of ['atcoder-page-changed', payload.source]) {
+			const f = fixture(() => true);
+			f.ports.prepare = async () => { throw new Error(reason); };
+			try {
+				await f.run();
+				assert.ok(f.traces.some(([phase]) => phase === (reason === payload.source ? 'pre-dispatch-failed' : reason)));
+				assert.deepStrictEqual(f.attempts, []);
+			} finally { f.assertReleased(); }
+		}
+	});
 	test('verification times out after 20 seconds without a send or duplicate waiting events', async () => {
 		const clock = sinon.useFakeTimers();
 		try {

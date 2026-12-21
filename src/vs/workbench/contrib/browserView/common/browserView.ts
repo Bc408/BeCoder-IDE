@@ -130,6 +130,8 @@ type IntegratedBrowserNavigationClassification = {
  * View state stored in editor options when opening a browser view.
  */
 export interface IBrowserEditorViewState {
+	/** Transient host-owned task, not a user tab. Never serialized. */
+	readonly isTaskOnly?: boolean;
 	readonly url?: string;
 	readonly title?: string;
 	readonly favicon?: string;
@@ -161,7 +163,7 @@ export interface IBrowserViewWorkbenchService {
 	readonly onDidChangeBrowserViews: Event<void>;
 
 	/**
-	 * Get all known browser views.
+	 * Get user browser views, including background tabs but not host-owned tasks.
 	 */
 	getKnownBrowserViews(): Map<string, BrowserEditorInput>;
 

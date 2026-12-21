@@ -65,7 +65,6 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 		super();
 		const service = ProxyChannel.toService<IBrowserViewService>(mainProcess.getChannel(ipcBrowserViewChannelName));
 		const owner = mainWindow.vscodeWindowId;
-		const find = (viewId: string) => [...browsers.getKnownBrowserViews().values()].find(input => input.model?.id === viewId && !input.isDisposed());
 		const generations = new AtCoderPageGeneration();
 		const watched = new Set<string>();
 		const accountRefreshSites = new Set<LoginSummary['site']>();
@@ -84,6 +83,7 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 		const pageListeners = this._register(new DisposableStore());
 		const siteViews = new Map<string, BrowserEditorInput>();
 		const ownedInputs = new Set<BrowserEditorInput>();
+		const findTask = (viewId: string) => [...ownedInputs].find(input => input.model?.id === viewId && !input.isDisposed());
 		const reveal = (input: BrowserEditorInput) => editors.openEditor(input, { pinned: true }, SIDE_GROUP);
 		let preparationEpoch = 0;
 		let lifecycleEpoch = 0;
@@ -211,7 +211,7 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 		};
 		if (browsers.onDidChangeBrowserViews) { this._register(browsers.onDidChangeBrowserViews(watchBrowsers)); }
 		watchBrowsers();
-		const openPage = async (url: string, signal?: AbortSignal, scope?: BrowserViewStorageScope, taskOwned = false, waitForLoad = true): Promise<BrowserEditorInput> => {
+		const openPage = async (url: string, signal?: AbortSignal, scope?: BrowserViewStorageScope, mode: 'reuse' | 'fresh' | 'task' = 'reuse', waitForLoad = true): Promise<BrowserEditorInput> => {
 			const epoch = lifecycleEpoch;
 			if (!active()) { throw new Error('oj-connect-extension-unavailable'); }
 			if (scope !== undefined && await browsers.resolveStorageScope() !== scope) { throw new Error('oj-connect-session-scope-changed'); }
@@ -222,7 +222,7 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 			});
 			const exact = all.filter(item => item.url && canonical(item.url) === canonical(url));
 			// Login must reach its requested page without replacing an ordinary site tab or its draft.
-			const candidates = taskOwned ? [] : exact;
+			const candidates = mode === 'reuse' ? exact : [];
 			const preferred = siteViews.get(origin);
 			if (candidates.length > 1 && !candidates.includes(preferred!)) { throw new Error('oj-connect-browser-ambiguous'); }
 			let input = candidates.includes(preferred!) ? preferred : candidates[0];
@@ -231,7 +231,7 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 				signal?.throwIfAborted();
 				// Ephemeral tabs have intentionally isolated sessions. Never silently open a fresh account.
 				if (preferred?.model && !preferred.isDisposed() && preferred.model.storageScope === BrowserViewStorageScope.Ephemeral) { throw new Error('Open the target problem in the existing temporary browser session first.'); }
-				input = browsers.getOrCreateLazy(generateUuid(), { url }); ownedInputs.add(input);
+				input = browsers.getOrCreateLazy(generateUuid(), mode === 'task' ? { url, isTaskOnly: true } : { url }); ownedInputs.add(input);
 				if (scope !== undefined) { openingScopes.set(input, scope); }
 			}
 			openingInputs.set(input, (openingInputs.get(input) ?? 0) + 1);
@@ -250,7 +250,7 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 						if (input.model.storageScope === BrowserViewStorageScope.Ephemeral) { throw new Error('OJ Connect requires a persistent browser session.'); }
 						if (scope !== undefined && input.model.storageScope !== scope) { throw new Error('oj-connect-session-scope-changed'); }
 						watchModel(input.model); await service.watchOjSession(input.model.id, owner); assertLifecycle(epoch); signal?.throwIfAborted();
-						if (!taskOwned) { siteViews.set(origin, input); }
+						if (mode === 'reuse') { siteViews.set(origin, input); }
 						retain(input.model.id); return input;
 					}
 					await timeout(100);
@@ -369,11 +369,11 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 		};
 		const createBridge = () => new AtCoderBridgeController({
 			newHandle: generateUuid,
-			isPageCurrent: page => { const model = find(page.viewId)?.model; return !!model && canonical(model.url) === atCoderSubmitURL(page.url) && generations.isCurrent(page); },
+			isPageCurrent: page => { const model = findTask(page.viewId)?.model; return !!model && canonical(model.url) === atCoderSubmitURL(page.url) && generations.isCurrent(page); },
 			openTask: url => prepareSubmission(async scope => {
 				const epoch = preparationEpoch;
 				const submitURL = atCoderSubmitURL(url);
-				const input = await openPage(submitURL, preparationController.signal, scope, true, false);
+				const input = await openPage(submitURL, preparationController.signal, scope, 'task', false);
 				const page = { viewId: input.model!.id };
 				try {
 					await service.prepareAtCoderTask(page.viewId, owner, url);
@@ -388,7 +388,7 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 			inspectTask: page => service.prepareAtCoderTask(page.viewId, owner, page.url),
 			sendAndConfirm: async (page, payload) => {
 				const epoch = lifecycleEpoch, scope = await browsers.resolveStorageScope();
-				const model = find(page.viewId)?.model;
+				const model = findTask(page.viewId)?.model;
 				if (submissionScope(page, epoch) !== scope || scope === BrowserViewStorageScope.Ephemeral || model?.storageScope !== scope) {
 					return { kind: 'not-sent', reason: 'oj-connect-session-scope-changed' };
 				}
@@ -676,13 +676,13 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 			assertLifecycle(epoch);
 			if (scope === BrowserViewStorageScope.Ephemeral) { throw new Error('OJ Connect requires a persistent browser session.'); }
 			// Even an exact URL match may be a draft or a stalled verification document.
-			const input = await openPage(url, undefined, scope, true, false);
+			const input = await openPage(url, undefined, scope, 'fresh', false);
 			const viewId = input.model!.id;
 			try { await reveal(input); } finally { release({ viewId }); }
 		}));
 		this._register(CommandsRegistry.registerCommand(lanqiaoPrefix + 'login', async () => {
 			await lanqiaoSessionId();
-			const input = await openPage('https://passport.lanqiao.cn/login/', undefined, await browsers.resolveStorageScope(), false, false);
+			const input = await openPage('https://passport.lanqiao.cn/login/', undefined, await browsers.resolveStorageScope(), 'reuse', false);
 			try { await reveal(input); } finally { release({ viewId: input.model!.id }); }
 		}));
 		this._register(CommandsRegistry.registerCommand('_becoder.ojConnect.releaseRecord', async (_accessor, record: RecordRef) => {
@@ -705,7 +705,7 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 			this._register(CommandsRegistry.registerCommand('_becoder.ojConnect.' + site + '.login', async () => {
 				// Explicit login is interactive: show the browser while the website loads.
 				// Background problem and submission operations still require a ready document.
-				const input = await openPage(origin + (site === 'luogu' ? '/auth/login' : site === 'nowcoder' ? '/login?callBack=' + encodeURIComponent('https://ac.nowcoder.com/') : site === 'codeforces' ? '/enter' : '/login'), undefined, await browsers.resolveStorageScope(), false, false);
+				const input = await openPage(origin + (site === 'luogu' ? '/auth/login' : site === 'nowcoder' ? '/login?callBack=' + encodeURIComponent('https://ac.nowcoder.com/') : site === 'codeforces' ? '/enter' : '/login'), undefined, await browsers.resolveStorageScope(), 'reuse', false);
 				try { await reveal(input); } finally { release({ viewId: input.model!.id }); }
 			}));
 		}

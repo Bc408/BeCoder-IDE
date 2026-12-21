@@ -106,8 +106,8 @@ export async function runAtCoderTransaction(ports: AtCoderTransactionPorts, id: 
 	const controller = new AbortController();
 	ports.requests.set(id, controller);
 	const close = combinedDisposable(
-		view.onDidClose(() => controller.abort()),
-		view.onDidNavigate(() => controller.abort()),
+		view.onDidClose(() => { trace('submission-view-closed'); controller.abort(); }),
+		view.onDidNavigate(() => { trace('submission-view-navigated'); controller.abort(); }),
 		view.dialogs.onDidChangeDialog(dialog => {
 			if (dialog) { controller.abort(new Error('atcoder-browser-verification-required')); }
 		})
@@ -182,6 +182,11 @@ export async function runAtCoderTransaction(ports: AtCoderTransactionPorts, id: 
 	} catch (error) {
 		const verificationTimeout = !attempted && timedOut && verificationStarted !== undefined;
 		if (verificationTimeout) { trace('verification-timeout'); }
+		else if (!attempted) {
+			// Log only known categories, never native errors, account data or source.
+			const reason = error instanceof Error ? error.message : '';
+			trace(['atcoder-page-changed', 'atcoder-login-required', 'atcoder-form-timeout', 'atcoder-form-invalid', 'atcoder-browser-verification-required'].includes(reason) ? reason : 'pre-dispatch-failed');
+		}
 		return { status: attempted ? 'unknown' : verificationTimeout ? 'atcoder-browser-verification-required' : error instanceof Error ? error.message : 'not-sent', verified: false, stopped: true };
 	} finally {
 		clearTimeout(timer);

@@ -41,10 +41,10 @@ function atCoderFixture(loading = false) {
 	let login = async () => ({ site: 'atcoder', state: 'signed-in', label: 'fixture_user' });
 	let wait = async () => { };
 	let problemRead = async () => { };
-	const create = (id: string, url: string, storageScope = scope) => {
+	const create = (id: string, url: string, storageScope = scope, isTaskOnly = false) => {
 		let disposed = false;
 		const model = { id, url, loading, visible: false, storageScope, onDidNavigate: Event.None, onDidClose: Event.None, loadURL: async (value: string) => { model.url = value; } };
-		return { resource: { path: id }, get url() { return model.url; }, model, isDisposed: () => disposed, resolve: async () => model, dispose: () => { disposed = true; } };
+		return { isTaskOnly, resource: { path: id }, get url() { return model.url; }, model, isDisposed: () => disposed, resolve: async () => model, dispose: () => { disposed = true; } };
 	};
 	const known = new Map<string, ReturnType<typeof create>>();
 	const statementReads: unknown[][] = [];
@@ -57,8 +57,9 @@ function atCoderFixture(loading = false) {
 		closeEditors: async (values: { editor: ReturnType<typeof create> }[]) => { for (const { editor } of values) { editors.editors.splice(editors.editors.indexOf(editor), 1); editor.dispose(); } }
 	};
 	const browsers = {
-		getKnownBrowserViews: () => known, resolveStorageScope: async () => scope, getOrCreateLazy: (id: string, options: { url: string }) => {
-			creations++; const input = create(id, options.url); known.set(id, input); return input;
+		getKnownBrowserViews: () => new Map([...known].filter(([, input]) => !input.isTaskOnly)),
+		resolveStorageScope: async () => scope, getOrCreateLazy: (id: string, options: { url: string; isTaskOnly?: boolean }) => {
+			creations++; const input = create(id, options.url, scope, options.isTaskOnly); known.set(id, input); return input;
 		}
 	};
 	const main = {
@@ -87,7 +88,7 @@ function atCoderFixture(loading = false) {
 	const contribution = new BrowserOjConnectContribution(editors as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[0], browsers as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[1], { executeCommand: async (...args: unknown[]) => { updates.push(args); } } as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[2], main as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[3], extensions as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[4]);
 	const execute = (suffix: string, ...args: unknown[]): unknown => CommandsRegistry.getCommand('_becoder.ojConnect.atcoder.' + suffix)!.handler(undefined!, ...args);
 	return {
-		record, snapshot, known, editors, execute, problemReads, problemWaits, statementReads, leases, progress, updates,
+		record, snapshot, known, editors, tabs: browsers.getKnownBrowserViews, execute, problemReads, problemWaits, statementReads, leases, progress, updates,
 		setReconnecting: () => { reconnecting = true; },
 		openPage: async (target: unknown) => CommandsRegistry.getCommand('_becoder.ojConnect.openSubmissionPage')!.handler(undefined!, target),
 		get creations() { return creations; }, get recordReads() { return recordReads; },
@@ -366,6 +367,25 @@ suite('OJ Connect source shortcut', () => {
 			f.setScope(BrowserViewStorageScope.Ephemeral);
 			await assert.rejects(f.openPage(task), /persistent/);
 			assert.strictEqual(f.creations, 0);
+		} finally { f.dispose(); }
+	});
+	test('AtCoder submission stays private while a user opens and navigates the problem tab', async () => {
+		const f = atCoderFixture();
+		let sends = 0;
+		try {
+			f.setSend(async () => {
+				sends++;
+				assert.strictEqual(f.tabs().size, 0);
+				const tab = f.addCarrier('user', BrowserViewStorageScope.Global);
+				assert.deepStrictEqual([...f.tabs().keys()], ['user']);
+				await tab.model.loadURL(f.record.problem.url + '?lang=en');
+				assert.deepStrictEqual(f.leases, ['begin']);
+				return { kind: 'record', record: f.record };
+			});
+			assert.deepStrictEqual(await f.accept(), { kind: 'record', record: f.record });
+			assert.strictEqual(sends, 1);
+			assert.strictEqual(f.known.get('user')?.isDisposed(), false);
+			assert.deepStrictEqual(f.leases, ['begin', 'end']);
 		} finally { f.dispose(); }
 	});
 	test('AtCoder rechecks account scope and cancellation immediately before native dispatch', async () => {

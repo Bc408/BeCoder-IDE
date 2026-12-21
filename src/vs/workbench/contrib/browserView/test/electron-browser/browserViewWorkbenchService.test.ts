@@ -17,6 +17,14 @@ import { BrowserViewWorkbenchService } from '../../electron-browser/browserViewW
 suite('F1 迁移宿主与真实会话', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('tab discovery excludes task-only views even when a user tab has the same URL', () => {
+		const url = 'https://example.test/submit';
+		const service = Object.assign(Object.create(BrowserViewWorkbenchService.prototype), {
+			_known: new Map([['task', { url, isTaskOnly: true }], ['user', { url, isTaskOnly: false }]])
+		}) as BrowserViewWorkbenchService;
+		assert.deepStrictEqual([...service.getKnownBrowserViews().keys()], ['user']);
+	});
+
 	test('the latest placeholder wins when an older capture arrives after detachment', async () => {
 		const first = new DeferredPromise<VSBuffer>();
 		const current = VSBuffer.fromString('B');

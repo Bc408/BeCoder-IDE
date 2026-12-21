@@ -140,7 +140,7 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 	}
 
 	getKnownBrowserViews(): Map<string, BrowserEditorInput> {
-		return this._known;
+		return new Map([...this._known].filter(([, input]) => !input.isTaskOnly));
 	}
 
 	async getPreferredGroup(preferredGroup?: PreferredGroup, sourceWindowId?: number): Promise<PreferredGroup | undefined> {

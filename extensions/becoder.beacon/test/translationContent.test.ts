@@ -437,6 +437,13 @@ test('mixed list content is one complete inline run before a nested block', () =
 	assert.equal(translation.applyStatementTranslation(prepared, prepared.parts).sections[0].content, original);
 });
 
+test('numeric protection distinguishes introduced digits, signs, decimal prefixes and joined atoms', () => {
+	for (const [separator, numericReason] of [[' and １２月 ', 'added-digits'], [' and -', 'sign'], [' and .', 'decimal'], ['', 'joined'], ['e', 'joined']]) {
+		assert.throws(() => rewritePart('<p>Keep <var>1</var> and <var>24</var></p>', 'html', part => part.text.replace(' and ', separator)),
+			(error: unknown) => error instanceof translation.TranslationValidationError && error.detail.issue === 'numeric' && error.detail.numericReason === numericReason);
+	}
+});
+
 test('numeric atoms can follow natural word order while retaining identity and signs', () => {
 	const result = rewritePart('Ball 1 has value 3.', 'markdown', (part, values) => part.text.includes('Ball') ? '数值为 ' + tokenFor(values, '3') + ' 的球 ' + Object.keys(values).filter(key => values[key] === '1').at(-1)! + '。' : part.text);
 	assert.equal(result, '数值为 3 的球 1。');

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { StatementTranslationPhase, StatementTranslationTicket, StatementVersion } from 'becoder-oj-connect';
-import { applyStatementTranslation, prepareStatementTranslation, validateTranslationPart, TranslationValidationError, type TranslationPart } from './translationContent';
+import { applyStatementTranslation, prepareStatementTranslation, validateTranslationPart, TranslationValidationError, type TranslationFailureDetail, type TranslationPart } from './translationContent';
 
 export interface MicrosoftTranslationDiagnostic {
 	stage: 'prepared' | 'request' | 'validated' | 'failed';
@@ -15,7 +15,7 @@ export interface MicrosoftTranslationDiagnostic {
 	items?: number;
 	status?: number;
 	responseBytes?: number;
-	failure?: { code: string; issue?: string; partId?: string; expectedTokens?: number; actualTokens?: number };
+	failure?: { code: string; issue?: string; numericReason?: TranslationFailureDetail['numericReason']; partId?: string; expectedTokens?: number; actualTokens?: number };
 	failureStage?: 'prepare' | 'request' | 'parse' | 'part' | 'document';
 }
 export interface MicrosoftTranslationOptions {
@@ -35,12 +35,35 @@ const knownFailures = new Set(['translation-invalid-source', 'translation-invali
 
 function safeFailure(error: unknown): NonNullable<MicrosoftTranslationDiagnostic['failure']> {
 	if (error instanceof TranslationValidationError) {
-		const { code, issue, partId, expectedTokens, actualTokens } = error.detail;
-		return { code, issue, partId, expectedTokens, actualTokens };
+		const { code, issue, numericReason, partId, expectedTokens, actualTokens } = error.detail;
+		return { code, issue, numericReason, partId, expectedTokens, actualTokens };
 	}
 	const code = error instanceof Error ? error.message.split(':', 1)[0] : '';
 	return { code: knownFailures.has(code) ? code : error instanceof Error && error.name === 'AbortError' ? 'cancelled' : 'translation-service-failed' };
 }
+const monthNames = 'January February March April May June July August September October November December'.split(' ');
+const countNames = 'zero one two three four five six seven eight nine ten eleven twelve'.split(' ');
+const chineseNumbers = '零 一 二 三 四 五 六 七 八 九 十 十一 十二'.split(' ');
+
+// Match each digit run to a distinct word of the same kind in this piece.
+// Unmatched digits stay visible to the strict final validator.
+function normalizeChineseNumber(source: string, text: string): string {
+	if (!/[0-9]/.test(text)) { return text; }
+	const words = source.match(/\b[a-z]+\b/gi) ?? [];
+	const months = words.filter(word => monthNames.includes(word));
+	const counts = words.map(word => word.toLowerCase()).filter(word => countNames.includes(word));
+	const compound = /\b(?:thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion)\b/i.test(source);
+	if (/[.+−＋－-]\s*\d/u.test(text)) { return text; }
+	return text.replace(/(?<![\p{Nd}a-zA-Z])[0-9]+(?=\s*([月个扇本条次种组位张只台颗件名座棵辆双对]))/gu, (digits, unit) => {
+		if (!/^(?:[0-9]|1[0-2])$/.test(digits)) { return digits; }
+		const value = Number(digits);
+		if (unit === '月') {
+			if (!value || months.shift() !== monthNames[value - 1]) { return digits; }
+		} else if (compound || counts.shift() !== countNames[value]) { return digits; }
+		return chineseNumbers[value];
+	});
+}
+
 /** Prose-only whitespace cuts retain the source separator and never cut a Unicode point. */
 function splitPart(part: TranslationPart): Piece[] {
 	const pieces: Piece[] = [];
@@ -190,7 +213,7 @@ export async function translateMicrosoftStatement(ticket: StatementTranslationTi
 					stage = 'part'; batch.pieces.forEach((piece, index) => {
 						if (!/\p{L}/u.test(translated[index])) { throw new TranslationValidationError({ code: 'translation-missing-prose', issue: 'missing-prose', partId: piece.partId }); }
 						// Target-language spacing may be required beside host-owned atoms.
-						values.set(piece, translated[index]);
+						values.set(piece, from === 'en' && to === 'zh-Hans' ? normalizeChineseNumber(piece.text, translated[index]) : translated[index]);
 					});
 					completed++; progress(completed, batches.length, 'receiving');
 				} catch (error) { failedAt ??= stage; round.abort(error); throw error; }

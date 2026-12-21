@@ -46,6 +46,28 @@ test('complete fenced JSON is accepted but malformed wrappers and extra prose re
 	}
 });
 
+test('calendar dates keep protected days and retry only prose that introduced digits', async () => {
+	const base = ticket(), input: StatementTranslationTicket = { ...base, source: { ...base.source, version: { ...base.source.version, sections: [{ format: 'html', content: '<p>December <var>1</var> through December <var>24</var></p><p>Keep closed.</p>' }] } } };
+	let requests = 0, decisions = 0;
+	const result = await translation.translateStatement(input, taskConnection, new AbortController().signal, () => {}, {
+		retry: async () => { assert.equal(requests, 1); decisions++; return true; },
+		generate: async (_connection, system, payload) => {
+			const { parts, repair } = JSON.parse(payload);
+			assert.match(system, /December.*十二月/);
+			if (++requests === 2) {
+				assert.equal(decisions, 1);
+				assert.equal(parts.length, 1);
+				assert.equal(repair.failures[0].partId, parts[0].id);
+				assert.equal(repair.failures[0].numericReason, 'added-digits');
+				assert.match(system, /added-digits.*words/);
+			}
+			return JSON.stringify({ parts: parts.map(({ id, text }: { id: string; text: string }) => ({ id, text: text.replaceAll('December ', repair ? '十二月' : '12月').replace(' through ', '日至') + (text.includes('December') ? '日' : '') })) });
+		}
+	});
+	assert.equal(requests, 2);
+	assert.equal(result.sections[0].content, '<p>十二月<var>1</var>日至十二月<var>24</var>日</p><p>Keep closed.</p>');
+});
+
 test('manual recovery waits for a user decision and regenerates only failed parts once', async () => {
 	const base = ticket(), input: StatementTranslationTicket = { ...base, source: { ...base.source, version: { ...base.source.version, sections: [{ format: 'markdown', content: 'Return $k$ items.\n\nKeep their order.' }] } } };
 	const payloads: { parts: { id: string; text: string }[]; repair?: { previous: string; failures: { code: string; issue: string; partId?: string }[] } }[] = [];

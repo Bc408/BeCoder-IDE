@@ -117,6 +117,18 @@ test('prose separating numeric atoms cannot be dropped or reduced to punctuation
 	}
 });
 
+test('Microsoft normalizes only matching English months and counts within each prose run', async () => {
+	const base = ticket(), input: StatementTranslationTicket = { ...base, source: { ...base.source, version: { ...base.source.version, sections: [{ format: 'html', content: '<p>One door from December <var>1</var> through December <var>24</var></p><p>Four doors remain.</p>' }] } } };
+	const run = (month: string, count: string) => translateMicrosoftStatement(input, new AbortController().signal, () => {}, {
+		fetch: async (_url, init) => response(inputTexts(init).map(text => text.replace('One door from December', '1扇门从' + month).replace('through December', '到12月').replace('Four doors remain', '还剩' + count)))
+	});
+	assert.equal((await run('12月', '4扇门')).sections[0].content, '<p>一扇门从十二月 <var>1</var> 到十二月 <var>24</var></p><p>还剩四扇门.</p>');
+	for (const month of ['11月', '12月12月', '-12月', '1.12月', '12个', '12月5日']) {
+		await assert.rejects(run(month, '4扇门'), /translation-protected-content:numeric/);
+	}
+	await assert.rejects(run('12月', '5扇门'), /translation-protected-content:numeric/);
+});
+
 test('prose-run responses cannot introduce digits or replace immutable source signs', async () => {
 	await assert.rejects(translateMicrosoftStatement(ticket('Read at most one item from -2 to +3.'), new AbortController().signal, () => {}, {
 		fetch: async (_url, init) => response(inputTexts(init).map(text => text.replace('one', '1')))

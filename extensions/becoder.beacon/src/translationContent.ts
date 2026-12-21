@@ -19,6 +19,7 @@ export interface TranslationRepair { previous: string; failures: readonly Transl
 export interface TranslationFailureDetail {
 	code: 'translation-invalid-output' | 'translation-incomplete' | 'translation-protected-content' | 'translation-invalid-structure' | 'translation-missing-prose';
 	issue: 'json' | 'parts' | 'part-id' | 'empty-part' | 'unknown-token' | 'duplicate-token' | 'missing-token' | 'token-order' | 'numeric' | 'missing-prose' | 'structure' | 'attribute-newline';
+	numericReason?: 'added-digits' | 'sign' | 'decimal' | 'joined';
 	partId?: string;
 	expectedTokens?: number;
 	actualTokens?: number;
@@ -391,7 +392,7 @@ function escapeText(value: string, html: boolean): string {
 function escapeAttribute(value: string): string {
 	return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
-function numericFrame(text: string, protectedContent: Readonly<Record<string, string>>, original: string, rules: Record<string, ProtectionRule>): string {
+function numericFrame(text: string, protectedContent: Readonly<Record<string, string>>, original: string, rules: Record<string, ProtectionRule>): string[][] {
 	const wordHyphens = new Map(Array.from(original.matchAll(new RegExp('([a-z]+)-(' + protectedTokenPattern.source + ')', 'gi')), match => [match[2], match[1] + '-']));
 	const frame: string[][] = [];
 	let gap = '';
@@ -411,7 +412,21 @@ function numericFrame(text: string, protectedContent: Readonly<Record<string, st
 		frame.push([piece, sign, gap.endsWith('.') ? '.' : '', frame.length && /^(?:|\.|[eE][+-]?)$/.test(gap) ? frame.at(-1)![0] + ':' + (gap || 'joined') : '']);
 		gap = '';
 	}
-	return JSON.stringify(frame.sort((a, b) => a[0].localeCompare(b[0])));
+	return frame.sort((a, b) => a[0].localeCompare(b[0]));
+}
+
+function numericMismatch(raw: string, original: string, prepared: PreparedStatementTranslation, slot: Slot): TranslationFailureDetail['numericReason'] {
+	if (/\p{Nd}/u.test(raw.replace(protectedTokenPattern, ''))) { return 'added-digits'; }
+	// Token identity and multiplicity have already been checked. Compare the
+	// sorted frames so natural word order changes remain valid.
+	const expected = numericFrame(original, prepared.protected, original, slot.rules);
+	const actual = numericFrame(raw, prepared.protected, original, slot.rules);
+	for (const [index, [, sign, decimal, join]] of actual.entries()) {
+		if (sign !== expected[index][1]) { return 'sign'; }
+		if (decimal !== expected[index][2]) { return 'decimal'; }
+		if (join !== expected[index][3]) { return 'joined'; }
+	}
+	return undefined;
 }
 
 function validProtectionOrder(slot: Slot, tokens: string[]): boolean {
@@ -456,7 +471,8 @@ export function validateTranslationPart(prepared: PreparedStatementTranslation, 
 	const expected = new Set(slot.tokens), actual = new Set(tokens);
 	const issue = tokens.some(token => !expected.has(token)) ? 'unknown-token' : actual.size !== tokens.length ? 'duplicate-token' : tokens.length !== slot.tokens.length ? 'missing-token' : !validProtectionOrder(slot, tokens) ? 'token-order' : undefined;
 	if (issue) { throw new TranslationValidationError({ code: 'translation-protected-content', issue, partId: slot.partId, expectedTokens: slot.tokens.length, actualTokens: tokens.length, ...(issue === 'missing-token' ? { missingTokens: slot.tokens.filter(token => !actual.has(token)) } : {}) }); }
-	if (/\p{Nd}/u.test(raw.replace(protectedTokenPattern, '')) || numericFrame(raw, prepared.protected, original.text, slot.rules) !== numericFrame(original.text, prepared.protected, original.text, slot.rules)) { throw new TranslationValidationError({ code: 'translation-protected-content', issue: 'numeric', partId: slot.partId }); }
+	const numericReason = numericMismatch(raw, original.text, prepared, slot);
+	if (numericReason) { throw new TranslationValidationError({ code: 'translation-protected-content', issue: 'numeric', numericReason, partId: slot.partId }); }
 	if (!validHtmlEntityBoundaries(prepared, slot, raw)) { throw new TranslationValidationError({ code: 'translation-protected-content', issue: 'structure', partId: slot.partId }); }
 	const prose = (text: string) => /\p{L}/u.test(text.replace(protectedTokenPattern, ''));
 	if (prose(original.text) && !prose(raw)) { throw new TranslationValidationError({ code: 'translation-missing-prose', issue: 'missing-prose', partId: slot.partId }); }

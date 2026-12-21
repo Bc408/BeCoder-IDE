@@ -1482,11 +1482,17 @@ suite('OI extension boundary', () => {
 		const active = 'activeCustomEditorId == \'pdf.view\'';
 		for (const name of ['sidebar', 'zoomOut', 'zoomIn', 'goToSection', 'saveAs', 'rotate']) {
 			const id = `pdfPreview.${name}`;
-			const action = menus['editor/title'].find(entry => entry.command === id);
-			assert.ok(action?.group.startsWith('navigation@') && action.when.includes(active), id);
 			const command = commands.find(entry => entry.command === id);
-			assert.ok(command?.icon && labels[command.title.slice(1, -1)], `Missing native title or icon: ${id}`);
+			assert.ok(command?.icon && labels[command.title.slice(1, -1)], `Missing localized command or icon: ${id}`);
+			assert.ok(menus.commandPalette.some(entry => entry.command === id && entry.when.includes(active)), id);
+			const action = menus['editor/title'].find(entry => entry.command === id);
+			if (name === 'goToSection' || name === 'saveAs') {
+				assert.strictEqual(action, undefined, `Unexpected PDF title button: ${id}`);
+			} else {
+				assert.ok(action?.group.startsWith('navigation@') && action.when.includes(active), id);
+			}
 		}
+		assert.ok(keybindings.some(binding => binding.command === 'pdfPreview.goToSection' && binding.key === 'ctrl+shift+o' && binding.when.includes(active)));
 		assert.ok(keybindings.some(binding => binding.command === 'pdfPreview.find' && binding.key === 'ctrl+f' && binding.when.includes(active)));
 	});
 

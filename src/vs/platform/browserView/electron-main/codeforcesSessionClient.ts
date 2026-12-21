@@ -32,10 +32,12 @@ function nativeFailureClass(error: unknown, fallback = 'request-failed'): string
 	return fallback;
 }
 function cancellable<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
-	signal.throwIfAborted();
+	// The transport can synchronously trigger cancellation before returning its promise.
+	// Always observe its settlement, even when the caller has already stopped waiting.
 	return new Promise((resolve, reject) => {
 		const abort = () => reject(signal.reason ?? new Error('codeforces-operation-cancelled'));
-		signal.addEventListener('abort', abort, { once: true });
+		if (signal.aborted) { abort(); }
+		else { signal.addEventListener('abort', abort, { once: true }); }
 		void pending.then(value => { signal.removeEventListener('abort', abort); resolve(value); }, error => { signal.removeEventListener('abort', abort); reject(error); });
 	});
 }

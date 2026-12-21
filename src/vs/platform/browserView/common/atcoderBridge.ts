@@ -13,6 +13,7 @@ export class AtCoderPageGeneration {
 	private readonly generations = new Map<string, number>();
 	capture(page: IAtCoderHostPage): IAtCoderHostPage { return { ...page, generation: this.generations.get(page.viewId) ?? 0 }; }
 	didNavigate(viewId: string): void { this.generations.set(viewId, (this.generations.get(viewId) ?? 0) + 1); }
+	release(viewId: string): void { this.generations.delete(viewId); }
 	isCurrent(page: IAtCoderHostPage): boolean { return page.generation === (this.generations.get(page.viewId) ?? 0); }
 }
 export interface IAtCoderBridgePorts {

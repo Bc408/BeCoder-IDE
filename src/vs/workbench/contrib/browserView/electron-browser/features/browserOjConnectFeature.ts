@@ -6,7 +6,7 @@
 // eslint-disable-next-line local/code-import-patterns -- BeCoder's internal type-only extension bridge contract.
 import type { IAtCoderPageRef, IAtCoderSourcePayload, RecordRef, RecordSnapshot, ProblemRef, ProblemReadOptions, ILuoguSourcePayload, INowcoderSourcePayload, ICodeforcesSourcePayload, ILanqiaoSourcePayload, LoginSummary, SubmissionOutcome } from 'becoder-oj-connect';
 import { LanqiaoBridgeController, assertLanqiaoProblem, lanqiaoRecord } from '../../../../../platform/browserView/common/lanqiaoBridge.js';
-import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { hasKey } from '../../../../../base/common/types.js';
 import { timeout } from '../../../../../base/common/async.js';
@@ -66,7 +66,7 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 		const service = ProxyChannel.toService<IBrowserViewService>(mainProcess.getChannel(ipcBrowserViewChannelName));
 		const owner = mainWindow.vscodeWindowId;
 		const generations = new AtCoderPageGeneration();
-		const watched = new Set<string>();
+		const taskListeners = this._register(new DisposableMap<string>());
 		const accountRefreshSites = new Set<LoginSummary['site']>();
 		let accountRefresh: ReturnType<typeof setTimeout> | undefined;
 		const refreshAccounts = (site: LoginSummary['site']) => {
@@ -80,10 +80,10 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 			}, 250);
 		};
 		this._register(toDisposable(() => { if (accountRefresh) { clearTimeout(accountRefresh); } accountRefreshSites.clear(); }));
-		const pageListeners = this._register(new DisposableStore());
+		const pendingOrigins = this._register(new DisposableMap<IBrowserViewModel>());
 		const siteViews = new Map<string, BrowserEditorInput>();
 		const ownedInputs = new Set<BrowserEditorInput>();
-		const findTask = (viewId: string) => [...ownedInputs].find(input => input.model?.id === viewId && !input.isDisposed());
+		const findTask = (viewId: string) => [...ownedInputs].find(input => input.isTaskOnly && input.model?.id === viewId && !input.isDisposed());
 		const reveal = (input: BrowserEditorInput) => editors.openEditor(input, { pinned: true }, SIDE_GROUP);
 		let preparationEpoch = 0;
 		let lifecycleEpoch = 0;
@@ -192,22 +192,31 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 				refreshAccounts(event.site);
 			}
 		}));
-		const watchModel = (model: IBrowserViewModel, url = model.url) => {
-			if (!watched.has(model.id)) {
-				watched.add(model.id);
-				pageListeners.add(model.onDidNavigate(() => generations.didNavigate(model.id)));
-				pageListeners.add(model.onDidClose(() => generations.didNavigate(model.id)));
-			}
-			return generations.capture({ viewId: model.id, url });
+		// Ordinary tabs observe account transitions only. A lazy tab may first resolve at about:blank.
+		const sessionWatches = new WeakMap<IBrowserViewModel, Promise<void>>();
+		const watchSession = (model: IBrowserViewModel) => {
+			const existing = sessionWatches.get(model);
+			if (existing) { return existing; }
+			const watch = service.watchOjSession(model.id, owner).catch(error => { sessionWatches.delete(model); throw error; });
+			sessionWatches.set(model, watch);
+			return watch;
+		};
+		const accountOrigins = new Set(['https://www.luogu.com.cn', 'https://atcoder.jp', 'https://ac.nowcoder.com', 'https://www.nowcoder.com', 'https://codeforces.com']);
+		const observeOrigin = (model: IBrowserViewModel) => {
+			if (!accountOrigins.has(originOf(model.url))) { return; }
+			void watchSession(model).then(() => pendingOrigins.deleteAndDispose(model), () => undefined);
 		};
 		const watchBrowsers = () => {
+			const live = new Set<IBrowserViewModel>();
 			for (const input of browsers.getKnownBrowserViews().values()) {
 				const model = input.model;
 				if (input.isDisposed() || !model || model.storageScope === BrowserViewStorageScope.Ephemeral) { continue; }
-				watchModel(model);
-				const origin = originOf(model.url);
-				if (origin === 'https://www.luogu.com.cn' || origin === 'https://atcoder.jp' || origin === 'https://ac.nowcoder.com' || origin === 'https://www.nowcoder.com' || origin === 'https://codeforces.com') { void service.watchOjSession(model.id, owner).catch(() => undefined); }
+				live.add(model);
+				if (sessionWatches.has(model)) { continue; }
+				if (!pendingOrigins.has(model)) { pendingOrigins.set(model, model.onDidNavigate(() => observeOrigin(model))); }
+				observeOrigin(model);
 			}
+			for (const model of pendingOrigins.keys()) { if (!live.has(model)) { pendingOrigins.deleteAndDispose(model); } }
 		};
 		if (browsers.onDidChangeBrowserViews) { this._register(browsers.onDidChangeBrowserViews(watchBrowsers)); }
 		watchBrowsers();
@@ -216,13 +225,11 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 			if (!active()) { throw new Error('oj-connect-extension-unavailable'); }
 			if (scope !== undefined && await browsers.resolveStorageScope() !== scope) { throw new Error('oj-connect-session-scope-changed'); }
 			const origin = new URL(url).origin;
-			const all = [...browsers.getKnownBrowserViews().values()].filter(item => {
+			const candidates = mode !== 'reuse' ? [] : [...browsers.getKnownBrowserViews().values()].filter(item => {
 				const storageScope = item.model?.storageScope ?? openingScopes.get(item);
-				return !item.isDisposed() && storageScope !== BrowserViewStorageScope.Ephemeral && (scope === undefined || storageScope === scope);
+				return !item.isDisposed() && storageScope !== BrowserViewStorageScope.Ephemeral && (scope === undefined || storageScope === scope)
+					&& !!item.url && URL.parse(item.url)?.origin === origin && canonical(item.url) === canonical(url);
 			});
-			const exact = all.filter(item => item.url && canonical(item.url) === canonical(url));
-			// Login must reach its requested page without replacing an ordinary site tab or its draft.
-			const candidates = mode === 'reuse' ? exact : [];
 			const preferred = siteViews.get(origin);
 			if (candidates.length > 1 && !candidates.includes(preferred!)) { throw new Error('oj-connect-browser-ambiguous'); }
 			let input = candidates.includes(preferred!) ? preferred : candidates[0];
@@ -249,7 +256,7 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 					if (input.model && (!waitForLoad || !input.model.loading && originOf(input.model.url) === origin)) {
 						if (input.model.storageScope === BrowserViewStorageScope.Ephemeral) { throw new Error('OJ Connect requires a persistent browser session.'); }
 						if (scope !== undefined && input.model.storageScope !== scope) { throw new Error('oj-connect-session-scope-changed'); }
-						watchModel(input.model); await service.watchOjSession(input.model.id, owner); assertLifecycle(epoch); signal?.throwIfAborted();
+						await watchSession(input.model); assertLifecycle(epoch); signal?.throwIfAborted();
 						if (mode === 'reuse') { siteViews.set(origin, input); }
 						retain(input.model.id); return input;
 					}
@@ -380,10 +387,15 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 					const model = input.model!;
 					if (/^\/login(?:$|\/)/.test(new URL(model.url).pathname)) { throw new Error('atcoder-login-required'); }
 					if (canonical(model.url) !== submitURL) { throw new Error('oj-connect-page-changed'); }
-					const current = watchModel(model, url);
+					const listeners = new DisposableStore();
+					taskListeners.set(model.id, listeners);
+					listeners.add(model.onDidNavigate(() => generations.didNavigate(model.id)));
+					listeners.add(model.onDidClose(() => generations.didNavigate(model.id)));
+					listeners.add(toDisposable(() => generations.release(model.id)));
+					const current = generations.capture({ viewId: model.id, url });
 					if (epoch !== preparationEpoch || input.isDisposed() || input.model !== model || canonical(model.url) !== submitURL || !generations.isCurrent(current)) { throw new Error('oj-connect-page-changed'); }
 					return current;
-				} catch (error) { release(page); throw error; }
+				} catch (error) { taskListeners.deleteAndDispose(page.viewId); release(page); throw error; }
 			}),
 			inspectTask: page => service.prepareAtCoderTask(page.viewId, owner, page.url),
 			sendAndConfirm: async (page, payload) => {
@@ -420,7 +432,7 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 				return outcome;
 			},
 			cancel: page => { cancelSubmission(page); return service.cancelAtCoderTask(page.viewId, owner); },
-			release: page => { releaseSubmission(page); release(page); }
+			release: page => { taskListeners.deleteAndDispose(page.viewId); releaseSubmission(page); release(page); }
 		});
 		const createLuoguBridge = () => new LuoguBridgeController({
 			newHandle: generateUuid,

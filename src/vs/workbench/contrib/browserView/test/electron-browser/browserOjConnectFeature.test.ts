@@ -369,6 +369,63 @@ suite('OJ Connect source shortcut', () => {
 			assert.strictEqual(f.creations, 0);
 		} finally { f.dispose(); }
 	});
+	for (const [site, nativeId, url, languageId, fileName] of [
+		['atcoder', 'abc086/abc086_a', 'https://atcoder.jp/contests/abc086/tasks/abc086_a', '5001', 'abc086_a.cpp'],
+		['luogu', 'P1001', 'https://www.luogu.com.cn/problem/P1001', '27', 'P1001.cpp'],
+		['nowcoder', 'problem/18204', 'https://ac.nowcoder.com/acm/problem/18204', '2', '18204.cpp'],
+		['codeforces', '4/A', 'https://codeforces.com/contest/4/problem/A', '54', '4_a.cpp'],
+		['lanqiao', '254', 'https://www.lanqiao.cn/problems/254/learning/', 'cpp', '254.cpp']
+	] as const) {
+		test(`${site} keeps a single submission while a blank tab opens, reloads and closes the problem`, async () => {
+			const changes = new Emitter<void>(), navigation = new Emitter<void>(), closed = new Emitter<void>();
+			const storageScope = BrowserViewStorageScope.Global;
+			const model = { id: 'ordinary', storageScope, url: 'about:blank', onDidNavigate: navigation.event, onDidClose: closed.event };
+			const ordinary = { model, isDisposed: () => false, get url() { return model.url; } };
+			const known = new Map<string, typeof ordinary>();
+			const browsers = {
+				onDidChangeBrowserViews: changes.event, getKnownBrowserViews: () => known, resolveStorageScope: async () => storageScope,
+				getOrCreateLazy: (id: string, options: { url: string; isTaskOnly: boolean }) => {
+					assert.strictEqual(site, 'atcoder'); assert.strictEqual(options.isTaskOnly, true);
+					return { isTaskOnly: true, model: { id, storageScope, url: options.url, onDidNavigate: Event.None, onDidClose: Event.None }, isDisposed: () => false, resolve: async () => undefined, dispose: () => undefined };
+				}
+			};
+			const events: string[] = [];
+			const main = { getChannel: () => ({
+				listen: () => Event.None,
+				call: async (name: string, args: unknown[]) => {
+					if (name === 'beginOjSubmission' || name === 'endOjSubmission' || name.startsWith('cancel')) { events.push(name); return 'lease'; }
+					if (name === 'watchOjSession' && args[0] === model.id) { events.push('observe'); }
+					if (name.startsWith('open')) { return 'session'; }
+					if (name.startsWith('prepare')) { return { ownerKey: '123', languages: [{ id: languageId, label: 'C++', family: 'cpp' }] }; }
+					if (name.startsWith('submit') || name === 'sendAndConfirmAtCoderTask') {
+						events.push('send');
+						known.set(model.id, ordinary); changes.fire();
+						model.url = url; navigation.fire(); navigation.fire(); changes.fire();
+						await Promise.resolve();
+						assert.strictEqual(closed.hasListeners(), false, 'ordinary tab is not a submission page');
+						closed.fire(); known.clear(); changes.fire();
+						assert.strictEqual(navigation.hasListeners(), false);
+						return { kind: 'not-sent', reason: 'fixture' };
+					}
+					return undefined;
+				}
+			}) };
+			const extensions = { getExtensionsStatus: () => ({ 'becoder.oj-connect': { activationStarted: true } }), onWillStop: Event.None, onDidChangeExtensions: Event.None, onDidChangeExtensionsStatus: Event.None };
+			const contribution = new BrowserOjConnectContribution({ editors: [] } as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[0], browsers as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[1], { executeCommand: async () => undefined } as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[2], main as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[3], extensions as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[4]);
+			const execute = async (suffix: string, ...args: unknown[]): Promise<unknown> => CommandsRegistry.getCommand(`_becoder.ojConnect.${site}.${suffix}`)!.handler(undefined!, ...args);
+			try {
+				model.url = 'not a URL'; known.set(model.id, ordinary);
+				const task = site === 'atcoder';
+				const form = await execute(task ? 'openTask' : 'prepare', task ? url : { site, nativeId, url }, `file:///C:/${fileName}`) as { handle: string };
+				known.clear(); model.url = 'about:blank';
+				const handle = task ? form : form.handle;
+				const result = await execute(task ? 'sendAndConfirm' : 'send', handle, { source: 'int main(){}', fileName, languageId, replaceDraft: false });
+				await execute('release', handle);
+				assert.deepStrictEqual(result, { kind: 'not-sent', reason: 'fixture' });
+				assert.deepStrictEqual(events, ['beginOjSubmission', 'send', ...(site === 'lanqiao' ? [] : ['observe']), 'endOjSubmission']);
+			} finally { contribution.dispose(); changes.dispose(); navigation.dispose(); closed.dispose(); }
+		});
+	}
 	test('AtCoder submission stays private while a user opens and navigates the problem tab', async () => {
 		const f = atCoderFixture();
 		let sends = 0;

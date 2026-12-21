@@ -241,9 +241,14 @@ if ("$($pdfViewerManifest.publisher).$($pdfViewerManifest.name)" -ne 'becoder.pd
 	throw 'The packaged PDF viewer does not retain the approved identity, compatibility, or read-only editor contribution.'
 }
 $pdfTitleCommands = @($pdfViewerManifest.contributes.menus.'editor/title' | Where-Object { $_.when -like "*activeCustomEditorId == 'pdf.view'*" } | ForEach-Object { $_.command })
-foreach ($command in @('pdfPreview.sidebar', 'pdfPreview.zoomIn', 'pdfPreview.zoomOut', 'pdfPreview.goToSection', 'pdfPreview.rotate', 'pdfPreview.saveAs')) {
+foreach ($command in @('pdfPreview.sidebar', 'pdfPreview.zoomIn', 'pdfPreview.zoomOut', 'pdfPreview.rotate')) {
 	if ($pdfTitleCommands -notcontains $command) {
 		throw "The PDF editor is missing a native title action: $command"
+	}
+}
+foreach ($command in @('pdfPreview.goToSection', 'pdfPreview.saveAs')) {
+	if ($pdfViewerManifest.contributes.commands.command -notcontains $command -or $pdfViewerManifest.contributes.menus.'editor/title'.command -contains $command) {
+		throw "The PDF command must remain available without a title button: $command"
 	}
 }
 $pdfExtensionSource = Get-Content -LiteralPath (Join-Path $pdfViewerPath 'out\extension.js') -Raw

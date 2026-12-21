@@ -5,6 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
 const require = createRequire(new URL('../../becoder.cph/package.json', import.meta.url));
@@ -52,4 +53,43 @@ test('PDF context-menu capture freezes text-layer selection and excludes toolbar
 		version = 1; window.dispatchEvent(new window.MessageEvent('message', { origin: window.origin, data: { action: 'becoderPdfCaptureSelection', request: 'late', version: 0 } }));
 		assert.equal(messages.length, 1);
 	} finally { dom.window.close(); }
+});
+
+test('PDF sidebar, chapter picker and breadcrumbs share navigable hierarchy and same-page destinations', async () => {
+	const { buildSync } = createRequire(import.meta.url)('esbuild');
+	const { outputFiles } = buildSync({
+		stdin: { contents: `export { Sidebar } from './sidebar'; export { getSections } from './outline';`, resolveDir: fileURLToPath(new URL('../preview-src/', import.meta.url)) },
+		bundle: true, write: false, format: 'iife', globalName: 'reader', loader: { '.css': 'empty' }
+	});
+	const dom = new JSDOM('<body><div tabindex="0"></div></body>', { runScripts: 'outside-only', pretendToBeVisual: true });
+	const { window } = dom;
+	try {
+		window.ResizeObserver = class { observe() {} };
+		const { Sidebar, getSections } = window.eval(outputFiles[0].text + '\nreader;');
+		const frame = () => new Promise(resolve => window.requestAnimationFrame(resolve));
+		const doc = { numPages: 100, getDestination: async name => name === 'chapter' ? [91, 'Fit'] : null, getPageIndex: async () => { throw new Error('invalid'); } };
+		const node = (title, dest, ...items) => ({ title, dest, items });
+		const source = [node('目录', [0]), node('卷', null, node('分组', 'missing', node('贪心', 'chapter', node('贪心', [91, 'XYZ']), node('越界', [100]))))];
+		const sections = await getSections(doc, source);
+		assert.deepEqual(Array.from(sections, item => [item.title, item.level, item.page]), [['目录', 0, 1], ['贪心', 0, 92], ['贪心', 1, 92]]);
+		const jumps = [];
+		const sidebar = new Sidebar({ container: window.document.querySelector('div'), scrollPageIntoView: target => jumps.push(target) }, {}, {}, { on() {} }, true, () => {});
+		sidebar.setDocument(doc, 2);
+		const list = window.document.querySelector('.pdf-nav-outline');
+		Object.defineProperty(list, 'clientHeight', { value: 360 });
+		sidebar.setOutline(doc, sections);
+		const rows = () => [...list.querySelectorAll('[role=treeitem]')];
+		await frame();
+		assert.deepEqual(rows().map(row => [row.title, row.getAttribute('aria-level')]), [['目录', '1'], ['贪心', '1'], ['贪心', '2']]);
+		assert.deepEqual(Array.from(sidebar.getOutline().entries, item => item.parent), [-1, -1, 1]);
+		rows()[1].querySelector('.pdf-nav-twist').click();
+		await frame();
+		assert.equal(rows().length, 2);
+		sidebar.revealBookmark(2);
+		await frame();
+		assert.equal(rows().length, 3);
+		assert.equal(sidebar.getOutline().index, 2);
+		assert.equal(jumps[0].destArray[1], 'XYZ');
+		assert.equal((await getSections(doc, [node('空目录', null)])).length, 0);
+	} finally { window.close(); }
 });

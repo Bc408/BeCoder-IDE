@@ -11,8 +11,7 @@ import './index.css';
 import type { ExtensionMessage } from '../src/messages';
 import { installPdfPageReading, installPdfSelectionCapture } from './selection.mjs';
 import { Sidebar } from './sidebar';
-
-type Destination = string | unknown[];
+import { getSections } from './outline';
 
 const vscode = acquireVsCodeApi<{ readonly location: string }>();
 const assets = new URL('pdfjs/', import.meta.url).href;
@@ -75,7 +74,6 @@ const pages = installPdfPageReading(window, send, () => version, () => current);
 let loadingTask: PDFDocumentLoadingTask | undefined;
 let loads = Promise.resolve();
 let latestLoad = 0;
-let sectionDestinations: Destination[] = [];
 let setPassword: ((password: string) => void) | undefined;
 
 async function load(request: Extract<ExtensionMessage, { type: 'load' }>, id: number): Promise<void> {
@@ -139,9 +137,8 @@ async function load(request: Extract<ExtensionMessage, { type: 'load' }>, id: nu
 			return;
 		}
 		viewer.setPageLabels(pageLabels);
-		sidebar.setOutline(pdfDocument, outline, sections);
+		sidebar.setOutline(pdfDocument, sections);
 		publishOutline();
-		sectionDestinations = sections.map(section => section.destination);
 		vscode.postMessage({ type: 'loaded', pageCount: pdfDocument.numPages, pageLabels, outline: sections.map(({ title, level, page }) => ({ title, level, page })) });
 	} catch {
 		// Unless a newer document replaced this one
@@ -149,29 +146,6 @@ async function load(request: Extract<ExtensionMessage, { type: 'load' }>, id: nu
 			vscode.postMessage({ type: 'error' });
 		}
 	}
-}
-
-/**
- * Returns the sections of the outline of `pdfDocument` that point to a place in the document.
- */
-async function getSections(pdfDocument: PDFDocumentProxy, outline: Awaited<ReturnType<PDFDocumentProxy['getOutline']>> | null) {
-	const sections: { title: string; level: number; destination: Destination }[] = [];
-	const stack = (outline ?? []).map(item => ({ item, level: 0 })).reverse();
-	while (stack.length) {
-		const { item, level } = stack.pop()!;
-		if (item.dest) {
-			sections.push({ title: item.title, level, destination: item.dest });
-		}
-		for (let i = item.items.length - 1; i >= 0; --i) {
-			stack.push({ item: item.items[i], level: level + 1 });
-		}
-	}
-	return Promise.all(sections.map(async section => ({ ...section, page: await getPageNumber(pdfDocument, section.destination).catch(() => undefined) })));
-}
-
-async function getPageNumber(pdfDocument: PDFDocumentProxy, destination: Destination): Promise<number> {
-	const [page] = (typeof destination === 'string' ? await pdfDocument.getDestination(destination) : destination) ?? [];
-	return typeof page === 'number' ? page + 1 : await pdfDocument.getPageIndex(page as Parameters<PDFDocumentProxy['getPageIndex']>[0]) + 1;
 }
 
 let view = '';
@@ -195,7 +169,6 @@ window.addEventListener('message', ({ data, origin }: MessageEvent<ExtensionMess
 			current = undefined;
 			version = data.version;
 			view = '';
-			sectionDestinations = [];
 			setPassword = undefined;
 			sidebar.setDocument(null, 0);
 			publishOutline();
@@ -238,7 +211,7 @@ window.addEventListener('message', ({ data, origin }: MessageEvent<ExtensionMess
 			}
 			break;
 		case 'goToSection':
-			void linkService.goToDestination(sectionDestinations[data.index]);
+			sidebar.revealBookmark(data.index);
 			break;
 		case 'sidebar':
 			sidebar.toggle();

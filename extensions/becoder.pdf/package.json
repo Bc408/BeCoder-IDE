@@ -239,16 +239,6 @@
 					"group": "navigation@11"
 				},
 				{
-					"command": "pdfPreview.goToSection",
-					"when": "activeCustomEditorId == 'pdf.view' && pdfPreview.hasOutline",
-					"group": "navigation@12"
-				},
-				{
-					"command": "pdfPreview.saveAs",
-					"when": "activeCustomEditorId == 'pdf.view'",
-					"group": "navigation@13"
-				},
-				{
 					"command": "pdfPreview.sidebar",
 					"when": "activeCustomEditorId == 'pdf.view'",
 					"group": "navigation@9"

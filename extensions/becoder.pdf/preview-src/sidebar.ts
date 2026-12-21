@@ -6,16 +6,11 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { EventBus, PDFFindController, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import { button, element, SidebarList } from './sidebar-list';
+import type { Bookmark } from './outline';
 import { SidebarSearch } from './sidebar-search';
 import './sidebar.css';
 
 type View = 'pages' | 'outline' | 'search';
-type Bookmark = Awaited<ReturnType<PDFDocumentProxy['getOutline']>>[number];
-interface Section {
-	readonly destination: string | unknown[];
-	readonly page?: number;
-}
-
 interface Branch {
 	readonly item: Bookmark;
 	readonly depth: number;
@@ -38,10 +33,7 @@ export class Sidebar {
 	private bookmarks?: Bookmark[];
 	private branches: Branch[] = [];
 	private readonly expanded = new Set<Bookmark>();
-	private readonly ordered: Bookmark[] = [];
-	private readonly indices = new Map<Bookmark, number>();
-	private readonly parents = new Map<Bookmark, Bookmark>();
-	private readonly sections = new Map<Bookmark, Section>();
+	private ordered: readonly Bookmark[] = [];
 	private readonly visible = new Map<Bookmark, number>();
 	private starts: { page: number; item: Bookmark }[] = [];
 	private active?: Bookmark;
@@ -106,37 +98,20 @@ export class Sidebar {
 		}
 	}
 
-	// index.ts walks the original outline in pre-order and includes only entries with a dest.
-	// Keep destination-less folders and reuse the resolved pages rather than querying the worker.
-	setOutline(doc: PDFDocumentProxy, outline: readonly Bookmark[] | null, sections: readonly Section[]): void {
+	setOutline(doc: PDFDocumentProxy, sections: readonly Bookmark[]): void {
 		if (doc !== this.doc) {
 			return;
 		}
 		this.clearOutline();
-		this.bookmarks = outline?.slice() ?? [];
-		const stack = this.bookmarks.slice().reverse();
-		let index = 0;
-		while (stack.length) {
-			const item = stack.pop()!;
-			this.indices.set(item, this.ordered.length);
-			this.ordered.push(item);
-			if (item.dest) {
-				const section = sections[index++];
-				if (section) {
-					this.sections.set(item, section);
-					const page = section.page;
-					if (page !== undefined && Number.isInteger(page) && page >= 1 && page <= doc.numPages) {
-						this.starts.push({ page, item });
-					}
-				}
+		this.ordered = sections;
+		this.bookmarks = [];
+		for (const item of sections) {
+			this.starts.push({ page: item.page, item });
+			if (item.parent < 0) {
+				this.bookmarks.push(item);
 			}
 			if (item.items.length && (item.count ?? 0) >= 0) {
 				this.expanded.add(item);
-			}
-			for (let i = item.items.length - 1; i >= 0; i--) {
-				const child: Bookmark = item.items[i];
-				this.parents.set(child, item);
-				stack.push(child);
 			}
 		}
 		// Stable ordering makes the first destination on each page the default.
@@ -150,21 +125,15 @@ export class Sidebar {
 	}
 
 	getOutline() {
-		// Flat, document-local ids preserve folders and duplicate titles without sending PDF destinations.
-		const entries = this.ordered.map(item => {
-			const parent = this.parents.get(item);
-			const page = this.sections.get(item)?.page;
-			return {
-				title: this.title(item), parent: parent ? this.indices.get(parent) : -1,
-				pageLabel: page ? this.pageLabel(page) : undefined,
-			};
-		});
-		return { entries, index: this.active ? this.indices.get(this.active) : -1 };
+		const entries = this.ordered.map(item => ({
+			title: this.title(item), parent: item.parent, pageLabel: this.pageLabel(item.page),
+		}));
+		return { entries, index: this.active?.index ?? -1 };
 	}
 
 	revealBookmark(index: number): void {
 		const item = this.ordered[index];
-		if (item && this.sections.get(item)?.page) {
+		if (item) {
 			this.select(item);
 			this.viewer.container.focus({ preventScroll: true });
 		}
@@ -355,10 +324,7 @@ export class Sidebar {
 		this.active = undefined;
 		this.bookmarks = undefined;
 		this.expanded.clear();
-		this.sections.clear();
-		this.parents.clear();
-		this.ordered.length = 0;
-		this.indices.clear();
+		this.ordered = [];
 		this.visible.clear();
 		this.starts = [];
 		this.branches = [];
@@ -385,19 +351,19 @@ export class Sidebar {
 			}
 		}
 		const start = this.starts[low - 1];
-		const current = selected ?? (start && this.active && this.sections.get(this.active)?.page === start.page ? this.active : start?.item);
+		const current = selected ?? (start && this.active && this.active.page === start.page ? this.active : start?.item);
 		if (!rebuild && current === this.active) {
 			return;
 		}
 		if (current !== this.active) {
 			this.active = current;
-			this.onActiveBookmark(current ? this.indices.get(current)! : -1);
+			this.onActiveBookmark(current?.index ?? -1);
 		}
 		if (this.root.hidden || this.view !== 'outline') {
 			return;
 		}
 		if (current && (rebuild || !this.visible.has(current))) {
-			for (let parent = this.parents.get(current); parent; parent = this.parents.get(parent)) {
+			for (let parent = this.ordered[current.parent]; parent; parent = this.ordered[parent.parent]) {
 				this.expanded.add(parent);
 			}
 			rebuild = true;
@@ -440,17 +406,12 @@ export class Sidebar {
 		node.setAttribute('aria-level', String(depth + 1));
 		if (item.items.length) {
 			node.setAttribute('aria-expanded', String(this.expanded.has(item)));
-		} else if (!item.dest) {
-			node.setAttribute('aria-disabled', 'true');
 		}
 		node.title = this.title(item);
 		const label = element('span', 'pdf-nav-title', node.title);
 		label.dir = 'auto';
 		node.append(element('span', 'pdf-nav-twist'), label);
-		const page = this.sections.get(item)?.page;
-		if (page) {
-			node.append(element('span', 'pdf-nav-number', String(page)));
-		}
+		node.append(element('span', 'pdf-nav-number', String(item.page)));
 	}
 
 	private expand(index: number, key?: string): void {
@@ -476,7 +437,7 @@ export class Sidebar {
 
 	private choose(index: number, target?: EventTarget | null): void {
 		const { item } = this.branches[index];
-		if (!item.dest || (item.items.length && target instanceof Element && target.classList.contains('pdf-nav-twist'))) {
+		if (item.items.length && target instanceof Element && target.classList.contains('pdf-nav-twist')) {
 			this.expand(index);
 			return;
 		}
@@ -484,17 +445,12 @@ export class Sidebar {
 	}
 
 	private select(item: Bookmark): void {
-		const section = this.sections.get(item);
 		const version = ++this.navigation;
-		if (!section?.page) {
-			this.notice.textContent = this.zh ? '无法定位此章节' : 'Section destination unavailable.';
-			return;
-		}
 		this.followPage(false, item);
-		void this.navigate(this.doc!, section, version);
+		void this.navigate(this.doc!, item, version);
 	}
 
-	private async navigate(doc: PDFDocumentProxy, { destination: dest, page }: Section, version: number): Promise<void> {
+	private async navigate(doc: PDFDocumentProxy, { destination: dest, page }: Bookmark, version: number): Promise<void> {
 		// Resolve against the captured document, not a link service that may have switched files.
 		this.notice.textContent = '';
 		try {

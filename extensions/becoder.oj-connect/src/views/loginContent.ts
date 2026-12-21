@@ -27,7 +27,6 @@ export function loginContent(rows: readonly LoginRow[], names: Record<SiteId, st
 		@keyframes login-spin { to { transform: rotate(360deg); } }
 		.vscode-reduce-motion .account .spinner { animation: none; }
 		@media (prefers-reduced-motion: reduce) { .account .spinner { animation: none; } }
-		@media (max-width: 220px) { body { padding-inline: 4px; } .account { gap: 4px; } }
 	</style></head><body>${rows.map(row => {
 		const display = loginPresentation(row, states, checks, confirmation);
 		return `<div class="account" data-site="${row.site}" data-state="${row.state}" data-check-state="${row.checkState}"><img src="${escape(icons[row.site])}" alt=""><button type="button" aria-describedby="status-${row.site}" ${row.state === 'unavailable' ? 'disabled' : ''}>${escape(names[row.site])}</button><span class="status" id="status-${row.site}" role="status" aria-busy="${row.checkState === 'checking'}" aria-label="${escape(display.ariaLabel)}" title="${escape(display.title)}"><span class="identity">${escape(display.text)}</span><span class="spinner" aria-hidden="true"></span></span></div>`;

@@ -1335,6 +1335,12 @@ try {
 	assert.equal(await page.locator('[data-site="atcoder"] img').evaluate(element => getComputedStyle(element).opacity), '1');
 	assert.equal(await page.locator('[data-site="atcoder"] .status').textContent(), '已登录 · fixture-user');
 	for (const width of [240, 320, 500]) { await page.setViewportSize({ width, height: 300 }); await page.screenshot({ path: path.join(output, 'accounts-' + width + '.png') }); }
+	const accountOffsets = () => page.locator('.account img, .account button, .acm-mode input').evaluateAll(elements => elements.map(element => element.getBoundingClientRect().left));
+	const wideOffsets = await accountOffsets();
+	for (const width of [221, 220, 170, 500]) {
+		await page.setViewportSize({ width, height: 300 });
+		assert.deepEqual(await accountOffsets(), wideOffsets, 'narrowing the sidebar keeps site icons, names and checkboxes aligned');
+	}
 	for (const locale of ['en', 'zh-cn']) {
 		for (const checkState of ['checking', 'failed']) {
 			const text = value => locale === 'en' ? value : translations[value];

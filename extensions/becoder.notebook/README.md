@@ -30,12 +30,14 @@ stdout/stderr 合并成普通连续输出，保留 ANSI 颜色，不按流染色
 
 ## Beacon 协作
 
-Notebook可独立使用，不依赖Beacon、模型或`.beaconWork`。代码／笔记选区通过“询问 Beacon”进入可查看、可移除的草稿，由用户发送；当前Beacon模型工具只读，不能创建、改写或执行笔记。用户明确请求下的学习资产写入及其备份语义属于后续需求，尚未交付；独立编辑、保存、完整备份和用户运行继续可用。
+Notebook 可以独立使用，不依赖 Beacon、模型或 `.beaconWork`。用“询问 Beacon”添加的代码或笔记选区会先进入草稿，发送前可以查看、移除。模型可以读取当前可见笔记的正文，但不能创建、改写或执行笔记。用户仍可自行编辑、保存、备份和运行程序。
 
-已保存笔记在正常所选Beacon根内时，用户input运行持续产生独立近期凭证，Blackout不停止软件采集，但Beacon禁读这些持久记录。Notebook输出／备份与近期凭证各守生命周期；模型自动取材只获得正文内容投影，不从功能页、资产工具或文件JSON中的outputs／attempt／executionSummary旁读执行事实。宿主完整备份、用户编辑和真实输出保存继续保留。见[完整能力](../../docs/beacon/prd.md)的NB／NBA条目与[实施状态](../../docs/beacon/implementation-status.md)。
+在所选 Beacon 工作区内运行已保存笔记的 input 单元时，应用会按规则记录近期运行。Blackout 不停止采集，但模型不能读取这些持久记录。正文读取不包含输出或执行详情；模型不能通过笔记文件绕过记录读取权限。笔记本身的输出和备份独立保存。
+
+按用户要求写入学习资产仍是[后续需求](../../docs/beacon/prd.md)，当前范围见[实现状态](../../docs/beacon/implementation-status.md)。
 
 ## 开发与许可
 
-在本扩展目录执行 `npm run typecheck`、`npm run build`、`npm test`，复用仓库工具；测试需先构建 `dist-test`，不单独安装扩展依赖。项目验证流程见[开发指南](../../docs/development.md)。
+在本扩展目录执行 `pnpm run typecheck`、`pnpm run build`、`pnpm run test`，复用仓库工具；测试需先构建 `dist-test`，不单独安装扩展依赖。项目验证流程见[开发指南](../../docs/development.md)。
 
 扩展按 GPL-3.0-or-later 分发。Markdown 附件复用 MIT ipynb 渲染器，输出适配器复用 Microsoft MIT ANSI 解析和主题映射；原始版权头保留，打包包含 `dist/THIRD_PARTY_NOTICES.txt` 与 `dist/renderer.js.LEGAL.txt`，源码和测试输出不进入扩展包。

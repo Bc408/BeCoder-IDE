@@ -12,7 +12,7 @@ A Windows programming environment for OI / ICPC and everyday C/C++ practice.
 
 </div>
 
-BeCoder brings problem reading, coding, local sample testing, submission and judge results into one editing environment. Start writing and running C/C++ after installation. OJ Connect links the editor to five popular online judges; Beacon, the optional AI companion, helps explain problems, discuss code and generate content for learning notes.
+BeCoder brings problem reading, coding, local sample testing, submission and judge results into one editing environment. Start writing and running C/C++ after installation. OJ Connect links the editor to five popular online judges; Beacon, the optional AI companion, helps explain problems, discuss code and draft notes in the conversation.
 
 ## Features
 
@@ -23,21 +23,19 @@ BeCoder brings problem reading, coding, local sample testing, submission and jud
 | OJ Connect | Luogu, AtCoder, Codeforces, Nowcoder ACM and public Lanqiao practice; read problems, select a site compiler, submit on your command and follow the resulting judge record from the current source |
 | Problem translation | New configurations use keyless Microsoft Translator by default, with configured models also available; retain the original, formulas and code, cancel requests or retranslate |
 | Local sample testing | Explicitly import problem samples into CPH for the same source; import more problem sources from the browser, edit samples, run them in batches and compare output |
-| Home and browser | Search, open an OJ or create C/C++ files and NoteBooks from Home; switch between website login, problems and source in one workbench |
-| Reading and notes | [Offline PDF reading](extensions/becoder.pdf/README.md) with thumbnails, an outline and full-text search, Markdown / Mermaid and BeCoder NoteBook with user-run C/C++ code blocks |
+| Home and browser | Search, open an OJ or create C/C++ files and notebooks from Home; switch between website login, problems and source in one workbench |
+| Reading and notes | [Offline PDF reading](extensions/becoder.pdf/README.md) with thumbnails, an outline and full-text search, Markdown / Mermaid and BeCoder Notebook with user-run C/C++ code blocks |
 | Code screenshots | CodeSnap's shutter copies a PNG image to the system clipboard by default and confirms success; saving to a chosen location remains configurable |
 | Beacon | DeepSeek, Alibaba Cloud Bailian, Moonshot, Ollama and custom Responses services; streamed responses, formulas, image input and controllable file access and web search |
 | Familiar editing | Simplified Chinese / English, One Monokai, Modern UI and compact layout; extensions through Open VSX or local VSIX files |
 
 Beacon requires your own model configuration. Model and network features depend on the provider; editing, compilation and ordinary sample testing do not require AI. See [Beacon usage](extensions/becoder.beacon/README.md) for current capabilities and the [user guide (Chinese)](docs/getting-started.md) for installation and core programming workflows.
 
-**[What’s new in 2.4.0 (Chinese)](.github/releases/2.4.0.md)** · Search PDFs in the sidebar, jump between chapters and benefit from improvements to statement translation, submission tracking and long Beacon conversations.
-
 ## Installation and first run
 
 BeCoder supports **64-bit Windows 10 and later**. Download Setup from [GitHub Releases](https://github.com/Bc408/BeCoder-IDE/releases) and choose the application or Portable mode. Both include the compiler and language service, and both request administrator privileges during installation.
 
-**Back up the entire old installation folder before upgrading.** If you confirm replacement, Setup deletes everything in that folder, including `data` and `coding`.
+**Back up your configuration files before upgrading.** If you agree to overwrite the existing installation, Setup deletes everything in the installation folder, including `data` and `coding`.
 
 1. Choose a dedicated installation folder. Its path must use ASCII characters, be no longer than 70 characters and must not be a drive root.
 2. On first launch, open the bundled `coding/helloCoder.cpp`, click the Run button at the top right of the editor and read the program output.
@@ -81,7 +79,13 @@ Get Problem does not automatically import CPH samples. Use the statement's langu
 
 *Run samples in CPH and compare input, expected output and actual output.*
 
-Passing local samples does not establish that a solution will pass the OJ. When ready, sign in through the built-in browser, focus your source and press **Ctrl+Alt+S**, or click the statement's submit icon, to submit and follow that attempt's result. Browser CPH imports cover more problem sources; their coverage is maintained separately from OJ Connect's five-site submission support.
+Passing local samples does not guarantee acceptance by the judge. CPH can import samples from more sites than the five that support direct submission through OJ Connect.
+
+### OJ Connect: submit and follow the verdict
+
+Sign in to the site in the built-in browser and choose the site's compiler in the statement. Focus your source and press **Ctrl+Alt+S**, or click the submit icon in the statement. BeCoder submits the current draft, including unsaved edits.
+
+You can keep typing while the verdict updates. The verdict tab does not take input focus. If you switch files or pages, the result updates in a background tab. If you cannot confirm that the judge received your code, check the original attempt before submitting again.
 
 ### PDF: find a problem or jump to a chapter
 
@@ -127,7 +131,7 @@ Editing and navigation serve the current independent source or current Notebook 
 
 Settings, extensions, caches and toolchains live in `data` inside the installation folder, independently of system Visual Studio Code. Back up your workspaces, `.beaconWork` conversations and `.notebook` linked notes as well.
 
-Reinstalling completely deletes and replaces the existing installation folder, including `data` and any code or notes you put there. Back it up before proceeding. Workspaces outside the installation folder are not replaced. Obtain new versions from GitHub Releases and run Setup explicitly.
+If you confirm an overwrite, Setup deletes and replaces the entire installation folder. In addition to your configuration files, back up any code, notes or other files you want to keep. Store the backup outside the installation folder. Workspaces outside the installation folder are not replaced. Obtain new versions from GitHub Releases and run Setup explicitly.
 
 - **Application mode:** use the Windows app uninstall entry. Removal deletes managed program files and the entire `data` folder, and removes the installation registration and associated shortcuts. Files you added outside `data` may remain.
 - **Portable mode:** close BeCoder and delete the entire installation folder. Manually remove any desktop shortcut created during installation.

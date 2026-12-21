@@ -2,6 +2,8 @@
 
 日期：2026-11-27（Asia/Shanghai）。[完整工作经历](2026-11-27-prompt-information-flow-interview-dialogue.md) · [逐条核验与建议](2026-11-27-prompt-information-flow-interview-report.md)。
 
+下文的 `visible/` 文件名指当时本机 `.superpowers/sdd/2026-11-27-beacon-prompt-interview/` 目录中的可见证据导出，不随仓库分发。
+
 以下逐字保留8题主访谈及3项补核。I01—I08、F02、F03在经历主要工作的原会话`ae1bab71`中进行；F01在独立Blackout临时会话`25b3405a`中紧接W17进行，不能把它的体验混成原会话经历。访谈均未新增工具调用。
 
 先读F03了解Beacon最想保留／调整的三项，再读I01／I02／I03、I06及F02。它认可分层执行记录、代码身份和Notebook单元身份；同时对产品事实提出了建议。开发者是否采纳及自述是否成立，另见核验报告。
@@ -67,7 +69,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/F03.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/F03.json`。
 
 
 ## I01
@@ -117,7 +119,7 @@ Runner 那次编译失败（缺分号、输入 `not-run`）也很值得一看，
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/I01.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/I01.json`。
 
 
 ## I02
@@ -168,7 +170,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/I02.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/I02.json`。
 
 
 ## I03
@@ -215,7 +217,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/I03.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/I03.json`。
 
 
 ## I04
@@ -265,7 +267,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/I04.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/I04.json`。
 
 
 ## I05
@@ -316,7 +318,7 @@ Beacon 的工具都是只读的，产品说明也写明 **Beacon 目前不能写
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/I05.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/I05.json`。
 
 
 ## I06
@@ -364,7 +366,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/I06.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/I06.json`。
 
 
 ## I07
@@ -413,7 +415,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/I07.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/I07.json`。
 
 
 ## I08
@@ -465,7 +467,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/I08.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/I08.json`。
 
 
 ## F02
@@ -526,7 +528,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/F02.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/F02.json`。
 
 
 ## F01
@@ -593,4 +595,4 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/F01.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/F01.json`。

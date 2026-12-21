@@ -1,6 +1,6 @@
 # Beacon 文档入口
 
-Beacon 是可选的算法与编程导师。当前版本见[发行维护](../distribution.md)。2.3.0 专项 C 的日常对话、工具读取与压缩稳定性修正已获负责人验收，范围见[结项记录](evaluation/2026-12-04-beacon-stability-closeout.md)，不代表后续版本已完成相同验收。
+Beacon 是可选的算法与编程学习助手。配置与操作见[使用说明](../../extensions/becoder.beacon/README.md)，开发版本见[发行维护](../distribution.md)。
 
 先读根目录[仓库规则](../../AGENTS.md)与[产品方向](../../VISION.md)，再按以下职责阅读。负责人最新决定优先，正式需求、实现及验证分别维护。
 
@@ -15,6 +15,8 @@ Beacon 是可选的算法与编程导师。当前版本见[发行维护](../dist
 | [实现状态](implementation-status.md) | 当前源码、已知缺口，以及按日期保留的验证与验收 |
 
 工作区决定软件采集资格，模式决定模型消费权限。有效根下 Blackout 仍采集用户业务记录，但模型不能列出或读取持久行为来源；当前可见 C/C++、BeCoder Notebook 内容及五站 `fetchProblem` 按各自权限可用。采集保存不占运行槽，发送门禁保留草稿，不排队或自动发送。完整规则见合同与底层设计，不在入口重复字段清单。
+
+2.3.0 专项 C 的日常对话、工具读取与压缩稳定性修正已获负责人验收，范围见[结项记录](evaluation/2026-12-04-beacon-stability-closeout.md)，不代表后续版本已完成相同验收。
 
 历史审查、提示词版本、模型问答和构建从[实现状态](implementation-status.md)及[来源索引](sources.md)追溯；原始材料分别保存在 [review](review/)、[evaluation](evaluation/) 与 [research](research/)。这些记录中的“本轮”和“待验收”仅对应所在日期，旧结果不证明当前模型质量或新构建。
 

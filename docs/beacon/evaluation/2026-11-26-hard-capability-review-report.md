@@ -48,7 +48,7 @@
 
 跳过项需要用户生成的PCH缓存，未记作通过。原生82项通过当前源码内存转译运行，保真实文件系统／租约和disposable检查，仅stub环境DI token；其中2项执行实际Main Service退出挂接。标准`npm run test-node`另外通过81项，包含与上述重叠的80项业务回归和运行器Errors检查，不再次累计。页面owner的5项为headless所有者测试，不代表真实GUI或该测试夹具未启用的disposable检查。
 
-客户端类型、Beacon类型／strict lint、变更原生与生产者lint、完整分层、生产Webview render及相关parser检查均已通过；OI统一编译和最终stage状态在下节单列。没有宣称整仓ESLint零警告。原始RED、失败和修正均保留在本轮[验证台账](../../../.superpowers/sdd/2026-11-26-beacon-hard-capability-review/checks.jsonl)。
+客户端类型、Beacon类型／strict lint、变更原生与生产者lint、完整分层、生产Webview render及相关parser检查均已通过；OI统一编译和最终stage状态在下节单列。没有宣称整仓ESLint零警告。当时的原始 RED、失败和修正记录在本机验证台账 `.superpowers/sdd/2026-11-26-beacon-hard-capability-review/checks.jsonl`，该文件未随仓库分发。
 
 独立复审覆盖view归属、预算／图片／参数、原生退出／历史路径、工具读取和执行适配，未发现具体阻塞问题。独立agent在内存中执行session15项及撤回修复的15项RED、脱敏分页1项、Notebook scope3项，以及追加的CPH6场景／OJ helper3场景各重复两次；其他部分为源码及测试逻辑审查。主审另外完成统一suite，二者分别成立，不将源码阅读称为原生GUI验收。
 

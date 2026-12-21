@@ -2,7 +2,7 @@
 
 日期：2026-11-25。提示版本：`2026-11-25.3`。本文件是**源码快照和审阅材料**，不是新的生产提示。提示词／产品知识基线已提交至`Beacon_Next@950befec109132e25c190d896e8375a17a04ef0a`；本次run容量修复补充了T03的截断值说明及B07产品知识容量段，尚未提交。
 
-原文直接从当前源码字符串及七份产品资源抽取；翻译尽量保持原文的强度、条件和歧义，不擅自加“必要时”“仅限”等限定。每项给出位置和进入模型的方式，审阅意见单独标注。`${...}`表示源码运行时插值，不是实际向模型发送花括号；原文框展示模板的静态文字及原插值表达式。
+下文源码行号链接指向上述已提交基线，仅供定位，不包含当时尚未提交的补充。原文直接从当时的源码字符串及七份产品资源抽取；翻译尽量保持原文的强度、条件和歧义，不擅自加“必要时”“仅限”等限定。每项给出位置和进入模型的方式，审阅意见单独标注。`${...}`表示源码运行时插值，不是实际向模型发送花括号；原文框展示模板的静态文字及原插值表达式。
 
 最初编写清单时未修改生产行为；后续run容量修复的实际范围与验证见专项报告，不能把这份翻译当作该修复的验证。文档与源码核对通过不代表回答质量通过。
 
@@ -31,7 +31,7 @@
 ## 2. 每轮普通回答的system
 ### P01 完整导师核心
 
-来源：[extensions/becoder.beacon/src/prompts.ts · L20](../../../extensions/becoder.beacon/src/prompts.ts#L20)。进入位置：system。时机：每次普通生成、继续和重答；不依赖联网、Notebook或tools能力。
+来源：[extensions/becoder.beacon/src/prompts.ts · L20](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/prompts.ts#L20)。进入位置：system。时机：每次普通生成、继续和重答；不依赖联网、Notebook或tools能力。
 
 **当前英文原文**
 
@@ -66,7 +66,7 @@ The available tools are read-only; provide suggested code in your answer. Respec
 
 ### P02 时间与提示版本
 
-来源：[extensions/becoder.beacon/src/prompts.ts · L34](../../../extensions/becoder.beacon/src/prompts.ts#L34)。进入位置：system。时机：核心末尾；currentTime由new Date().toISOString()生成，version当前为2026-11-25.3。
+来源：[extensions/becoder.beacon/src/prompts.ts · L34](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/prompts.ts#L34)。进入位置：system。时机：核心末尾；currentTime由new Date().toISOString()生成，version当前为2026-11-25.3。
 
 **当前英文原文**
 
@@ -84,7 +84,7 @@ ${core}
 
 ### P03 宿主页面与材料目录
 
-来源：[extensions/becoder.beacon/src/prompts.ts · L36](../../../extensions/becoder.beacon/src/prompts.ts#L36)。进入位置：system。时机：普通生成开始时调用context.describe，得到pages／materials的JSON后追加。
+来源：[extensions/becoder.beacon/src/prompts.ts · L36](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/prompts.ts#L36)。进入位置：system。时机：普通生成开始时调用context.describe，得到pages／materials的JSON后追加。
 
 **当前英文原文**
 
@@ -102,14 +102,14 @@ ${input.contextDescription}
 
 **审阅提示（不是生产提示）**：directory在这里指可读对象清单，不是磁盘文件夹。pages含标题、URI、版本等，materials是当前有效材料目录；三个业务记录目录并不自动附在这里。该包装本身不说焦点对象就是当前讨论对象。
 
-宿主目录的JSON结构由[ContextTools.describe](../../../extensions/becoder.beacon/src/contextTools.ts#L111)生成：`{pages:[...],materials:[...]}`，数据经过redactValues。页面目录不是页面正文，目录中已有代码页元数据也不等于读过代码。Blackout的materials为空。即使模型tools=false，Provider仍会在有ContextAccess时取得contextDescription；随后实际工具集合为空，system导师核心继续存在。
+宿主目录的JSON结构由[ContextTools.describe](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L111)生成：`{pages:[...],materials:[...]}`，数据经过redactValues。页面目录不是页面正文，目录中已有代码页元数据也不等于读过代码。Blackout的materials为空。即使模型tools=false，Provider仍会在有ContextAccess时取得contextDescription；随后实际工具集合为空，system导师核心继续存在。
 
 ## 3. 十个工具的用途说明
 
 下面每段英文都是实际description，而非从设计文档重写。输入字段说明另列§4，错误信息另列§8。工具集由模型能力、模式、工作区和搜索开关决定；不是每个请求都有十工具。
 ### T01 readCurrentCode
 
-来源：[extensions/becoder.beacon/src/contextToolContract.ts · L44](../../../extensions/becoder.beacon/src/contextToolContract.ts#L44)。进入位置：工具定义description。时机：模型tools能力开启且该工具实际注册时。
+来源：[extensions/becoder.beacon/src/contextToolContract.ts · L44](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextToolContract.ts#L44)。进入位置：工具定义description。时机：模型tools能力开启且该工具实际注册时。
 
 **当前英文原文**
 
@@ -123,7 +123,7 @@ Read the complete code in all currently visible C/C++ editor panes, including un
 
 ### T02 readProblemRecord
 
-来源：[extensions/becoder.beacon/src/contextToolContract.ts · L45](../../../extensions/becoder.beacon/src/contextToolContract.ts#L45)。进入位置：工具定义description。时机：模型tools能力开启且该工具实际注册时；需有效Beacon根且非Blackout。
+来源：[extensions/becoder.beacon/src/contextToolContract.ts · L45](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextToolContract.ts#L45)。进入位置：工具定义description。时机：模型tools能力开启且该工具实际注册时；需有效Beacon根且非Blackout。
 
 **当前英文原文**
 
@@ -137,7 +137,7 @@ Read recent problems the user obtained or imported in BeCoder: OJ, problem ID, a
 
 ### T03 readRunRecord
 
-来源：[extensions/becoder.beacon/src/contextToolContract.ts · L46](../../../extensions/becoder.beacon/src/contextToolContract.ts#L46)。进入位置：工具定义description。时机：模型tools能力开启且该工具实际注册时；需有效Beacon根且非Blackout。
+来源：[extensions/becoder.beacon/src/contextToolContract.ts · L46](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextToolContract.ts#L46)。进入位置：工具定义description。时机：模型tools能力开启且该工具实际注册时；需有效Beacon根且非Blackout。
 
 **当前英文原文**
 
@@ -151,7 +151,7 @@ Read recent Runner, CPH and Notebook runs, including executed code, compilation 
 
 ### T04 readVerdictRecord
 
-来源：[extensions/becoder.beacon/src/contextToolContract.ts · L47](../../../extensions/becoder.beacon/src/contextToolContract.ts#L47)。进入位置：工具定义description。时机：模型tools能力开启且该工具实际注册时；需有效Beacon根且非Blackout。
+来源：[extensions/becoder.beacon/src/contextToolContract.ts · L47](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextToolContract.ts#L47)。进入位置：工具定义description。时机：模型tools能力开启且该工具实际注册时；需有效Beacon根且非Blackout。
 
 **当前英文原文**
 
@@ -165,7 +165,7 @@ Read recent final OJ verdicts, including the original status, available submitte
 
 ### T05 fetchProblem
 
-来源：[extensions/becoder.beacon/src/contextToolContract.ts · L48](../../../extensions/becoder.beacon/src/contextToolContract.ts#L48)。进入位置：工具定义description。时机：模型tools能力开启且该工具实际注册时。
+来源：[extensions/becoder.beacon/src/contextToolContract.ts · L48](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextToolContract.ts#L48)。进入位置：工具定义description。时机：模型tools能力开启且该工具实际注册时。
 
 **当前英文原文**
 
@@ -179,7 +179,7 @@ Fetch the statement, samples and constraints from Luogu, Codeforces, AtCoder, No
 
 ### T06 inspectFile
 
-来源：[extensions/becoder.beacon/src/provider.ts · L287](../../../extensions/becoder.beacon/src/provider.ts#L287)。进入位置：工具定义description。时机：模型tools能力开启且该工具实际注册时；permission不是none。
+来源：[extensions/becoder.beacon/src/provider.ts · L287](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/provider.ts#L287)。进入位置：工具定义description。时机：模型tools能力开启且该工具实际注册时；permission不是none。
 
 **当前英文原文**
 
@@ -193,7 +193,7 @@ Read files, list directories, find files or search text in the authorized scope.
 
 ### T07 readPage
 
-来源：[extensions/becoder.beacon/src/contextToolContract.ts · L49](../../../extensions/becoder.beacon/src/contextToolContract.ts#L49)。进入位置：工具定义description。时机：模型tools能力开启且该工具实际注册时。
+来源：[extensions/becoder.beacon/src/contextToolContract.ts · L49](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextToolContract.ts#L49)。进入位置：工具定义description。时机：模型tools能力开启且该工具实际注册时。
 
 **当前英文原文**
 
@@ -207,7 +207,7 @@ Read a non-C/C++ page listed in the current page directory.
 
 ### T08 readMaterial
 
-来源：[extensions/becoder.beacon/src/contextToolContract.ts · L50](../../../extensions/becoder.beacon/src/contextToolContract.ts#L50)。进入位置：工具定义description。时机：模型tools能力开启且该工具实际注册时；需有效Beacon根且非Blackout。
+来源：[extensions/becoder.beacon/src/contextToolContract.ts · L50](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextToolContract.ts#L50)。进入位置：工具定义description。时机：模型tools能力开启且该工具实际注册时；需有效Beacon根且非Blackout。
 
 **当前英文原文**
 
@@ -221,7 +221,7 @@ Read content listed in this conversation material directory.
 
 ### T09 browseWeb
 
-来源：[extensions/becoder.beacon/src/provider.ts · L304](../../../extensions/becoder.beacon/src/provider.ts#L304)。进入位置：工具定义description。时机：模型tools能力开启且该工具实际注册时；webEnabled开启。
+来源：[extensions/becoder.beacon/src/provider.ts · L304](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/provider.ts#L304)。进入位置：工具定义description。时机：模型tools能力开启且该工具实际注册时；webEnabled开启。
 
 **当前英文原文**
 
@@ -235,7 +235,7 @@ Search public information or read a supplied webpage. Returns source links and t
 
 ### T10 readBeCoderInfo
 
-来源：[extensions/becoder.beacon/src/contextToolContract.ts · L43](../../../extensions/becoder.beacon/src/contextToolContract.ts#L43)。进入位置：工具定义description。时机：模型tools能力开启且该工具实际注册时；注入产品reader，三模式及无根可用。
+来源：[extensions/becoder.beacon/src/contextToolContract.ts · L43](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextToolContract.ts#L43)。进入位置：工具定义description。时机：模型tools能力开启且该工具实际注册时；注入产品reader，三模式及无根可用。
 
 **当前英文原文**
 
@@ -257,21 +257,21 @@ Read the running BeCoder version and topic-specific product features, terminolog
 
 | ID | 当前英文原文 | 中文直译 | 来源 |
 | --- | --- | --- | --- |
-| A01 | Omit to list recent records; provide an ID from that directory to read its complete record. | 省略时列近期记录；提供该目录中的ID时读取其完整记录。 | [extensions/becoder.beacon/src/contextToolContract.ts · L54](../../../extensions/becoder.beacon/src/contextToolContract.ts#L54) |
-| A02 | Zero-based character offset; continue with returned nextOffset. | 从0开始的字符偏移；用返回的nextOffset继续。 | [extensions/becoder.beacon/src/contextToolContract.ts · L55](../../../extensions/becoder.beacon/src/contextToolContract.ts#L55) |
-| A03 | Maximum characters to return; default 32768. | 最多返回的字符数；默认32768。 | [extensions/becoder.beacon/src/contextToolContract.ts · L55](../../../extensions/becoder.beacon/src/contextToolContract.ts#L55) |
-| A04 | overview: product and topic directory (default); problems: obtaining tasks; runner: run/input; cph: local tests; notebook: learning documents; oj-connect: five-site submission; beacon: assistant setup and modes. Direct topic reads are supported. | overview：产品与主题目录（默认）；problems：获取题目；runner：运行／输入；cph：本地测试；notebook：学习文档；oj-connect：五站提交；beacon：助手设置与模式。支持直接读取主题。 | [extensions/becoder.beacon/src/contextToolContract.ts · L56](../../../extensions/becoder.beacon/src/contextToolContract.ts#L56) |
-| A05 | Luogu (洛谷), Codeforces, AtCoder, Nowcoder (牛客 ACM), Lanqiao (蓝桥). | 洛谷、Codeforces、AtCoder、牛客ACM、蓝桥。 | [extensions/becoder.beacon/src/contextToolContract.ts · L56](../../../extensions/becoder.beacon/src/contextToolContract.ts#L56) |
-| A06 | Canonical IDs: Luogu P1001 or P1001@12345; Codeforces 2026/A; AtCoder abc300/abc300_a; Nowcoder problem/12345 or contest/12345/A; Lanqiao 12345. | 规范ID：洛谷P1001或P1001@12345；Codeforces 2026/A；AtCoder abc300/abc300_a；牛客problem/12345或contest/12345/A；蓝桥12345。 | [extensions/becoder.beacon/src/contextToolContract.ts · L56](../../../extensions/becoder.beacon/src/contextToolContract.ts#L56) |
-| A07 | ID from the current page directory. | 来自当前页面目录的ID。 | [extensions/becoder.beacon/src/contextToolContract.ts · L57](../../../extensions/becoder.beacon/src/contextToolContract.ts#L57) |
-| A08 | Version from the current page directory. | 来自当前页面目录的版本。 | [extensions/becoder.beacon/src/contextToolContract.ts · L57](../../../extensions/becoder.beacon/src/contextToolContract.ts#L57) |
-| A09 | Required for PDFs only: 1-based physical page. Text extraction is not OCR. | 仅PDF需要：从1开始的物理页码。文字提取不是OCR。 | [extensions/becoder.beacon/src/contextToolContract.ts · L57](../../../extensions/becoder.beacon/src/contextToolContract.ts#L57) |
-| A10 | ID from this conversation material directory. | 来自当前对话材料目录的ID。 | [extensions/becoder.beacon/src/contextToolContract.ts · L57](../../../extensions/becoder.beacon/src/contextToolContract.ts#L57) |
-| A11 | Absolute local/UNC path, or workspace-relative path (prefix folder name in multi-root workspaces). Use . to list the workspace. | 本地绝对路径／UNC路径，或工作区相对路径（多根工作区需以文件夹名为前缀）。用.列工作区。 | [extensions/becoder.beacon/src/provider.ts · L201](../../../extensions/becoder.beacon/src/provider.ts#L201) |
-| A12 | Continue at the previous nextOffset: disk byte offset, or character offset for an open editor document. | 从上次nextOffset继续：磁盘读取用字节偏移；打开的编辑文档用字符偏移。 | [extensions/becoder.beacon/src/provider.ts · L202](../../../extensions/becoder.beacon/src/provider.ts#L202) |
-| A13 | Literal, case-insensitive filename substring for find or text substring for search. | 用于find时是文件名子串，用于search时是文本子串；按字面匹配，忽略大小写。 | [extensions/becoder.beacon/src/provider.ts · L204](../../../extensions/becoder.beacon/src/provider.ts#L204) |
-| A14 | For search: a public query within the user-requested scope. | 用于search：位于用户请求范围内的公开查询。 | [extensions/becoder.beacon/src/provider.ts · L214](../../../extensions/becoder.beacon/src/provider.ts#L214) |
-| A15 | For fetch: one public HTTP(S) page URL from search results or supplied by the user. | 用于fetch：来自搜索结果或用户提供的一个公开HTTP(S)网页URL。 | [extensions/becoder.beacon/src/provider.ts · L215](../../../extensions/becoder.beacon/src/provider.ts#L215) |
+| A01 | Omit to list recent records; provide an ID from that directory to read its complete record. | 省略时列近期记录；提供该目录中的ID时读取其完整记录。 | [extensions/becoder.beacon/src/contextToolContract.ts · L54](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextToolContract.ts#L54) |
+| A02 | Zero-based character offset; continue with returned nextOffset. | 从0开始的字符偏移；用返回的nextOffset继续。 | [extensions/becoder.beacon/src/contextToolContract.ts · L55](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextToolContract.ts#L55) |
+| A03 | Maximum characters to return; default 32768. | 最多返回的字符数；默认32768。 | [extensions/becoder.beacon/src/contextToolContract.ts · L55](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextToolContract.ts#L55) |
+| A04 | overview: product and topic directory (default); problems: obtaining tasks; runner: run/input; cph: local tests; notebook: learning documents; oj-connect: five-site submission; beacon: assistant setup and modes. Direct topic reads are supported. | overview：产品与主题目录（默认）；problems：获取题目；runner：运行／输入；cph：本地测试；notebook：学习文档；oj-connect：五站提交；beacon：助手设置与模式。支持直接读取主题。 | [extensions/becoder.beacon/src/contextToolContract.ts · L56](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextToolContract.ts#L56) |
+| A05 | Luogu (洛谷), Codeforces, AtCoder, Nowcoder (牛客 ACM), Lanqiao (蓝桥). | 洛谷、Codeforces、AtCoder、牛客ACM、蓝桥。 | [extensions/becoder.beacon/src/contextToolContract.ts · L56](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextToolContract.ts#L56) |
+| A06 | Canonical IDs: Luogu P1001 or P1001@12345; Codeforces 2026/A; AtCoder abc300/abc300_a; Nowcoder problem/12345 or contest/12345/A; Lanqiao 12345. | 规范ID：洛谷P1001或P1001@12345；Codeforces 2026/A；AtCoder abc300/abc300_a；牛客problem/12345或contest/12345/A；蓝桥12345。 | [extensions/becoder.beacon/src/contextToolContract.ts · L56](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextToolContract.ts#L56) |
+| A07 | ID from the current page directory. | 来自当前页面目录的ID。 | [extensions/becoder.beacon/src/contextToolContract.ts · L57](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextToolContract.ts#L57) |
+| A08 | Version from the current page directory. | 来自当前页面目录的版本。 | [extensions/becoder.beacon/src/contextToolContract.ts · L57](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextToolContract.ts#L57) |
+| A09 | Required for PDFs only: 1-based physical page. Text extraction is not OCR. | 仅PDF需要：从1开始的物理页码。文字提取不是OCR。 | [extensions/becoder.beacon/src/contextToolContract.ts · L57](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextToolContract.ts#L57) |
+| A10 | ID from this conversation material directory. | 来自当前对话材料目录的ID。 | [extensions/becoder.beacon/src/contextToolContract.ts · L57](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextToolContract.ts#L57) |
+| A11 | Absolute local/UNC path, or workspace-relative path (prefix folder name in multi-root workspaces). Use . to list the workspace. | 本地绝对路径／UNC路径，或工作区相对路径（多根工作区需以文件夹名为前缀）。用.列工作区。 | [extensions/becoder.beacon/src/provider.ts · L201](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/provider.ts#L201) |
+| A12 | Continue at the previous nextOffset: disk byte offset, or character offset for an open editor document. | 从上次nextOffset继续：磁盘读取用字节偏移；打开的编辑文档用字符偏移。 | [extensions/becoder.beacon/src/provider.ts · L202](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/provider.ts#L202) |
+| A13 | Literal, case-insensitive filename substring for find or text substring for search. | 用于find时是文件名子串，用于search时是文本子串；按字面匹配，忽略大小写。 | [extensions/becoder.beacon/src/provider.ts · L204](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/provider.ts#L204) |
+| A14 | For search: a public query within the user-requested scope. | 用于search：位于用户请求范围内的公开查询。 | [extensions/becoder.beacon/src/provider.ts · L214](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/provider.ts#L214) |
+| A15 | For fetch: one public HTTP(S) page URL from search results or supplied by the user. | 用于fetch：来自搜索结果或用户提供的一个公开HTTP(S)网页URL。 | [extensions/becoder.beacon/src/provider.ts · L215](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/provider.ts#L215) |
 
 对应关系：A01用于readProblemRecord／readRunRecord／readVerdictRecord.id；A02–A03用于readPage／readMaterial.offset／limit；A04为topic；A05–A06为fetchProblem.oj／problemId；A07–A09为readPage.id／version／pageNumber；A10为readMaterial.id；A11–A13为inspectFile.path／offset／query；A14–A15为browseWeb.query／url。
 
@@ -297,7 +297,7 @@ Read the running BeCoder version and topic-specific product features, terminolog
 以下是readBeCoderInfo的完整content，属于tool参考材料，不是另一套system；默认只读overview，也能直接读任何主题。返回外层还有实际运行宿主的`version`与所选`topic`。主题正文没有动态读取用户设置，不能据此推断用户已经开了某功能。
 ### K01 overview
 
-来源：[extensions/becoder.beacon/resources/product-info/overview.md · L1](../../../extensions/becoder.beacon/resources/product-info/overview.md#L1)。角色：readBeCoderInfo的tool结果content。
+来源：[extensions/becoder.beacon/resources/product-info/overview.md · L1](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/resources/product-info/overview.md#L1)。角色：readBeCoderInfo的tool结果content。
 
 **当前英文全文**
 
@@ -345,7 +345,7 @@ BeCoder是面向Windows算法竞赛与C/C++学习的Code - OSS衍生产品。它
 返回的version是当前运行BeCoder应用的发行版本。扩展API兼容版本和单个扩展版本是其他值。
 ### K02 problems
 
-来源：[extensions/becoder.beacon/resources/product-info/problems.md · L1](../../../extensions/becoder.beacon/resources/product-info/problems.md#L1)。角色：readBeCoderInfo的tool结果content。
+来源：[extensions/becoder.beacon/resources/product-info/problems.md · L1](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/resources/product-info/problems.md#L1)。角色：readBeCoderInfo的tool结果content。
 
 **当前英文全文**
 
@@ -378,7 +378,7 @@ OJ Connect的五个接入为洛谷、Codeforces、AtCoder、牛客ACM和蓝桥�
 题面获取、样例导入和用户看题记录是不同对象。近期problem记录只含题目身份（OJ和题号）、关联代码路径与实际获取时间，不保存题面正文。题面与实时代码相互独立。文件关联不证明某次运行或提交使用了当前草稿。
 ### K03 runner
 
-来源：[extensions/becoder.beacon/resources/product-info/runner.md · L1](../../../extensions/becoder.beacon/resources/product-info/runner.md#L1)。角色：readBeCoderInfo的tool结果content。
+来源：[extensions/becoder.beacon/resources/product-info/runner.md · L1](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/resources/product-info/runner.md#L1)。角色：readBeCoderInfo的tool结果content。
 
 **当前英文全文**
 
@@ -411,7 +411,7 @@ BC是专用伪终端，支持`run <source>`、`run <source> -WithInput`、`clear
 交互终端回显不能可靠重建完整stdin。运行记录保留可得输入、编译源码、输出及退出或停止结果；无法可靠取得的输入为未知。一次本地运行成功不代表OJ通过。
 ### K04 cph
 
-来源：[extensions/becoder.beacon/resources/product-info/cph.md · L1](../../../extensions/becoder.beacon/resources/product-info/cph.md#L1)。角色：readBeCoderInfo的tool结果content。
+来源：[extensions/becoder.beacon/resources/product-info/cph.md · L1](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/resources/product-info/cph.md#L1)。角色：readBeCoderInfo的tool结果content。
 
 **当前英文全文**
 
@@ -444,7 +444,7 @@ CPH复用Runner内置C/C++编译器与编译设置，不使用旧版CPH的编译
 本地样例全过只证明这些测试点及其检查，不代表线上OJ通过。CPH可导入题源多于具有完整OJ Connect支持的五站。
 ### K05 notebook
 
-来源：[extensions/becoder.beacon/resources/product-info/notebook.md · L1](../../../extensions/becoder.beacon/resources/product-info/notebook.md#L1)。角色：readBeCoderInfo的tool结果content。
+来源：[extensions/becoder.beacon/resources/product-info/notebook.md · L1](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/resources/product-info/notebook.md#L1)。角色：readBeCoderInfo的tool结果content。
 
 **当前英文全文**
 
@@ -477,7 +477,7 @@ Run All与Run Selection固定本批代码和input关系。每个代码块每批�
 C/C++编辑器右上角提供关联笔记动作。.bcnb位于编辑器根下的.notebook，遵循源码相对路径和完整文件名。首次创建复制当前代码；之后源码与笔记独立。源码改名、移动或删除不会改变笔记。Notebook不是Jupyter、ipynb或Python执行环境。Beacon当前模型工具不能创建或改写笔记；用户仍能独立编辑运行。
 ### K06 oj-connect
 
-来源：[extensions/becoder.beacon/resources/product-info/oj-connect.md · L1](../../../extensions/becoder.beacon/resources/product-info/oj-connect.md#L1)。角色：readBeCoderInfo的tool结果content。
+来源：[extensions/becoder.beacon/resources/product-info/oj-connect.md · L1](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/resources/product-info/oj-connect.md#L1)。角色：readBeCoderInfo的tool结果content。
 
 **当前英文全文**
 
@@ -517,7 +517,7 @@ OJ Connect在五个OJ中提供题面、按OJ选择编译器、用户主动提交
 侧栏ACM模式隐藏题面与评测细节，不改变提交、查询或CPH测试。CPH可从更多来源导入，不代表这些来源拥有五站题面或提交支持。Get Problem获取题目；Import to CPH导入样例。这是不同动作。
 ### K07 beacon
 
-来源：[extensions/becoder.beacon/resources/product-info/beacon.md · L1](../../../extensions/becoder.beacon/resources/product-info/beacon.md#L1)。角色：readBeCoderInfo的tool结果content。
+来源：[extensions/becoder.beacon/resources/product-info/beacon.md · L1](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/resources/product-info/beacon.md#L1)。角色：readBeCoderInfo的tool结果content。
 
 **当前英文全文**
 
@@ -557,7 +557,7 @@ Beacon当前工具只读产品知识与授权材料。不修改学生源码或No
 摘要子请求使用C01替代普通导师system，不额外拼入P01。已读事实沿历史供给；压缩工具仍复用原工具description／输入schema，但执行层只允许读取当前回答已固定的记录／材料，不允许新增现场读取。这里的user角色包含harness包装，不能误认成用户主动授权。
 ### C01 摘要生成指令
 
-来源：[extensions/becoder.beacon/src/compaction.ts · L63](../../../extensions/becoder.beacon/src/compaction.ts#L63)。进入位置：压缩子请求system。时机：准备下一模型请求时达到触发阈值，或按已有有界恢复进入摘要阶段。
+来源：[extensions/becoder.beacon/src/compaction.ts · L63](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/compaction.ts#L63)。进入位置：压缩子请求system。时机：准备下一模型请求时达到触发阈值，或按已有有界恢复进入摘要阶段。
 
 **当前英文原文**
 
@@ -573,7 +573,7 @@ Summarize the supplied earlier Beacon conversation as reference data for the sam
 
 ### C02 旧摘要包装
 
-来源：[extensions/becoder.beacon/src/compaction.ts · L72](../../../extensions/becoder.beacon/src/compaction.ts#L72)。进入位置：压缩子请求user。时机：已有合法旧摘要，再对后续前缀压缩时。
+来源：[extensions/becoder.beacon/src/compaction.ts · L72](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/compaction.ts#L72)。进入位置：压缩子请求user。时机：已有合法旧摘要，再对后续前缀压缩时。
 
 **当前英文原文**
 
@@ -587,7 +587,7 @@ Previous valid summary (reference only): ${input.old.summary}
 
 ### C03 摘要任务与保留尾部的分隔
 
-来源：[extensions/becoder.beacon/src/compaction.ts · L76](../../../extensions/becoder.beacon/src/compaction.ts#L76)。进入位置：压缩子请求user。时机：需要摘要的前缀之后、保留尾部之前。
+来源：[extensions/becoder.beacon/src/compaction.ts · L76](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/compaction.ts#L76)。进入位置：压缩子请求user。时机：需要摘要的前缀之后、保留尾部之前。
 
 **当前英文原文**
 
@@ -601,7 +601,7 @@ Produce the compact JSON summary of the preceding material. The following retain
 
 ### C04 摘要回到普通对话时的包装
 
-来源：[extensions/becoder.beacon/src/compaction.ts · L57](../../../extensions/becoder.beacon/src/compaction.ts#L57)。进入位置：普通请求user投影。时机：合法摘要替代已覆盖前缀时。
+来源：[extensions/becoder.beacon/src/compaction.ts · L57](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/compaction.ts#L57)。进入位置：普通请求user投影。时机：合法摘要替代已覆盖前缀时。
 
 **当前英文原文**
 
@@ -618,7 +618,7 @@ ${checkpoint.summary}
 ## 7. 续答、附件与图片包装
 ### W01 继续回答
 
-来源：[extensions/becoder.beacon/src/session.ts · L164](../../../extensions/becoder.beacon/src/session.ts#L164)。进入位置：harness追加user。时机：用户主动继续已暂停回答；不是每轮提示。
+来源：[extensions/becoder.beacon/src/session.ts · L164](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/session.ts#L164)。进入位置：harness追加user。时机：用户主动继续已暂停回答；不是每轮提示。
 
 **当前英文原文**
 
@@ -632,7 +632,7 @@ The user paused the previous answer and explicitly asked to continue it. Continu
 
 ### W02 附件总模板
 
-来源：[extensions/becoder.beacon/src/attachments.ts · L110](../../../extensions/becoder.beacon/src/attachments.ts#L110)。进入位置：用户消息中的text部分。时机：用户发送附件；历史回放与压缩投影亦复用attachmentParts。
+来源：[extensions/becoder.beacon/src/attachments.ts · L110](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/attachments.ts#L110)。进入位置：用户消息中的text部分。时机：用户发送附件；历史回放与压缩投影亦复用attachmentParts。
 
 **当前英文原文**
 
@@ -650,7 +650,7 @@ ${item.kind === 'image' ? '' : item.kind === 'binary' ? '二进制文件片段�
 
 ### W03 二进制附件标签
 
-来源：[extensions/becoder.beacon/src/attachments.ts · L110](../../../extensions/becoder.beacon/src/attachments.ts#L110)。进入位置：W02中的条件文字。时机：附件kind=binary时。
+来源：[extensions/becoder.beacon/src/attachments.ts · L110](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/attachments.ts#L110)。进入位置：W02中的条件文字。时机：附件kind=binary时。
 
 **当前英文原文**
 
@@ -665,7 +665,7 @@ Binary file excerpt, hexadecimal bytes; not decoded document/audio/video content
 
 ### W04 文件工具读取图片的提示
 
-来源：[extensions/becoder.beacon/src/provider.ts · L254](../../../extensions/becoder.beacon/src/provider.ts#L254)。进入位置：harness追加user的text部分，后跟图片file部分。时机：inspectFile图像工具结果经适配器转换时；兼容旧名inspectFiles。
+来源：[extensions/becoder.beacon/src/provider.ts · L254](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/provider.ts#L254)。进入位置：harness追加user的text部分，后跟图片file部分。时机：inspectFile图像工具结果经适配器转换时；兼容旧名inspectFiles。
 
 **当前英文原文**
 
@@ -703,52 +703,52 @@ ${inputs.join('\n\n')}
 
 | ID | 当前英文原文 | 中文直译 | 来源 |
 | --- | --- | --- | --- |
-| E01 | Use only the parameters declared for this tool. | 只使用该工具声明的参数。 | [extensions/becoder.beacon/src/contextTools.ts · L117](../../../extensions/becoder.beacon/src/contextTools.ts#L117) |
-| E02 | This source is unavailable in the current Beacon mode. | 当前Beacon模式下无法使用这个来源。 | [extensions/becoder.beacon/src/contextTools.ts · L118](../../../extensions/becoder.beacon/src/contextTools.ts#L118) |
-| E03 | The bundled BeCoder product information could not be read. | 无法读取随包BeCoder产品信息。 | [extensions/becoder.beacon/src/contextTools.ts · L121](../../../extensions/becoder.beacon/src/contextTools.ts#L121) |
-| E04 | Persistent records are unavailable in this mode. | 此模式下无法使用持久记录。 | [extensions/becoder.beacon/src/contextTools.ts · L126](../../../extensions/becoder.beacon/src/contextTools.ts#L126) |
-| E05 | Compaction cannot acquire a new record directory. | 压缩不能取得新的记录目录。 | [extensions/becoder.beacon/src/contextTools.ts · L128](../../../extensions/becoder.beacon/src/contextTools.ts#L128) |
-| E06 | Compaction can read only records already fixed in this answer. | 压缩只能读取本回答中已经固定的记录。 | [extensions/becoder.beacon/src/contextTools.ts · L134](../../../extensions/becoder.beacon/src/contextTools.ts#L134) |
-| E07 | Compaction cannot read live code. | 压缩不能读取实时代码。 | [extensions/becoder.beacon/src/contextTools.ts · L145](../../../extensions/becoder.beacon/src/contextTools.ts#L145) |
-| E08 | Problem fetching is unavailable. | 无法获取题面。 | [extensions/becoder.beacon/src/contextTools.ts · L150](../../../extensions/becoder.beacon/src/contextTools.ts#L150) |
-| E09 | Persistent material is unavailable. | 无法使用持久材料。 | [extensions/becoder.beacon/src/contextTools.ts · L158](../../../extensions/becoder.beacon/src/contextTools.ts#L158) |
-| E10 | The material is not available to this conversation. | 此材料不供当前会话使用。 | [extensions/becoder.beacon/src/contextTools.ts · L160](../../../extensions/becoder.beacon/src/contextTools.ts#L160) |
-| E11 | Compaction cannot read a new page. | 压缩不能读取新的页面。 | [extensions/becoder.beacon/src/contextTools.ts · L164](../../../extensions/becoder.beacon/src/contextTools.ts#L164) |
-| E12 | This page is no longer open. | 这个页面已不再打开。 | [extensions/becoder.beacon/src/contextTools.ts · L166](../../../extensions/becoder.beacon/src/contextTools.ts#L166) |
-| E13 | Use the dedicated code, problem or record tool for this source. | 请对这个来源使用专门的代码、题面或记录工具。 | [extensions/becoder.beacon/src/contextTools.ts · L167](../../../extensions/becoder.beacon/src/contextTools.ts#L167) |
-| E14 | The page changed; use its current listed version. | 页面已变化；使用当前目录列出的版本。 | [extensions/becoder.beacon/src/contextTools.ts · L169](../../../extensions/becoder.beacon/src/contextTools.ts#L169) |
-| E15 | Use a valid physical PDF page number only for PDF pages. | 只对PDF页面使用合法的物理页码。 | [extensions/becoder.beacon/src/contextTools.ts · L170](../../../extensions/becoder.beacon/src/contextTools.ts#L170) |
-| E16 | The page changed or closed during reading. | 读取中页面发生变化或关闭。 | [extensions/becoder.beacon/src/contextTools.ts · L176](../../../extensions/becoder.beacon/src/contextTools.ts#L176) |
-| E17 | Unknown context tool. | 未知上下文工具。 | [extensions/becoder.beacon/src/contextTools.ts · L183](../../../extensions/becoder.beacon/src/contextTools.ts#L183) |
-| E18 | The requested source could not be read. Do not infer its contents. | 无法读取所请求的来源。不要推断其内容。 | [extensions/becoder.beacon/src/contextTools.ts · L187](../../../extensions/becoder.beacon/src/contextTools.ts#L187) |
+| E01 | Use only the parameters declared for this tool. | 只使用该工具声明的参数。 | [extensions/becoder.beacon/src/contextTools.ts · L117](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L117) |
+| E02 | This source is unavailable in the current Beacon mode. | 当前Beacon模式下无法使用这个来源。 | [extensions/becoder.beacon/src/contextTools.ts · L118](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L118) |
+| E03 | The bundled BeCoder product information could not be read. | 无法读取随包BeCoder产品信息。 | [extensions/becoder.beacon/src/contextTools.ts · L121](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L121) |
+| E04 | Persistent records are unavailable in this mode. | 此模式下无法使用持久记录。 | [extensions/becoder.beacon/src/contextTools.ts · L126](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L126) |
+| E05 | Compaction cannot acquire a new record directory. | 压缩不能取得新的记录目录。 | [extensions/becoder.beacon/src/contextTools.ts · L128](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L128) |
+| E06 | Compaction can read only records already fixed in this answer. | 压缩只能读取本回答中已经固定的记录。 | [extensions/becoder.beacon/src/contextTools.ts · L134](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L134) |
+| E07 | Compaction cannot read live code. | 压缩不能读取实时代码。 | [extensions/becoder.beacon/src/contextTools.ts · L145](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L145) |
+| E08 | Problem fetching is unavailable. | 无法获取题面。 | [extensions/becoder.beacon/src/contextTools.ts · L150](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L150) |
+| E09 | Persistent material is unavailable. | 无法使用持久材料。 | [extensions/becoder.beacon/src/contextTools.ts · L158](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L158) |
+| E10 | The material is not available to this conversation. | 此材料不供当前会话使用。 | [extensions/becoder.beacon/src/contextTools.ts · L160](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L160) |
+| E11 | Compaction cannot read a new page. | 压缩不能读取新的页面。 | [extensions/becoder.beacon/src/contextTools.ts · L164](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L164) |
+| E12 | This page is no longer open. | 这个页面已不再打开。 | [extensions/becoder.beacon/src/contextTools.ts · L166](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L166) |
+| E13 | Use the dedicated code, problem or record tool for this source. | 请对这个来源使用专门的代码、题面或记录工具。 | [extensions/becoder.beacon/src/contextTools.ts · L167](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L167) |
+| E14 | The page changed; use its current listed version. | 页面已变化；使用当前目录列出的版本。 | [extensions/becoder.beacon/src/contextTools.ts · L169](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L169) |
+| E15 | Use a valid physical PDF page number only for PDF pages. | 只对PDF页面使用合法的物理页码。 | [extensions/becoder.beacon/src/contextTools.ts · L170](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L170) |
+| E16 | The page changed or closed during reading. | 读取中页面发生变化或关闭。 | [extensions/becoder.beacon/src/contextTools.ts · L176](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L176) |
+| E17 | Unknown context tool. | 未知上下文工具。 | [extensions/becoder.beacon/src/contextTools.ts · L183](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L183) |
+| E18 | The requested source could not be read. Do not infer its contents. | 无法读取所请求的来源。不要推断其内容。 | [extensions/becoder.beacon/src/contextTools.ts · L187](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L187) |
 
 ### 8.2 文件工具固定错误
 
 | ID | 当前英文原文 | 中文直译 | 来源 |
 | --- | --- | --- | --- |
-| E19 | Local file access is disabled for this response. | 本次回答禁用了本地文件访问。 | [extensions/becoder.beacon/src/fileTools.ts · L50](../../../extensions/becoder.beacon/src/fileTools.ts#L50) |
-| E20 | No usable Beacon workspace is selected. | 没有选择可用的Beacon工作区。 | [extensions/becoder.beacon/src/fileTools.ts · L51](../../../extensions/becoder.beacon/src/fileTools.ts#L51) |
-| E21 | Beacon assets are isolated. Use the current conversation material entry instead. | Beacon资产隔离。请改用当前会话的材料入口。 | [extensions/becoder.beacon/src/fileTools.ts · L52](../../../extensions/becoder.beacon/src/fileTools.ts#L52) |
-| E22 | This capture is limited to the files supplied by the user. | 这次捕获只限用户提供的文件。 | [extensions/becoder.beacon/src/fileTools.ts · L53](../../../extensions/becoder.beacon/src/fileTools.ts#L53) |
-| E23 | Specify an ordinary file or directory path, without device paths or alternate streams. | 请指定普通文件或目录路径，不要使用设备路径或备用数据流。 | [extensions/becoder.beacon/src/fileTools.ts · L54](../../../extensions/becoder.beacon/src/fileTools.ts#L54) |
-| E24 | Prefix a relative path with the workspace folder name. | 请在相对路径前加工作区文件夹名。 | [extensions/becoder.beacon/src/fileTools.ts · L55](../../../extensions/becoder.beacon/src/fileTools.ts#L55) |
-| E25 | The actual file target is outside the authorized workspace. | 实际文件目标在授权工作区外。 | [extensions/becoder.beacon/src/fileTools.ts · L56](../../../extensions/becoder.beacon/src/fileTools.ts#L56) |
-| E26 | This private or credential file is excluded in every permission mode. | 此私有或凭据文件在所有权限模式中都被排除。 | [extensions/becoder.beacon/src/fileTools.ts · L57](../../../extensions/becoder.beacon/src/fileTools.ts#L57) |
-| E27 | The file changed during access. Request it again. | 文件在访问过程中变化。请再次请求。 | [extensions/becoder.beacon/src/fileTools.ts · L58](../../../extensions/becoder.beacon/src/fileTools.ts#L58) |
-| E28 | The file result budget for this response has been reached. | 本次回答的文件结果额度已达到上限。 | [extensions/becoder.beacon/src/fileTools.ts · L59](../../../extensions/becoder.beacon/src/fileTools.ts#L59) |
-| E29 | This image exceeds the 4 MiB limit. Use a smaller image. | 这张图片超过4 MiB上限。请使用更小的图片。 | [extensions/becoder.beacon/src/fileTools.ts · L60](../../../extensions/becoder.beacon/src/fileTools.ts#L60) |
-| E30 | Use a nonnegative integer offset, a limit between 1 and 131072, and a nonempty search query. | 使用非负整数offset、1至131072的limit，以及非空搜索query。 | [extensions/becoder.beacon/src/fileTools.ts · L61](../../../extensions/becoder.beacon/src/fileTools.ts#L61) |
-| E31 | Only ordinary files and directories can be accessed. | 只允许访问普通文件和目录。 | [extensions/becoder.beacon/src/fileTools.ts · L62](../../../extensions/becoder.beacon/src/fileTools.ts#L62) |
-| E32 | The file could not be accessed. Check the path and operating system permissions. | 无法访问该文件。检查路径及操作系统权限。 | [extensions/becoder.beacon/src/fileTools.ts · L64](../../../extensions/becoder.beacon/src/fileTools.ts#L64) |
+| E19 | Local file access is disabled for this response. | 本次回答禁用了本地文件访问。 | [extensions/becoder.beacon/src/fileTools.ts · L50](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/fileTools.ts#L50) |
+| E20 | No usable Beacon workspace is selected. | 没有选择可用的Beacon工作区。 | [extensions/becoder.beacon/src/fileTools.ts · L51](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/fileTools.ts#L51) |
+| E21 | Beacon assets are isolated. Use the current conversation material entry instead. | Beacon资产隔离。请改用当前会话的材料入口。 | [extensions/becoder.beacon/src/fileTools.ts · L52](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/fileTools.ts#L52) |
+| E22 | This capture is limited to the files supplied by the user. | 这次捕获只限用户提供的文件。 | [extensions/becoder.beacon/src/fileTools.ts · L53](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/fileTools.ts#L53) |
+| E23 | Specify an ordinary file or directory path, without device paths or alternate streams. | 请指定普通文件或目录路径，不要使用设备路径或备用数据流。 | [extensions/becoder.beacon/src/fileTools.ts · L54](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/fileTools.ts#L54) |
+| E24 | Prefix a relative path with the workspace folder name. | 请在相对路径前加工作区文件夹名。 | [extensions/becoder.beacon/src/fileTools.ts · L55](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/fileTools.ts#L55) |
+| E25 | The actual file target is outside the authorized workspace. | 实际文件目标在授权工作区外。 | [extensions/becoder.beacon/src/fileTools.ts · L56](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/fileTools.ts#L56) |
+| E26 | This private or credential file is excluded in every permission mode. | 此私有或凭据文件在所有权限模式中都被排除。 | [extensions/becoder.beacon/src/fileTools.ts · L57](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/fileTools.ts#L57) |
+| E27 | The file changed during access. Request it again. | 文件在访问过程中变化。请再次请求。 | [extensions/becoder.beacon/src/fileTools.ts · L58](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/fileTools.ts#L58) |
+| E28 | The file result budget for this response has been reached. | 本次回答的文件结果额度已达到上限。 | [extensions/becoder.beacon/src/fileTools.ts · L59](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/fileTools.ts#L59) |
+| E29 | This image exceeds the 4 MiB limit. Use a smaller image. | 这张图片超过4 MiB上限。请使用更小的图片。 | [extensions/becoder.beacon/src/fileTools.ts · L60](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/fileTools.ts#L60) |
+| E30 | Use a nonnegative integer offset, a limit between 1 and 131072, and a nonempty search query. | 使用非负整数offset、1至131072的limit，以及非空搜索query。 | [extensions/becoder.beacon/src/fileTools.ts · L61](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/fileTools.ts#L61) |
+| E31 | Only ordinary files and directories can be accessed. | 只允许访问普通文件和目录。 | [extensions/becoder.beacon/src/fileTools.ts · L62](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/fileTools.ts#L62) |
+| E32 | The file could not be accessed. Check the path and operating system permissions. | 无法访问该文件。检查路径及操作系统权限。 | [extensions/becoder.beacon/src/fileTools.ts · L64](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/fileTools.ts#L64) |
 
 ### 8.3 其他工具失败文字
 
 | ID | 当前英文原文 | 中文直译 | 来源 |
 | --- | --- | --- | --- |
-| E33 | The Beacon workspace or permission changed during access. Read again under the current context. | 访问期间Beacon工作区或权限发生变化。请在当前上下文中重新读取。 | [extensions/becoder.beacon/src/context.ts · L156](../../../extensions/becoder.beacon/src/context.ts#L156) |
-| E34 | The selected model does not support image input. Select a vision-capable model in Beacon settings. | 所选模型不支持图片输入。请在Beacon设置选择支持视觉的模型。 | [extensions/becoder.beacon/src/provider.ts · L294](../../../extensions/becoder.beacon/src/provider.ts#L294) |
-| E35 | Tool execution failed. | 工具执行失败。 | [extensions/becoder.beacon/src/provider.ts · L398](../../../extensions/becoder.beacon/src/provider.ts#L398) |
-| E36 | Local file access is disabled. | 本地文件访问已禁用。 | [extensions/becoder.beacon/src/session.ts · L81](../../../extensions/becoder.beacon/src/session.ts#L81) |
+| E33 | The Beacon workspace or permission changed during access. Read again under the current context. | 访问期间Beacon工作区或权限发生变化。请在当前上下文中重新读取。 | [extensions/becoder.beacon/src/context.ts · L156](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/context.ts#L156) |
+| E34 | The selected model does not support image input. Select a vision-capable model in Beacon settings. | 所选模型不支持图片输入。请在Beacon设置选择支持视觉的模型。 | [extensions/becoder.beacon/src/provider.ts · L294](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/provider.ts#L294) |
+| E35 | Tool execution failed. | 工具执行失败。 | [extensions/becoder.beacon/src/provider.ts · L398](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/provider.ts#L398) |
+| E36 | Local file access is disabled. | 本地文件访问已禁用。 | [extensions/becoder.beacon/src/session.ts · L81](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/session.ts#L81) |
 
 E35用于保存已完成工具失败的协议事实，不是每种正常错误都改成该句。E36是ChatSession未注入文件工具时的兜底；正常扩展链路会传入文件owner，不代表普通三模式中一直向模型开放禁用工具。browseWeb错误正文则是短码：`invalid-input`（参数无效）、`budget`（本轮额度耗尽）、`rate-limit`（限流）、`unavailable`（不可用）、`invalid-response`（响应无法读取）、`timeout`（超时）。webModelOutput直接返回`{ok:false,error:...}`，不把UI的“稍后重试”翻译拼给模型。
 
@@ -762,17 +762,17 @@ E35用于保存已完成工具失败的协议事实，不是每种正常错误�
 
 | ID | 当前英文原文／模板 | 中文直译 | 来源 |
 | --- | --- | --- | --- |
-| D01 | Compile: ${value.compile.status}; ${value.runs.length} input(s); ${checks.length ? `${passed}/${checks.length} checks passed` : 'no answer checking'}. | 编译：${value.compile.status}；${value.runs.length}组输入；${有check时为passed/check总数 checks passed，无check时为no answer checking}。 | [extensions/becoder.beacon/src/contextTools.ts · L199](../../../extensions/becoder.beacon/src/contextTools.ts#L199) |
-| D02 | ${passed}/${checks.length} checks passed | ${passed}/${checks.length}个检查通过 | [extensions/becoder.beacon/src/contextTools.ts · L199](../../../extensions/becoder.beacon/src/contextTools.ts#L199) |
-| D03 | no answer checking | 未做答案检查 | [extensions/becoder.beacon/src/contextTools.ts · L199](../../../extensions/becoder.beacon/src/contextTools.ts#L199) |
-| D04 | PDF.js text extraction, no OCR | PDF.js文字提取，无OCR | [extensions/becoder.beacon/src/contextTools.ts · L177](../../../extensions/becoder.beacon/src/contextTools.ts#L177) |
-| D05 | authorized loaded page text | 授权且已加载的页面文字 | [extensions/becoder.beacon/src/contextTools.ts · L177](../../../extensions/becoder.beacon/src/contextTools.ts#L177) |
-| D06 | [redacted private key] | [已隐藏私钥] | [extensions/becoder.beacon/src/contextTools.ts · L64](../../../extensions/becoder.beacon/src/contextTools.ts#L64) |
+| D01 | Compile: ${value.compile.status}; ${value.runs.length} input(s); ${checks.length ? `${passed}/${checks.length} checks passed` : 'no answer checking'}. | 编译：${value.compile.status}；${value.runs.length}组输入；${有check时为passed/check总数 checks passed，无check时为no answer checking}。 | [extensions/becoder.beacon/src/contextTools.ts · L199](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L199) |
+| D02 | ${passed}/${checks.length} checks passed | ${passed}/${checks.length}个检查通过 | [extensions/becoder.beacon/src/contextTools.ts · L199](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L199) |
+| D03 | no answer checking | 未做答案检查 | [extensions/becoder.beacon/src/contextTools.ts · L199](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L199) |
+| D04 | PDF.js text extraction, no OCR | PDF.js文字提取，无OCR | [extensions/becoder.beacon/src/contextTools.ts · L177](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L177) |
+| D05 | authorized loaded page text | 授权且已加载的页面文字 | [extensions/becoder.beacon/src/contextTools.ts · L177](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L177) |
+| D06 | [redacted private key] | [已隐藏私钥] | [extensions/becoder.beacon/src/contextTools.ts · L64](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/contextTools.ts#L64) |
 | D07 | Reliable input text was not available; terminal echo is not stdin. | 无法取得可靠的输入正文；终端回显不是stdin。 | [extensions/danielpinto8zz6.c-cpp-compile-run/src/beaconEvidence.ts · L51](../../../extensions/danielpinto8zz6.c-cpp-compile-run/src/beaconEvidence.ts#L51) |
-| D08 | Editor selection | 编辑器选区 | [extensions/becoder.beacon/src/extension.ts · L725](../../../extensions/becoder.beacon/src/extension.ts#L725) |
-| D09 | PDF selection | PDF选区 | [extensions/becoder.beacon/src/extension.ts · L733](../../../extensions/becoder.beacon/src/extension.ts#L733) |
-| D10 | `${stat.isDirectory() ? 'directory' : 'file'}\t${file}` | 目录项类型为directory（目录）或file（文件），随后Tab和路径。 | [extensions/becoder.beacon/src/fileTools.ts · L190](../../../extensions/becoder.beacon/src/fileTools.ts#L190) |
-| D11 | `${file}:${index + 1}: ${line.slice(0, 500)}` | 搜索命中：路径、从1开始的行号，以及最多500字符的原行。 | [extensions/becoder.beacon/src/fileTools.ts · L200](../../../extensions/becoder.beacon/src/fileTools.ts#L200) |
+| D08 | Editor selection | 编辑器选区 | [extensions/becoder.beacon/src/extension.ts · L725](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/extension.ts#L725) |
+| D09 | PDF selection | PDF选区 | [extensions/becoder.beacon/src/extension.ts · L733](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/extension.ts#L733) |
+| D10 | `${stat.isDirectory() ? 'directory' : 'file'}\t${file}` | 目录项类型为directory（目录）或file（文件），随后Tab和路径。 | [extensions/becoder.beacon/src/fileTools.ts · L190](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/fileTools.ts#L190) |
+| D11 | `${file}:${index + 1}: ${line.slice(0, 500)}` | 搜索命中：路径、从1开始的行号，以及最多500字符的原行。 | [extensions/becoder.beacon/src/fileTools.ts · L200](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/fileTools.ts#L200) |
 
 D01仅run目录小结，正文仍需按ID读取；status不等于check。D07来自真实采集适配器，写入run.gaps，不是上轮合成夹具中的同义句。输出流有省略时，head／tail／omittedBytes等字段是数据，不另加“你应如何回答”prompt。`[redacted]`、`[redacted]@`及D06是脱敏占位，不是原正文。page source.representation使用D04／D05；notebook-content同样是表示类型，不宣称模型读到了运行输出。
 
@@ -781,7 +781,7 @@ D08／D09是本地化的选区附件名称，实际可能随UI语言变成中文
 ## 10. 两处不属于普通导师聊天的提示
 ### X01 连接测试
 
-来源：[extensions/becoder.beacon/src/provider.ts · L187](../../../extensions/becoder.beacon/src/provider.ts#L187)。进入位置：独立连接测试user。时机：用户在模型设置主动测试连接，不带导师system、对话、附件、工具或工作区。
+来源：[extensions/becoder.beacon/src/provider.ts · L187](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/provider.ts#L187)。进入位置：独立连接测试user。时机：用户在模型设置主动测试连接，不带导师system、对话、附件、工具或工作区。
 
 **当前英文原文**
 
@@ -797,7 +797,7 @@ Reply with OK.
 
 ### X02 搜索服务的任务目标
 
-来源：[extensions/becoder.beacon/src/webTools.ts · L120](../../../extensions/becoder.beacon/src/webTools.ts#L120)。进入位置：发给公开搜索服务的objective参数，不直接发给所选聊天模型。时机：browseWeb operation=search时；fetch只发送URL和字符额度。
+来源：[extensions/becoder.beacon/src/webTools.ts · L120](https://github.com/Bc408/BeCoder-IDE/blob/950befec109132e25c190d896e8375a17a04ef0a/extensions/becoder.beacon/src/webTools.ts#L120)。进入位置：发给公开搜索服务的objective参数，不直接发给所选聊天模型。时机：browseWeb operation=search时；fetch只发送URL和字符额度。
 
 **当前英文原文**
 

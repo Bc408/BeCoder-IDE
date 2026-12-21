@@ -4,21 +4,22 @@
 
 本文维护当前安装与载荷约束，取代已完成的安装器、gch 和包体积专项执行记录。具体实现以 [Inno Setup 脚本](../build/win32/becoder.iss)、[工具链组装](../build/lib/becoderToolchain.ts)及直接验证器为依据；本文不是一次新构建、安装或运行验收的证明。
 
-## BeCoder 2.4.0
+## 源码版本与正式发行
 
-BeCoder `2.4.0` 基于 Code - OSS `1.150.0`，扩展 API 兼容号为 `1.150.0`，桌面运行时为 Electron `43.10.1`。开发环境使用 Node.js `24.22.3` 与 pnpm `12.16.0`，见[开发指南](development.md)。用户安装 Setup 无需另装这些开发工具。
+当前开发版本为 BeCoder `2.4.1`，基于 Code - OSS `1.150.0`，使用 Electron `43.10.1`。产品版本和运行时取自 [package.json](../package.json)，扩展 API 兼容号取自 [product.json](../product.json)。开发所需的 Node.js 和 pnpm 见[开发指南](development.md)，使用 Setup 无需另装这些工具。
 
-[更新说明](../.github/releases/2.4.0.md)列出相对 `v2.3.0` 的变化。正式发布以同一提交为准：
+**版本号不是发布记录。** 推送开发分支、生成本地 Stage 或构建同版本 Setup 均不会发布正式版。已公开的安装包以 [GitHub Releases](https://github.com/Bc408/BeCoder-IDE/releases) 为准；各次构建和发布对应的提交见[维护记录](maintenance-history.md)。
 
-1. 将发行提交同步到 `BeCoder_Perf` 和 `main`，对该提交运行[独立 Windows 构建测试](https://github.com/Bc408/BeCoder-IDE/actions/workflows/build-windows.yml)。测试不发布安装包。
-2. 独立测试全部通过后，从 `main` 手动运行 [Release BeCoder Setup](https://github.com/Bc408/BeCoder-IDE/actions/workflows/release.yml)，传入版本 `2.4.0` 和已测试的完整提交 SHA。若提交改变，重新验证，不复用旧结果。
-3. 发布工作流重新构建并验证，再创建 `v2.4.0` 标签和正式 Release。唯一上传的安装资产为 `BeCoderSetup-x64-2.4.0.exe`，工作流回读标签、资产状态并下载比对 SHA-256。
+正式发行使用已验收并获授权的 `main` 提交，标签为 `vX.Y.Z`，安装资产为 `BeCoderSetup-x64-X.Y.Z.exe`。发布前核对版本、完整提交 SHA 和面向用户的更新说明。两种路径的授权范围不同：
 
-发布状态以工作流结果和 [GitHub Releases](https://github.com/Bc408/BeCoder-IDE/releases) 为准。历史交付及阶段性验证见[维护记录](maintenance-history.md)。
+- **本地验证后发布**：获准发布到 `main` 并创建 Release，但未获准云端重建时，使用该提交在本地完成下方包与 Setup 验证后的安装包。不要触发云端发布工作流。
+- **云端重建后发布**：另获干净 Windows 环境重建和验证授权后，手动运行 [Release BeCoder Setup](../.github/workflows/release.yml)，传入版本号（不含 `v`）和已验收的完整 `main` 提交 SHA。工作流从 `.github/releases/X.Y.Z.md` 读取发行说明，通过检查后才创建标签和 Release，并下载资产比对 SHA-256。
+
+[独立 Windows 构建测试](../.github/workflows/build-windows.yml)是单独的手动检查，不上传安装包、不创建标签或 Release。若要求先通过独立测试再发布，两步必须使用同一提交；提交变化后重新验证。两条发布路径都要核对远端标签、Release 和安装资产，具体授权规则见 [develop-becoder](../.agents/skills/develop-becoder/SKILL.md)。
 
 ## 安装模式与数据所有权
 
-交互式 Setup 先展示同次发行 stage 的 `resources/app/LICENSE` 完整英文原文，接受后再进入模式、目录及桌面快捷方式页面。主产品采用 GPL-3.0-or-later；独立组件保留各自许可。安装器内的只读第三方声明窗口离线读取同次载荷的 `ThirdPartyNotices.txt`；关闭或后退保留本次向导选择，不持久化许可接受状态。该声明只是入口，不包含全部许可全文；安装后另见 `resources/app/licenses/README.md` 及索引列出的组件本地文本。主许可和根声明为必需编译输入，缺失即失败。静默流程不新增许可参数。
+交互式 Setup 先展示本次 Stage 中的 `resources/app/LICENSE` 完整英文原文，接受后再进入模式、目录及桌面快捷方式页面。主产品采用 GPL-3.0-or-later；独立组件保留各自许可。安装器内的只读第三方声明窗口离线读取同次载荷的 `ThirdPartyNotices.txt`；关闭或后退保留本次向导选择，不持久化许可接受状态。该声明只是入口，不包含全部许可全文；安装后另见 `resources/app/licenses/README.md` 及索引列出的组件本地文本。主许可和根声明为必需编译输入，缺失即失败。静默流程不新增许可参数。
 
 同一 Windows x64 Setup 提供两种模式，均在启动时申请管理员权限：
 
@@ -29,7 +30,7 @@ BeCoder `2.4.0` 基于 Code - OSS `1.150.0`，扩展 API 兼容号为 `1.150.0`�
 
 两种模式均保留默认勾选、可取消的当前用户桌面快捷方式任务。开始菜单由 Inno 的 `[Icons]` 直接维护，不使用独立快捷方式 helper 或延迟提权。没有旧安装快照、旧快捷方式或用户级登记的自动迁移。
 
-程序、设置、扩展、缓存和工具链位于安装目录及其 `data` 内；应整体移动。原生安装手动移动后，Windows 卸载登记不会自动更新。两种模式均不修改 PATH，不注册文件关联、协议、服务或开机任务。
+Portable 版需要移动时，请关闭应用并保留整个目录，包括 `data` 和 `coding`。原生应用版需要更换目录时，请备份后卸载并重新安装；手动移动不会更新 Windows 卸载登记。两种模式均不修改 PATH，不注册文件关联、协议、服务或开机任务。
 
 两种模式均在安装完成时将 Setup 最终选择的语言写入本安装的 `data/argv.json`，供首次启动使用；后续语言切换沿用应用内设置。协议页只调整显示副本的段落换行，随包 `LICENSE` 保持原字节。
 
@@ -53,7 +54,7 @@ BeCoder `2.4.0` 基于 Code - OSS `1.150.0`，扩展 API 兼容号为 `1.150.0`�
 完整发行任务使用以下真实入口，执行前按 [AGENTS.md](../AGENTS.md) 核对范围、依赖、输入及命令：
 
 1. `pnpm run typecheck-client`、`pnpm run compile-oi-extensions`，再执行 `pnpm run gulp vscode-win32-x64-min`。
-2. 对该次 staged 应用运行 [verify-becoder-package.ps1](../build/azure-pipelines/win32/verify-becoder-package.ps1)，参数包含 `-PackagePath` 和 `-IncludeCompiler $true`。
+2. 对该次 Stage 应用运行 [verify-becoder-package.ps1](../build/azure-pipelines/win32/verify-becoder-package.ps1)，参数包含 `-PackagePath` 和 `-IncludeCompiler $true`。
 3. `pnpm run gulp vscode-win32-x64-becoder-setup` 构建 `.build/win32-x64/becoder-setup/BeCoderSetup-x64-<版本>.exe`。
 4. 对该次 Setup 运行 [verify-becoder-setup.ps1](../build/azure-pipelines/win32/verify-becoder-setup.ps1)，明确传入 `-SetupPath` 与 `-StagedPackagePath`。
 
@@ -61,8 +62,6 @@ BeCoder `2.4.0` 基于 Code - OSS `1.150.0`，扩展 API 兼容号为 `1.150.0`�
 
 载荷裁剪的验证需比较实际路径与内容，只允许批准项变化；7zip 应由打包 Electron 使用包内 loader 和 helper 完成压缩/解压回环，不能借系统工具或开发依赖补齐。安装器改动需覆盖新建、明确同意覆盖、外来目录、路径/重解析点保护、两种模式、快捷方式、登记及卸载的数据边界。无界面检查不替代目标机或 ARM64 x64 仿真的实际运行证据。
 
-发布工作流 [release.yml](../.github/workflows/release.yml)仅手动触发；构建工作流 [build-windows.yml](../.github/workflows/build-windows.yml)也是手动入口。发布条件、负责人授权及稳定版本标签规则统一由 [develop-becoder](../.agents/skills/develop-becoder/SKILL.md)维护，更新 main 或创建标签不会自动授权云端重建。
-
-两个工作流都按 [package.json](../package.json) 的 `packageManager` 安装 pnpm，通过 `pnpm ci` 冻结安装两个工作区。原生依赖使用 `nativeBuild.target` 指定的 Electron（当前为 `43.10.1`）；工作流运行真实原生模块与 ConPTY 探针，检查 staged 应用的提交号，校验应用包后使用包内 GCC 和输入助手运行 Runner 测试，最后构建并验证安装程序。独立构建不使用依赖缓存，不上传安装包，不创建标签或 Release。云端构建只证明其实际检出的精确提交，不证明后续分支修改，也不替代运行验收。
+独立构建和发布工作流都按 [package.json](../package.json) 的 `packageManager` 安装 pnpm，通过 `pnpm ci` 冻结安装两个工作区。原生依赖使用 `nativeBuild.target` 指定的 Electron（当前为 `43.10.1`）；工作流运行真实原生模块与 ConPTY 探针，检查 Stage 应用的提交号，校验应用包后使用包内 GCC 和输入助手运行 Runner 测试，最后构建并验证安装程序。独立构建不使用依赖缓存。云端构建只证明其实际检出的精确提交，不证明后续分支修改，也不替代运行验收。
 
 Setup 验证保留完整、脱敏的系统集成差异。受监测系统集成注册表根的前后快照本身不能确定写入进程；验证器结合这些快照中的产品名称、值名与安装路径判断关联，阻断产品相关键和环境变量变化，仅在原生安装阶段允许准确的机器级卸载键。Portable 安装日志与安装脚本的注册表／外部执行限制另行检查。未关联到产品的宿主变化保留为诊断，不作为 Setup 写入证据；这不等于证明整个 Windows 注册表未发生变化。

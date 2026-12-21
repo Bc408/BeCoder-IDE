@@ -4,14 +4,25 @@
 
 本文只索引专项、版本和采证记录。历史文档中的“当前”“待验收”和授权仅对应各自时点，不覆盖当前使用说明，也不授权新一轮构建、提交或发行。
 
+## 2.4.1 开发记录
+
+以下为 `v2.4.0` 之后的源码变化，不是正式发行清单。当前行为以各模块说明为准。
+
+| 范围 | 变更与证据 |
+| --- | --- |
+| [PDF 阅读器](../extensions/becoder.pdf/README.md) | `50e00ead`、`bf9f75e3` 统一侧栏、章节选择和面包屑的导航层级，精简标题栏。`ae5ff623` 将命令检查与按钮检查分开。 |
+| [题面翻译](../extensions/becoder.beacon/README.md) | `d525bef2` 调整微软翻译和模型译文的数字校验、重试诊断。格式校验不代表译意正确。 |
+| [OJ Connect](oj-connect/README.md) | `0fca8767`、`481d52f7` 将交题任务与普通网页分开；`1f23d0ff` 调整登录摘要。后续手动刷新、评测页焦点及验收范围见[专项记录](oj-connect/history.md)。 |
+
 ## 2.4.0 开发与发行
 
 | 范围 | 记录与边界 |
 | --- | --- |
-| [取题、编码与 Beacon 启动设计](superpowers/specs/2026-12-15-programming-workflow-reliability-design.md) | [分模块实施计划与验证记录](superpowers/plans/2026-12-15-programming-workflow-reliability.md)，实际窗口体验待验收 |
+| [取题、编码与 Beacon 启动设计](superpowers/specs/2026-12-15-programming-workflow-reliability-design.md) | [分模块实施计划与验证记录](superpowers/plans/2026-12-15-programming-workflow-reliability.md)，当时的实际窗口体验待验收 |
 | 内核与构建 | [内核升级设计](superpowers/specs/2026-12-18-becoder-240-design.md)与[执行计划](superpowers/plans/2026-12-18-becoder-240-kernel.md)记录迁移过程。后续提交 `1afd1f1b` 转用 pnpm，当前命令见[开发指南](development.md) |
 | 阶段验证 | `d18d19d2` 的[独立 Windows 构建](https://github.com/Bc408/BeCoder-IDE/actions/runs/50470897935)通过，不覆盖后续工作台调整 `5c3cfa50` 和 PDF 阅读器替换 `857ded10` |
-| 正式发行 | [2.4.0 更新说明](../.github/releases/2.4.0.md)与[发行流程](distribution.md)；按最终提交核对构建及发布结果 |
+| 发行验证 | `9d2cdd8d` 的[独立构建未通过](https://github.com/Bc408/BeCoder-IDE/actions/runs/50528559887)。补齐 PDF 预览测试资源后，`078900f2` 的[独立 Windows 构建](https://github.com/Bc408/BeCoder-IDE/actions/runs/50529428637)与[发布工作流](https://github.com/Bc408/BeCoder-IDE/actions/runs/50531192152)均通过。 |
+| 正式发行 | [v2.4.0](https://github.com/Bc408/BeCoder-IDE/releases/tag/v2.4.0) 指向 `078900f2`，安装资产为 `BeCoderSetup-x64-2.4.0.exe`。参见[该版更新说明](../.github/releases/2.4.0.md)。 |
 
 ## 2.3.0 发行准备与交付
 

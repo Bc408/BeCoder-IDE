@@ -16,7 +16,7 @@ notes是应用确定性生成的字段释义，不能用另一次LLM调用生成
 
 ## 2. 实时代码与Notebook
 
-来源：[contextTools](../../../extensions/becoder.beacon/src/contextTools.ts:128)。保持files数组、文件路径／dirty、代码正文、Notebook编号cells和已有hash；不新增捕获时间字段，不把请求开始时间伪作各文档的原子读取时间。
+来源：[contextTools](https://github.com/Bc408/BeCoder-IDE/blob/eb48d14775f55be703de81dd23509a5861079a2d/extensions/becoder.beacon/src/contextTools.ts#L128)。保持files数组、文件路径／dirty、代码正文、Notebook编号cells和已有hash；不新增捕获时间字段，不把请求开始时间伪作各文档的原子读取时间。
 
 | 实际条件 | 英文候选 | 含义 |
 | --- | --- | --- |
@@ -28,7 +28,7 @@ notes是应用确定性生成的字段释义，不能用另一次LLM调用生成
 
 ## 3. 三个近期队列
 
-来源：[查询与固定事实](../../../extensions/becoder.beacon/src/contextTools.ts:100)、[模型投影与目录](../../../extensions/becoder.beacon/src/recordProjection.ts:26)。三个队列各自的事实身份和保存规则保持。
+来源：[查询与固定事实](https://github.com/Bc408/BeCoder-IDE/blob/eb48d14775f55be703de81dd23509a5861079a2d/extensions/becoder.beacon/src/contextTools.ts#L100)、[模型投影与目录](https://github.com/Bc408/BeCoder-IDE/blob/eb48d14775f55be703de81dd23509a5861079a2d/extensions/becoder.beacon/src/recordProjection.ts#L26)。三个队列各自的事实身份和保存规则保持。
 
 ### 3.1 目录与空结果
 

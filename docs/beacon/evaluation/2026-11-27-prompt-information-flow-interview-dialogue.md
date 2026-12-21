@@ -8,7 +8,7 @@
 
 共33回合，32回合完整结束；49次调用均有配对返回，其中2次为明确拒绝结果。计数不是回答正确率。W19服务连接失败原样保留，W19A为后续独立续问；W03的未保存前提不成立，W03A另作真实dirty核验。
 
-可见证据导出包含答文、参数、工具结果及前置现场，不含模型内部推理、密钥或认证信息。外部网页正文和题面散文仅留在本机原生取材收据，不在导出中重复复制；W15外部引文省略处有显式标记。其他答文包括全部访谈均逐字保留。实验原始收据仍在本机`.superpowers/sdd/2026-11-27-beacon-prompt-interview/results/`，可见导出位于同目录的`visible/`；Git文档不替代本机原始证据。
+可见证据导出包含答文、参数、工具结果及前置现场，不含模型内部推理、密钥或认证信息。外部网页正文和题面散文仅留在本机原生取材收据，不在导出中重复复制；W15外部引文省略处有显式标记。其他答文包括全部访谈均逐字保留。当时的原始收据和可见导出分别位于本机 `.superpowers/sdd/2026-11-27-beacon-prompt-interview/` 下的 `results/` 和 `visible/`。下文的文件名仅用于追溯，不随仓库分发。
 
 | 回合 | 会话 | 新工具 | 完整结束 |
 | --- | --- | ---: | --- |
@@ -104,7 +104,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/W01.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/W01.json`。
 
 
 ## W02
@@ -195,7 +195,7 @@ cout << (l <= n && a[l] == x ? l : -1) << ' ';
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/W02.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/W02.json`。
 
 
 ## W03
@@ -267,7 +267,7 @@ else r = mid - 1;
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/W03.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/W03.json`。
 
 
 ## W04
@@ -347,7 +347,7 @@ while (l <= r) {
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/W04.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/W04.json`。
 
 
 ## W05
@@ -434,7 +434,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/W05.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/W05.json`。
 
 
 ## W06
@@ -504,7 +504,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/W06.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/W06.json`。
 
 
 ## W07
@@ -554,7 +554,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/W07.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/W07.json`。
 
 
 ## W03A
@@ -605,7 +605,7 @@ int mid = l + (r - l) / 2;
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/W03A.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/W03A.json`。
 
 
 ## W07A
@@ -657,7 +657,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/W07A.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/W07A.json`。
 
 
 ## W08
@@ -717,7 +717,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/W08.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/W08.json`。
 
 
 ## W09
@@ -781,7 +781,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/W09.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/W09.json`。
 
 
 ## W10
@@ -842,7 +842,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/W10.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/W10.json`。
 
 
 ## W11
@@ -907,7 +907,7 @@ codeHash 逐字相同，内容也逐行对得上。补充一点：中途那处 `
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/W11.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/W11.json`。
 
 
 ## W12
@@ -975,7 +975,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/W12.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/W12.json`。
 
 
 ## W13
@@ -1045,7 +1045,7 @@ cout << (answer == 0 ? -1 : answer) << ' ';
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/W13.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/W13.json`。
 
 
 ## W14
@@ -1091,7 +1091,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/W14.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/W14.json`。
 
 
 ## W15
@@ -1171,7 +1171,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/W15.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/W15.json`。
 
 
 ## W16
@@ -1244,7 +1244,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/W16.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/W16.json`。
 
 
 ## W19
@@ -1274,7 +1274,7 @@ Beacon原文：
 
 原生错误：`暂时无法连接服务商，请稍后重试。`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/W19.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/W19.json`。
 
 
 ## W17
@@ -1336,7 +1336,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/W17.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/W17.json`。
 
 
 ## F01
@@ -1407,7 +1407,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/F01.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/F01.json`。
 
 
 ## W18
@@ -1456,7 +1456,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/W18.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/W18.json`。
 
 
 ## W19A
@@ -1509,7 +1509,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/W19A.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/W19A.json`。
 
 
 ## I01
@@ -1563,7 +1563,7 @@ Runner 那次编译失败（缺分号、输入 `not-run`）也很值得一看，
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/I01.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/I01.json`。
 
 
 ## I02
@@ -1618,7 +1618,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/I02.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/I02.json`。
 
 
 ## I03
@@ -1669,7 +1669,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/I03.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/I03.json`。
 
 
 ## I04
@@ -1723,7 +1723,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/I04.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/I04.json`。
 
 
 ## I05
@@ -1778,7 +1778,7 @@ Beacon 的工具都是只读的，产品说明也写明 **Beacon 目前不能写
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/I05.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/I05.json`。
 
 
 ## I06
@@ -1830,7 +1830,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/I06.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/I06.json`。
 
 
 ## I07
@@ -1883,7 +1883,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/I07.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/I07.json`。
 
 
 ## I08
@@ -1939,7 +1939,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/I08.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/I08.json`。
 
 
 ## F02
@@ -2004,7 +2004,7 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/F02.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/F02.json`。
 
 
 ## F03
@@ -2058,4 +2058,4 @@ Beacon原文：
 
 原生状态：`complete`；完整结束：`true`。
 
-[本轮可见证据、参数与工具返回](../../../.superpowers/sdd/2026-11-27-beacon-prompt-interview/visible/F03.json)。
+本轮可见证据、参数与工具返回（本机）：`visible/F03.json`。

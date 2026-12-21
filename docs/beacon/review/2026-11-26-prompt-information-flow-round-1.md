@@ -23,7 +23,7 @@ BFS表示人类逐层设计、横向比较同层入口的顺序。模型首次�
 | 当前用户问题 | 真实user消息，附主动材料 | 保持角色和原话；附件内容沿原材料身份，具体包装在后续轮审阅 |
 | 有效历史 | 适用消息、工具交换、摘要和必要尾部 | 保持独立消息及真实配对；本轮不把历史材料改成新宿主事实 |
 
-源码定位：[导师与宿主包装](../../../extensions/becoder.beacon/src/prompts.ts:20)、[宿主目录生成](../../../extensions/becoder.beacon/src/contextTools.ts:87)、[工具注册与请求准备](../../../extensions/becoder.beacon/src/provider.ts:279)、[请求装配](../../../extensions/becoder.beacon/src/provider.ts:374)、[上下文状态](../../../extensions/becoder.beacon/src/context.ts:92)。
+源码定位：[导师与宿主包装](https://github.com/Bc408/BeCoder-IDE/blob/eb48d14775f55be703de81dd23509a5861079a2d/extensions/becoder.beacon/src/prompts.ts#L20)、[宿主目录生成](https://github.com/Bc408/BeCoder-IDE/blob/eb48d14775f55be703de81dd23509a5861079a2d/extensions/becoder.beacon/src/contextTools.ts#L87)、[工具注册与请求准备](https://github.com/Bc408/BeCoder-IDE/blob/eb48d14775f55be703de81dd23509a5861079a2d/extensions/becoder.beacon/src/provider.ts#L279)、[请求装配](https://github.com/Bc408/BeCoder-IDE/blob/eb48d14775f55be703de81dd23509a5861079a2d/extensions/becoder.beacon/src/provider.ts#L374)、[上下文状态](https://github.com/Bc408/BeCoder-IDE/blob/eb48d14775f55be703de81dd23509a5861079a2d/extensions/becoder.beacon/src/context.ts#L92)。
 
 ## 3. 各入口的语义职责
 

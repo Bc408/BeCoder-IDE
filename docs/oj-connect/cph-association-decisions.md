@@ -26,7 +26,7 @@
 
 ## 与 OJ Connect 的边界
 
-[现有源码定位规则](../../extensions/becoder.oj-connect/README.md#L13-L17)负责确定目标源码。CPH 按该源码路径读取对应记录，不通过遍历其他记录决定采用哪份源码。已精确命中的官网链接仍可用于[核对题目身份](../../extensions/becoder.oj-connect/src/extension.ts#L235)。找不到精确记录与精确记录损坏需要区分。
+[现有源码定位规则](../../extensions/becoder.oj-connect/README.md#源码查找与模板--source-lookup-and-templates)负责确定目标源码。CPH 按该源码路径读取对应记录，不通过遍历其他记录决定采用哪份源码。已精确命中的官网链接仍可用于[核对题目身份](../../extensions/becoder.oj-connect/src/extension.ts#L230-L254)。找不到精确记录与精确记录损坏需要区分。
 
 获取题目不自动导入或替换样例。保留已有代码、未保存稿、样例替换确认、工作区和并发写入保护，以及交题前的身份核对。本地记录错误须准确说明，不能笼统归为网站失败。
 
@@ -46,6 +46,6 @@
 
 ### 何时算冲突
 
-仅当可识别的官网关联与本次目标或源码所指的题目明确不一致时，才适用冲突列。保留[题目身份核对](../../extensions/becoder.oj-connect/src/problemResolver.ts#L12)和[取题时的关联保护](../../extensions/becoder.oj-connect/src/extension.ts#L468)。本地自建题的路径不提供官网身份。无法识别的链接沿用[既有看题和交题规则](../../extensions/becoder.oj-connect/README.md#L37-L39)，不放宽交题校验。
+仅当可识别的官网关联与本次目标或源码所指的题目明确不一致时，才适用冲突列。保留[题目身份核对](../../extensions/becoder.oj-connect/src/problemResolver.ts#L12)和[取题时的关联保护](../../extensions/becoder.oj-connect/src/extension.ts#L522)。本地自建题的路径不提供官网身份。无法识别的链接沿用[既有看题和交题规则](../../extensions/becoder.oj-connect/README.md#看题与交题快捷键--keyboard-shortcuts)，不放宽交题校验。
 
 例如获取洛谷 B2004 时，目标源码为 `luogu/b2004.cpp`，其有效记录关联洛谷 B2005。保留源码、未保存稿及 B2005 样例，不自动改绑，不另建源码，不增加关联管理界面。提示示例为“当前源码已关联洛谷 B2005，与目标题目 B2004 不一致。请检查源码文件名及题目关联。”

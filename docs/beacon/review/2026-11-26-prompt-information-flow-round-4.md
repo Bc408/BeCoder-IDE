@@ -27,7 +27,7 @@
 | 暂停续答 | 用户要求继续既有未完成回答 | 新文字实际追加到该回答，已完成工具交换不重演 |
 | 编辑／重答／换模型 | 当前有效分支及兼容上下文 | 工程裁掉弃用分支、过滤不兼容私有元数据，提示不替代这些处理 |
 
-来源：[compaction](../../../extensions/becoder.beacon/src/compaction.ts)、[session](../../../extensions/becoder.beacon/src/session.ts)、[protocol](../../../extensions/becoder.beacon/src/protocol.ts)、[图片适配](../../../extensions/becoder.beacon/src/provider.ts:236)、[附件](../../../extensions/becoder.beacon/src/attachments.ts:108)。
+来源：[compaction](../../../extensions/becoder.beacon/src/compaction.ts)、[session](../../../extensions/becoder.beacon/src/session.ts)、[protocol](../../../extensions/becoder.beacon/src/protocol.ts)、[图片适配](https://github.com/Bc408/BeCoder-IDE/blob/eb48d14775f55be703de81dd23509a5861079a2d/extensions/becoder.beacon/src/provider.ts#L236)、[附件](https://github.com/Bc408/BeCoder-IDE/blob/eb48d14775f55be703de81dd23509a5861079a2d/extensions/becoder.beacon/src/attachments.ts#L108)。
 
 ## 2. 摘要子请求：独立目的与可用来源
 

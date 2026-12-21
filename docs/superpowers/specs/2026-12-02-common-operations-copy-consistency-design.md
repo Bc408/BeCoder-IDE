@@ -19,7 +19,7 @@ BeCoder 为 OI／ICPC 用户连接看题、编写 C/C++、本地运行、主动�
 | 常见操作 | 当前实现事实 | 本轮差异 |
 | --- | --- | --- |
 | 新建 Notebook | [扩展入口](../../../extensions/becoder.notebook/src/extension.ts)使用原生未保存 Notebook 创建路径；[扩展说明](../../../extensions/becoder.notebook/README.md)已反映无需先打开文件夹 | 使用指南仍描述为文件夹与 `.bcnb` 保存流程 |
-| 获取／复用源码 | [导入控制器](../../../extensions/becoder.oj-connect/src/importController.ts)复用匹配文件，缺失时创建 `.cpp`；[查找器](../../../extensions/becoder.oj-connect/src/sourceLocator.ts)支持 `.c`、`.cpp`、`.cc`、`.cxx`，多个匹配即停止 | 使用指南将创建与复用都写成 `.cpp`；缺失通知仍错误引导导入 CPH 来创建源码 |
+| 获取／复用源码 | [导入控制器](../../../extensions/becoder.oj-connect/src/importController.ts)复用匹配文件，缺失时创建 `.cpp`；[当时的查找器](https://github.com/Bc408/BeCoder-IDE/blob/98e97cf4d12c901fc08511591af3f8a3ebc0118d/extensions/becoder.oj-connect/src/sourceLocator.ts)支持 `.c`、`.cpp`、`.cc`、`.cxx`，多个匹配即停止 | 使用指南将创建与复用都写成 `.cpp`；缺失通知仍错误引导导入 CPH 来创建源码 |
 | 题面源码动作 | [OJ Connect 入口](../../../extensions/becoder.oj-connect/src/extension.ts)按当前题目目录重新查找；源码入口使用实际源码上下文 | 使用指南“已有题面绑定继续使用原关联”的笼统表述需要分清入口 |
 | 运行准备 | [compiler.ts](../../../extensions/danielpinto8zz6.c-cpp-compile-run/src/compiler.ts)已有不支持文件、保存失败、源码和 `input` 检查，通知已通过 `l10n` | 相关英文键尚无简体中文词条 |
 | BC 命令与占用 | [运行管理器](../../../extensions/danielpinto8zz6.c-cpp-compile-run/src/compile-run-manager.ts)已将固定英文面板消息和本地化通知分开 | 非支持命令、系统命令引导和忙碌通知缺少中文 |

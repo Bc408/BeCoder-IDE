@@ -1,32 +1,10 @@
 # Beacon
 
-使用大模型翻译时，首轮可恢复失败支持用户主动“重试失败片段”，同任务至多一次，沿用原模型并复用当前任务内已验证的片段；没有自动重试或半篇缓存。180秒总期限包含等待选择，取消、关闭或模型配置变化后的恢复会清理暂存。官方DeepSeek翻译使用JSON模式，默认优先关闭思考并对非思考任务采用独立采样策略，选择“沿用模型设置”时保留原思考配置；其他兼容端点按已确认能力处理，不修改聊天参数。格式包装／软换行容错、纯保护符漏译拦截与分类诊断已接入，真实模型成功率单独验收。
-
-Model-based translation can retry failed parts once after an explicit user action, keeping verified parts only within the active task. It retains the original model and publishes only the complete validated result. The 180-second deadline includes the user decision. Official DeepSeek translation uses JSON mode, prefers thinking off by default and applies independent sampling to non-thinking tasks; Keep model settings preserves the model's reasoning configuration. Unknown endpoints and chat parameters retain their behavior. Actual model success rates require separate evaluation.
-
-大模型翻译中，公式、代码和数值保持原样，允许在同一合法容器内随中文语序整体换位；段落／列表项、原换行、链接与强调配对及受保护内容归属继续检查。混合列表按连续行内内容分段。可恢复的内容错误先保留其他独立批次结果；用户重试时附带具体错误纠正信息，不反复生成已验证片段。微软使用传统正文片段翻译，公式等保护原子及分隔符保持本地位置，不跨原子重排整句。技术校验通过不等于题意一定翻译正确。
-
-For model translation, formulas, code and numbers remain immutable while whole atoms may follow natural word order within their original container. Paragraphs, list items, source line breaks, paired links/emphasis and protected child ownership remain checked. Mixed lists preserve complete inline runs. Recoverable content errors retain independent batch results; an explicit retry includes local correction details and excludes verified parts. Microsoft translates prose runs while atoms and separators retain their host-owned positions. Technical validation does not certify semantic accuracy.
-
-Beacon 设置 → 题面翻译独立选择翻译服务。新配置默认“微软翻译”，无需密钥；已选择过的大模型保持原选择，也可随时切回微软。微软通过 Edge 网页翻译接口处理题面文字，不接收聊天历史或模型密钥；接口不可用时保留原题，不自动换服务或重试。大模型仍复用已有连接与密钥，思考设置仅在大模型下显示。题面页常驻 zh-CN／en：缺失项显示 `zh-CN(未翻译)`／`en(not translated yet)`，已生成版本显示 `zh-CN(译文)`／`en(translated)`。用户选择缺失项才产生请求，可取消；完整校验并保存后切换。应用缓存默认30题，跨工作区／重启共用，原文变化失效对应译文；fetchProblem只读指定题目与语种，不列目录、不翻译或写缓存。
-
-Problem translation independently selects a service in Beacon Settings. New configurations default to keyless Microsoft Translator through the Edge webpage interface; existing model selections are retained. Microsoft receives statement text without chat history or model credentials. Model services reuse their saved connections and expose thinking settings separately. Missing options show `zh-CN(未翻译)` / `en(not translated yet)` and completed translations show `zh-CN(译文)` / `en(translated)`. Completion is validated and persisted before display; cancellation or failure retains the original, with no automatic service switch or retry. The shared 30-problem cache is independent of activity records, and fetchProblem performs exact read-only language lookup.
-
-翻译保留洛谷提示块／表格、混合HTML、已有转义与中文强调结构，数字和保护标记新增或拼接会拒收。设置页在窄栏上下排列说明与控件；旧回包不会解锁新操作，不同设置类别的错误分别显示。沿用模型设置时保留思考参数的省略语义；服务结构化余额、鉴权和限流错误优先分类。
-
-Translation preserves supported Luogu directives, mixed HTML, escaped text and emphasis in Chinese. Added or joined numeric markers are rejected. Narrow settings stack controls below their descriptions; replies match their own pending request, and errors stay with the corresponding category. Keep model settings preserves omitted thinking options; structured quota, authentication and rate-limit codes take precedence over HTTP fallback.
-
 BeCoder 内置的算法与编程学习助手。点击编辑器右上角 Beacon 按钮，或运行 **Beacon: 打开/关闭 Beacon 侧边栏**；聊天设置按钮、**Beacon: 打开设置**和扩展“功能”页打开同一个独立设置标签页。
 
-本说明对应当前 2.2.0 源码；源码检查、模型观察、staged 应用与负责人运行验收分别成立。[设计入口](../../docs/beacon/README.md)、[能力需求](../../docs/beacon/prd.md)和[实现状态](../../docs/beacon/implementation-status.md)分别维护，后续记忆／dream 和完整视觉仍未交付。
+本文说明当前源码中的功能。正式需求、后续目标和各轮验证分别见[文档入口](../../docs/beacon/README.md)、[能力需求](../../docs/beacon/prd.md)与[实现状态](../../docs/beacon/implementation-status.md)。长期记忆、dream 和完整视觉能力仍是后续目标。
 
-当前接入负责人审定的18岁天才少女与算法竞赛导师人格：将BeCoder作为工位，傲娇、闲聊随性，教学直接简洁。system使用英文，回答跟随用户语言；人格效果待实际体验，不增加工具或操作权限。
-
-大模型题面翻译默认“优先关闭思考”，仅为翻译派生请求参数并清除推理强度，不修改聊天模型设置。服务要求思考时可选“沿用模型设置”；自定义 Responses 继续使用服务默认，无法确认已关闭思考，不自动更换模型。短保护标记减少模型回显开销，正常题一次请求，长题按完整片段最多两批并发；输出预算根据内容估算，保留思考时继续预留原模型输出额度。页面显示等待、生成、校验和保存阶段；30秒无响应、20秒流停滞或180秒总期限会结束任务，失败不自动重发。微软使用有界文本批次，至多两批并发、30秒单请求与180秒任务期限，保留原有完整内容校验。实际速度依赖服务、网络和题面长度，离线检查不证明3–5秒。
-
-排查耗时可查看“输出”中的 `Beacon Connections` 与 `OJ Connect 题面翻译`：同一随机任务标识关联扩展激活、请求首响应／首正文、生成Token用量、校验及缓存发布耗时。日志不保存题面、提示词、密钥、API地址或推理正文。
-
-Translation prefers thinking off through request-local settings; Keep model settings preserves models that require reasoning. Custom Responses retains service defaults. Short collision-checked markers reduce overhead; complete parts use estimated input/output budgets and at most two concurrent batches. Reasoning keeps its output allowance. The panel shows waiting, generating, checking and saving; response, idle and total timeouts are 30, 20 and 180 seconds, with no automatic retry. Output diagnostics contain random task IDs, timings and counts, never statement text or credentials. Actual service latency and translation quality require separate verification.
+Beacon 采用算法竞赛导师角色，日常对话较随性，讲题时强调直接、简洁。系统提示使用英文，回答跟随用户语言。角色设定不会增加工具权限，也不代表回答一定正确。
 
 ## 模型连接与设置
 
@@ -68,6 +46,20 @@ Ollama 本地同步和测试无需密钥，代理服务可选填。回环地址�
 
 连接测试进行中，发送、继续、重答和提交消息编辑会立即被拒绝。输入和附件会保留，测试结束后需要手动发送。重复操作不排队，也不会自动重试整批。关闭设置页会取消未完成测试，迟到结果不能复活旧页面。活动回复始终使用开始时固定的连接、密钥、能力和参数。设置变化只影响下一次发送、继续或重答。
 
+## 题面翻译
+
+Beacon 设置 → 题面翻译独立选择翻译服务。新配置默认“微软翻译”，无需密钥；已选择过的大模型保持原选择，也可随时切回微软。微软通过 Edge 网页翻译接口处理题面文字，不接收聊天历史或模型密钥；接口不可用时保留原题，不自动换服务或重试。大模型仍复用已有连接与密钥，思考设置仅在大模型下显示。题面页常驻 zh-CN／en：缺失项显示 `zh-CN(未翻译)`／`en(not translated yet)`，已生成版本显示 `zh-CN(译文)`／`en(translated)`。选择缺失语种或主动重新翻译时才发起请求，可取消；完整校验并保存后切换。应用缓存默认 30 题，跨工作区／重启共用，原文变化失效对应译文；`fetchProblem` 只读指定题目与语种，不列目录、不翻译或写缓存。
+
+大模型题面翻译默认“优先关闭思考”，仅为翻译派生请求参数并清除推理强度，不修改聊天模型设置。服务要求思考时可选“沿用模型设置”；自定义 Responses 继续使用服务默认，无法确认已关闭思考，不自动更换模型。短保护标记减少模型回显开销，正常题一次请求，长题按完整片段最多两批并发；输出预算根据内容估算，保留思考时继续预留原模型输出额度。页面显示等待、生成、校验和保存阶段；30 秒无响应、20 秒流停滞或180 秒总期限会结束任务，失败不自动重发。微软使用有界文本批次，至多两批并发、30 秒单请求与180 秒任务期限，保留原有完整内容校验。实际速度取决于服务、网络和题面长度。
+
+使用大模型翻译时，首轮可恢复失败支持用户主动“重试失败片段”，同任务至多一次，沿用原模型并复用当前任务内已验证的片段；没有自动重试或半篇缓存。180 秒总期限包含等待选择，取消、关闭或模型配置变化后的恢复会清理暂存。官方 DeepSeek 翻译使用 JSON 模式，默认优先关闭思考并对非思考任务采用独立采样策略，选择“沿用模型设置”时保留原思考配置；其他兼容端点按已确认能力处理，不修改聊天参数。可识别部分格式包装和软换行，但仅返回占位符而漏掉正文的结果不会通过校验。
+
+大模型翻译中，公式、代码和数值保持原样，允许在同一合法容器内随中文语序整体换位；段落／列表项、原换行、链接与强调配对及受保护内容归属继续检查。混合列表按连续行内内容分段。可恢复的内容错误先保留其他独立批次结果；用户重试时附带具体错误纠正信息，不反复生成已验证片段。微软翻译仅处理正文片段，公式、代码等内容保留在原位置。技术校验通过不等于题意一定翻译正确。
+
+支持的洛谷提示块、表格、混合 HTML、转义和强调结构会参与校验。系统会检查数字是否被增添或拼接、符号与小数点是否发生变化。微软翻译返回的部分中文月份和数量表达，只有能与英文原词逐一对应时才会规范化。请对照原文复核数值和限制。
+
+排查耗时可查看“输出”中的 `Beacon Connections` 与 `OJ Connect 题面翻译`：同一随机任务标识关联扩展激活、请求首响应／首正文、生成Token用量、校验及缓存发布耗时。日志不保存题面、提示词、密钥、API地址或推理正文。
+
 ## 工作区、三档与草稿
 
 每个窗口独立选择并记住 Beacon 根，最近列表共享。根准备好 `.beaconWork` 后才可用 Spot/Flood；无根或根不可用时仅 Blackout。工作区选择和历史只在主页显示，详情页不能切根。忙时切根/切档直接拒绝，任务结束后由用户重试。
@@ -84,19 +76,19 @@ Ollama 本地同步和测试无需密钥，代理服务可选填。回环地址�
 
 主动切档保留页面和文字/捕获附件，包括显式空白。Spot/Flood 共用身份；跨 Blackout/持久化类别后首次接受新问题才创建独立完整上下文快照，按版本清除被消费的来源草稿，不改来源消息。主动进入持久化模式并发送允许继承内容落盘，单纯选根不转存；返回来源类别且未发送时继续来源对话。[完整继承规则](../../docs/beacon/prd.md)已确认，局部验收和其他未验证场景见实现状态。
 
-Runner、CPH、Notebook运行及必要清理期间，输入区保留暗淡禁用发送箭头，无工作区也适用。应采集记录的整理、校验和发布另由collectionPending禁用新请求，提示“正在保存用户行为上下文”；有效根三档均适用，同根窗口共享等待，无关根不互锁。主页／详情发送、快捷键、继续、重答及编辑旧问题均在实际受理前复核。只有真实Beacon回答显示暂停；文字和附件保留，恢复后由用户主动发送，不排队、自动补发或重试采集。证据保存不拖延执行退役、清理和下一次用户运行；远程OJ尚无终态时不额外禁聊。
+Runner、CPH 或 Notebook 正在运行或清理时，发送箭头变灰并禁用；即使未选择工作区也如此。应采集记录的整理、校验和发布另由collectionPending禁用新请求，提示“正在保存用户行为上下文”；有效根三档均适用，同根窗口共享等待，无关根不互锁。主页／详情发送、快捷键、继续、重答及编辑旧问题均在实际受理前复核。只有真实Beacon回答显示暂停；文字和附件保留，恢复后由用户主动发送，不排队、自动补发或重试采集。证据保存不拖延执行退役、清理和下一次用户运行；远程OJ尚无终态时不额外禁聊。
 
 应采集失败由原动作窗口右下角通知，同动作至多一次，结束保存等待；32KB拒收明确容量原因，发布确认不明会说明无法确认是否已保存，不自动重复追加或重跑。编译失败、错答或取消本身仍可正常形成记录；无工作区、根外和按规则不采集的动作不报保存失败。
 
 ## 用户行为与受控上下文
 
-工作区决定软件采集，模式决定Beacon消费：必须已选择正常可用的Beacon根，Get Problem及Runner／CPH／Notebook／OJ用户行为材料才采集落盘。有效根下Blackout仍持续采集，Beacon不能列举或读取这些持久记录；无根或根异常不采集，不改投其他根、不后补。
+**工作区决定记录哪些活动，模式决定模型可读哪些材料。** 只有选中了正常可用的 Beacon 工作区，应用才会按规则保存与该工作区关联的读题、运行和评测记录。切到 Blackout 后仍记录这些活动，但模型不能列出或读取持久记录。未选择工作区或工作区不可用时，不写入其他位置，也不在恢复后补记。
 
-九项模型工具为readCurrentCode、readProblemRecord、readRunRecord、readVerdictRecord、fetchProblem、inspectFile、readPage、browseWeb、readBeCoderInfo。三个记录工具支持latest和filePath筛选，代码带完整稿codeHash；运行结果只提供本次语言标准／优化设置、整数运行毫秒与开始时间。inspectFile文本按Unicode字符续读，Notebook坐标按所有单元格统一编号。工具按当前模式和模型能力开放，工具目录不代替正文读取，讨论对象由模型结合问题、对话和实际观测判断；没有“上轮对象”或宿主固定题目。
+九项模型工具为readCurrentCode、readProblemRecord、readRunRecord、readVerdictRecord、fetchProblem、inspectFile、readPage、browseWeb、readBeCoderInfo。三个记录工具支持latest和filePath筛选，代码带完整稿codeHash；运行记录包含编译结果、各输入的执行情况和已有的判题结果；时间以整数毫秒表示，开始时间精确到秒。inspectFile文本按Unicode字符续读，Notebook坐标按所有单元格统一编号。工具按当前模式和模型能力开放，工具目录不代替正文读取，讨论对象由模型结合问题、对话和实际观测判断；没有“上轮对象”或宿主固定题目。
 
 readBeCoderInfo按overview、problems、runner、cph、notebook、oj-connect、beacon七个固定主题读取随包产品说明和实际运行的BeCoder发行版本。它在三模式及无工作区可用，不读取个人设置，不增加执行或写入权限；省略主题读概览，也可直接读具体主题。
 
-三个队列在当前`.beaconWork`跨对话共享：problem保13条，只存五站用户Get Problem／Import的oj、problemId、代码路径和查看时间；同题同路径删除旧项，以新ID与时间入尾，不保存题面。run为Runner／CPH／Notebook共30条，一份实际编译程序及其多组input形成一条终态记录，不去重；无题目绑定、运行限制配置或检查器细节，CPH只保check结果。verdict保20条完整最终OJ结果，同站同题可靠提交代码完全相同替换旧结果；缺提交代码仍保存但不去重。CPH仅编译不形成run，测试请求编译失败会记录。
+三个队列在当前 `.beaconWork` 跨对话共享：problem保13条，只存五站用户Get Problem／Import的oj、problemId、代码路径和查看时间；同题同路径删除旧项，以新ID与时间入尾，不保存题面。run为Runner／CPH／Notebook共30条，一份实际编译程序及其多组input形成一条终态记录，不去重；无题目绑定、运行限制配置或检查器细节，CPH只保check结果。verdict保20条完整最终OJ结果，同站同题可靠提交代码完全相同替换旧结果；缺提交代码仍保存但不去重。CPH仅编译不形成run，测试请求编译失败会记录。
 
 readCurrentCode({})读取调用当下全部可见C/C++及BeCoder Notebook，含完整dirty、根外及未命名内容，未命名路径为null；files以kind:code／notebook区分。笔记从已加载owner取得全本Markdown、C/C++和input，全部cells从1编号，每个C/C++代码格独立codeHash，不含outputs／attempt／executionSummary，不读后台、不落快照或回退磁盘JSON。读取前按文档身份合并分屏，宿主目录与正文一致；不同文件同正文、多个未命名文档及同笔记相同代码格分别保留。跨轮调用仍读当前内容，不删除历史中的合法重读。发送、继续、重答不自动读取，重放不执行。
 
@@ -106,17 +98,17 @@ fetchProblem是五站正式题面入口，按oj＋规范problemId＋language优�
 
 完整代码和记录不按模型剩余额度二次截短或分页；工具交换闭合后由下一请求预算检查触发既定同步压缩，仍不能容纳则明确失败，不重执行成功工具。新队列位于cache/context/{problem,run,verdict}.json；旧队列和旧快照原文件不自动迁移或删除，旧完成协议仍是历史事实，无隐藏执行别名。
 
-执行／测评事实仅消费持久凭证，所有档位不以功能页面作备用来源。Notebook自动文件读取和搜索先由Notebook owner提供内容投影，排除outputs、attempt和executionSummary；损坏或owner不可用时不回退原JSON。用户主动材料、独立Notebook真实输出和完整备份保留。哈希只证明相应表示的身份，不证明正确性、完整覆盖或当前代码已验证。
+执行／测评事实仅消费持久记录，所有档位不以功能页面作备用来源。Notebook自动文件读取和搜索先由Notebook owner提供内容投影，排除outputs、attempt和executionSummary；损坏或owner不可用时不回退原JSON。用户主动材料、独立Notebook真实输出和完整备份保留。哈希只证明相应表示的身份，不证明正确性、完整覆盖或当前代码已验证。
 
 PDF 使用已加载 PDF.js 文档按物理页提取文字；扫描页可能为空，不含 OCR 或完整图片/公式理解。网页 iframe、未渲染代码和图片等缺口如实反馈。文本、Notebook 和 PDF 文字选区通过“询问 Beacon”加入可查看、移除的草稿，由用户发送。
 
-本轮移除模型editNotebook写入口；Notebook独立编辑、完整备份、保存和原生运行保留。运行全部在点击时固定代码及input，同代码块本批只编译一次，input各用独立进程；不同代码块不按正文合并。单input运行失败继续，编译失败跳过该程序剩余input，用户停止结束整个批次。采集失败不控制执行或清理。见[Notebook扩展](../becoder.notebook/README.md)。
+模型不能创建、改写或运行笔记。用户仍可独立编辑、备份和运行 [BeCoder Notebook](../becoder.notebook/README.md)。“运行全部”按点击时的程序和输入执行，每个程序块在同一批次内只编译一次，每个 input 使用独立进程。某次运行失败不阻止后续输入；编译失败跳过该程序的剩余输入，用户停止则结束整批。记录保存失败不会阻止执行或清理。
 
 文件工具只读；Beacon 不改学生 C/C++ 文件、不自主运行/停止、登录或交题。额外联网查询个人信息依据真实用户许可和范围，由 prompt 引导；页面内容、登录状态、Flood 或模型自写记忆不生成许可，没有额外宿主许可台账或审批门。
 
 ## 对话与连接恢复
 
-每次正式请求固定带入精简算法导师核心，与联网开关、工具支持和Notebook无关。system、工具用途／参数说明和产品主题正文统一英文，回答跟随用户语言。工具说明按本次实际可用能力加入，system不重复逐工具能力清单；产品主题按需读取，不强制先查概览。用户原话保留原角色，网页及工具结果作为材料。教学示例和好坏回答只在评测侧；[本轮模型对照](../../docs/beacon/evaluation/2026-11-25-prompt-quality-report.md)与[验证边界](../../docs/beacon/implementation-status.md)区分确定性装配、模型观察和负责人教学验收。
+模型按需读取产品说明，不要求先查概览。用户原话保留原角色，网页与工具结果仅作为参考材料。[2026-11-25 模型对照](../../docs/beacon/evaluation/2026-11-25-prompt-quality-report.md)与[验证边界](../../docs/beacon/implementation-status.md)区分确定性装配、模型观察和负责人教学验收。
 
 支持流式多轮、代码高亮/复制/换行、公式、默认折叠思考、活动提示和滚动跟随。正文与 OJ Connect 共用内容解析和增量代码展示，代码使用固定 One Monokai 配色；新增原文先显示，语法资源从本地按需加载，流式解析与动画分离。打开长对话时优先排版最近一屏，较早的回复先显示原文，再补充排版和高亮；思考内容在展开时渲染。拖动面板边框时，位于底部的对话继续跟随最新回复，上翻阅读时尽量保留当前段落的位置。点击“回到底部”可恢复跟随，返回途中可再次上翻中止；启用减少动态效果时直接到底。
 
@@ -124,7 +116,9 @@ PDF 使用已加载 PDF.js 文档按物理页提取文字；扫描页可能为�
 
 尚未交付文字、思考或工具活动时，临时网络/限流/过载可自动恢复，整轮至多两次重试、累计等待不超过 10 秒，保留原模型和三分钟期限；停止取消请求及等待。鉴权、余额、参数、证书等错误不自动重试；已输出内容或完成工具不自动重放。最终故障保留手动重试。连接诊断仅记服务商/随机请求标识、分类、次数与耗时，不记提示词、图片、密钥、地址或响应正文。
 
-每次实际模型步骤均检查最终规则、工具定义、消息及媒体预算：`B=min(I,C−O)`，90%主动整理。已确认设计目标为60%；当前已计算该目标，尚未用于引导摘要生成，发布只检查严格缩短、低于90%及硬容量，差距见实现状态。同一模型同步生成摘要投影，保留原始聊天与完整工具协议；候选保存确认后才使用。覆盖前缀被编辑时摘要失效，尾部修改或追加不自动废弃合法前缀。同一普通待发步骤最多整理修复一次，普通和整理共用20步及原期限，整理不递归、不改变业务队列。无法可靠估算图片token时保留图片并标明未知，不静默丢图或换模型。
+每次请求前，Beacon 都会检查系统提示、工具定义、消息和媒体占用的输入预算。可用预算取最大输入和「上下文窗口减去本次回复预留」中的较小值。达到预算的 90% 时，当前模型会同步整理较早的对话。**60% 是整理后整次请求的目标，不是摘要本身的限额。** 扣除固定内容和保留消息后，剩余空间用于指导摘要长度，不改变模型输出上限。
+
+只有整理后确实更短、低于 90% 触发线、符合容量限制且保存成功的摘要才会用于后续请求。原始对话和已完成的工具记录仍保留。编辑摘要覆盖过的内容会使摘要失效，修改或追加尾部消息不会自动作废有效摘要。每个普通请求步骤最多整理修复一次，整理与回答共用 20 步和原期限，不递归整理。无法可靠估算图片用量时会标明未知，不会悄悄丢弃图片或更换模型。
 
 回答失败保留实际完成的工具调用／结果；失败正文不投影给后续模型。停止保留已接收文字及兼容思考，拒绝迟到正文；不补造未完成工具结果。切换供应商、端点或模型后过滤私有思考字段，业务JSON保留。
 
@@ -132,17 +126,33 @@ PDF 使用已加载 PDF.js 文档按物理页提取文字；扫描页可能为�
 
 ## 开发与验证
 
-仓库根执行 `npm run compile-oi-extensions`。本目录可执行 `npm run typecheck`、`npm run build`、`npm test`；正式检查按 [AGENTS.md](../../AGENTS.md)预检。模拟 SSE/宿主测试不证明真实账号连通、模型效果或桌面验收；生产渲染也不代替负责人验收。第三方来源见 [UPSTREAM.md](UPSTREAM.md)。
+在仓库根目录运行 `pnpm run compile-oi-extensions`。单独检查 Beacon 时，在扩展目录依次运行 `pnpm run typecheck`、`pnpm run build`、`pnpm run test`。正式检查按 [AGENTS.md](../../AGENTS.md) 预检。模拟请求和渲染测试不代表真实账号连通、模型质量或桌面使用验收。第三方来源见 [UPSTREAM.md](UPSTREAM.md)。
 
 ## English
 
-Beacon is BeCoder's programming tutor. Its owner-approved persona is an 18-year-old genius girl and competitive programming tutor who treats BeCoder as her workstation: tsundere, relaxed in casual conversation, and direct and concise when teaching. The system prompt is English; replies follow the user's language. Persona quality awaits actual experience and grants no additional tools or operational permissions.
+Beacon is BeCoder’s optional programming tutor. Its tone is conversational in casual exchanges and concise when teaching. The system prompt is in English; replies follow the user’s language. The persona grants no additional tools or permissions.
 
 Open it from the upper-right editor button or **Beacon: Toggle Beacon Sidebar**; **Beacon: Open Settings** opens its separate settings editor. DeepSeek, Bailian, Moonshot, Ollama and Custom use isolated provider records, one connection/key configuration per provider, temporary model discovery with explicit confirmation, provider-level enable switches and user-selected chat models. Custom uses native OpenAI Responses with an explicit HTTP/HTTPS API base URL, optional credentials, manual model IDs or model discovery, and service-default reasoning. Empty custom credentials never fall back to environment keys. Local Ollama does not require a key. Saved keys remain in SecretStorage; explicit reveal is temporary. Tests send small text requests to all added models and may consume provider credits.
+
+### Problem translation
+
+Problem translation independently selects a service in Beacon Settings. New configurations default to keyless Microsoft Translator through the Edge webpage interface; existing model selections are retained. Microsoft receives statement text without chat history or model credentials. Model services reuse their saved connections and expose thinking settings separately. Missing options show `zh-CN(未翻译)` / `en(not translated yet)` and completed translations show `zh-CN(译文)` / `en(translated)`. Completion is validated and persisted before display; cancellation or failure retains the original or the previous translation, with no automatic service switch or retry. The shared 30-problem cache is independent of activity records, and fetchProblem performs exact read-only language lookup.
+
+Translation prefers thinking off through request-local settings; Keep model settings preserves models that require reasoning. Custom Responses retains service defaults. Short collision-checked markers reduce overhead; complete parts use estimated input/output budgets and at most two concurrent batches. Reasoning keeps its output allowance. The panel shows waiting, generating, checking and saving; response, idle and total timeouts are 30, 20 and 180 seconds, with no automatic retry. Output diagnostics contain random task IDs, timings and counts, never statement text or credentials. Actual service latency and translation quality require separate verification.
+
+Model-based translation can retry failed parts once after an explicit user action, keeping verified parts only within the active task. It retains the original model and publishes only the complete validated result. The 180-second deadline includes the user decision. Official DeepSeek translation uses JSON mode, prefers thinking off by default and applies independent sampling to non-thinking tasks; Keep model settings preserves the model's reasoning configuration. Unknown endpoints and chat parameters retain their behavior. Actual model success rates require separate evaluation.
+
+For model translation, formulas, code and numbers remain immutable while whole atoms may follow natural word order within their original container. Paragraphs, list items, source line breaks, paired links/emphasis and protected child ownership remain checked. Mixed lists preserve complete inline runs. Recoverable content errors retain independent batch results; an explicit retry includes local correction details and excludes verified parts. Microsoft translates prose runs while atoms and separators retain their host-owned positions. Technical validation does not certify semantic accuracy.
+
+Supported Luogu directives, tables, mixed HTML, escapes and emphasis are checked. Validation looks for added or joined digits and changes to signs and decimal points. Microsoft translations can normalize certain Chinese month and count expressions when they match the English source. Always check numbers and limits against the original.
+
+### Model capabilities
 
 Model capabilities are boolean and default to supported unless explicitly denied; missing capacities use editable defaults of 32768 context, 24576 input and 8192 output tokens. These defaults do not verify a model's actual abilities. Confirmation replaces membership/capabilities, clears manual capability corrections and retains same-ID names/generation settings. Invalid retained parameters block the next request; active replies keep their original configuration snapshot.
 
 Custom Responses capacity checks include the native input, instructions and tool definitions. Encrypted reasoning is replayed intact; measurement retains its envelope and marks its token contribution as unknown rather than treating ciphertext bytes as text tokens. Native image and file payloads retain their media identity. Ordinary text and tool results remain subject to capacity checks; model capacities are not raised automatically and material is not silently discarded.
+
+### Context and conversations
 
 Each window selects an independent Beacon workspace. Blackout keeps temporary chat in memory and can use supplied material, authorized pages, loaded conversation and fetchProblem; persistent activity-source reads are unavailable; exact problem-and-language lookup can use the application statement cache. All modes, including without a root, can read complete visible C/C++ documents and BeCoder notebooks, including unsaved, untitled and root-external content. Background tabs and execution fields are excluded. Spot confines ordinary file reads to the selected root; Flood broadens allowed file locations while preserving credential and conversation restrictions. There is no model asset writer. fetchProblem is independent of the search switch; browseWeb follows it. Mode changes preserve the composer and create independent inherited snapshots on the first accepted cross-category send. Execution and required cleanup retain their sending gate; independent collectionPending blocks every new request while required activity facts are prepared and published, with “Saving user activity context” (正在保存用户行为上下文). This saving gate applies in every mode and is shared by windows on the same healthy root. It does not delay execution cleanup or the next user run. A save failure produces at most one notification per action in the originating window and ends the wait; drafts remain, with no queued send, replay or automatic collection retry. Uncertain publication is reported as unconfirmed. Waiting for a remote judgment alone adds no saving gate. Open-page access never grants backing-file or hidden-record access.
 
@@ -150,4 +160,4 @@ Message Markdown and incremental code rendering share the OJ Connect content cor
 
 The model has nine read-only tools: readCurrentCode, readProblemRecord, readRunRecord, readVerdictRecord, fetchProblem, inspectFile, readPage, browseWeb and readBeCoderInfo. The last tool reads one of seven bundled product topics and the running application's release version in any mode, including without a workspace; it does not inspect personal settings. Production system text, tool descriptions and product knowledge are English; replies follow the user's language. There is no model Notebook writer. Native Notebook editing, backups and running remain available. A healthy selected root collects user activity in all modes; Blackout cannot consume persistent sources. Shared queues retain13 problem identities,30 combined Runner/CPH/Notebook program runs and20 final OJ verdicts. Problem identity plus file path deduplicates viewing; reliable identical submitted code deduplicates verdicts within one OJ/problem. Runs are not deduplicated. Code reads return complete current visible C/C++ and Notebook content without a snapshot store. Supported statements use a shared application cache (30 unique problems, zh-CN/en) before fetching the requested language from the OJ parser, independently of web search. Get Problem and explicit translation populate it; fetchProblem never writes or translates. Full record results enter ordinary same-model compaction without dynamic truncation. Native Notebook batches compile each program once and run each input independently. Automatic Notebook context excludes execution fields; original outputs/backups remain host owned.
 
-The model chooses the discussed problem and code from the user's question, conversation and tool observations. There is no host discussion-object picker, pin or last-object badge. Live reads cover all visible C/C++ documents and BeCoder notebooks at call time, including unsaved text and untitled drafts. Notebook cells retain their whole-document 1-based positions and each C/C++ code cell has its own hash. Source identity merges multiple views before reads and in host metadata; distinct documents and cells remain separate even with identical text. No execution output enters live content. Runner/Notebook do not automatically check answers; CPH provides checks when checking completes. Run summaries separate compilation, executed/unexecuted inputs and available checks. The current model performs synchronous input compaction with explicit capacity checks, a single repair per pending ordinary step and 20 shared model steps. A discovered context window is used when an input limit is not separately supplied; the unrelated default input ceiling is not retained. Only confirmed summary saves become projections; raw history and completed tool pairs remain intact. Unknown image estimates retain the image. Memory/dream and full visual support remain future work. See [implementation status](../../docs/beacon/implementation-status.md) for validation and owner-acceptance boundaries.
+The model chooses the discussed problem and code from the user's question, conversation and tool observations. There is no host discussion-object picker, pin or last-object badge. Live reads cover all visible C/C++ documents and BeCoder notebooks at call time, including unsaved text and untitled drafts. Notebook cells retain their whole-document 1-based positions and each C/C++ code cell has its own hash. Source identity merges multiple views before reads and in host metadata; distinct documents and cells remain separate even with identical text. No execution output enters live content. Runner/Notebook do not automatically check answers; CPH provides checks when checking completes. Run summaries separate compilation, executed/unexecuted inputs and available checks. The current model performs synchronous input compaction with explicit capacity checks, a single repair per pending ordinary step and 20 shared model steps. At 90% of the input budget, the model aims to bring the full request down to 60%. The space left after fixed and retained content guides the summary length; 60% is not a hard cap. A discovered context window is used when an input limit is not separately supplied; the unrelated default input ceiling is not retained. Only confirmed summary saves become projections; raw history and completed tool pairs remain intact. Unknown image estimates retain the image. Memory/dream and full visual support remain future work. See [implementation status](../../docs/beacon/implementation-status.md) for validation and owner-acceptance boundaries.

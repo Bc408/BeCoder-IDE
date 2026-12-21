@@ -4,19 +4,21 @@
 
 使用说明描述当前源码，正式需求说明产品边界，验证记录说明某次检查与验收；已发布安装包的能力以对应版本为准。负责人最新决定优先。
 
-[BeCoder 2.4.0 更新说明](../.github/releases/2.4.0.md) · [下载正式版](https://github.com/Bc408/BeCoder-IDE/releases/latest)
+[下载正式版](https://github.com/Bc408/BeCoder-IDE/releases/latest) · [源码版本与发行规则](distribution.md) · [历次发布与验收记录](maintenance-history.md)
 
 ## 使用 BeCoder
 
 | 文档 | 内容 |
 | --- | --- |
 | [使用指南](getting-started.md) | 安装、拿题、运行、样例测试、提交、布局与数据管理 |
-| [C/C++ 智能服务](../extensions/llvm-vs-code-extensions.vscode-clangd/README.md) | 当前程序的补全、签名、符号导航及当前文档编辑边界 |
+| [C/C++ 智能服务](../extensions/llvm-vs-code-extensions.vscode-clangd/README.md) | 补全、符号导航、格式化与单文档编辑范围 |
+| [Runner 与 BC 面板](../extensions/danielpinto8zz6.c-cpp-compile-run/README.md) | 编译运行、交互输入、输入文件与停止 |
 | [共享编译设置与 gch](../extensions/danielpinto8zz6.c-cpp-compile-run/docs/COMPILER_SETUP.md) | 个人编译设置、Runner 提示及可选缓存 |
-| [OJ Connect](../extensions/becoder.oj-connect/README.md) | 五站题面、登录、编译器选择、主动提交与本次评测 |
-| [NoteBook](../extensions/becoder.notebook/README.md) | 独立笔记、源码关联、行号、程序块与 input 运行 |
+| [OJ Connect](../extensions/becoder.oj-connect/README.md) | 五站题面与翻译、登录核对、主动提交与评测跟踪 |
+| [Notebook](../extensions/becoder.notebook/README.md) | 独立笔记、源码关联、行号、程序块与 input 运行 |
 | [Beacon](../extensions/becoder.beacon/README.md) | 模型配置、对话、工作区、模式与可用上下文 |
 | [CPH 题目解析覆盖](../extensions/becoder.cph/test/fixtures/OJ-SOURCES.md) | 样例导入站点、解析证据与限制；不代表交题范围 |
+| [CodeSnap](../extensions/aadityanarayan.code-snap/README.md) | 代码截图、复制与保存 |
 | [PDF 阅读器](../extensions/becoder.pdf/README.md) | 跳页、章节面包屑、全文搜索、文字选区与 Beacon 读取边界 |
 
 ## 开发与维护

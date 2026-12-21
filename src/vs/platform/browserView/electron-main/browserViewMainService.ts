@@ -35,6 +35,7 @@ import { createHash } from 'crypto';
 import { createRequire } from 'module';
 import { NowcoderSessionClient } from './nowcoderSessionClient.js';
 import { assertNowcoderProblem } from '../common/nowcoderBridge.js';
+import { codeforcesDisplay, forgetCodeforcesDisplay, resetCodeforcesDisplay, watchCodeforcesDisplay } from './codeforcesAccountDisplay.js';
 import { CodeforcesSessionClient } from './codeforcesSessionClient.js';
 import { createCodeforcesPost } from './codeforcesTransport.js';
 import { createOjLanguageRead } from './ojLanguageTransport.js';
@@ -107,7 +108,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 	private readonly _onDidCancelLuoguCaptcha = this._register(new Emitter<{ windowId: number; requestId: string }>());
 	readonly onDidCancelLuoguCaptcha = this._onDidCancelLuoguCaptcha.event;
 	private readonly ojSessionWatchers = this._register(new DisposableMap<string>());
-	private readonly _onDidChangeOjSession = this._register(new Emitter<{ windowId: number; site: 'luogu' | 'atcoder' | 'nowcoder' | 'codeforces' | 'lanqiao' }>());
+	private readonly _onDidChangeOjSession = this._register(new Emitter<{ windowId: number; summaryOnly?: boolean; site: 'luogu' | 'atcoder' | 'nowcoder' | 'codeforces' | 'lanqiao' }>());
 	readonly onDidChangeOjSession = this._onDidChangeOjSession.event;
 	private readonly _onDidInvalidateBrowserOjProblem = this._register(new Emitter<{ windowId: number; requestId: string }>());
 	readonly onDidInvalidateBrowserOjProblem = this._onDidInvalidateBrowserOjProblem.event;
@@ -432,7 +433,13 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		this.lanqiaoRequests.get(windowId)?.controller.abort();
 		for (const [key, entry] of this.lanqiaoClients) { if (entry.windowId === windowId) { entry.client.dispose(); this.lanqiaoClients.delete(key); } }
 		for (const request of this.codeforcesRequests.values()) { if (request.windowId === windowId) { request.controller.abort(); } }
-		for (const [key, entry] of this.codeforcesClients) { if (entry.windowId === windowId) { entry.client.dispose(); this.codeforcesClients.delete(key); } }
+		for (const [key, entry] of this.codeforcesClients) {
+			if (entry.windowId === windowId) {
+				forgetCodeforcesDisplay(entry.session, windowId);
+				entry.client.dispose();
+				this.codeforcesClients.delete(key);
+			}
+		}
 		for (const request of this.nowcoderRequests.values()) { if (request.windowId === windowId) { request.controller.abort(); } }
 		for (const [key, entry] of this.nowcoderClients) { if (entry.windowId === windowId) { entry.client.dispose(); this.nowcoderClients.delete(key); } }
 		for (const [key, entry] of this.nowcoderAttempts) { if (entry.windowId === windowId) { this.nowcoderAttempts.delete(key); } }
@@ -700,11 +707,14 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			loginPage = nextLogin;
 			const nextCodeforcesAccountPage = /^https:\/\/codeforces\.com\/(?:enter|logout)(?:[/?#]|$)/.test(event.url);
 			if (codeforcesAccountPage || nextCodeforcesAccountPage) {
-				this.invalidateCodeforcesSession(view.session.id, windowId);
+				this.invalidateCodeforcesSession(view.session.id, windowId, undefined, view);
 			}
 			codeforcesAccountPage = nextCodeforcesAccountPage;
 		});
-		this.ojSessionWatchers.set(id, combinedDisposable(closed, navigation, toDisposable(() => cookies.removeListener('changed', changed))));
+		const accountDisplay = watchCodeforcesDisplay(view, windowId, () => {
+			this._onDidChangeOjSession.fire({ windowId, site: 'codeforces', summaryOnly: true });
+		});
+		this.ojSessionWatchers.set(id, combinedDisposable(closed, navigation, accountDisplay, toDisposable(() => cookies.removeListener('changed', changed))));
 	}
 
 	private invalidateAtCoderAccount(windowId: number, sessionId: string, source?: AbortController): void {
@@ -718,12 +728,14 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		for (const owner of windows) { this._onDidChangeOjSession.fire({ windowId: owner, site: 'atcoder' }); }
 	}
 
-	private invalidateCodeforcesSession(sessionId: string, windowId: number, source?: CodeforcesSessionClient): void {
+	private invalidateCodeforcesSession(sessionId: string, windowId: number, source?: CodeforcesSessionClient, navigating?: BrowserView): void {
+		if (navigating) { resetCodeforcesDisplay(navigating); }
 		for (const request of this.ojReads.values()) { if (request.operation === 'readBrowserProblem' && request.sessionId === sessionId && request.site === 'codeforces') { request.cancel(); } }
 		const windows = new Set([windowId]);
 		for (const entry of this.codeforcesClients.values()) {
 			if (entry.session.id !== sessionId) { continue; }
 			windows.add(entry.windowId);
+			if (!navigating) { forgetCodeforcesDisplay(entry.session); }
 			// observe() already invalidated the source and accepted its new identity.
 			// Peer invalidation clears their old identity before the notified refresh.
 			if (entry.client !== source) { entry.client.invalidate(source ? 'identity-change' : 'account-navigation'); }
@@ -1064,7 +1076,19 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			try { const result = await client.loginSummary(controller.signal); controller.signal.throwIfAborted(); if (this.lanqiaoClient(id, windowId) !== client) { throw new Error('lanqiao-session-changed'); } return result; }
 			finally { if (this.ojReads.get(key) === entry) { this.ojReads.delete(key); } }
 		}
-		if (site === 'codeforces') { return this.codeforcesClient(id, windowId).login(new AbortController().signal); }
+		if (site === 'codeforces') {
+			const client = this.codeforcesClient(id, windowId);
+			const result = await client.login(new AbortController().signal);
+			const key = windowId + ':' + id;
+			const entry = this.codeforcesClients.get(key);
+			if (entry?.client !== client) { return { site, state: 'unknown' }; }
+			const display = await codeforcesDisplay(entry.session, windowId, result);
+			if (this.codeforcesClients.get(key) !== entry || this.codeforcesClient(id, windowId) !== client) { return { site, state: 'unknown' }; }
+			if (result.state === 'unknown') {
+				this.logService.info('[OJ Connect CF]', 'account-display', { windowId, state: display.summary.state, reason: display.reason });
+			}
+			return display.summary;
+		}
 		if (site === 'nowcoder') { return this.nowcoderClient(id, windowId).login(new AbortController().signal); }
 		if (site === 'luogu') { return this.luoguClient(id, windowId).login(new AbortController().signal); }
 		const view = this._getBrowserView(id);

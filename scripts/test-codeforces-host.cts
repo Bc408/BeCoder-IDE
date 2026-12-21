@@ -3,8 +3,8 @@
  *  Licensed under the GPL-3.0-or-later license. See LICENSE in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// Actual main-service methods under Electron. No account, page or live submission.
-const { app, session, BrowserWindow } = require('electron');
+// Actual main-service methods under Electron. Local fixtures only; no live site or submission.
+const { app, session, BrowserWindow, WebContentsView } = require('electron');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
@@ -163,10 +163,15 @@ app.whenReady().then(async () => {
 		const native = session.fromPartition('codeforces-host-fixture');
 		let owner = 'fixture', accountReads = 0, challenge = false, identityChanges = 0, stallAccounts = false;
 		const pendingBodies = [];
+		let header = '';
 		native.protocol.handle('https', request => {
+			if (request.url === 'https://codeforces.com/profile/visitor') {
+				return new Response('<title>visitor</title>' + header + '<main><a href="/profile/visitor">visitor</a></main>', { headers: { 'Content-Type': 'text/html' } });
+			}
 			assert.equal(request.url, 'https://codeforces.com/'); accountReads++;
 			if (stallAccounts) { return new Response(new ReadableStream({ start(controller) { pendingBodies.push(controller); } })); }
-			return new Response(challenge ? '<title>Just a moment...</title>' : owner
+			if (challenge) { return new Response('Denied', { status: 403, headers: { 'cf-mitigated': 'challenge' } }); }
+			return new Response(owner
 				? `<div id="header"><div class="lang-chooser"><a href="/profile/${owner}">${owner}</a><a href="/logout">Logout</a></div></div>`
 				: '<div id="header"><a href="/enter">Enter</a><a href="/register">Register</a></div>');
 		});
@@ -213,6 +218,87 @@ app.whenReady().then(async () => {
 			assert.deepEqual(nativeEvents, [{ windowId: 1, site: 'codeforces' }, { windowId: 2, site: 'codeforces' }], 'verified identity changes refresh a peer with no browser tab, and isolate other workspaces');
 			assert.equal((await nativeHost.readOjLogin(id, 2, 'codeforces')).label, 'shared');
 			assert.equal(nativeEvents.length, 2, 'the peer refresh cannot cause an identity refresh loop');
+			// Exercise the production isolated-world reader against a real (offline) Electron document.
+			const tab = new WebContentsView({ webPreferences: { session: native, sandbox: true } });
+			const webContents = tab.webContents;
+			const view = {
+				owner: { mainWindowId: 1 }, session: browserSession, getWebContentsView: () => tab, getState: () => ({}),
+				onDidClose: () => ({ dispose() { } }),
+				onDidNavigate(listener) {
+					const notify = (_event, url, main = true) => { if (main) { listener({ url }); } };
+					webContents.on('did-navigate', notify);
+					webContents.on('did-navigate-in-page', notify);
+					return { dispose() { webContents.off('did-navigate', notify); webContents.off('did-navigate-in-page', notify); } };
+				}
+			};
+			nativeHost._getBrowserView = () => view;
+			nativeHost.ojSessionWatchers = new Map();
+			const profile = 'https://codeforces.com/profile/visitor';
+			const showHeader = async html => {
+				header = html;
+				await webContents.loadURL(profile);
+				await webContents.executeJavaScriptInIsolatedWorld(1007, [{ code: 'void 0' }]);
+				return nativeHost.readOjLogin(id, 1, 'codeforces');
+			};
+			const signedInHeader = '<div id="header"><div class="lang-chooser"><a href="/profile/reader">reader</a><a href="/logout">Logout</a></div></div>';
+			const signedOutHeader = '<div id="header"><a href="/enter">Enter</a><a href="/register">Register</a></div>';
+			const decorated = '<div id="header"><div class="lang-chooser"><a href="/profile/reader"><b>reader</b> (me)</a><a href="/profile/reader">*</a></div></div>';
+			const updateHeader = async html => {
+				await webContents.executeJavaScript(`document.querySelector('#header').outerHTML = ${JSON.stringify(html)}; void 0`);
+				return nativeHost.readOjLogin(id, 1, 'codeforces');
+			};
+			try {
+				challenge = true; nativeEvents.length = 0;
+				await BrowserViewMainService.prototype.watchOjSession.call(nativeHost, 'fixture', 1);
+				assert.equal((await showHeader('')).state, 'unknown', 'the profile URL, title and body are not identity evidence');
+				assert.equal((await showHeader(decorated.replace('/profile/reader', '/profile/another'))).state, 'unknown', 'different owners are ambiguous');
+				assert.equal((await showHeader(signedOutHeader.replace('</div>', '<a href="/profile/reader">reader</a></div>'))).state, 'unknown', 'conflicting login controls');
+				assert.deepEqual(await showHeader(signedInHeader), { site: 'codeforces', state: 'signed-in', label: 'reader', profileUrl: 'https://codeforces.com/profile/reader' });
+				assert.equal((await showHeader(signedInHeader)).label, 'reader');
+				assert.deepEqual(nativeEvents, [{ windowId: 1, site: 'codeforces', summaryOnly: true }], 'ordinary navigation with the same header does not refresh or invalidate submissions');
+				assert.equal((await nativeHost.readOjLogin(id, 2, 'codeforces')).state, 'unknown', 'no other window can borrow this tab');
+				assert.equal((await showHeader(signedInHeader.replaceAll('reader', 'other'))).label, 'other');
+				assert.equal((await showHeader(signedOutHeader)).state, 'signed-out');
+				const beforeRefresh = nativeEvents.length;
+				assert.equal((await updateHeader(signedInHeader)).label, 'reader', 'a sidebar refresh rereads the same document after login');
+				assert.equal((await updateHeader('<div id="header"></div>')).state, 'unknown', 'missing controls do not confirm an old account');
+				assert.equal((await updateHeader(decorated)).label, 'reader', 'the unique profile, not its markup or a logout URL, identifies the account');
+				assert.equal((await updateHeader(signedOutHeader)).state, 'signed-out', 'a same-document logout discards the profile');
+				assert.equal(nativeEvents.length, beforeRefresh, 'manual fallback reads cannot schedule their own refresh');
+				assert.equal((await showHeader(decorated)).label, 'reader');
+				assert.equal((await showHeader(signedInHeader)).label, 'reader');
+				await webContents.executeJavaScript('history.pushState(null, "", "/enter")');
+				assert.equal((await updateHeader(signedOutHeader)).state, 'signed-out', 'account navigation within a document still permits a fresh check');
+				await webContents.executeJavaScript('history.pushState(null, "", "/profile/visitor")');
+				assert.equal((await updateHeader(decorated)).label, 'reader');
+				// Block just one header read until the tab has navigated to a different document.
+				const originalRead = webContents.executeJavaScriptInIsolatedWorld;
+				const startedRead = Promise.withResolvers(), delayedRead = Promise.withResolvers();
+				webContents.executeJavaScriptInIsolatedWorld = () => {
+					webContents.executeJavaScriptInIsolatedWorld = originalRead;
+					startedRead.resolve();
+					return delayedRead.promise;
+				};
+				const stale = nativeHost.readOjLogin(id, 1, 'codeforces');
+				await startedRead.promise;
+				assert.equal((await showHeader(signedOutHeader)).state, 'signed-out');
+				delayedRead.resolve({ handle: 'reader' });
+				assert.equal((await stale).state, 'unknown', 'an old document cannot overwrite the new login state');
+				for (const reason of ['missing-header', 'missing-controls', 'conflicting-controls', 'superseded']) {
+					assert.ok(nativeTraces.some(([, event, details]) => event === 'account-display' && details.reason === reason), reason);
+				}
+				assert.equal((await showHeader(signedInHeader)).label, 'reader');
+				challenge = false;
+				assert.equal((await nativeHost.readOjLogin(id, 1, 'codeforces')).label, 'shared', 'native evidence wins without changing the submission identity');
+				challenge = true;
+				assert.equal((await nativeHost.readOjLogin(id, 1, 'codeforces')).state, 'unknown', 'a superseded page cannot revive an old identity');
+				assert.equal((await showHeader(signedInHeader)).label, 'reader');
+			} finally {
+				nativeHost.ojSessionWatchers.get('fixture')?.dispose();
+				webContents.close();
+			}
+			assert.equal((await nativeHost.readOjLogin(id, 1, 'codeforces')).state, 'unknown', 'closed tabs cannot supply fresh evidence');
+			challenge = false;
 			stallAccounts = true;
 			const pendingPeer = nativeHost.readOjLogin(id, 2, 'codeforces'), pendingIsolated = nativeHost.readOjLogin('workspace:fixture', 3, 'codeforces');
 			await new Promise(resolve => setImmediate(resolve));
@@ -224,7 +310,7 @@ app.whenReady().then(async () => {
 			await BrowserViewMainService.prototype.cancelOjOperations.call(nativeHost, 2);
 			nativeEvents.length = 0; nativeHost.invalidateCodeforcesSession('global', 1);
 			assert.deepEqual(nativeEvents, [{ windowId: 1, site: 'codeforces' }], 'a closed window is not notified');
-			assert.doesNotMatch(JSON.stringify(nativeTraces), /fixture|rotated-one|rotated-two|https:\/\//);
+			assert.doesNotMatch(JSON.stringify(nativeTraces), /fixture|rotated-one|rotated-two|reader|visitor|https:\/\//);
 			assert.equal(BrowserWindow.getAllWindows().length, 0);
 			console.log('Codeforces native host passed: fixed source identity, window ownership, busy/cancel, readonly reconcile, active CPH route, shared persistent Session, deduped login, rotation, challenge, shared identity refresh without loops, pending peer read invalidation, workspace isolation and closed window release.');
 		} finally { for (const entry of nativeHost.codeforcesClients.values()) { entry.client.dispose(); } }

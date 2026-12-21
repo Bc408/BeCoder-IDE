@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { test } from 'node:test';
-import { openAccount, loginRows, sites } from '../src/views/loginModel';
+import { openAccount, loginRows, mergeLoginRow, sites } from '../src/views/loginModel';
 import type { OjAdapter } from '../src/adapters/adapter';
 import { loginContent } from '../src/views/loginContent';
 
@@ -624,6 +624,8 @@ test('same-session refresh retains the last confirmed account through failures a
 		assert.doesNotMatch(posts.at(-1).rows[0].text, /Alice|Bob/);
 		const failedLogout = login!.refresh(); reads[5].reject(new Error('offline')); await failedLogout;
 		assert.doesNotMatch(posts.at(-1).rows[0].text, /Alice|Bob/, 'a later failure cannot resurrect a logged-out identity');
+		assert.strictEqual(posts.at(-1).rows[0].text, 'Temporarily unable to confirm', 'a failed check cannot confirm a previous logout');
+		assert.strictEqual(posts.at(-1).rows[0].badge, '');
 	} finally { login?.dispose(); Module._load = original; delete require.cache[modulePath]; }
 });
 
@@ -690,6 +692,21 @@ test('retrying an initial failed check keeps the uncertainty visible until a rea
 		reads[1].resolve({ site: 'luogu', state: 'signed-out' }); await retry;
 		assert.strictEqual(posts.at(-1).rows[0].text, 'Signed out');
 	} finally { login?.dispose(); Module._load = original; delete require.cache[modulePath]; }
+});
+
+test('all five sites keep confirmed identity through an unknown read and drop it on logout', async () => {
+	for (const site of sites) {
+		const read = async (state: string) => (await loginRows([{ site, loginSummary: async () => ({ site, state, label: 'Alice', profileUrl: 'https://example.invalid/' }) }] as unknown as OjAdapter[], new AbortController().signal, undefined, [site]))[0];
+		const unknown = await read('unknown');
+		assert.deepStrictEqual(unknown, { site, state: 'unknown', checkState: 'failed' });
+		const signedIn = await read('signed-in');
+		const failed = mergeLoginRow(signedIn, unknown);
+		assert.deepStrictEqual(failed, { ...signedIn, checkState: 'failed', unconfirmed: true });
+		const signedOut = mergeLoginRow(failed, await read('signed-out'));
+		assert.deepStrictEqual(signedOut, { site, state: 'signed-out', checkState: 'complete' });
+		assert.deepStrictEqual(mergeLoginRow(signedOut, unknown), unknown, site + ': do not preserve signed-out after a failed check');
+		assert.deepStrictEqual(mergeLoginRow(signedOut, signedIn), signedIn);
+	}
 });
 
 test('a new account event during a merged check is not dropped', async () => {

@@ -205,7 +205,7 @@ suite('Lanqiao storage-scope lifecycle', () => {
 function codeforcesFixture() {
 	const problem = { site: 'codeforces', nativeId: '4/A', url: 'https://codeforces.com/contest/4/problem/A' };
 	const record = { problem, id: '55', url: 'https://codeforces.com/contest/4/submission/55' };
-	const sessionChanged = new Emitter<{ windowId: number; site: 'codeforces' }>();
+	const sessionChanged = new Emitter<{ windowId: number; site: 'codeforces'; summaryOnly?: boolean }>();
 	const stopped = new Emitter<void>();
 	let scope = BrowserViewStorageScope.Global, sends = 0, reads = 0;
 	let resolveScope = async () => scope;
@@ -241,7 +241,7 @@ function codeforcesFixture() {
 		setResolveScope(value: typeof resolveScope) { resolveScope = value; },
 		setScope(value: BrowserViewStorageScope) { scope = value; }, setPrepare(value: typeof prepare) { prepare = value; }, setRead(value: typeof read) { read = value; }, setSend(value: typeof send) { send = value; },
 		accept: async () => { const form = await execute('prepare', problem, 'file:///C:/codeforces/4_a.cpp') as { handle: string }; const value = await execute('send', form.handle, { source: 'int main(){}', fileName: '4_a.cpp', languageId: '54' }); await execute('release', form.handle); return value; },
-		invalidate: () => sessionChanged.fire({ windowId: mainWindow.vscodeWindowId, site: 'codeforces' }),
+		invalidate: (summaryOnly = false) => sessionChanged.fire({ windowId: mainWindow.vscodeWindowId, site: 'codeforces', summaryOnly }),
 		reset: () => stopped.fire(), dispose: () => { contribution.dispose(); sessionChanged.dispose(); stopped.dispose(); }
 	};
 }
@@ -321,6 +321,8 @@ suite('OJ Connect source shortcut', () => {
 		try {
 			await f.accept(); await f.execute('readRecord', f.record); await f.execute('readRecord', f.record);
 			assert.strictEqual(f.reads, 1);
+			f.invalidate(true); await f.execute('readRecord', f.record);
+			assert.strictEqual(f.reads, 1, 'a sidebar-only refresh cannot evict a finished submission');
 			f.invalidate(); f.setRead(async () => { throw new Error('codeforces-session-changed'); });
 			await assert.rejects(f.execute('readRecord', f.record), /session-changed/);
 			f.setScope(BrowserViewStorageScope.Workspace);

@@ -38,6 +38,37 @@ suite('Codeforces Session ownership and confirmation', () => {
 		}); clients.push(client);
 		return { client, traces, posts: () => posted, reads: () => sourceReads, result: (value: Record<string, unknown>) => { protocol = value; }, owner: (value: string) => { owner = value; }, form: (value: string) => { formHtml = value; }, list: (value: string, prior = '') => { after = value; before = prior; }, contest: (value: string) => { contestRows = value; }, source: (value: string) => { recordSource = value; }, receipt: (code: number, url = location, body = '') => { status = code; location = url; responseBody = body; }, changed: () => changed(), hold: (callback: (url: string) => Promise<void>) => { onGet = callback; }, challenge: (value: boolean) => { challenge = value; }, loseReceipt: () => { lostReceipt = true; }, failRead: (value: boolean) => { readFailure = value; }, pages: (value: string) => { nextPage = value; }, page: (page: number, html: string) => { listPages.set(page, html); } };
 	}
+	test('account checks distinguish challenges from denials and recover only from verified headers', async () => {
+		const traces: Record<string, string | number | boolean>[] = [];
+		const responses = [
+			new Response('private body', { status: 403, headers: { 'cf-mitigated': 'challenge' } }),
+			new Response('private body', { status: 403 }),
+			Response.redirect('https://private.invalid/?secret=1'),
+			new Response('<title>Just a moment...</title>'),
+			new Response('<div>private body</div>'),
+			new Response(cfHeader),
+			new Response(cfHeader.replaceAll('fixture', 'second')),
+			new Response('<div id="header"><a href="/enter">Enter</a><a href="/register">Register</a></div>')
+		];
+		const client = new CodeforcesSessionClient({
+			trace: (event, details) => traces.push({ event, ...details }),
+			onSessionChange: () => ({ dispose() { } }), getSigningCookie: async () => undefined,
+			fetch: async () => responses.shift()!, post: async () => assert.fail('no submission')
+		});
+		clients.push(client);
+		const unknown = { site: 'codeforces', state: 'unknown' };
+		assert.deepStrictEqual(await client.login(signal()), unknown);
+		assert.deepStrictEqual(await client.login(signal()), unknown);
+		assert.deepStrictEqual(await client.login(signal()), unknown);
+		assert.deepStrictEqual(await client.login(signal()), unknown);
+		assert.deepStrictEqual(await client.login(signal()), unknown);
+		assert.strictEqual((await client.login(signal())).label, 'fixture');
+		assert.strictEqual((await client.login(signal())).label, 'second');
+		assert.strictEqual((await client.login(signal())).state, 'signed-out');
+		assert.deepStrictEqual(traces.filter(t => t.event === 'account-response-rejected').map(t => [t.status, t.redirect, t.challenge]), [[403, false, true], [403, false, false], [302, true, false]]);
+		assert.ok(traces.some(t => t.event === 'parse-failed' && t.reason === 'codeforces-account-unknown'));
+		assert.doesNotMatch(JSON.stringify(traces), /private|secret|fixture|second/);
+	});
 	test('a new client with the same account cannot restore old preparation or attempt permits', async () => {
 		const old = fixture(), prepared = await old.client.prepare(cfProblem, signal());
 		const result = await old.client.submit(cfProblem, payload, prepared.ownerKey, 'old-process', signal());

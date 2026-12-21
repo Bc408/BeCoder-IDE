@@ -6,8 +6,8 @@
 import * as vscode from 'vscode';
 import { randomBytes } from 'crypto';
 import type { OjAdapter } from '../adapters/adapter';
-import type { LoginSummary, SiteId } from '../domain';
-import { openAccount, loginRows, loginPresentation, sites, type LoginRow } from './loginModel';
+import type { SiteId } from '../domain';
+import { openAccount, loginRows, loginPresentation, mergeLoginRow, sites, type LoginRow } from './loginModel';
 import { loginContent } from './loginContent';
 import { siteNames, userError } from '../messages';
 
@@ -15,7 +15,6 @@ export class LoginView implements vscode.WebviewViewProvider, vscode.Disposable 
 	private rows: LoginRow[];
 	private readonly rounds = new Map<SiteId, { controller: AbortController; promise: Promise<void>; again: boolean }>();
 	private disposed = false;
-	private readonly completed = new Map<SiteId, LoginSummary>();
 	private view: vscode.WebviewView | undefined;
 	private subscriptions: vscode.Disposable[] = [];
 	private readonly preferenceWrites = new Map<'groupByContest' | 'statementOnLeft', { desired: boolean }>();
@@ -49,7 +48,7 @@ export class LoginView implements vscode.WebviewViewProvider, vscode.Disposable 
 	refresh(options: { reset?: boolean; sites?: readonly SiteId[]; manual?: boolean } = {}): Promise<void> {
 		if (this.disposed) { return Promise.resolve(); }
 		if (options.reset) {
-			this.cancelRound(); this.completed.clear();
+			this.cancelRound();
 			this.rows = this.rows.map(row => ({ site: row.site, state: this.adapters.some(adapter => adapter.site === row.site) ? 'unknown' : 'unavailable', checkState: this.adapters.some(adapter => adapter.site === row.site) ? 'idle' : 'complete' }));
 		}
 		const selected = sites.filter(site => options.reset || !options.sites || options.sites.includes(site));
@@ -72,12 +71,11 @@ export class LoginView implements vscode.WebviewViewProvider, vscode.Disposable 
 		this.update();
 		round.promise = loginRows(this.adapters, round.controller.signal, row => {
 			if (this.disposed || this.rounds.get(site) !== round || round.controller.signal.aborted) { return; }
-			const previous = this.completed.get(row.site);
-			const display = row.checkState === 'failed' && previous ? { ...previous, checkState: row.checkState, unconfirmed: true } : row;
+			const previous = this.rows.find(value => value.site === row.site)!;
+			const display = mergeLoginRow(previous, row);
 			this.rows = this.rows.map(value => value.site === row.site ? display : value);
-			if (row.checkState === 'complete') { this.completed.set(row.site, row); }
 			this.update();
-			if (row.state === 'signed-in' && (previous?.state !== 'signed-in' || previous.label !== row.label || previous.profileUrl !== row.profileUrl)) { this.onSignedIn(row.site); }
+			if (row.state === 'signed-in' && (previous.state !== 'signed-in' || previous.label !== row.label || previous.profileUrl !== row.profileUrl)) { this.onSignedIn(row.site); }
 		}, [site]).then(() => undefined).finally(() => {
 			if (this.rounds.get(site) !== round) { return; }
 			this.rounds.delete(site);

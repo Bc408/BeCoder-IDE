@@ -402,7 +402,7 @@ export interface IBrowserViewService {
 	readAtCoderLogin(windowId: number, scope: BrowserViewStorageScope): Promise<LoginSummary>;
 	getLuoguCaptcha(windowId: number, requestId: string): Promise<string>;
 	answerLuoguCaptcha(windowId: number, requestId: string, answer: string | undefined): Promise<void>;
-	readonly onDidChangeOjSession: Event<{ windowId: number; site: 'luogu' | 'atcoder' | 'nowcoder' | 'codeforces' | 'lanqiao' }>;
+	readonly onDidChangeOjSession: Event<{ windowId: number; summaryOnly?: boolean; site: 'luogu' | 'atcoder' | 'nowcoder' | 'codeforces' | 'lanqiao' }>;
 	readonly onDidInvalidateBrowserOjProblem: Event<{ windowId: number; requestId: string }>;
 	openLanqiaoSession(windowId: number, scope: BrowserViewStorageScope): Promise<string>;
 	cancelLanqiaoOperations(windowId: number): Promise<void>;

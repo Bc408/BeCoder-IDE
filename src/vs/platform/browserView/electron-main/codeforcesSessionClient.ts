@@ -104,7 +104,15 @@ export class CodeforcesSessionClient {
 		return this.operation(phase, signal, async inner => {
 			const url = codeforcesOrigin + path;
 			const response = await this.ports.fetch(url, { ...init, signal: inner, cache: 'no-store', credentials: 'include', redirect: 'manual', headers: { Referer: codeforcesOrigin + '/', ...init.headers } });
-			if (!response.ok || response.url && response.url !== url) { throw new Error('codeforces-response-unavailable'); }
+			const unexpectedUrl = !!response.url && response.url !== url;
+			const challenge = phase === 'account' && !unexpectedUrl && response.headers.get('cf-mitigated') === 'challenge';
+			if (!response.ok || unexpectedUrl || challenge) {
+				if (phase === 'account') {
+					this.trace('account-response-rejected', { status: response.status, unexpectedUrl, redirect: response.redirected || (response.status >= 300 && response.status < 400), challenge });
+				}
+				void response.body?.cancel().catch(() => undefined);
+				throw new Error(challenge ? 'codeforces-browser-verification-required' : 'codeforces-response-unavailable');
+			}
 			if (!response.body) { throw new Error('codeforces-empty-response'); }
 			const reader = response.body.getReader(), chunks: Uint8Array[] = []; let size = 0;
 			try { for (; ;) { inner.throwIfAborted(); const part = await reader.read(); if (part.done) { break; } size += part.value.byteLength; if (size > 4 * 1024 * 1024) { throw new Error('codeforces-response-too-large'); } chunks.push(part.value); } }
@@ -114,14 +122,28 @@ export class CodeforcesSessionClient {
 		});
 	}
 	private async account(signal: AbortSignal): Promise<string | undefined> {
-		const epoch = this.generation, owner = codeforcesAccount(await this.text('account', '/', signal)); this.valid(epoch, signal); this.observe(owner); return owner;
+		const epoch = this.generation;
+		const html = await this.text('account', '/', signal);
+		this.valid(epoch, signal);
+		let owner: string | undefined;
+		try { owner = codeforcesAccount(html); }
+		catch (error) {
+			const reason = error instanceof Error && /^codeforces-[a-z-]+$/.test(error.message) ? error.message : 'codeforces-account-unknown';
+			this.trace('parse-failed', { phase: 'account', generation: epoch, reason });
+			throw error;
+		}
+		this.observe(owner);
+		return owner;
 	}
 	async login(signal: AbortSignal): Promise<LoginSummary> {
 		try {
 			if (!this.accountRead) { const controller = new AbortController(); const pending = this.account(controller.signal); this.accountRead = pending; void pending.finally(() => { if (this.accountRead === pending) { this.accountRead = undefined; } }).catch(() => undefined); }
 			const owner = await cancellable(this.accountRead, signal); signal.throwIfAborted();
 			return owner ? { site: 'codeforces', state: 'signed-in', label: owner, profileUrl: codeforcesOrigin + '/profile/' + owner } : { site: 'codeforces', state: 'signed-out' };
-		} catch { signal.throwIfAborted(); return { site: 'codeforces', state: 'unknown' }; }
+		} catch {
+			signal.throwIfAborted();
+			return { site: 'codeforces', state: 'unknown' };
+		}
 	}
 	private async list(problem: ProblemRef, signal: AbortSignal, page = 1): Promise<CodeforcesList> {
 		const { contest } = codeforcesProblemParts(problem);

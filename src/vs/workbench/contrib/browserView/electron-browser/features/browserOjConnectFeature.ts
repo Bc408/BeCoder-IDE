@@ -188,7 +188,7 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 		const active = () => !!extensions.getExtensionsStatus()['becoder.oj-connect']?.activationStarted;
 		this._register(service.onDidChangeOjSession(event => {
 			if (event.windowId === owner) {
-				if (event.site === 'luogu' || event.site === 'nowcoder' || event.site === 'codeforces') { for (const [url, record] of finishedRecords) { if (record.ref.problem.site === event.site) { finishedRecords.delete(url); } } }
+				if (!event.summaryOnly && (event.site === 'luogu' || event.site === 'nowcoder' || event.site === 'codeforces')) { for (const [url, record] of finishedRecords) { if (record.ref.problem.site === event.site) { finishedRecords.delete(url); } } }
 				refreshAccounts(event.site);
 			}
 		}));

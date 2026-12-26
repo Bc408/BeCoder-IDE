@@ -66,8 +66,23 @@ test('actual PDF provider binds selected text to its own open resource and retir
 	const ready = new Promise(resolve => { requests.push(resolve); }); const capture = api.captureSelection(); const request = await ready;
 	receiver({ type: 'becoderPdfSelection', request: request.request, version: 0, text: 'problem', firstPage: 1, lastPage: 1 });
 	const selected = await capture; assert.equal(selected.uri, file.toString()); assert.equal(selected.contents, 'problem'); assert.equal(selected.isCurrent(), true);
-	const next = new Promise(resolve => { requests.push(resolve); }); const pending = api.captureSelection(); await next;
-	change(file); await assert.rejects(pending, /changed/); assert.equal(selected.isCurrent(), false);
+	const take = async captureId => {
+		const sent = new Promise(resolve => { requests.push(resolve); });
+		const result = api.captureSelection(captureId);
+		return { message: await sent, result };
+	};
+	const first = await take('first'), second = await take('second');
+	const reply = (message, captureId, text) => receiver({ type: 'becoderPdfSelection', request: message.request, captureId, version: 0, text, firstPage: 1, lastPage: 3 });
+	reply(second.message, 'second', 'new'); reply(first.message, 'second', 'wrong');
+	assert.equal(await first.result, undefined, 'an old menu cannot consume a later capture');
+	assert.equal(second.message.captureId, 'second');
+	const current = await second.result;
+	assert.deepEqual([current.contents, current.firstPage, current.lastPage], ['new', 1, 3]);
+	panel.active = false; assert.equal(current.isCurrent(), false); assert.equal(await api.captureSelection('second'), undefined);
+	panel.active = true;
+	const pending = await take('late');
+	change(file); assert.equal(await pending.result, undefined); assert.equal(selected.isCurrent(), false);
+	reply(pending.message, 'late', 'ignored');
 	await assert.rejects(api.readPage(listed[0].id, listed[0].version, 1), /changed/);
 	assert.equal(api.listPages()[0].version, '1');
 	panel.visible = false; assert.equal(await api.captureSelection(), undefined);
@@ -119,4 +134,17 @@ test('PDF page requests require loaded bytes, page bounds and matching reload ve
 	bridge.documentReady(0, 3); await assert.rejects(bridge.readPage(1), /not-ready/);
 	bridge.documentReady(1, 3); await assert.rejects(bridge.readPage(1), /timeout/);
 	const closing = bridge.readPage(1); bridge.dispose(); await assert.rejects(closing, /closed/);
+});
+
+test('PDF menu selections require physical pages in the loaded document', async () => {
+	const { PDFSelectionBridge } = require('../src/selectionBridge');
+	let sent;
+	const bridge = new PDFSelectionBridge(message => { sent = message; return true; }, () => true);
+	bridge.ready(0); bridge.documentReady(0, 3);
+	for (const [firstPage, lastPage] of [[0, 1], [2, 1], [2, 4], [undefined, undefined]]) {
+		const pending = bridge.capture('menu'); await Promise.resolve();
+		bridge.receive({ type: 'becoderPdfSelection', request: sent.request, captureId: 'menu', version: 0, text: 'invalid', firstPage, lastPage });
+		await assert.rejects(pending, /changed/);
+	}
+	bridge.dispose();
 });

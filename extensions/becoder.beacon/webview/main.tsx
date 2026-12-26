@@ -15,6 +15,9 @@ const root = createRoot(document.getElementById('root')!);
 if (document.body.dataset.surface === 'configuration') {
 	const api = acquireVsCodeApi();
 	root.render(<Settings post={message => api.postMessage(message)} />);
+} else if (document.body.dataset.surface === 'auxiliary') {
+	const api = acquireVsCodeApi();
+	void import('./Auxiliary').then(({ Auxiliary }) => root.render(<Auxiliary post={message => api.postMessage(message)} />));
 } else {
 	void import('./App').then(({ App }) => root.render(<App />));
 }

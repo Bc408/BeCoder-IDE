@@ -6,9 +6,10 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from 'react';
 import type { Message, Snapshot } from '../src/session';
 import type { HistoryItem } from '../src/history';
+import { installAnswerSelection } from './answerSelection';
 import { Conversation, MessageResponse } from './elements';
 import { Icon } from './Icon';
-import { capabilitySummary } from './Settings';
+import { ModelPicker } from './ModelPicker';
 import { resolveCapabilities } from '../src/models';
 import { ResponseActivity } from './ResponseActivity';
 import { Workspace } from './Workspace';
@@ -20,7 +21,6 @@ import { readClipboardImages } from './clipboard';
 import type { FilePermission } from '../src/fileTools';
 import type { Attachment } from '../src/attachments';
 import { providers, type ConnectionState } from '../src/connection';
-import { providerName } from './ProviderIdentity';
 import beaconIcon from '@vscode/codicons/src/icons/mortar-board.svg';
 
 declare const acquireVsCodeApi: () => { postMessage(message: unknown): void };
@@ -102,7 +102,7 @@ const MessageRow = memo(function MessageRow({ now, copied, disabled, defer, retr
 				{!editor && <div className="message-actions user-actions">{message.createdAt !== undefined && <Timestamp value={message.createdAt} now={now} />}<button onClick={() => onCopy(message.id)} data-becoder-tooltip={copied ? t('Copied', '已复制') : t('Copy message', '复制消息')} aria-label={copied ? t('Copied', '已复制') : t('Copy message', '复制消息')}><Icon name={copied ? 'check' : 'copy'} /></button><button disabled={disabled} onClick={() => onEdit(message)} data-becoder-tooltip={t('Edit message', '编辑消息')} aria-label={t('Edit message', '编辑消息')}><Icon name="edit" /></button></div>}
 			</> : <>
 				<ResponseActivity message={message} retry={retry} />
-				{message.text && <MessageResponse streaming={message.status === 'streaming'} defer={defer}>{message.text}</MessageResponse>}
+				{message.text && <MessageResponse answerId={message.id} answerRevision={message.answerRevision} streaming={message.status === 'streaming'} defer={defer}>{message.text}</MessageResponse>}
 				{!!message.sources?.length && <details className="web-sources"><summary><Icon name="globe" />{t('Sources', '来源')} · {message.sources.length}<Icon name="chevron" /></summary><ul>{message.sources.map(source => <li key={source.id}><a href={source.url} data-becoder-tooltip={source.url}>{source.title}<span>{new URL(source.url).hostname}</span></a><small>{source.kind === 'search' ? t('Search excerpt', '搜索摘要') : t('Page excerpt', '网页节选')}{source.truncated ? t(' · truncated', ' · 已截断') : ''}</small></li>)}</ul></details>}
 				{message.status === 'stopped' && <div className="message-status">{t('Paused', '已暂停')}</div>}
 				{error && <div className={message.failure ? 'connection-notice' : 'error'} role="alert">{message.failure && <Icon name="info" />}{error}</div>}
@@ -130,6 +130,7 @@ export function App() {
 	const draftEditRevision = useRef(0);
 	const draftPending = useRef(false);
 	const activeRef = useRef('');
+	useEffect(() => installAnswerSelection(() => activeRef.current, message => api.postMessage(message)), []);
 	const [pending, setPending] = useState<'navigation' | 'response' | false>(false);
 	const [pasting, setPasting] = useState(false);
 	const pasteJob = useRef<AbortController | undefined>(undefined);
@@ -336,30 +337,12 @@ export function App() {
 					<button className="web-toggle" type="button" disabled={!ready} aria-label={t('Web search', '联网搜索')} aria-pressed={state.webEnabled} data-available={capabilities.tools} data-becoder-tooltip={webTitle} onClick={() => api.postMessage({ type: 'setWebEnabled', enabled: !state.webEnabled })}><Icon name="globe" /></button>
 					<Permissions permission={state.permission} ready={ready} usable={!!state.context?.usable} busy={busy} post={message => api.postMessage(message)} />
 					<span className="composer-spacer" aria-hidden="true" />
-					<ModelPicker connection={state.connection} />
+					<ModelPicker connection={state.connection} onManage={() => api.postMessage({ type: 'settings' })}
+						onSelect={model => api.postMessage({ type: 'selectModel', provider: model.provider, id: model.id, revision: state.connection.revision, requestId: Date.now() })} />
 					{state.responseBusy ? <button className="send" type="button" disabled={state.stopping} onClick={() => { pasteJob.current?.abort(); setState(previous => ({ ...previous, stopping: true })); api.postMessage({ type: 'stop' }); }} data-becoder-tooltip={state.stopping ? t('Pausing response', '正在暂停') : t('Pause response', '暂停生成')} aria-label={state.stopping ? t('Pausing response', '正在暂停') : t('Pause response', '暂停生成')}><Icon name="stop" /></button> : <button className="send" type="submit" data-unavailable={sendUnavailable || undefined} disabled={requestBlocked || sendUnavailable} data-becoder-tooltip={canContinue ? t('Continue response', '继续回答') : t('Send', '发送')} aria-label={canContinue ? t('Continue response', '继续回答') : t('Send', '发送')}><Icon name={canContinue ? 'play' : 'up'} /></button>}
 				</div>
 			</form>
 		</footer>
 		{preview && <ImagePreview key={preview.items[preview.index].id} items={preview.items} initialIndex={preview.index} initialUrl={preview.url} post={api.postMessage} close={() => setPreview(undefined)} />}
 	</main>;
-}
-
-function ModelPicker({ connection }: { connection: ConnectionState }) {
-	const [open, setOpen] = useState(false);
-	const node = useRef<HTMLDivElement>(null);
-	const modelName = connection.displayName || connection.model || t('Select a model', '选择模型');
-	const hasChoices = !!connection.choices?.length;
-	useEffect(() => {
-		if (!open) { return; }
-		const close = (event: PointerEvent) => { if (!node.current?.contains(event.target as Node)) { setOpen(false); } };
-		const otherMenu = (event: Event) => { if ((event as CustomEvent<string>).detail !== 'model') { setOpen(false); } };
-		document.addEventListener('pointerdown', close);
-		document.addEventListener('beacon-menu-open', otherMenu);
-		return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('beacon-menu-open', otherMenu); };
-	}, [open]);
-	return <div className="model-picker" ref={node} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) { setOpen(false); } }} onKeyDown={event => { if (event.key === 'Escape') { setOpen(false); node.current?.querySelector('button')?.focus(); } }}>
-		<button className="model-label" type="button" aria-label={modelName} aria-expanded={hasChoices ? open : undefined} onClick={() => { if (!hasChoices) { api.postMessage({ type: 'settings' }); return; } if (!open) { document.dispatchEvent(new CustomEvent('beacon-menu-open', { detail: 'model' })); } setOpen(!open); }} data-becoder-tooltip={modelName + '\n' + t('Choose provider and model', '选择服务商和模型') + '\n' + (connection.capabilities ? capabilitySummary(connection.capabilities) : '')}><span className="model-compact-icon"><Icon name="chat" /></span><span className="model-picker-name">{modelName}</span>{hasChoices && <Icon name="chevron" />}</button>
-		{open && <div className="model-picker-menu">{connection.choices?.map(model => <button type="button" key={model.provider + ':' + model.id} disabled={connection.loading} onClick={() => { setOpen(false); api.postMessage({ type: 'selectModel', provider: model.provider, id: model.id, revision: connection.revision, requestId: Date.now() }); }}><span>{model.name}<small>{model.provider === 'custom' ? providerName(model.provider) : providers[model.provider].name}</small></span>{connection.provider === model.provider && connection.model === model.id && <Icon name="check" />}</button>)}<button type="button" onClick={() => { setOpen(false); api.postMessage({ type: 'settings' }); }}><Icon name="settings" />{t('Manage models', '管理模型')}</button></div>}
-	</div>;
 }

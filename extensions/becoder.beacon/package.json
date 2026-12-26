@@ -19,6 +19,10 @@
 		},
 		"virtualWorkspaces": true
 	},
+	"activationEvents": [
+		"onCommand:_becoder.beacon.analyzeDiagnostic",
+		"onCommand:_becoder.beacon.browserSelection"
+	],
 	"contributes": {
 		"commands": [
 			{
@@ -41,6 +45,26 @@
 			{
 				"command": "becoder.beacon.askPdfSelection",
 				"title": "%command.askSelection%",
+				"category": "Beacon"
+			},
+			{
+				"command": "becoder.beacon.quoteSelection",
+				"title": "%command.quoteSelection%",
+				"category": "Beacon"
+			},
+			{
+				"command": "becoder.beacon.translateAnswerSelection",
+				"title": "%command.translateSelection%",
+				"category": "Beacon"
+			},
+			{
+				"command": "becoder.beacon.translatePdfSelection",
+				"title": "%command.translateSelection%",
+				"category": "Beacon"
+			},
+			{
+				"command": "becoder.beacon.translateProblemSelection",
+				"title": "%command.translateSelection%",
 				"category": "Beacon"
 			}
 		],
@@ -69,6 +93,22 @@
 				{
 					"command": "becoder.beacon.askPdfSelection",
 					"when": "false"
+				},
+				{
+					"command": "becoder.beacon.quoteSelection",
+					"when": "false"
+				},
+				{
+					"command": "becoder.beacon.translateAnswerSelection",
+					"when": "false"
+				},
+				{
+					"command": "becoder.beacon.translatePdfSelection",
+					"when": "false"
+				},
+				{
+					"command": "becoder.beacon.translateProblemSelection",
+					"when": "false"
 				}
 			],
 			"webview/context": [
@@ -76,6 +116,26 @@
 					"command": "becoder.beacon.askPdfSelection",
 					"when": "webviewId == pdf.view && beCoderPdfSelection",
 					"group": "navigation@99"
+				},
+				{
+					"command": "becoder.beacon.quoteSelection",
+					"when": "webviewId == becoder.beacon.chat && beCoderAnswerSelection",
+					"group": "navigation@99"
+				},
+				{
+					"command": "becoder.beacon.translateAnswerSelection",
+					"when": "webviewId == becoder.beacon.chat && beCoderAnswerSelection",
+					"group": "navigation@100"
+				},
+				{
+					"command": "becoder.beacon.translatePdfSelection",
+					"when": "webviewId == pdf.view && beCoderPdfSelection",
+					"group": "navigation@100"
+				},
+				{
+					"command": "becoder.beacon.translateProblemSelection",
+					"when": "webviewId == becoder.ojConnect.problem && beCoderProblemSelection",
+					"group": "navigation@100"
 				}
 			]
 		},
@@ -151,6 +211,7 @@
 							"type": "string",
 							"enum": ["microsoft", "model"]
 						},
+						"contestFirst": { "type": "boolean" },
 						"translationThinking": {
 							"type": "string",
 							"enum": ["disabled", "model-default"]
@@ -163,10 +224,10 @@
 	"scripts": {
 		"typecheck": "node ../../node_modules/typescript/bin/tsc6 -p tsconfig.json",
 		"build": "node build.mjs",
-		"test": "node --test dist-test/startup.test.cjs dist-test/session.test.cjs dist-test/files.test.cjs dist-test/context.test.cjs dist-test/semanticContext.test.cjs dist-test/visiblePages.test.cjs dist-test/toolInformation.test.cjs dist-test/drafts.test.cjs dist-test/models.test.cjs dist-test/web.test.cjs dist-test/attachments.test.cjs dist-test/settings.test.cjs dist-test/requestRecovery.test.cjs dist-test/providerTests.test.cjs dist-test/promptEvaluation.test.cjs dist-test/prompts.test.cjs dist-test/contextBudget.test.cjs dist-test/compaction.test.cjs dist-test/productInfo.test.cjs dist-test/promptQuality.test.cjs dist-test/contextQuality.test.cjs dist-test/translationContent.test.cjs dist-test/translation.test.cjs dist-test/microsoftTranslation.test.cjs",
+		"test": "node --test dist-test/startup.test.cjs dist-test/diagnosticAnalysis.test.cjs dist-test/auxiliaryTasks.test.cjs dist-test/auxiliaryRuntime.test.cjs dist-test/auxiliaryModel.test.cjs dist-test/selectionTranslation.test.cjs dist-test/session.test.cjs dist-test/files.test.cjs dist-test/context.test.cjs dist-test/semanticContext.test.cjs dist-test/visiblePages.test.cjs dist-test/toolInformation.test.cjs dist-test/drafts.test.cjs dist-test/models.test.cjs dist-test/web.test.cjs dist-test/attachments.test.cjs dist-test/settings.test.cjs dist-test/requestRecovery.test.cjs dist-test/providerTests.test.cjs dist-test/promptEvaluation.test.cjs dist-test/prompts.test.cjs dist-test/contextBudget.test.cjs dist-test/compaction.test.cjs dist-test/productInfo.test.cjs dist-test/promptQuality.test.cjs dist-test/contextQuality.test.cjs dist-test/translationContent.test.cjs dist-test/translation.test.cjs dist-test/microsoftTranslation.test.cjs",
 		"vscode:prepublish": "pnpm run typecheck && pnpm run build",
 		"lint": "node ../../node_modules/eslint/bin/eslint.js --config eslint.config.mjs src webview test build.mjs --max-warnings 0",
-		"test-render": "node test/render.mjs && node test/content-render.mts",
+		"test-render": "node test/render.mjs && node test/content-render.mts && node test/auxiliary-render.mjs",
 		"test-attachments-render": "node test/attachments-render.mjs"
 	},
 	"devDependencies": {

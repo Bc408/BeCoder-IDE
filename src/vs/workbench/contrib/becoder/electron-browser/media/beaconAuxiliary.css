@@ -1,0 +1,36 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 BeCoder contributors.
+ *  Licensed under the GPL-3.0-or-later license. See LICENSE in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.monaco-workbench > .beacon-auxiliary-panel {
+	position: absolute;
+	z-index: 2400;
+	border-radius: var(--vscode-cornerRadius-xLarge, 12px);
+}
+
+.beacon-auxiliary-panel > .beacon-auxiliary-surface {
+	position: absolute;
+	inset: 0;
+	isolation: isolate;
+	overflow: hidden;
+	border-radius: inherit;
+	box-shadow: 0 8px 32px var(--vscode-widget-shadow, #0003), 0 2px 8px #0002;
+	border: 1px solid var(--vscode-contrastBorder, color-mix(in srgb, var(--vscode-foreground) 16%, transparent));
+	background: var(--vscode-editorWidget-background);
+}
+
+.beacon-auxiliary-panel > .beacon-resize {
+	position: absolute;
+	touch-action: none;
+}
+.beacon-auxiliary-panel.maximized > .beacon-resize { display: none; }
+.beacon-auxiliary-panel > .n { inset: -4px 8px auto; height: 7px; cursor: ns-resize; }
+.beacon-auxiliary-panel > .s { inset: auto 8px -4px; height: 7px; cursor: ns-resize; }
+.beacon-auxiliary-panel > .e { inset: 8px -4px 8px auto; width: 7px; cursor: ew-resize; }
+.beacon-auxiliary-panel > .w { inset: 8px auto 8px -4px; width: 7px; cursor: ew-resize; }
+.beacon-auxiliary-panel > :is(.ne, .nw, .se, .sw) { width: 12px; height: 12px; }
+.beacon-auxiliary-panel > .ne { top: -4px; right: -4px; cursor: nesw-resize; }
+.beacon-auxiliary-panel > .sw { bottom: -4px; left: -4px; cursor: nesw-resize; }
+.beacon-auxiliary-panel > .se { bottom: -4px; right: -4px; cursor: nwse-resize; }
+.beacon-auxiliary-panel > .nw { top: -4px; left: -4px; cursor: nwse-resize; }

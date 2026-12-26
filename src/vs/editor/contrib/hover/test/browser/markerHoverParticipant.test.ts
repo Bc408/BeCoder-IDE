@@ -5,19 +5,62 @@
 
 import assert from 'assert';
 import { mainWindow } from '../../../../../base/browser/window.js';
+import { timeout } from '../../../../../base/common/async.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IMenuService } from '../../../../../platform/actions/common/actions.js';
 import { IMarker, MarkerSeverity } from '../../../../../platform/markers/common/markers.js';
 import { Range } from '../../../../common/core/range.js';
+import { ILanguageFeaturesService } from '../../../../common/services/languageFeatures.js';
 import { IMarkerDecorationsService } from '../../../../common/services/markerDecorations.js';
-import { withTestCodeEditor } from '../../../../test/browser/testCodeEditor.js';
+import { withAsyncTestCodeEditor, withTestCodeEditor } from '../../../../test/browser/testCodeEditor.js';
 import { EditorHoverStatusBar } from '../../browser/contentHoverStatusBar.js';
 import { IEditorHoverRenderContext } from '../../browser/hoverTypes.js';
-import { MarkerHover, MarkerHoverParticipant } from '../../browser/markerHoverParticipant.js';
+import { MarkerHover, MarkerHoverParticipant, registerMarkerHoverAction } from '../../browser/markerHoverParticipant.js';
 
 suite('Marker Hover Participant', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	for (const quickFix of [false, true]) {
+		test(`targeted hover must not select or use the first error (quick fix: ${quickFix})`, async () => {
+			await withAsyncTestCodeEditor('int main() {}', {}, async (editor, _viewModel, instantiationService) => {
+				instantiationService.stub(IMarkerDecorationsService, {});
+				instantiationService.stub(IMenuService, { getMenuActions: () => [] });
+				const participant = instantiationService.createInstance(MarkerHoverParticipant, editor);
+				const actions = instantiationService.get(ILanguageFeaturesService).codeActionProvider;
+				store.add(actions.register('*', {
+					provideCodeActions: async () => ({ actions: quickFix ? [{ title: 'fix', kind: 'quickfix' }] : [], dispose() { } })
+				}));
+				const range = new Range(1, 1, 1, 4);
+				const create = (owner: string, message: string) => new MarkerHover(participant, range, {
+					...range, resource: editor.getModel().uri, owner, message, severity: MarkerSeverity.Error
+				});
+				const hovered = create('target', 'second');
+				const hits: IMarker[] = [];
+				store.add(registerMarkerHoverAction((_editor, marker) => marker.owner === 'target' ? {
+					label: 'Analyze', commandId: 'test.analyze', run: () => hits.push(marker)
+				} : undefined));
+				const render = async (parts: MarkerHover[]) => {
+					const statusBar = store.add(instantiationService.createInstance(EditorHoverStatusBar));
+					store.add(participant.renderHoverParts({
+						statusBar, fragment: mainWindow.document.createDocumentFragment(),
+						onContentsChanged() { }, setMinimumDimensions() { }, hide() { }, focus() { }
+					}, parts));
+					await timeout(0);
+					return statusBar.actions;
+				};
+				editor.setSelection(new Range(1, 6, 1, 9));
+				const original = editor.getSelection();
+				const buttons = await render([create('other', 'first'), hovered]);
+				assert.deepStrictEqual(buttons.map(action => action.actionLabel), quickFix ? ['Quick Fix...', 'Analyze'] : ['Analyze']);
+				buttons.at(-1)!.actionContainer.click();
+				assert.deepStrictEqual(hits, [hovered.marker]);
+				assert.deepStrictEqual(editor.getSelection(), original);
+				const ambiguous = await render([hovered, create('target', 'another')]);
+				assert.strictEqual(ambiguous.some(action => action.actionLabel === 'Analyze'), false);
+			});
+		});
+	}
 
 	test('renders diagnostics by severity without changing equal-severity order or input', () => {
 		withTestCodeEditor('void foo(List<(baz)> l) {}', { readOnly: true }, (editor, _viewModel, instantiationService) => {

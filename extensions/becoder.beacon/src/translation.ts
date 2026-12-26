@@ -60,11 +60,11 @@ export class TranslationRetryGate {
 	resume(id: string): void { this.pending.get(id)?.(); }
 }
 
-function parseBatch(text: string, batch: TranslationBatch): readonly TranslationPart[] {
+export function parseTranslationParts(text: string, parts: readonly TranslationPart[]): readonly TranslationPart[] {
 	const trimmed = text.trim(), fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(trimmed);
 	let value: { parts?: unknown };
 	try { value = JSON.parse(fenced ? fenced[1] : trimmed); } catch { throw new TranslationValidationError({ code: 'translation-invalid-output', issue: 'json' }); }
-	const expected = new Set(batch.parts.map(part => part.id)), seen = new Set<string>();
+	const expected = new Set(parts.map(part => part.id)), seen = new Set<string>();
 	if (!value || Object.keys(value).length !== 1 || !Array.isArray(value.parts) || value.parts.length !== expected.size || value.parts.some(part => {
 		if (!part || Object.keys(part).length !== 2 || typeof part.id !== 'string' || !expected.has(part.id) || seen.has(part.id) || typeof part.text !== 'string') { return true; }
 		seen.add(part.id); return false;
@@ -143,7 +143,7 @@ export async function translateStatement(ticket: StatementTranslationTicket, con
 							diagnostic: request => diagnostic({ stage: 'request', batch: Number(batch.id), estimatedInputTokens: estimateTranslationTokens(translationSystemPrompt + payload), request })
 						});
 						roundSignal.throwIfAborted(); stage = 'parse';
-						const value = parseBatch(text, batch);
+						const value = parseTranslationParts(text, batch.parts);
 						stage = 'part';
 						let failed: unknown;
 						const invalid: TranslationPart[] = [], failures: TranslationFailureDetail[] = [];

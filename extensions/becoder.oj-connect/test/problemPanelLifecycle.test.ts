@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { URI } from 'vscode-uri';
 import type { PanelState, PanelAction } from '../src/views/model';
@@ -147,3 +148,73 @@ for (const requestedAction of ['submit', 'importCph'] as const) {
 		});
 	}
 }
+
+test('problem locale changed while menu open: only the active statement revision can redeem a capture', async t => {
+	const Module = require('module'), original = Module._load;
+	const modules = [require.resolve('../src/views/problemPanel'), require.resolve('../src/views/webview')];
+	for (const id of modules) { delete require.cache[id]; }
+	let receive!: (message: unknown) => void, close!: () => void;
+	let version: number;
+	const requests: { request: string; captureId: string }[] = [];
+	const disposable = { dispose() { } };
+	const native = {
+		active: true, visible: true, reveal() { }, dispose() { close(); },
+		onDidDispose(callback: typeof close) { close = callback; return disposable; },
+		webview: {
+			asWebviewUri: (value: string) => value, cspSource: 'self',
+			onDidReceiveMessage(callback: typeof receive) { receive = callback; return disposable; },
+			async postMessage(message: { type: string; state: { selectionVersion: number }; request: string; captureId: string }) {
+				if (message.type === 'state') { version = message.state.selectionVersion; }
+				if (message.type === 'captureProblemSelection') { requests.push(message); }
+				return true;
+			}
+		}
+	};
+	const vscode = {
+		env: { language: 'en' }, Uri: { parse: URI.parse, joinPath: (...parts: string[]) => parts.join('/') }, ViewColumn: { Beside: -2 },
+		l10n: { t: (value: string) => value }, window: { createWebviewPanel: () => native },
+		workspace: { getConfiguration: () => ({ get: () => false }), onDidChangeConfiguration: () => disposable }
+	};
+	Module._load = function (id: string, ...args: unknown[]) { return id === 'vscode' ? vscode : original.call(this, id, ...args); };
+	try {
+		const { ProblemPanel } = require('../src/views/problemPanel');
+		const panels = new ProblemPanel({ extensionUri: 'extension' }, { preferredLanguage: () => undefined });
+		const source = { uri: URI.file('C:/practice/P1001.cpp'), languageId: 'cpp' };
+		const document = { ref: { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' }, title: 'A+B', bodies: ['en', 'zh-CN'].map(locale => ({ locale, sections: [] })), samples: [], limits: [], interactive: false };
+		const open = () => panels.open(document, source.uri.toString(), source);
+		const freeze = (captureId: string = randomUUID(), revision = version) => {
+			receive({ type: 'problemSelectionFrozen', captureId, version: revision }); return captureId;
+		};
+		const capture = (id: string) => panels.captureProblemSelection(id);
+		const reply = ({ request, captureId }: typeof requests[number], contents: string) => receive({ type: 'problemSelection', request, captureId, contents });
+		const switchBack = () => { receive({ action: 'selectLocale', locale: 'zh-CN' }); receive({ action: 'selectLocale', locale: 'en' }); };
+		await open(); receive({ action: 'ready' });
+		const revision = version!, old = freeze(); switchBack();
+		assert.notStrictEqual(version!, revision, 'returning to the same locale must retire the original menu');
+		assert.strictEqual(await capture(old), undefined);
+		assert.strictEqual(await capture(freeze(old, revision)), undefined, 'late notice from the previous rendering');
+		const refreshed = freeze(); await open(); assert.strictEqual(await capture(refreshed), undefined);
+		const reloaded = freeze(); receive({ action: 'ready' }); assert.strictEqual(await capture(reloaded), undefined);
+		native.active = false; assert.strictEqual(await capture(freeze()), undefined); native.active = true;
+		assert.strictEqual(requests.length, 0);
+		const first = capture(freeze()), secondId = freeze(), second = capture(secondId);
+		assert.strictEqual(await capture(secondId), undefined, 'one claim per context menu');
+		assert.strictEqual(requests.length, 2);
+		reply(requests[1], ' second '); reply({ ...requests[0], captureId: secondId }, 'wrong');
+		assert.strictEqual(await first, undefined);
+		const current = await second;
+		assert.strictEqual(current.contents, ' second '); assert.strictEqual(current.isCurrent(), true);
+		const pending = capture(freeze()); switchBack();
+		assert.strictEqual(current.isCurrent(), false); assert.strictEqual(await pending, undefined);
+		reply(requests.at(-1)!, 'late');
+		const replacement = capture(freeze()); await open(); assert.strictEqual(await replacement, undefined);
+		t.mock.timers.enable({ apis: ['setTimeout'] });
+		const timeout = capture(freeze()); t.mock.timers.tick(5001); assert.strictEqual(await timeout, undefined);
+		const closedId = freeze(), closing = capture(closedId); close();
+		assert.strictEqual(await closing, undefined); assert.strictEqual(await capture(closedId), undefined);
+		panels.dispose();
+	} finally {
+		Module._load = original;
+		for (const id of modules) { delete require.cache[id]; }
+	}
+});

@@ -109,6 +109,8 @@ Each code cell is an independent program; variables and declarations are not sha
 
 Click **Beacon** at the top right of the editor, configure a model service in its separate settings page and choose a chat model. Beacon requires an available model connection of your own. Local programming, sample testing and Notebook do not depend on an AI service.
 
+Select text in an OJ Connect statement, a PDF or a Beacon answer and choose **Translate Selection**. An answer also offers **Ask about Quote**. On a uniquely identified BeCoder GCC error, **Analyze Error with Beacon** sends the diagnostic and the full current editor contents to the chat model. These actions use a separate temporary window, not your main chat history.
+
 Ask about your current problem, visible source or notes. You can also add a selection to the draft, inspect it and then send. For example:
 
 > I have implemented this approach, but one test case gives an unexpected result. Please help me check the boundary conditions first. Give me hints rather than the complete code for now.

@@ -1,6 +1,6 @@
 # Beacon 总体架构
 
-更新：2026-11-28。本文定义模块职责和数据流；字段见[工具合同](tool-contract.md)，存储与执行边界见[底层设计](foundation-design.md)，实际交付见[实现状态](implementation-status.md)。
+更新：2026-12-25。本文定义模块职责和数据流；字段见[工具合同](tool-contract.md)，存储与执行边界见[底层设计](foundation-design.md)，实际交付见[实现状态](implementation-status.md)。
 
 ## 1. 产品与分工
 
@@ -27,6 +27,14 @@ Beacon跟随学生当前学习活动，取得必要代码、题意和真实结�
 | 产品知识／版本桥 | 七主题随包英文产品事实；固定topic读取；运行宿主IProductService.version提供发行号，不访问用户配置或工作区服务 |
 | 会话／协议 | 原消息、工具交换、有效分支、材料、摘要和恢复；重放不重新执行 |
 | 系统提示 | 负责人审定的英文人格与导师原则：BeCoder工位、傲娇口吻、自然闲聊、教学深度、按需取材、证据及权限；回答跟随用户语言 |
+
+### 临时辅助窗口
+
+[桌面工作台](../../src/vs/workbench/contrib/becoder/electron-browser/beaconAuxiliaryWindow.ts)管理激活动作、状态栏恢复和 Webview。每个主工作台只挂载一份[非模态悬浮面板](../../src/vs/workbench/contrib/becoder/electron-browser/beaconAuxiliaryPanel.ts)，在主窗口可用范围内移动、缩放和最大化。面板接入内置浏览器的遮挡管理，不创建独立系统窗口。最小化保持 Webview 挂载并暂停自动跟随，整窗关闭使实例失效并取消所有标签任务。
+
+来源模块负责材料身份：PDF 与 OJ 题面核对渲染版本，回答核对会话视图及回答版本，浏览器从原生菜单一次性领取选区，诊断由悬浮目标与 GCC 当前发布记录共同确认。异步返回时重新核对来源和焦点，不从网页脚本补取正文。
+
+[Beacon 控制器](../../extensions/becoder.beacon/src/auxiliaryController.ts)将普通询问交给主草稿，将其余操作交给[窗口内的临时运行时](../../extensions/becoder.beacon/src/auxiliaryRuntime.ts)。标签按实例、任务和请求代数隔离。使用模型前检查运行与采集保存状态；每窗口只有一个辅助模型请求名额，和主聊天、微软翻译分别管理。临时任务不绑定聊天历史，不使用聊天工具，不写活动记录。题面与回答共用[正文选区读取](../../extensions/becoder.shared/browser/content/selection.ts)，每个 KaTeX 公式只取一次语义内容。诊断的本地校验沿用原坐标，仅在模型请求中转换为编辑器行列号。短文本翻译复用服务选择与内容保护，不领取整题翻译票据、不发布题面缓存。词源和页面覆盖范围见[实现状态](implementation-status.md)。
 
 ## 3. 材料身份与生命周期
 

@@ -16,7 +16,7 @@ import { Icon } from './Icon';
 const StreamingContext = createContext(false);
 const ReducedMotionContext = createContext(false);
 
-const MathFormula = memo(function MathFormula({ expression, display }: { expression: string; display: boolean }) {
+export const MathFormula = memo(function MathFormula({ expression, display }: { expression: string; display: boolean }) {
 	const streaming = useContext(StreamingContext);
 	const previous = useRef<{ expression: string; display: boolean; html: string } | undefined>(undefined);
 	const rendered = useMemo(() => {
@@ -199,7 +199,7 @@ export function Conversation({ conversationId, label, streaming, hidden, childre
 	</ReducedMotionContext.Provider>;
 }
 
-export const MessageResponse = memo(function MessageResponse({ children, streaming, defer }: { children: string; streaming: boolean; defer?: boolean }) {
+export const MessageResponse = memo(function MessageResponse({ children, streaming, defer, answerId, answerRevision }: { children: string; streaming: boolean; defer?: boolean; answerId?: number; answerRevision?: number }) {
 	// Only defer the initial formatting of older replies. Never defer a change
 	// of source, reuse markup from another conversation or hide the raw text.
 	const ready = useDeferredValue(true, !defer);
@@ -237,5 +237,5 @@ export const MessageResponse = memo(function MessageResponse({ children, streami
 		if (streaming) { rehypeStreamingText()(tree); }
 		return toJsxRuntime(tree, { Fragment, jsx, jsxs, components });
 	}, [ready, text, streaming]);
-	return <ReducedMotionContext.Provider value={reduced || !wasStreaming.current}><StreamingContext.Provider value={streaming}><div className="markdown" data-streaming={streaming || undefined}>{content}</div></StreamingContext.Provider></ReducedMotionContext.Provider>;
+	return <ReducedMotionContext.Provider value={reduced || !wasStreaming.current}><StreamingContext.Provider value={streaming}><div className="markdown" data-answer-id={answerId} data-answer-revision={!streaming ? answerRevision : undefined} data-streaming={streaming || undefined}>{content}</div></StreamingContext.Provider></ReducedMotionContext.Provider>;
 });

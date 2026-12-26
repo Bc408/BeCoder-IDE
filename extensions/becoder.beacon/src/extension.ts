@@ -5,6 +5,7 @@
 
 import { randomBytes } from 'crypto';
 import * as vscode from 'vscode';
+import { registerAuxiliary } from './auxiliaryController';
 import { Connections, settingsError } from './connections';
 import { isProvider } from './connection';
 import type { SettingsCommand } from './modelConfiguration';
@@ -40,6 +41,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	let failed = false;
 	let readyView: vscode.WebviewView | undefined;
 	let closing: Promise<void> | undefined;
+	const auxiliary = registerAuxiliary({ connections, native, chat: () => chat, visible: () => !!readyView?.visible, settings: openSettings, addSelection, captureDraft });
+	context.subscriptions.push(auxiliary);
 
 	async function ensureConnections(): Promise<void> {
 		await connections.ensureLoaded();
@@ -57,6 +60,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	}
 	function publish(): void {
 		if (!alive) { return; }
+		auxiliary.publishModels();
 		if (chat) { chat.publish(); } else { publishSettings(); }
 	}
 	async function refreshSettingsContext(): Promise<void> {
@@ -71,7 +75,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		publishSettings();
 	}
 	async function refreshContext(): Promise<void> {
-		if (alive) { await Promise.all([refreshSettingsContext(), chat?.refreshContext()]); }
+		if (alive) { await Promise.all([refreshSettingsContext(), chat?.refreshContext(), auxiliary.refresh()]); }
 	}
 
 	function loadState(): void {
@@ -123,6 +127,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		return chatLoad;
 	}
 
+	// Browser selection retrieval crosses IPC before we know whether this is an ask or a translation.
+	// Snapshot only identity: a translation must never restore history or acquire a draft lease.
+	function captureDraft(): () => boolean {
+		const origin = view, target = chat?.viewKey(), owner = chat && native.captureScope();
+		const available = !chat?.busy();
+		return () => alive && available && (!origin || origin === view) && (!owner || native.matchesWorkspace(owner))
+			&& (!chat || (!chat.busy() && chat.viewKey() === (target ?? chat.initialViewKey)));
+	}
+
 	async function addSelection(capture: () => Promise<SelectionCapture | undefined>): Promise<void> {
 		if (!alive) { return; }
 		const origin = view, target = chat?.viewKey();
@@ -133,7 +146,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		if (!alive || !selected?.isCurrent() || (origin && view !== origin)) { return; }
 		const runtime = await ensureChat().catch(() => undefined);
 		if (!runtime) {
-			if (alive && !origin && !view && selected.isCurrent() && native.matchesWorkspace(owner)) { await vscode.commands.executeCommand('becoder.beacon.chat.focus'); }
+			if ((!selected.canFocus || await selected.canFocus()) && alive && !origin && !view && selected.isCurrent() && native.matchesWorkspace(owner)) { await vscode.commands.executeCommand('becoder.beacon.chat.focus'); }
 			return;
 		}
 		if (!alive || (origin && view !== origin) || !native.matchesWorkspace(owner) || !selected.isCurrent()) { return; }
@@ -142,6 +155,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
 	async function close(): Promise<void> {
 		alive = false;
+		auxiliary.dispose();
 		for (const job of translationJobs.values()) { job.abort(); }
 		connections.dispose();
 		// If restore is in flight, shutdown owns its cleanup and any release failure.
@@ -259,17 +273,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			const version = editor.document.version, selection = editor.selection;
 			return { uri: notebook?.uri ?? editor.document.uri, contents: editor.document.getText(editor.selection), name: vscode.l10n.t('Editor selection'), isCurrent: () => vscode.window.activeTextEditor === editor && !editor.document.isClosed && editor.document.version === version && (editor.selection === selection || selection.isEqual(editor.selection)) };
 		})),
-		vscode.commands.registerCommand('becoder.beacon.askPdfSelection', () => addSelection(async () => {
-			const extension = vscode.extensions.getExtension<{ captureSelection(): Promise<{ uri: string; contents: string; isCurrent(): boolean } | undefined> }>('becoder.pdf');
-			const selection = extension && await (await extension.activate()).captureSelection();
-			if (!selection) { return; }
-			const uri = vscode.Uri.parse(selection.uri);
-			if (uri.scheme !== 'file' || typeof selection.contents !== 'string' || typeof selection.isCurrent !== 'function') { return; }
-			return { ...selection, uri, name: vscode.l10n.t('PDF selection') };
-		})),
 		vscode.window.registerWebviewViewProvider('becoder.beacon.chat', {
 			resolveWebviewView(resolved) {
-				view = resolved; readyView = undefined;
+				view = resolved; readyView = undefined; auxiliary.capture();
 				const webview = resolved.webview;
 				const receiveDisposable = webview.onDidReceiveMessage((message: unknown) => {
 					if (!alive || view !== resolved || !message || typeof message !== 'object') { return; }
@@ -281,6 +287,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 						else { void ensureChat().catch(() => undefined); }
 					} else if (type === 'retryChat' && failed) { void ensureChat().catch(() => undefined); }
 					else if (type === 'settings') { void openSettings(); }
+					else if (readyView === resolved && type === 'answerSelection') { auxiliary.capture(message); }
 					else if (readyView === resolved) { chat?.receive(message); }
 				});
 				const dropDisposable = webview.onDidDropResources?.(event => {
@@ -288,7 +295,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 				});
 				const disposed = resolved.onDidDispose(() => {
 					receiveDisposable.dispose(); dropDisposable?.dispose(); disposed.dispose();
-					if (view === resolved) { view = undefined; readyView = undefined; }
+					if (view === resolved) { view = undefined; readyView = undefined; auxiliary.capture(); }
 				});
 				webview.html = html(webview);
 			}

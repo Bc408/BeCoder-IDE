@@ -46,9 +46,22 @@ Ollama 本地同步和测试无需密钥，代理服务可选填。回环地址�
 
 连接测试进行中，发送、继续、重答和提交消息编辑会立即被拒绝。输入和附件会保留，测试结束后需要手动发送。重复操作不排队，也不会自动重试整批。关闭设置页会取消未完成测试，迟到结果不能复活旧页面。活动回复始终使用开始时固定的连接、密钥、能力和参数。设置变化只影响下一次发送、继续或重答。
 
-## 题面翻译
+## 选区与辅助窗口
 
-Beacon 设置 → 题面翻译独立选择翻译服务。新配置默认“微软翻译”，无需密钥；已选择过的大模型保持原选择，也可随时切回微软。微软通过 Edge 网页翻译接口处理题面文字，不接收聊天历史或模型密钥；接口不可用时保留原题，不自动换服务或重试。大模型仍复用已有连接与密钥，思考设置仅在大模型下显示。题面页常驻 zh-CN／en：缺失项显示 `zh-CN(未翻译)`／`en(not translated yet)`，已生成版本显示 `zh-CN(译文)`／`en(translated)`。选择缺失语种或主动重新翻译时才发起请求，可取消；完整校验并保存后切换。应用缓存默认 30 题，跨工作区／重启共用，原文变化失效对应译文；`fetchProblem` 只读指定题目与语种，不列目录、不翻译或写缓存。
+- **询问 Beacon** 把选区加入主聊天草稿，不直接发送。可用于代码、Notebook、PDF 文字和部分内置浏览器页面。浏览器目前只支持标题与地址相符、无子框架的英文 cppreference 部分算法与容器条目，不能用于一般网页或在线评测页面。
+- **引用追问** 只出现在已完成的回答正文。打开时不请求模型；发送时使用同一轮原问题、完整回答、引用文字和本标签的对话，不带原附件、工具记录或其他轮次。
+- **Beacon 报错分析** 位于可唯一确认的 BeCoder GCC 错误悬浮框。点击即尝试将当前文件整稿（含未保存修改）、错误和关联位置说明交给聊天模型。分析说明跟随 BeCoder 界面语言，使用编辑器行号，保留原始诊断和代码。不会打开关联文件、改写或运行代码。文件过大时拒绝发送，不改发局部代码。
+- **划词翻译** 用于 OJ Connect 独立题面正文、PDF 已加载文字、已完成的回答正文及上述受支持网页。中文译为英文，英文和其他语言译为简体中文。只处理选区，不切换题面语种，不写入整题缓存。单个英文单词目前显示“通用词典暂不可用”，点击“使用普通翻译”才发起翻译。暂无已接入的英汉词源或审校术语库；“优先显示算法竞赛释义”只保存排序偏好，不提供发音。
+
+引用、分析和翻译共用工作台内的悬浮面板，每次新建一个标签。拖动顶栏空白处或标签可以移动面板，拖动边缘或四角可以调整大小。最大化只占用当前工作台，不会打开第二个系统窗口。
+
+最小化保留请求、草稿和阅读位置，点击右下角消息图标左边的按钮恢复。标签上的 × 只关闭该标签，关掉最后一个标签时面板一并关闭。右上角的 × 直接关闭全部标签和面板，取消所属请求，重开不恢复内容。
+
+一个辅助窗口同时只接受一次模型请求，忙时不排队；微软翻译不占这个名额。辅助任务不调用主聊天工具，不写聊天历史或行为记录。
+
+## 翻译服务与整题翻译
+
+在 **Beacon 设置 → 翻译** 中为整题和划词翻译选择服务，独立于聊天模型。新配置默认“微软翻译”，无需密钥；已选择过的大模型保持原选择，也可随时切回微软。微软通过 Edge 网页翻译接口处理题面文字，不接收聊天历史或模型密钥；接口不可用时保留原题，不自动换服务或重试。大模型仍复用已有连接与密钥，思考设置仅在大模型下显示。题面页常驻 zh-CN／en：缺失项显示 `zh-CN(未翻译)`／`en(not translated yet)`，已生成版本显示 `zh-CN(译文)`／`en(translated)`。选择缺失语种或主动重新翻译时才发起请求，可取消；完整校验并保存后切换。应用缓存默认 30 题，跨工作区／重启共用，原文变化失效对应译文；`fetchProblem` 只读指定题目与语种，不列目录、不翻译或写缓存。
 
 大模型题面翻译默认“优先关闭思考”，仅为翻译派生请求参数并清除推理强度，不修改聊天模型设置。服务要求思考时可选“沿用模型设置”；自定义 Responses 继续使用服务默认，无法确认已关闭思考，不自动更换模型。短保护标记减少模型回显开销，正常题一次请求，长题按完整片段最多两批并发；输出预算根据内容估算，保留思考时继续预留原模型输出额度。页面显示等待、生成、校验和保存阶段；30 秒无响应、20 秒流停滞或180 秒总期限会结束任务，失败不自动重发。微软使用有界文本批次，至多两批并发、30 秒单请求与180 秒任务期限，保留原有完整内容校验。实际速度取决于服务、网络和题面长度。
 
@@ -134,9 +147,17 @@ Beacon is BeCoder’s optional programming tutor. Its tone is conversational in 
 
 Open it from the upper-right editor button or **Beacon: Toggle Beacon Sidebar**; **Beacon: Open Settings** opens its separate settings editor. DeepSeek, Bailian, Moonshot, Ollama and Custom use isolated provider records, one connection/key configuration per provider, temporary model discovery with explicit confirmation, provider-level enable switches and user-selected chat models. Custom uses native OpenAI Responses with an explicit HTTP/HTTPS API base URL, optional credentials, manual model IDs or model discovery, and service-default reasoning. Empty custom credentials never fall back to environment keys. Local Ollama does not require a key. Saved keys remain in SecretStorage; explicit reveal is temporary. Tests send small text requests to all added models and may consume provider credits.
 
+### Selections and the auxiliary window
+
+**Ask Beacon** adds a removable attachment to the main draft without sending it. **Ask about Quote** prepares a follow-up on a completed answer; only sending the question shares that turn and the selected text. **Analyze Error with Beacon** immediately requests analysis of the identified BeCoder GCC error and the full current file, including unsaved edits. It never reads related files or edits or runs code.
+
+**Translate Selection** handles OJ Connect statement text, loaded PDF text, completed answers and a limited set of English cppreference algorithm and container articles. Browser actions require a matching title and address and no subframes; general web pages are not supported yet. Chinese translates into English; other languages translate into Simplified Chinese. A single English word requires an explicit **Use regular translation** while dictionary data is unavailable. The competitive programming preference only stores a display order. No pronunciation audio is included.
+
+Translation, analysis and follow-ups open separate tabs in one temporary window per workbench. Restore it from the icon left of notifications. Its tabs are not saved or added to chat history. Only one auxiliary model request can run at once; additional requests are refused, not queued. Microsoft Translator runs independently.
+
 ### Problem translation
 
-Problem translation independently selects a service in Beacon Settings. New configurations default to keyless Microsoft Translator through the Edge webpage interface; existing model selections are retained. Microsoft receives statement text without chat history or model credentials. Model services reuse their saved connections and expose thinking settings separately. Missing options show `zh-CN(未翻译)` / `en(not translated yet)` and completed translations show `zh-CN(译文)` / `en(translated)`. Completion is validated and persisted before display; cancellation or failure retains the original or the previous translation, with no automatic service switch or retry. The shared 30-problem cache is independent of activity records, and fetchProblem performs exact read-only language lookup.
+**Beacon Settings → Translation** selects a service for statements and selections independently of chat. New configurations default to keyless Microsoft Translator through the Edge webpage interface; existing model selections are retained. Microsoft receives statement text without chat history or model credentials. Model services reuse their saved connections and expose thinking settings separately. Missing options show `zh-CN(未翻译)` / `en(not translated yet)` and completed translations show `zh-CN(译文)` / `en(translated)`. Completion is validated and persisted before display; cancellation or failure retains the original or the previous translation, with no automatic service switch or retry. The shared 30-problem cache is independent of activity records, and fetchProblem performs exact read-only language lookup.
 
 Translation prefers thinking off through request-local settings; Keep model settings preserves models that require reasoning. Custom Responses retains service defaults. Short collision-checked markers reduce overhead; complete parts use estimated input/output budgets and at most two concurrent batches. Reasoning keeps its output allowance. The panel shows waiting, generating, checking and saving; response, idle and total timeouts are 30, 20 and 180 seconds, with no automatic retry. Output diagnostics contain random task IDs, timings and counts, never statement text or credentials. Actual service latency and translation quality require separate verification.
 

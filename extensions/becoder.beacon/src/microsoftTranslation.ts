@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { StatementTranslationPhase, StatementTranslationTicket, StatementVersion } from 'becoder-oj-connect';
-import { applyStatementTranslation, prepareStatementTranslation, validateTranslationPart, TranslationValidationError, type TranslationFailureDetail, type TranslationPart } from './translationContent';
+import { applyStatementTranslation, prepareStatementTranslation, validateTranslationPart, TranslationValidationError, type PreparedTranslationContent, type TranslationFailureDetail, type TranslationPart } from './translationContent';
 
 export interface MicrosoftTranslationDiagnostic {
 	stage: 'prepared' | 'request' | 'validated' | 'failed';
@@ -156,7 +156,7 @@ async function readResponse(response: Response, signal: AbortSignal): Promise<{ 
 		reader.releaseLock();
 	}
 }
-async function requestBatch(batch: Batch, from: string, to: string, signal: AbortSignal, fetcher: typeof globalThis.fetch, diagnostic: Diagnostic, receiving: () => void): Promise<string> {
+async function requestBatch(batch: Batch, from: string | undefined, to: string, signal: AbortSignal, fetcher: typeof globalThis.fetch, diagnostic: Diagnostic, receiving: () => void): Promise<string> {
 	const controller = new AbortController(), requestSignal = AbortSignal.any([signal, controller.signal]);
 	const timeout = setTimeout(() => controller.abort(new Error('translation-response-timeout')), requestTimeoutMs);
 	let status: number | undefined, responseBytes: number | undefined;
@@ -164,7 +164,8 @@ async function requestBatch(batch: Batch, from: string, to: string, signal: Abor
 		requestSignal.throwIfAborted();
 		let result: Response;
 		try {
-			result = await abortable(() => fetcher('https://edge.microsoft.com/translate/translatetext?from=' + from + '&to=' + to + '&isEnterpriseClient=false', {
+			const source = from ? 'from=' + from + '&' : '';
+			result = await abortable(() => fetcher('https://edge.microsoft.com/translate/translatetext?' + source + 'to=' + to + '&isEnterpriseClient=false', {
 				method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'omit', redirect: 'error', body: JSON.stringify(batch.pieces.map(piece => piece.text)), signal: requestSignal
 			}), requestSignal);
 		} catch {
@@ -187,16 +188,33 @@ function parseResponse(text: string, batch: Batch, to: string): string[] {
 	return value.map(item => item.translations[0].text);
 }
 
-/** Owns both the 180-second task deadline and each 30-second request/body deadline. */
+/** Selections can contain any language. Do not declare all non-Chinese prose to be English. */
+export function translateMicrosoftText(prepared: PreparedTranslationContent, target: 'en' | 'zh-CN', signal: AbortSignal, request: typeof fetch): Promise<string> {
+	return translateMicrosoft(() => ({
+		prepared, from: undefined, to: target === 'en' ? 'en' : 'zh-Hans', finish: parts => parts[0].text
+	}), signal, () => {}, { fetch: request });
+}
+
 export async function translateMicrosoftStatement(ticket: StatementTranslationTicket, signal: AbortSignal, progress: (completed: number, total: number, phase?: StatementTranslationPhase) => void, options: MicrosoftTranslationOptions = {}): Promise<StatementVersion> {
+	return translateMicrosoft(() => {
+		const prepared = prepareStatementTranslation(ticket.source, ticket.targetLanguage);
+		const from = ticket.source.version.language === 'en' ? 'en' : 'zh-Hans', to = ticket.targetLanguage === 'en' ? 'en' : 'zh-Hans';
+		return { prepared, from, to, finish: parts => applyStatementTranslation(prepared, parts) };
+	}, signal, progress, options);
+}
+
+/** Owns both the 180-second task deadline and each 30-second request/body deadline. */
+async function translateMicrosoft<T>(
+	prepare: () => { prepared: PreparedTranslationContent; from?: string; to: string; finish(parts: TranslationPart[]): T },
+	signal: AbortSignal, progress: (completed: number, total: number, phase?: StatementTranslationPhase) => void, options: MicrosoftTranslationOptions
+): Promise<T> {
 	signal.throwIfAborted();
 	const controller = new AbortController(), taskSignal = AbortSignal.any([signal, controller.signal]), started = performance.now();
 	const timeout = setTimeout(() => controller.abort(new Error('translation-timeout')), taskTimeoutMs);
 	const diagnostic: Diagnostic = value => { try { options.diagnostic?.({ ...value, elapsedMs: Math.round(performance.now() - started) }); } catch { /* Diagnostics cannot fail a translation. */ } };
 	let failureStage: MicrosoftTranslationDiagnostic['failureStage'] = 'prepare';
 	try {
-		const prepared = prepareStatementTranslation(ticket.source, ticket.targetLanguage), { batches, plans } = prepareBatches(prepared.parts);
-		const from = ticket.source.version.language === 'en' ? 'en' : 'zh-Hans', to = ticket.targetLanguage === 'en' ? 'en' : 'zh-Hans';
+		const { prepared, from, to, finish } = prepare(), { batches, plans } = prepareBatches(prepared.parts);
 		const values = new Map<Piece, string>(), round = new AbortController(), requestSignal = AbortSignal.any([taskSignal, round.signal]);
 		let next = 0, completed = 0, receiving = false, failedAt: MicrosoftTranslationDiagnostic['failureStage'];
 		progress(0, batches.length, 'waiting'); diagnostic({ stage: 'prepared', batches: batches.length, parts: prepared.parts.length });
@@ -213,7 +231,7 @@ export async function translateMicrosoftStatement(ticket: StatementTranslationTi
 					stage = 'part'; batch.pieces.forEach((piece, index) => {
 						if (!/\p{L}/u.test(translated[index])) { throw new TranslationValidationError({ code: 'translation-missing-prose', issue: 'missing-prose', partId: piece.partId }); }
 						// Target-language spacing may be required beside host-owned atoms.
-						values.set(piece, from === 'en' && to === 'zh-Hans' ? normalizeChineseNumber(piece.text, translated[index]) : translated[index]);
+						values.set(piece, to === 'zh-Hans' ? normalizeChineseNumber(piece.text, translated[index]) : translated[index]);
 					});
 					completed++; progress(completed, batches.length, 'receiving');
 				} catch (error) { failedAt ??= stage; round.abort(error); throw error; }
@@ -225,7 +243,7 @@ export async function translateMicrosoftStatement(ticket: StatementTranslationTi
 		finally { round.abort(); }
 		taskSignal.throwIfAborted(); progress(completed, batches.length, 'validating'); failureStage = 'part';
 		const verified = plans.map(plan => validateTranslationPart(prepared, { id: plan.id, text: plan.spans.map(span => typeof span === 'string' ? span : span.prefix + span.pieces.map(piece => values.get(piece)! + piece.separator).join('') + span.suffix).join('') }));
-		failureStage = 'document'; const translated = applyStatementTranslation(prepared, verified);
+		failureStage = 'document'; const translated = finish(verified);
 		taskSignal.throwIfAborted(); diagnostic({ stage: 'validated' }); return translated;
 	} catch (error) {
 		const failure = taskSignal.aborted ? taskSignal.reason : error;

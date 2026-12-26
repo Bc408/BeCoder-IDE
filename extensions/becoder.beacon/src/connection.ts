@@ -40,6 +40,7 @@ export interface ConnectionState {
 	choices?: { provider: ProviderId; id: string; name: string }[];
 	revision?: number;
 }
+export type ModelPickerState = Pick<ConnectionState, 'provider' | 'model' | 'displayName' | 'choices' | 'revision' | 'loading' | 'capabilities'>;
 export interface ModelParameters {
 	temperature?: number;
 	topP?: number;

@@ -376,7 +376,23 @@ export interface IBrowserDeviceProfile {
  */
 export const browserViewIsolatedWorldId = 999;
 
+export interface IBrowserSelectionOwner {
+	readonly windowId: number;
+	readonly viewId: string;
+}
+
+export interface IBrowserSelectionRequest extends IBrowserSelectionOwner {
+	readonly id: string;
+	readonly action: 'ask' | 'translate';
+}
+
 export interface IBrowserViewService {
+	/** A visible, non-task browser editor subscribes for its own lifetime. Never broadcast selection ids. */
+	onDynamicDidRequestBrowserSelection(owner: IBrowserSelectionOwner): Event<IBrowserSelectionRequest>;
+	onDynamicDidInvalidateBrowserSelection(windowId: number): Event<{ windowId: number; id: string }>;
+	takeBrowserSelection(windowId: number, id: string): Promise<{ text: string; viewId: string; revision: number } | undefined>;
+	releaseBrowserSelection(windowId: number, id: string): Promise<void>;
+
 	/**
 	 * Fires when a new browser view is created from an internal source (e.g. CDP or window.open).
 	 */

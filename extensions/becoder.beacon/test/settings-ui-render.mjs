@@ -42,12 +42,22 @@ try {
 		page.on('pageerror', error => errors.push(error.message));
 		const t = (en, cn) => language === 'zh' ? cn : en;
 		await page.goto(`http://127.0.0.1:${server.address().port}/${language === 'en' ? 'english' : ''}`);
-		await page.getByRole('button', { name: t('Problem translation', '题面翻译'), exact: true }).click();
+		await page.getByRole('button', { name: t('Translation', '翻译'), exact: true }).click();
 		const service = page.getByRole('combobox', { name: t('Translation service', '翻译服务'), exact: true });
 		assert.equal(await service.count(), 1, 'New configurations expose a translation service selector');
 		assert.match(await service.textContent(), new RegExp(t('Microsoft Translator', '微软翻译')));
 		assert.equal(await page.getByRole('combobox', { name: t('Translation thinking', '翻译思考'), exact: true }).count(), 0, 'Microsoft does not expose model thinking');
 		assert.equal(await page.getByText(t('Translation uses a dedicated prompt without chat history. Select a missing language on the problem page to translate.', '翻译使用专用提示词，不携带聊天历史。在题面页选择缺失的语种即可翻译。'), { exact: true }).count(), 0, 'Microsoft is not described as using an LLM prompt');
+		const contest = page.getByRole('switch', { name: t('Show competitive programming meanings first', '优先显示算法竞赛释义') });
+		assert.equal(await contest.getAttribute('aria-checked'), 'true');
+		assert.equal(await page.locator('audio, [aria-label*="pronunciation" i], [aria-label*="发音"]').count(), 0);
+		assert.equal(await page.getByRole('combobox').count(), 1, 'No unavailable dictionary provider can be selected');
+		await contest.click();
+		const preference = await page.evaluate(() => window.messages.at(-1));
+		assert.equal(preference.type, 'setContestFirst'); assert.equal(preference.enabled, false);
+		await page.evaluate(request => { window.publish({ contestFirst: false }); window.postMessage({ type: 'settingsResult', requestId: request.requestId, ok: true }, '*'); }, preference);
+		await page.waitForFunction(() => document.querySelector('[role="switch"]')?.getAttribute('aria-checked') === 'false');
+		assert.match(await service.textContent(), new RegExp(t('Microsoft Translator', '微软翻译')));
 		await service.click();
 		const microsoft = page.getByRole('option', { name: t('Microsoft Translator (default)', '微软翻译（默认）'), exact: true });
 		assert.equal(await microsoft.getAttribute('aria-selected'), 'true');
@@ -102,12 +112,22 @@ try {
 			}
 		}
 		for (const [height, name] of [[340, '翻译'.repeat(60)], [200, 'A'.repeat(120)]]) {
+			// A resize deliberately dismisses open menus. Wait for that browser event before
+			// clicking the trigger; setViewportSize can resolve before resize is delivered.
+			await page.evaluate(() => { window.resized = new Promise(resolve => window.addEventListener('resize', () => resolve(), { once: true })); });
 			await page.setViewportSize({ width: 280, height });
+			await page.evaluate(() => window.resized);
 			await page.evaluate(name => { const providers = structuredClone(window.settings.providers); providers.deepseek.models.find(model => model.id === 'translate').name = name; window.publish({ providers, translationService: 'model', translationSelection: { provider: 'deepseek', model: 'translate' } }); }, name);
 			await thinking.waitFor();
 			await service.evaluate(element => { const main = element.closest('.settings-page'); main.scrollTop += element.getBoundingClientRect().top - 1; });
 			const trigger = await service.boundingBox();
-			await page.mouse.click(trigger.x + 6, Math.max(2, trigger.y + 10));
+			const point = { x: trigger.x + 6, y: Math.max(2, trigger.y + 10) };
+			const hit = await service.evaluate((button, { x, y }) => {
+				const element = document.elementFromPoint(x, y);
+				return button.contains(element) ? 'trigger' : element?.outerHTML.slice(0, 180);
+			}, point);
+			assert.equal(hit, 'trigger', JSON.stringify({ trigger, point, height, hit }));
+			await page.mouse.click(point.x, point.y);
 			const oversizedMenu = page.getByRole('listbox', { name: t('Translation service', '翻译服务'), exact: true });
 			await oversizedMenu.waitFor();
 			const bounds = await oversizedMenu.boundingBox();

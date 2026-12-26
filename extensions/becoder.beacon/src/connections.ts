@@ -7,6 +7,7 @@ import { randomUUID } from 'crypto';
 import * as vscode from 'vscode';
 import { isProvider, normalizeBaseURL, providers, requiresApiKey, secretName, type Connection, type ConnectionState, type ProviderId, type TranslationConnection } from './connection';
 import type { Generate } from './session';
+import type { AuxiliaryRequest } from './auxiliaryModel';
 import { ProviderTests } from './providerTests';
 import { ModelCapabilityError, resolveCapabilities, translationModelSettings } from './models';
 import { modelParameterIssues, replaceDiscoveredModels, emptyConfiguration, parseConfiguration, parseModel, validateModel, type ConfiguredModel, type ModelDiscovery, type ModelConfiguration, type SettingsCommand, type SettingsSnapshot } from './modelConfiguration';
@@ -15,6 +16,12 @@ import { RequestRecoveryError, RequestRejectedError, type RequestDiagnostic } fr
 
 export function connectionError(error: unknown): string {
 	if (error instanceof Error) {
+		if (error.message === 'auxiliary-context-capacity') { return vscode.l10n.t('The full material exceeds this model’s input budget. Reduce the material or adjust the model capacity.'); }
+		if (error.message === 'auxiliary-incomplete') { return vscode.l10n.t('The model did not return a complete answer. Please retry.'); }
+		if (error.message === 'auxiliary-timeout') { return vscode.l10n.t('The provider connection timed out. Please retry.'); }
+		if (error.message === 'auxiliary-rate-limit') { return vscode.l10n.t('Too many requests. Please try again later.'); }
+		if (error.message === 'auxiliary-authentication') { return vscode.l10n.t('The provider rejected the API key or access to this model.'); }
+		if (error.message === 'auxiliary-quota') { return vscode.l10n.t('The provider account has insufficient balance.'); }
 		if (error.message === 'beacon-invalid-model-budget') { return vscode.l10n.t('The saved model capacity cannot accommodate the reply budget. Adjust the model capacity or reply limit in Beacon settings.'); }
 		if (error.message === 'beacon-step-budget') { return vscode.l10n.t('This response reached its tool-step limit. The original conversation and completed tool results are preserved. Continue with a new request.'); }
 		if (error.message === 'beacon-compaction-stale') { return vscode.l10n.t('The conversation or access scope changed during context preparation. The original conversation and completed tool results are preserved. Please retry.'); }
@@ -66,6 +73,7 @@ export class Connections implements vscode.Disposable {
 	private pending = false;
 	private refreshNeeded = false;
 	private error = '';
+	private configurationReadable = false;
 	private cached: { stamp: string; snapshot: ConnectionState } | undefined;
 	private disposed = false;
 	private readonly controller = new AbortController();
@@ -150,12 +158,19 @@ export class Connections implements vscode.Disposable {
 		return ready.promise;
 	}
 	private async readConfiguration(generation: number): Promise<void> {
+		let data: ModelConfiguration | undefined;
 		try {
-			const data = parseConfiguration(vscode.workspace.getConfiguration('beacon').get('modelConfiguration'));
+			data = parseConfiguration(vscode.workspace.getConfiguration('beacon').get('modelConfiguration'));
 			const keys = Object.fromEntries(await Promise.all((Object.keys(providers) as ProviderId[]).map(async id => [id, await this.context.secrets.get(secretName(id))])));
 			if (generation !== this.revision || this.disposed) { return; }
-			this.data = data; this.keys = keys; this.error = '';
-		} catch { if (generation === this.revision && !this.disposed) { this.error = vscode.l10n.t('Could not read Beacon model settings. Check the settings document and secret storage.'); } }
+			this.data = data; this.configurationReadable = true; this.keys = keys; this.error = '';
+		} catch {
+			if (generation !== this.revision || this.disposed) { return; }
+			this.configurationReadable = !!data;
+			if (data) { this.data = data; }
+			this.keys = {};
+			this.error = vscode.l10n.t('Could not read Beacon model settings. Check the settings document and secret storage.');
+		}
 	}
 	private async persist(data: ModelConfiguration): Promise<void> {
 		this.tests.clear();
@@ -179,7 +194,7 @@ export class Connections implements vscode.Disposable {
 		try {
 			const data = structuredClone(this.data);
 			const profile = data.providers[value.provider];
-			if (!['setTranslationThinking', 'setTranslationService'].includes(value.type) && profile.enabled === undefined && this.enabled(value.provider)) { profile.enabled = true; }
+			if (!['setContestFirst', 'setTranslationThinking', 'setTranslationService'].includes(value.type) && profile.enabled === undefined && this.enabled(value.provider)) { profile.enabled = true; }
 			switch (value.type) {
 				case 'saveKey': {
 					if ((value.clearKey !== undefined && typeof value.clearKey !== 'boolean') || (value.clearKey ? value.key !== undefined : typeof value.key !== 'string' || !value.key.trim() || value.key.length > 4096)) { throw new Error('invalid-connection'); }
@@ -271,6 +286,11 @@ export class Connections implements vscode.Disposable {
 					data.translationService = value.service;
 					await this.persist(data); break;
 				}
+				case 'setContestFirst': {
+					if (typeof value.enabled !== 'boolean') { throw new Error('invalid-settings-command'); }
+					data.contestFirst = value.enabled;
+					await this.persist(data); break;
+				}
 				case 'setTranslationThinking': {
 					if (value.thinking !== 'disabled' && value.thinking !== 'model-default') { throw new Error('invalid-translation-thinking'); }
 					data.translationThinking = value.thinking;
@@ -312,13 +332,13 @@ export class Connections implements vscode.Disposable {
 		validateModel(provider, baseURL, provider !== 'custom' && settings.thinking === 'disabled' && !capabilities.reasoning ? { ...effective, settings: { ...settings, thinking: undefined } } : effective);
 		return effective;
 	}
-	translationConnection(): TranslationConnection {
+	translationConnection(scope: 'statement' | 'selection' = 'statement'): TranslationConnection {
 		const selected = this.data.translationSelection;
-		if (this.pending || this.refreshing || this.error) { throw new Error('translation-model-unavailable'); }
+		if (this.disposed || this.pending || this.refreshing || !this.configurationReadable || (scope === 'statement' && this.error)) { throw new Error('translation-model-unavailable'); }
 		if ((this.data.translationService ?? (selected ? 'model' : 'microsoft')) === 'microsoft') {
 			return { provider: 'microsoft', baseURL: 'https://edge.microsoft.com/translate/translatetext', model: 'microsoft-translator', parameters: {} };
 		}
-		if (!selected) { throw new Error('translation-model-unavailable'); }
+		if (this.error || !selected) { throw new Error('translation-model-unavailable'); }
 		const profile = this.data.providers[selected.provider], model = profile.models.find(model => model.id === selected.model);
 		if (!model || !this.connectionReady(selected.provider)) { throw new Error('translation-model-unavailable'); }
 		const effective = this.translationModel(selected.provider, profile.baseURL, model);
@@ -331,13 +351,26 @@ export class Connections implements vscode.Disposable {
 		try { this.translationConnection(); return undefined; }
 		catch { return vscode.l10n.t('The selected translation model is unavailable. Check its connection, credentials and parameters in Model configuration.'); }
 	}
-	request(files: FileTool, permission: FilePermission, roots: FileRoot[], webEnabled: boolean, context?: import('./contextTools').ContextAccess) {
+	private chatConnection(): Connection {
 		if (this.testing) { throw new Error('settings-pending'); }
 		if (!this.configured) { throw new Error('model-unavailable'); }
 		const state = this.snapshot;
 		const model = this.data.providers[state.provider].models.find(item => item.id === state.model)!;
 		validateModel(state.provider, state.baseURL, model);
-		const connection: Connection = structuredClone({ provider: state.provider, baseURL: state.baseURL, model: state.model, parameters: state.parameters, capabilities: state.capabilities, modelSettings: state.modelSettings, apiKey: this.keys[state.provider] });
+		return structuredClone({ provider: state.provider, baseURL: state.baseURL, model: state.model, parameters: state.parameters, capabilities: state.capabilities, modelSettings: state.modelSettings, apiKey: this.keys[state.provider] });
+	}
+	auxiliaryRequest(diagnostic = false): AuxiliaryRequest {
+		if (this.disposed) { throw new Error('model-unavailable'); }
+		const connection = this.chatConnection(), request = fetch;
+		const locale = diagnostic ? vscode.env.language : undefined;
+		const generate: AuxiliaryRequest = async function* (messages, signal) {
+			const { generateAuxiliary } = await import('./auxiliaryModel');
+			yield* generateAuxiliary(connection, messages, signal, request, locale);
+		};
+		return (messages, signal) => generate(messages.map(({ role, text }) => ({ role, text })), signal);
+	}
+	request(files: FileTool, permission: FilePermission, roots: FileRoot[], webEnabled: boolean, context?: import('./contextTools').ContextAccess) {
+		const connection = this.chatConnection();
 		// Freeze all inputs now, even though the chat generator is only used on iteration.
 		const request = fetch, scope = structuredClone(roots), diagnostic = this.diagnostic;
 		const generate: Generate = async function* (...args) {

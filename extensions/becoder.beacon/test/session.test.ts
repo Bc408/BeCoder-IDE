@@ -858,3 +858,23 @@ suite('Beacon provider connections', () => {
 		await assert.rejects(listModels(connection, controller.signal, async (_url, options) => { options?.signal?.throwIfAborted(); return Response.json({ data: [] }); }), { name: 'AbortError' });
 	});
 });
+
+test('quote is tied to an exact completed answer, not a reused id or adjacent turn', async () => {
+	const session = new ChatSession(() => {}, () => 'error');
+	const respond: Generate = async function* () {
+		yield { type: 'reasoning', text: 'private reasoning' };
+		yield { type: 'text', text: 'the full **answer**' };
+	};
+	await session.send('original', respond);
+	const { id, answerRevision } = session.viewSnapshot.messages[1];
+	assert.ok(answerRevision);
+	assert.deepEqual(session.quote(id, answerRevision), { question: 'original', answer: 'the full **answer**' });
+	assert.equal(session.quote(id - 1, answerRevision), undefined);
+	assert.equal(session.snapshot.messages[1].answerRevision, undefined);
+	session.restore({ messages: session.snapshot.messages, error: '' });
+	assert.equal(session.quote(id, answerRevision), undefined);
+	const copy = session.viewSnapshot.messages[1];
+	await session.regenerate(id, respond);
+	assert.equal(session.quote(id, copy.answerRevision!), undefined);
+	session.dispose();
+});

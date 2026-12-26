@@ -6,11 +6,12 @@
 import { Emitter, Event } from '../../../base/common/event.js';
 import { combinedDisposable, Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
-import { IBrowserViewBounds, IBrowserViewState, IBrowserViewService, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, BrowserViewCommandId, IBrowserViewOwner, IBrowserViewInfo, IBrowserViewCreatedEvent, IBrowserViewOpenOptions, IBrowserViewCreateOptions, IBrowserViewDialogResponse, BrowserViewStorageScope, IBrowserViewWindowConfiguration, IBrowserDeviceProfile } from '../common/browserView.js';
+import { IBrowserViewBounds, IBrowserViewState, IBrowserViewService, IBrowserSelectionOwner, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, BrowserViewCommandId, IBrowserViewOwner, IBrowserViewInfo, IBrowserViewCreatedEvent, IBrowserViewOpenOptions, IBrowserViewCreateOptions, IBrowserViewDialogResponse, BrowserViewStorageScope, IBrowserViewWindowConfiguration, IBrowserDeviceProfile } from '../common/browserView.js';
 import { clipboard, Menu, MenuItem } from 'electron';
 import { IEnvironmentMainService } from '../../environment/electron-main/environmentMainService.js';
 import { createDecorator, IInstantiationService } from '../../instantiation/common/instantiation.js';
 import { BrowserView } from './browserView.js';
+import { BrowserSelections } from './browserSelection.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { IWindowsMainService } from '../../windows/electron-main/windows.js';
 import { BrowserSession } from './browserSession.js';
@@ -82,6 +83,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 	}
 
 	private readonly browserViews = this._register(new DisposableMap<string, BrowserView>());
+	private readonly selections = this._register(new BrowserSelections(id => this.browserViews.get(id), windowId => this.windowsMainService.getWindowById(windowId)?.win));
 	private readonly atCoderRequests = new Map<string, AbortController>();
 	private readonly cancelledOjLanguageReads = new Set<string>();
 	private readonly atCoderAccountReads = new Map<string, { windowId: number; controller: AbortController; result: Promise<LoginSummary> }>();
@@ -223,6 +225,22 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		return result;
 	}
 
+	onDynamicDidRequestBrowserSelection(owner: IBrowserSelectionOwner) {
+		return this.selections.subscribe(owner);
+	}
+
+	onDynamicDidInvalidateBrowserSelection(windowId: number) {
+		return Event.filter(this.selections.onDidInvalidate, e => e.windowId === windowId);
+	}
+
+	async takeBrowserSelection(windowId: number, id: string) {
+		return this.selections.take(windowId, id);
+	}
+
+	async releaseBrowserSelection(windowId: number, id: string): Promise<void> {
+		this.selections.release(windowId, id);
+	}
+
 	onDynamicDidNavigate(id: string) {
 		return this._getBrowserView(id).onDidNavigate;
 	}
@@ -293,7 +311,11 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 	}
 
 	async layout(id: string, bounds: IBrowserViewBounds): Promise<void> {
-		return this._getBrowserView(id).layout(bounds);
+		const view = this._getBrowserView(id);
+		if (view.getElectronWindow()?.id !== bounds.windowId) {
+			this.selections.invalidate(view);
+		}
+		return view.layout(bounds);
 	}
 
 	async setVisible(id: string, visible: boolean): Promise<void> {
@@ -1595,6 +1617,19 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			menu.append(new MenuItem({ role: 'copy' }));
 		}
 
+		const selection = this.selections.capture(view, params);
+		if (selection) {
+			menu.append(new MenuItem({ type: 'separator' }));
+			menu.append(new MenuItem({
+				label: localize('browser.contextMenu.askBeacon', 'Ask Beacon'),
+				click: () => selection.request('ask')
+			}));
+			menu.append(new MenuItem({
+				label: localize('browser.contextMenu.translateSelection', 'Translate Selection'),
+				click: () => selection.request('translate')
+			}));
+		}
+
 		// Add navigation items as defaults
 		if (menu.items.length === 0) {
 			if (webContents.navigationHistory.canGoBack()) {
@@ -1629,7 +1664,8 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			window: win,
 			x: viewBounds.x + params.x,
 			y: viewBounds.y + params.y,
-			sourceType: params.menuSourceType
+			sourceType: params.menuSourceType,
+			callback: selection?.cancel
 		});
 	}
 }

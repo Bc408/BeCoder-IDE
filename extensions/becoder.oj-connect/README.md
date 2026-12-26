@@ -101,7 +101,11 @@ Samples, limits, copy controls and compiler hints follow the displayed statement
 
 ## 题面翻译 / Statement translation
 
-题面语言栏常驻 `zh-CN`／`en`。各语言按原文、译文和未翻译状态固定使用 `zh-CN`、`zh-CN(译文)`、`zh-CN(未翻译)`、`en`、`en(translated)`、`en(not translated yet)`，不随正文或应用语言改写，也不是同时显示全部六项。用户选择缺失语种后使用“Beacon 设置 → 题面翻译”独立配置的服务翻译，可取消；完整校验并写入应用缓存后才切换，失败／取消保留原题面，公式、代码和样例保持原样。缓存默认保存 30 题，同题双语合并。缓存跨工作区共用，未选择 Beacon 工作区时也可用。获取题目仍重新读取站点，原文变化使旧译文失效。单纯 `fetchProblem` 读缓存或联网均不更新该缓存。
+只想看一小段时，选中独立题面的正文，右键选择 **划词翻译**。辅助窗口只处理选区，不改语种或整题缓存。单个英文单词在词典不可用时需手动选择普通翻译。题面没有新增“询问 Beacon”入口。
+
+For a passage, select statement text and choose **Translate Selection**. The auxiliary window does not change the statement language or cache. When the dictionary is unavailable, choose regular translation manually for a single English word. The statement panel does not add an Ask Beacon action.
+
+题面语言栏常驻 `zh-CN`／`en`。各语言按原文、译文和未翻译状态固定使用 `zh-CN`、`zh-CN(译文)`、`zh-CN(未翻译)`、`en`、`en(translated)`、`en(not translated yet)`，不随正文或应用语言改写，也不是同时显示全部六项。用户选择缺失语种后使用“Beacon 设置 → 翻译”独立配置的服务翻译，可取消；完整校验并写入应用缓存后才切换，失败／取消保留原题面，公式、代码和样例保持原样。缓存默认保存 30 题，同题双语合并。缓存跨工作区共用，未选择 Beacon 工作区时也可用。获取题目仍重新读取站点，原文变化使旧译文失效。单纯 `fetchProblem` 读缓存或联网均不更新该缓存。
 
 翻译状态直接显示在语言选项内，语种框下不再单独显示来源标记。进度分层显示目标语种、阶段和批次，窄屏取消按钮单独一行。AtCoder 首次翻译成功会保存题面语种偏好；偏好保存失败单独提示，已完成译文保留，编译器设置刷新不会重置当前语种。
 
@@ -111,7 +115,7 @@ Translation status appears inside the language picker. Labels are fixed by the o
 
 When a translated statement is displayed, **Retranslate** beside the language picker regenerates it from the original using the current translation service. The previous translation remains until the complete replacement is saved. The button is hidden for official statement languages and disabled while translating.
 
-翻译服务在 Beacon 设置 → 题面翻译独立选择，新配置默认免密钥的微软翻译，已有模型选择保留。微软使用 Edge 网页翻译接口，不发送聊天历史或模型密钥，失败保留原题、不自动换服务或重试。大模型翻译默认优先关闭已支持服务的思考，聊天配置不变；需要思考的模型可选择“沿用模型设置”，自定义服务仍按服务默认。长题最多两批并发，页面区分等待响应、翻译、校验和保存；完整成功后才切换。响应超时、断流、限流、鉴权和余额问题分别提示。输出中的“OJ Connect 题面翻译”和“Beacon Connections”可按随机任务标识核对阶段耗时、数量和错误分类，不记录题面或密钥。
+翻译服务在 Beacon 设置 → 翻译独立选择，新配置默认免密钥的微软翻译，已有模型选择保留。微软使用 Edge 网页翻译接口，不发送聊天历史或模型密钥，失败保留原题、不自动换服务或重试。大模型翻译默认优先关闭已支持服务的思考，聊天配置不变；需要思考的模型可选择“沿用模型设置”，自定义服务仍按服务默认。长题最多两批并发，页面区分等待响应、翻译、校验和保存；完整成功后才切换。响应超时、断流、限流、鉴权和余额问题分别提示。输出中的“OJ Connect 题面翻译”和“Beacon Connections”可按随机任务标识核对阶段耗时、数量和错误分类，不记录题面或密钥。
 
 New configurations use keyless Microsoft Translator by default. You can choose a configured model in Beacon Settings without changing the chat model. Model translation prefers thinking off without changing chat settings; for models that require reasoning, select **Keep model settings**, while custom services retain their defaults. Long statements use at most two concurrent batches. Waiting, generation, validation and saving are shown separately; only the complete published result becomes visible. Timeouts, interrupted streams, rate limits, credentials and balance errors remain distinct, with no automatic retry. Output diagnostics include task IDs, timings, counts and error categories, not statement text or credentials.
 

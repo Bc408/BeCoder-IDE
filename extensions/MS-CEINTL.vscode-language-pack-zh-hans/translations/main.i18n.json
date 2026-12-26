@@ -2216,6 +2216,8 @@
 		},
 		"vs/platform/browserView/electron-main/browserViewMainService": {
 			"browser.contextMenu.back": "返回",
+			"browser.contextMenu.askBeacon": "询问 Beacon",
+			"browser.contextMenu.translateSelection": "划词翻译",
 			"browser.contextMenu.copyImage": "复制图像",
 			"browser.contextMenu.copyImageUrl": "复制图像 URL",
 			"browser.contextMenu.copyLink": "复制链接",
@@ -5775,6 +5777,15 @@
 		},
 		"vs/workbench/contrib/becoder/electron-browser/beCoderDisplayLanguage.contribution": {
 			"becoderDisplayLanguageRegistrationMissing": "BeCoder 受保护的 Setup 扩展缺失或已损坏，显示语言设置不可用。请使用官方安装包重新安装 BeCoder。"
+		},
+		"vs/workbench/contrib/becoder/electron-browser/beaconAuxiliaryWindow": {
+			"beacon.restoreAuxiliary": "还原 Beacon 辅助窗口"
+		},
+		"vs/workbench/contrib/becoder/electron-browser/beaconDiagnostic.contribution": {
+			"beaconAnalyzeDiagnostic": "Beacon 报错分析",
+			"beaconDiagnosticChanged": "这条错误已变化，请重新打开最新诊断进行分析。",
+			"beaconDiagnosticUnavailable": "Beacon 报错分析暂不可用。",
+			"beaconDiagnosticExcluded": "此页面已被排除，Beacon 无法访问。"
 		},
 		"vs/workbench/contrib/becoder/electron-browser/beaconContext.contribution": {
 			"beacon.saveBeforeShutdownFailed": "Beacon 无法保存对话。窗口仍保持打开状态，请重试。"

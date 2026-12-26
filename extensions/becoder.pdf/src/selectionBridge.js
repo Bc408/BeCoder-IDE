@@ -26,10 +26,11 @@ class PDFSelectionBridge {
 	dispose() { this.closed = true; this.rejectPending('pdf-selection-closed'); }
 	rejectPending(reason) { for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.reject(new Error(reason)); } this.pending.clear(); }
 
-	async capture() {
+	/** @param {string} [captureId] */
+	async capture(captureId) {
 		if (this.closed || !this.isOpen()) { throw new Error('pdf-selection-closed'); }
 		if (!this.loaded) { throw new Error('pdf-selection-not-ready'); }
-		return this.request('becoderPdfCaptureSelection');
+		return this.request('becoderPdfCaptureSelection', undefined, captureId);
 	}
 
 	async readPage(pageNumber) {
@@ -39,13 +40,13 @@ class PDFSelectionBridge {
 		return this.request('becoderPdfReadPage', pageNumber);
 	}
 
-	request(action, pageNumber) {
+	request(action, pageNumber, captureId) {
 		const request = randomUUID(); const version = this.version;
 		return new Promise((resolve, reject) => {
 			const prefix = pageNumber === undefined ? 'pdf-selection' : 'beacon-page';
 			const timer = setTimeout(() => { this.pending.delete(request); reject(new Error(`${prefix}-timeout`)); }, this.timeout);
-			this.pending.set(request, { version, pageNumber, resolve, reject, timer });
-			Promise.resolve().then(() => this.postMessage({ action, request, version, ...(pageNumber === undefined ? {} : { pageNumber }) })).then(sent => {
+			this.pending.set(request, { version, pageNumber, captureId, resolve, reject, timer });
+			Promise.resolve().then(() => this.postMessage({ action, request, version, ...(captureId === undefined ? {} : { captureId }), ...(pageNumber === undefined ? {} : { pageNumber }) })).then(sent => {
 				if (!sent) { this.fail(request, `${prefix}-provider-unavailable`); }
 			}, () => this.fail(request, `${prefix}-provider-unavailable`));
 		});
@@ -65,11 +66,14 @@ class PDFSelectionBridge {
 			clearTimeout(pending.timer); this.pending.delete(message.request);
 			pending.resolve({ text: message.text, pageNumber: pending.pageNumber, version: pending.version }); return;
 		}
-		if (!this.current(pending.version)) { this.fail(message.request, 'pdf-selection-changed'); return; }
+		const { firstPage, lastPage } = message;
+		const validPages = Number.isSafeInteger(firstPage) && Number.isSafeInteger(lastPage) && firstPage > 0 && lastPage >= firstPage && (this.pageCount === undefined || lastPage <= this.pageCount);
+		if (!this.current(pending.version) || message.captureId !== pending.captureId || (pending.captureId !== undefined && !validPages)) {
+			this.fail(message.request, 'pdf-selection-changed'); return;
+		}
 		if (typeof message.text !== 'string' || !message.text.trim() || Buffer.byteLength(message.text) > 8 * 1024 * 1024) { this.fail(message.request, 'pdf-selection-empty-or-too-large'); return; }
 		clearTimeout(pending.timer); this.pending.delete(message.request);
-		const pages = Number.isSafeInteger(message.firstPage) && Number.isSafeInteger(message.lastPage) && message.firstPage > 0 && message.lastPage >= message.firstPage ? { firstPage: message.firstPage, lastPage: message.lastPage } : {};
-		pending.resolve({ text: message.text, ...pages, version: pending.version });
+		pending.resolve({ text: message.text, ...(validPages ? { firstPage, lastPage } : {}), version: pending.version });
 	}
 }
 

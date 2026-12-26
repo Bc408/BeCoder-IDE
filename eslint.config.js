@@ -162,6 +162,8 @@ export default defineConfig(
 			'src/vs/platform/beacon/**/*.ts',
 			'src/typings/becoder-execution.d.ts',
 			'extensions/danielpinto8zz6.c-cpp-compile-run/test/executionContract.typecheck.ts',
+			'src/vs/platform/browserView/electron-main/browserSelection.ts',
+			'src/vs/platform/browserView/test/electron-main/browserSelection.test.ts',
 			'src/vs/platform/browserView/{common,node,electron-main}/ojStatementCache*.ts',
 			'src/vs/platform/browserView/test/{node,electron-main}/ojStatementCache*.test.ts',
 			'scripts/test-toolbar-hover.mts',
@@ -283,6 +285,7 @@ export default defineConfig(
 			'extensions/becoder.pdf/src/selectionBridge.js',
 			'extensions/becoder.pdf/preview-src/selection.mjs',
 			'extensions/becoder.pdf/preview-src/sidebar*.ts',
+			'extensions/becoder.pdf/preview-src/outline.ts',
 			'extensions/becoder.pdf/test/{selection.test.cjs,selection-dom.test.mjs}',
 		],
 		rules: {

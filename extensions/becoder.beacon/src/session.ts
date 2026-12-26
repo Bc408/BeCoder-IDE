@@ -25,6 +25,7 @@ export interface FileResult {
 export { fileModelOutput } from './toolModelOutput';
 
 export interface Message {
+	answerRevision?: number; // View only; never persisted or used in model input.
 	transition?: 'temporary' | 'persistent';
 	failure?: RequestFailure;
 	attachments?: Attachment[];
@@ -76,8 +77,23 @@ type ResponseSource = { model: string; provider: string; baseURL?: string };
 
 const unavailableFileTool: FileTool = async input => ({ ok: false, path: input.path, error: 'Local file access is disabled.' });
 
+let nextAnswerRevision = 0;
+
 /** The extension host owns request retirement, partial answers and durable tool context. */
 export class ChatSession {
+	private readonly revisions = new WeakMap<Message, number>();
+
+	hasAnswer(answerId: number, revision: number): boolean {
+		return !this.disposed && Number.isSafeInteger(revision) && this.messages.some(message => message.id === answerId && message.role === 'assistant' && message.status === 'complete' && this.revisions.get(message) === revision);
+	}
+
+	quote(answerId: number, revision: number): { question: string; answer: string } | undefined {
+		const index = this.messages.findIndex(message => message.id === answerId);
+		const answer = this.messages[index], question = this.messages[index - 1];
+		if (!this.hasAnswer(answerId, revision)
+			|| question?.role !== 'user' || !question.text.trim() || !answer.text.trim()) { return; }
+		return { question: question.text, answer: answer.text };
+	}
 	private messages: Message[] = [];
 	private controller: AbortController | undefined;
 	private sequence = 0;
@@ -129,6 +145,11 @@ export class ChatSession {
 				if (content.sources) { content.sources = content.sources.map(source => ({ ...source, text: '' })); }
 			}
 			const copy: Message = structuredClone(content);
+			delete copy.answerRevision;
+			if (forView && message.role === 'assistant' && message.status === 'complete' && message.text.trim()) {
+				copy.answerRevision = this.revisions.get(message) ?? ++nextAnswerRevision;
+				this.revisions.set(message, copy.answerRevision);
+			}
 			if (attachments) { copy.attachments = attachments.map(item => ({ ...item, contents: forView ? '' : item.contents })); }
 			return copy;
 		});

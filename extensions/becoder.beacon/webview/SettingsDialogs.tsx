@@ -116,3 +116,7 @@ export function ModelDiscoveryDialog({ provider, discovery, configuredIds, pendi
 		</>}
 	</div><footer><button onClick={cancel}>{t('Cancel', '取消')}</button>{!discovery && !pending && retry && <button onClick={retry}>{t('Retry', '重试')}</button>}<button className="settings-primary" disabled={!discovery || pending} onClick={() => confirm(selected)}>{setup ? t('Add and test', '添加所选模型并检测') : t('Confirm', '确认')}</button></footer></SettingsDialog>;
 }
+
+export function Switch({ checked, disabled, label, onChange }: { checked: boolean; disabled?: boolean; label: string; onChange(value: boolean): void }) {
+	return <button type="button" className="settings-switch" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} onClick={() => onChange(!checked)}><span /></button>;
+}

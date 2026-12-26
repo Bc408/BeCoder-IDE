@@ -579,3 +579,214 @@ test('a later edit wins when flush is rebinding a first draft after a metadata f
 		assert.equal([...mock.beaconConversations.values()][0].data.draft?.text, 'latest');
 	} finally { held.resolve(); mock.commandHandlers.set(contextId, native); await stop().catch(() => undefined); }
 });
+
+const auxiliaryCommand = '_becoder.beacon.auxiliary';
+const capture = '00000000-0000-4000-8000-000000000123';
+function auxiliaryHost() {
+	let next = 0;
+	const views: import('../src/auxiliaryProtocol').AuxView[] = [];
+	mock.commandHandlers.set(auxiliaryCommand, value => {
+		const message = value as { type: string };
+		if (message.type === 'intent') { return ++next; }
+		if (message.type === 'current') { return next; }
+		if (message.type === 'auxiliaryView') { views.push(value as import('../src/auxiliaryProtocol').AuxView); }
+		return undefined;
+	});
+	return views;
+}
+
+test('a cold word lookup only consumes the exact PDF menu token and never binds or writes chat', async t => {
+	const { start, stop } = setup();
+	const views = auxiliaryHost();
+	const network = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected network'); });
+	let captured: string | undefined;
+	mock.extensions.getExtension = () => ({ activate: async () => ({ captureSelection: async (id: string) => {
+		captured = id;
+		return { uri: mock.Uri.file('selected.pdf').toString(), contents: '“graph”', firstPage: 4, isCurrent: () => true };
+	} }) });
+	await start();
+	try {
+		await execute('becoder.beacon.translatePdfSelection', {});
+		assert.equal(captured, undefined);
+		await execute('becoder.beacon.translatePdfSelection', { beCoderCaptureId: capture });
+		assert.equal(captured, capture);
+		const view = views.at(-1)!;
+		assert.equal(view.tabs[0].kind, 'word'); assert.equal(view.tabs[0].source, '“graph”');
+		assert.equal(view.tabs[0].plain, true); assert.equal(network.mock.callCount(), 0);
+		assert.equal(mock.beaconConversations.size, 0);
+		assert.deepEqual(mock.commandCalls.filter(call => call.id === contextId).map(call => call.args[0]), ['checkPageAccess']);
+		assert.doesNotMatch(JSON.stringify(view), /selected.pdf|mock-secret/);
+		await execute('_becoder.beacon.auxiliaryAction', { instance: view.instance, type: 'closeTab', tabId: view.activeId });
+		assert.ok(mock.commandCalls.some(call => call.id === auxiliaryCommand && (call.args[0] as { type: string }).type === 'dispose'));
+	} finally { await stop(); }
+});
+
+test('auxiliary model selection shares chat settings without loading chat, changing translation or sending a request', async t => {
+	const { start, stop } = setup();
+	const views = auxiliaryHost();
+	const network = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected network'); });
+	mock.extensions.getExtension = () => ({ activate: async () => ({ captureSelection: async () => ({
+		uri: mock.Uri.file('selected.pdf').toString(), contents: 'graph', isCurrent: () => true
+	}) }) });
+	const data = mock.values.get('modelConfiguration') as import('../src/modelConfiguration').ModelConfiguration;
+	data.translationSelection = { provider: 'deepseek', model: 'deepseek-flash' };
+	const latest = () => (mock.commandCalls.findLast(call => call.id === auxiliaryCommand && (call.args[0] as { type: string }).type === 'auxiliaryModels')!.args[0] as import('../src/auxiliaryProtocol').AuxModels).connection;
+	await start();
+	try {
+		await execute('becoder.beacon.translatePdfSelection', { beCoderCaptureId: capture });
+		const { instance, activeId: tabId } = views.at(-1)!;
+		const action = (message: object) => execute('_becoder.beacon.auxiliaryAction', { instance, tabId, ...message });
+		await action({ type: 'ready' });
+		const first = latest();
+		assert.equal(first.model, 'deepseek-flash');
+		assert.doesNotMatch(JSON.stringify(first), /mock-secret|baseURL|parameters|modelSettings|keyConfigured/);
+		const select = { type: 'selectModel', modelRevision: first.revision, index: first.choices!.findIndex(item => item.id === 'deepseek-chat') };
+		assert.ok(select.index >= 0);
+		for (const invalid of [{ tabId: 'retired' }, { instance: 'other' }, { modelRevision: -1 }, { index: 12345 }]) {
+			await action({ ...select, ...invalid });
+		}
+		assert.equal(latest().model, first.model);
+		await action(select);
+		await new Promise(resolve => setImmediate(resolve));
+		assert.equal(latest().loading, false);
+		assert.equal(latest().model, 'deepseek-chat');
+		const persisted = mock.values.get('modelConfiguration') as typeof data;
+		assert.deepEqual(persisted.selection, { provider: 'deepseek', model: 'deepseek-chat' });
+		assert.deepEqual(persisted.translationSelection, data.translationSelection);
+		await action({ ...select, index: 0 });
+		assert.equal(latest().model, 'deepseek-chat', 'An old list cannot select a different model');
+		await mock.workspace.getConfiguration().update('modelConfiguration', data);
+		await new Promise(resolve => setImmediate(resolve));
+		assert.equal(latest().model, 'deepseek-flash', 'External changes reach the open picker');
+		await action({ type: 'settings' });
+		assert.equal(mock.panels.length, 1);
+		assert.equal(network.mock.callCount(), 0);
+		assert.equal(mock.beaconConversations.size, 0);
+		assert.ok(mock.commandCalls.filter(call => call.id === contextId).every(call => ['checkPageAccess', 'context'].includes(String(call.args[0]))));
+	} finally { await stop(); }
+});
+
+test('answer menus consume only once, never copy the full question into the auxiliary view or start a request', async t => {
+	const { start, stop } = setup();
+	const views = auxiliaryHost();
+	const network = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected network'); });
+	const key = mock.beaconContext.root + ':detail';
+	const messages = [{ id: 1, role: 'user', text: 'private question', activities: [], status: 'complete' },
+		{ id: 2, role: 'assistant', text: '**graph** and other answers', activities: [], status: 'complete' }];
+	mock.beaconConversations.set(key, { revision: 1, data: { id: 'detail', title: 'Stored', updatedAt: 1, workspace: [], error: '', messages } });
+	await start();
+	try {
+		const view = open(); await view.untilMessage('snapshot');
+		view.receive({ type: 'openHistory', conversationId: 'detail' });
+		const current = await view.untilMessage('snapshot', message => message.screen === 'conversation' && !message.busy);
+		const revision = (current.messages as { answerRevision?: number }[])[1].answerRevision;
+		assert.ok(revision);
+		view.receive({ type: 'answerSelection', text: 'graph', id: 2, revision, captureId: capture, viewKey: current.viewKey });
+		await execute('becoder.beacon.quoteSelection', { beCoderCaptureId: capture });
+		await execute('becoder.beacon.translateAnswerSelection', { beCoderCaptureId: capture });
+		assert.deepEqual(views.at(-1)!.tabs.map(tab => [tab.kind, tab.source]), [['quote', 'graph']]);
+		assert.doesNotMatch(JSON.stringify(views), /private question|other answers/);
+		assert.equal(network.mock.callCount(), 0);
+	} finally { await stop(); }
+});
+
+const browserCommand = '_becoder.beacon.browserSelection';
+const takeBrowser = '_becoder.beacon.takeBrowserSelection';
+const releaseBrowser = '_becoder.beacon.releaseBrowserSelection';
+
+test('cold browser and OJ word lookups do not open chat, save history, or forward extra source fields', async t => {
+	const { start, stop } = setup();
+	const views = auxiliaryHost();
+	const network = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected network'); });
+	mock.commandHandlers.set(takeBrowser, () => ({ action: 'translate', text: 'graph', intent: 1, url: 'https://private.example/path' }));
+	mock.commandHandlers.set(releaseBrowser, () => undefined);
+	mock.extensions.getExtension = () => ({ activate: async () => ({ captureProblemSelection: async (id: string) =>
+		id === capture ? { contents: 'permutation', isCurrent: () => true, statement: 'private problem' } : undefined }) });
+	await start();
+	try {
+		await execute(browserCommand, capture);
+		await execute('becoder.beacon.translateProblemSelection', { beCoderCaptureId: capture });
+		assert.deepEqual(views.at(-1)?.tabs.map(tab => tab.source), ['graph', 'permutation']);
+		assert.doesNotMatch(JSON.stringify(views), /private/);
+		assert.equal(mock.beaconConversations.size, 0);
+		assert.equal(mock.commandCalls.some(call => call.id === contextId), false);
+		assert.equal(network.mock.callCount(), 0);
+	} finally { await stop(); }
+});
+
+for (const change of ['none', 'new chat', 'navigation', 'focus'] as const) {
+	test('a browser ask binds the original draft before taking text: ' + change, async () => {
+		const { start, stop } = setup();
+		const held = gate(), entered = gate();
+		mock.commandHandlers.set(takeBrowser, async () => {
+			entered.resolve(); await held.promise;
+			return { action: 'ask', text: 'browser marker', intent: 51, url: 'https://private.example/path' };
+		});
+		mock.commandHandlers.set(auxiliaryCommand, () => change === 'focus' ? 0 : 51);
+		mock.commandHandlers.set(releaseBrowser, () => undefined);
+		await start();
+		try {
+			const view = open(), first = await view.untilMessage('snapshot');
+			const request = execute(browserCommand, capture); await entered.promise;
+			if (change === 'new chat') {
+				view.receive({ type: 'newChat' });
+				await view.untilMessage('snapshot', next => next.viewKey !== first.viewKey && !next.busy);
+			}
+			if (change === 'navigation') { await execute('_becoder.beacon.invalidateBrowserSelection', capture); }
+			held.resolve(); await request; await execute('_becoder.beacon.flush');
+			const saved = JSON.stringify([...mock.beaconConversations.values()]);
+			assert.equal(saved.includes('browser marker'), change === 'none' || change === 'focus');
+			assert.doesNotMatch(saved, /private.example/);
+			assert.equal(mock.commandCalls.some(call => call.id === 'becoder.beacon.chat.focus'), change === 'none');
+			assert.equal(mock.commandCalls.filter(call => call.id === releaseBrowser).length, 1);
+		} finally { held.resolve(); await stop(); }
+	});
+}
+
+test('temporary translation, follow-up, cancellation and reopening never persist or replay the material', { timeout: 5000 }, async t => {
+	const { start, stop } = setup();
+	const views = auxiliaryHost();
+	const before = structuredClone(mock.values);
+	const logs: string[] = [], bodies: string[] = [];
+	t.mock.method(mock.window, 'createOutputChannel', () => ({ appendLine: (text: string) => logs.push(text), dispose() {} }));
+	const translated = gate(), sending = gate(), aborted = gate();
+	const project = mock.commandHandlers.get(auxiliaryCommand)!;
+	mock.commandHandlers.set(auxiliaryCommand, value => {
+		const result = project(value);
+		if (views.at(-1)?.tabs[0]?.messages[0]?.text === '译文标记' && !views.at(-1)?.tabs[0].busy) { translated.resolve(); }
+		return result;
+	});
+	t.mock.method(globalThis, 'fetch', async (_url: string | URL | Request, init: RequestInit) => {
+		bodies.push(String(init.body));
+		if (bodies.length === 1) { return Response.json([{ translations: [{ text: '译文标记', to: 'zh-Hans' }] }]); }
+		sending.resolve();
+		return new Promise<Response>((_resolve, reject) => init.signal!.addEventListener('abort', () => {
+			aborted.resolve(); reject(new DOMException('Aborted', 'AbortError'));
+		}, { once: true }));
+	});
+	let contents = 'temporary marker';
+	mock.extensions.getExtension = () => ({ activate: async () => ({ captureProblemSelection: async () => ({ contents, isCurrent: () => true }) }) });
+	await start();
+	try {
+		const openSelection = () => execute('becoder.beacon.translateProblemSelection', { beCoderCaptureId: capture });
+		await openSelection(); await translated.promise;
+		assert.deepEqual(JSON.parse(bodies[0]), ['temporary marker']);
+		const { instance, activeId: tabId } = views.at(-1)!;
+		const act = (type: string) => execute('_becoder.beacon.auxiliaryAction', { type, instance, tabId, draftRevision: 1, text: 'followup marker' });
+		await act('draft'); await act('send'); await sending.promise;
+		const wire = JSON.parse(bodies[1]);
+		assert.equal(wire.tools?.length ?? 0, 0);
+		for (const text of ['temporary marker', '译文标记', 'followup marker']) { assert.ok(bodies[1].includes(text)); }
+		const chat = open(); await chat.untilMessage('snapshot');
+		assert.equal(views.at(-1)?.tabs[0].busy, true, 'Opening chat cannot retire the auxiliary request');
+		await act('closeTab'); await aborted.promise;
+		contents = 'heap'; await openSelection();
+		assert.notEqual(views.at(-1)?.instance, instance);
+		assert.deepEqual(views.at(-1)?.tabs.map(tab => tab.source), ['heap']);
+		await act('send'); await execute('_becoder.beacon.flush');
+		assert.equal(bodies.length, 2); assert.deepEqual(mock.values, before);
+		assert.equal(mock.beaconConversations.size, 0);
+		const contextCalls = mock.commandCalls.filter(call => call.id === contextId);
+		assert.doesNotMatch(JSON.stringify([logs, chat.messages, contextCalls, [...mock.beaconResumes]]), /temporary marker|译文标记|followup marker/);
+	} finally { await stop(); }
+});

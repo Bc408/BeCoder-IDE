@@ -32,7 +32,7 @@ let passwordPrompts: Promise<unknown> = Promise.resolve();
 export function activate(context: vscode.ExtensionContext) {
 	const manager = new PdfPreviewManager(context.extensionUri, context.subscriptions);
 	return {
-		captureSelection: () => manager.captureSelection(),
+		captureSelection: (captureId?: string) => manager.captureSelection(captureId),
 		listPages: () => manager.listPages(),
 		readPage: (id: string, version: string, page: number) => manager.readPage(id, version, page),
 	};
@@ -147,20 +147,20 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 		}
 	}
 
-	public async captureSelection() {
+	public async captureSelection(captureId?: string) {
 		const preview = this._active;
-		if (!preview?.isActive) {
+		if (!preview?.isActive || (captureId !== undefined && (typeof captureId !== 'string' || !captureId))) {
 			return undefined;
 		}
-		const captured = await preview.bridge.capture();
-		if (!preview.isActive || !preview.bridge.current(captured.version)) {
-			throw new Error('pdf-selection-changed');
+		const captured = await preview.bridge.capture(captureId).catch(() => undefined);
+		if (!captured) {
+			return undefined;
 		}
-		return {
+		const isCurrent = () => this._active === preview && preview.isActive && preview.bridge.current(captured.version);
+		return isCurrent() ? {
 			uri: preview.resource.toString(), contents: captured.text,
-			firstPage: captured.firstPage, lastPage: captured.lastPage,
-			isCurrent: () => preview.panel.visible && preview.bridge.current(captured.version),
-		};
+			firstPage: captured.firstPage, lastPage: captured.lastPage, isCurrent,
+		} : undefined;
 	}
 
 	public listPages() {

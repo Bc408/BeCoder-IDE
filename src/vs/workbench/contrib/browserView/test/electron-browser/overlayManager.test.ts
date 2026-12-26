@@ -51,6 +51,20 @@ suite('BrowserOverlayManager', () => {
 		assert.deepStrictEqual(manager.getOverlappingOverlays(container), []);
 	});
 
+	test('moving or minimizing the Beacon panel releases a native browser underneath', async () => {
+		const frame = { position: 'absolute', top: '10px', left: '10px', width: '100px', height: '100px' };
+		const browser = addElement('browser-container', frame);
+		const panel = addElement('beacon-auxiliary-panel', { ...frame, zIndex: '2400' });
+		store.add(manager.onDidChangeOverlayState(() => { }));
+		const overlaps = () => manager.getOverlappingOverlays(browser).length;
+		assert.strictEqual(overlaps(), 1);
+		for (const [left, visibility, count] of [['130px', 'visible', 0], ['10px', 'visible', 1], ['10px', 'hidden', 0]] as const) {
+			Object.assign(panel.style, { left, visibility });
+			await new Promise(resolve => mainWindow.requestAnimationFrame(resolve));
+			assert.strictEqual(overlaps(), count);
+		}
+	});
+
 	test('detects a modal overlay covering the browser container', () => {
 		const browserContainer = addElement('browser-container', {
 			position: 'absolute', left: '0px', top: '0px', width: '300px', height: '300px'

@@ -647,6 +647,7 @@ export async function activate(context: vscode.ExtensionContext) {
 	);
 	return {
 		resolveImportTarget,
+		captureProblemSelection: (captureId: string) => problems.captureProblemSelection(captureId),
 		readCachedBeaconProblem: (ref: ProblemRef, language: import('becoder-oj-connect').StatementLanguage) => statements.read(ref, language),
 		resolveBeaconProblemId,
 		readBeaconProblem: async (input: ProblemRef, signal: AbortSignal, options?: { family?: 'c' | 'cpp' }) => {

@@ -42,6 +42,17 @@ export class ProblemPanel implements vscode.Disposable {
 	private readonly panels = new Map<string, ProblemPanelEntry>();
 	private disposed = false;
 	constructor(private readonly context: vscode.ExtensionContext, private readonly actions: ProblemActions, private readonly preferences?: OjPreferences) { }
+	async captureProblemSelection(captureId: string) {
+		if (this.disposed || !captureId || typeof captureId !== 'string') { return undefined; }
+		const active = [...this.panels.values()].filter(({ panel }) => panel.isActiveProblem);
+		if (active.length !== 1) { return undefined; }
+		const [entry] = active, { panel, revision } = entry;
+		const key = panel.state.problem!.ref.url;
+		const selected = await panel.captureProblemSelection(captureId);
+		if (!selected) { return undefined; }
+		const isCurrent = () => !this.disposed && this.panels.get(key) === entry && entry.revision === revision && selected.isCurrent();
+		return isCurrent() ? { contents: selected.contents, isCurrent } : undefined;
+	}
 	captureRequest(problem?: ProblemRef): (target?: ProblemRef) => boolean {
 		const panels = new Map(this.panels);
 		return (target = problem) => {

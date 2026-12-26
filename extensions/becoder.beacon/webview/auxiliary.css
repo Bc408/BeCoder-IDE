@@ -1,0 +1,101 @@
+/* Copyright (c) BeCoder contributors. Licensed under MIT. */
+.auxiliary {
+	--aux-line: color-mix(in srgb, var(--vscode-foreground) 10%, transparent);
+	--aux-accent: var(--vscode-textLink-foreground, var(--vscode-focusBorder));
+	background: color-mix(in srgb, var(--surface) 80%, var(--vscode-editor-background));
+}
+.aux-reading { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 20px 23px 8px; user-select: text; overflow-wrap: anywhere; font-size: 14px; line-height: 1.76; }
+.aux-content { max-width: 740px; margin-inline: auto; }
+.aux-label { display: flex; align-items: center; gap: 8px; margin-bottom: 11px; color: var(--vscode-descriptionForeground); font-size: 13px; }
+.aux-quote { margin: 12px 0 21px; padding: 1px 0 1px 14px; border-left: 3px solid var(--aux-accent); white-space: pre-wrap; font-size: 15px; line-height: 1.86; }
+.aux-composer.composer { flex: none; width: calc(100% - 26px); max-width: 762px; min-height: 0; margin: 9px auto 13px; padding: 11px 12px 9px 14px; border-radius: 21px; border-color: var(--aux-line); }
+.aux-composer.composer:focus-within { border-color: var(--vscode-focusBorder); }
+.aux-composer.composer textarea { min-height: 36px; max-height: min(94px, 30vh); font-size: 14px; padding: 0 1px; scrollbar-gutter: stable; }
+.aux-composer textarea::placeholder { color: var(--vscode-input-placeholderForeground, var(--vscode-descriptionForeground)); }
+.aux-composer .composer-toolbar { margin-top: 2px; }
+.aux-composer .model-picker-menu { max-height: min(300px, calc(100vh - 104px)); }
+@media (prefers-reduced-motion: no-preference) {
+	body:not(.vscode-reduce-motion) .aux-reading { animation: aux-reading-in 140ms cubic-bezier(.2, .8, .2, 1); }
+	body:not(.vscode-reduce-motion) .aux-tab,
+	body:not(.vscode-reduce-motion) .auxiliary button { transition: background-color 120ms ease-out, color 120ms ease-out, opacity 120ms ease-out; }
+}
+@keyframes aux-reading-in {
+	from { opacity: 0; transform: translateY(3px); }
+}
+.vscode-reduce-motion .auxiliary button { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+	.auxiliary button { transition: none; }
+}
+.aux-reading:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -2px; }
+.aux-content .markdown { font-size: 14px; line-height: 1.76; }
+.aux-content .markdown h2 { font-size: 16px; line-height: 1.5; margin-bottom: 10px; }
+.aux-content .markdown .code-block { border-radius: 15px; }
+.aux-content .code-toolbar { min-height: 37px; border-radius: 15px 15px 0 0; }
+.aux-content .code-scroller { border-radius: 0 0 15px 15px; }
+.aux-content .markdown .code-block pre { background: transparent; line-height: 1.7; padding-bottom: 14px; }
+.aux-content .user-content { width: fit-content; max-width: 88%; margin: 16px 0 16px auto; padding: 9px 15px; }
+.aux-muted, .aux-dictionary i, .aux-ipa { color: var(--vscode-descriptionForeground); }
+.aux-diagnostic { display: flex; align-items: baseline; gap: 9px; white-space: pre-wrap; margin-bottom: 13px; padding-bottom: 13px; border-bottom: 1px solid var(--aux-line); font: 15px/1.5 var(--vscode-editor-font-family, monospace); }
+.aux-diagnostic > svg { flex: none; align-self: flex-start; margin-top: 2px; color: var(--vscode-errorForeground); }
+.aux-diagnostic .aux-muted { margin-top: 5px; font: 12px/1.5 var(--vscode-font-family); }
+.aux-original { margin-bottom: 15px; font-size: 15px; line-height: 1.65; white-space: pre-wrap; }
+.aux-translation { border-top: 1px solid var(--aux-line); padding-top: 17px; margin-bottom: 10px; }
+.aux-selection { white-space: pre-wrap; }
+.aux-selection .katex { white-space: normal; }
+.aux-selection .katex-display { overflow-x: auto; overflow-y: hidden; }
+.aux-translation .aux-selection { font-size: 15px; line-height: 1.9; }
+.aux-copy { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; padding: 0; color: var(--vscode-descriptionForeground); }
+.aux-copy svg { width: 15px; height: 15px; }
+.aux-label .aux-copy, .aux-diagnostic .aux-copy { margin-left: auto; flex: none; }
+.aux-diagnostic .aux-copy { align-self: start; margin-top: -4px; }
+.aux-response > .aux-copy { margin: 7px 0 5px -5px; }
+.aux-actions, .aux-ipa, .aux-sources { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
+.aux-actions { margin-block: 8px; }
+.aux-actions button { border-radius: 999px; padding: 4px 12px; border-color: var(--control-border); font-size: 13px; }
+.aux-dictionary { margin-bottom: 16px; }
+.aux-dictionary h2 { font-size: 24px; line-height: 1.4; font-weight: 600; margin: 0 0 4px; }
+.aux-dictionary h3 { font-weight: 600; font-size: 14px; margin: 0 0 4px; }
+.aux-dictionary section { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--aux-line); }
+.aux-dictionary p { margin: 0 0 5px; }
+.aux-dictionary i { margin-right: 6px; }
+.aux-sources > span { min-width: 0; overflow-wrap: anywhere; }
+.aux-sources, .aux-sources h3 { font-size: 12px; }
+
+/* Only the tab rail scrolls horizontally. */
+.aux-bar { --aux-window-button: 36px; height: 41px; min-height: 41px; gap: 0; padding: 0 0 0 6px; user-select: none; touch-action: none; border-bottom: 1px solid var(--aux-line); background: var(--surface); }
+.aux-strip, .aux-window, .aux-track [role="tablist"], .aux-tab, .aux-bar button { display: flex; align-items: center; }
+.aux-strip { flex: 1; min-width: 0; gap: 4px; margin-right: 6px; }
+.aux-track { min-width: 0; flex: 1; overflow-x: auto; scrollbar-width: none; overscroll-behavior: contain; padding-block: 3px; }
+.aux-track [role="tablist"] { width: max-content; gap: 3px; }
+.aux-tab { border-radius: 8px; color: var(--vscode-descriptionForeground); padding-right: 6px; }
+.aux-tab:hover { background: var(--control-hover); }
+.aux-tab:has([aria-selected="true"]) { background: color-mix(in srgb, var(--vscode-foreground) 11%, var(--surface)); color: var(--vscode-foreground); }
+.aux-tab:has(:focus-visible) { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.aux-bar button { padding: 0; justify-content: center; font-size: 13px; }
+.aux-bar button:focus-visible { outline-offset: -2px; }
+.aux-bar button[role="tab"] { height: 31px; max-width: min(196px, 100vw - 208px); gap: 7px; padding: 0 7px 0 12px; background: transparent; }
+.aux-tab [role="tab"] span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aux-bar svg { width: 16px; height: 16px; flex: none; }
+.aux-tab [aria-selected="true"] svg { color: var(--aux-accent); }
+.aux-tab[data-kind="diagnostic"] [aria-selected="true"] svg { color: var(--vscode-errorForeground); }
+.aux-bar .aux-dismiss { width: 19px; height: 19px; border-radius: 50%; opacity: 0; }
+.aux-dismiss svg { width: 14px; height: 14px; }
+.aux-tab:is(:hover, :focus-within, :has([aria-selected="true"]), [data-unread]) .aux-dismiss { opacity: 1; }
+.aux-tab[data-unread]:not(:hover, :focus-within) .aux-dismiss svg { display: none; }
+.aux-tab[data-unread]:not(:hover, :focus-within) .aux-dismiss::after { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--aux-accent); }
+.aux-bar .aux-all { width: 24px; height: 24px; flex: none; border-radius: 50%; }
+.aux-all svg { transform: rotate(90deg); }
+.aux-menu { position: fixed; inset: 41px calc(3 * var(--aux-window-button)) auto auto; margin: 0; width: min(240px, 100vw - 120px); max-height: calc(100vh - 50px); padding: 5px; border-radius: var(--popover-radius); border: 1px solid var(--aux-line); background: var(--vscode-menu-background, var(--surface)); color: var(--vscode-menu-foreground, var(--vscode-foreground)); box-shadow: var(--popover-shadow); }
+.aux-menu button { width: 100%; min-height: 30px; padding: 5px 8px; gap: 8px; text-align: left; justify-content: start; overflow-wrap: anywhere; }
+.aux-menu [aria-checked="true"] { background: var(--control-selected); }
+.aux-window { height: 100%; gap: 3px; padding-inline: 3px 6px; }
+.aux-window button { width: calc(var(--aux-window-button) - 6px); aspect-ratio: 1; border-radius: 50%; }
+.aux-window button:last-child:hover { background: #c42b1c; color: white; }
+@media (max-width: 500px) {
+	.aux-bar { --aux-window-button: 32px; }
+	.aux-tab { padding-right: 4px; }
+	.aux-bar button[role="tab"] { padding: 0 5px 0 8px; gap: 5px; }
+}
+.aux-composer .composer-toolbar .send { display: grid; place-items: center; width: 29px; height: 29px; }
+.aux-composer .send svg { width: 19px; height: 19px; stroke-width: 2.1; }
+.aux-composer .aux-blocked { font-size: 12px; line-height: 1.5; color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; max-height: 15vh; overflow: auto; margin-bottom: 6px; }

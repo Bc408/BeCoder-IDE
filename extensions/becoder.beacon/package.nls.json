@@ -1,6 +1,8 @@
 {
 	"beacon.webEnabled.title": "Web Search",
 	"beacon.modelConfiguration.title": "Model Configuration",
+	"command.quoteSelection": "Ask about Quote",
+	"command.translateSelection": "Translate Selection",
 	"command.askSelection": "Ask Beacon",
 	"description": "Beacon: conversations for competitive programming.",
 	"open": "Toggle Beacon Sidebar",

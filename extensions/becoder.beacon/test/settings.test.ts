@@ -946,3 +946,28 @@ suite('Beacon settings', () => {
 		assert.throws(() => parseConfiguration(data), /invalid-model/);
 	});
 });
+
+test('word preferences preserve the existing translation service and never change provider state', async () => {
+	await fixture(async connections => {
+		const before = connections.settings;
+		await apply(connections, { type: 'setContestFirst', enabled: false });
+		assert.equal(connections.settings.contestFirst, false);
+		assert.equal(connections.settings.translationService, 'microsoft');
+		assert.deepEqual(connections.settings.providers, before.providers);
+		assert.equal(parseConfiguration(connections.settings).contestFirst, false);
+		await assert.rejects(apply(connections, { type: 'setDictionarySource' as SettingsCommand['type'], id: 'untrusted' }));
+	});
+});
+
+test('Microsoft selection is independent from unavailable model secrets, never an implicit model fallback', async () => {
+	await fixture(async (connections, context) => {
+		context.secrets.get = async () => { throw new Error('secret storage unavailable'); };
+		mock.values.set('modelConfiguration', { ...emptyConfiguration(), translationService: 'microsoft' });
+		await connections.refresh();
+		assert.equal(connections.translationConnection('selection').provider, 'microsoft');
+		assert.throws(() => connections.auxiliaryRequest());
+		mock.values.set('modelConfiguration', { ...emptyConfiguration(), translationService: 'model' });
+		await connections.refresh();
+		assert.throws(() => connections.translationConnection('selection'));
+	});
+});

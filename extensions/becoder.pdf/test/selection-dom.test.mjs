@@ -55,6 +55,47 @@ test('PDF context-menu capture freezes text-layer selection and excludes toolbar
 	} finally { dom.window.close(); }
 });
 
+test('pdf physical pages survive selection; menu IDs are single-use and never fall back', async () => {
+	const { installPdfSelectionCapture } = await import('../preview-src/selection.mjs');
+	const dom = new JSDOM(`<body><div id="viewer">
+		<div class="page" data-page-number="2"><div class="textLayer"><span>before alpha</span></div><div>annotation</div></div>
+		<div class="page" data-page-number="3"><div class="textLayer"><span>middle</span><br><span>line</span></div></div>
+		<div class="page" data-page-number="4"><div class="textLayer"><span>beta after</span></div></div>
+		<div class="page" data-page-number="5"><canvas></canvas></div></div></body>`);
+	try {
+		const { window } = dom, { document } = window, messages = [];
+		let version = 0;
+		installPdfSelectionCapture(document, window, message => messages.push(message), () => version);
+		const [start, middle, , end] = [...document.querySelectorAll('span')].map(span => span.firstChild);
+		const menu = target => {
+			target.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true }));
+			return JSON.parse(document.body.dataset.vscodeContext);
+		};
+		const take = captureId => {
+			window.dispatchEvent(new window.MessageEvent('message', { origin: window.origin, data: { action: 'becoderPdfCaptureSelection', request: 'take', version, captureId } }));
+			return messages.at(-1);
+		};
+		const selection = window.getSelection();
+		selection.setBaseAndExtent(middle, 0, middle, 4);
+		assert.equal(take(undefined).text, 'midd', 'the original Ask command also works without a menu');
+		const old = menu(middle.parentElement);
+		selection.setBaseAndExtent(end, 4, start, 7);
+		const current = menu(end.parentElement);
+		assert.ok(current.beCoderCaptureId && current.beCoderCaptureId !== old.beCoderCaptureId);
+		assert.deepEqual(Object.keys(current).sort(), ['beCoderCaptureId', 'beCoderPdfSelection']);
+		selection.setBaseAndExtent(start, 0, start, 6);
+		assert.equal(take(old.beCoderCaptureId).text, '');
+		const reply = take(current.beCoderCaptureId);
+		assert.deepEqual([reply.captureId, reply.firstPage, reply.lastPage], [current.beCoderCaptureId, 2, 4]);
+		assert.equal(reply.text.trim().split(/\s+/).join(' '), 'alpha middle line beta');
+		assert.equal(take(current.beCoderCaptureId).text, '');
+		const stale = menu(start.parentElement); version++;
+		assert.equal(take(stale.beCoderCaptureId).text, '');
+		assert.deepEqual(menu(document.querySelector('canvas')), { beCoderPdfSelection: false });
+		selection.removeAllRanges(); assert.deepEqual(menu(start.parentElement), { beCoderPdfSelection: false });
+	} finally { dom.window.close(); }
+});
+
 test('PDF sidebar, chapter picker and breadcrumbs share navigable hierarchy and same-page destinations', async () => {
 	const { buildSync } = createRequire(import.meta.url)('esbuild');
 	const { outputFiles } = buildSync({

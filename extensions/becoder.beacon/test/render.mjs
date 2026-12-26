@@ -77,11 +77,38 @@ async function checkModeCopyAndSelection(context) {
 		await input.fill('editable text');
 		await input.press('Control+A');
 		assert.deepStrictEqual(await input.evaluate(element => [element.selectionStart, element.selectionEnd]), [0, 13], 'Composer text remains selectable');
-		await publish('workspace', true, [{ id: 1, role: 'user', text: 'Student message', status: 'complete', activities: [] }, { id: 2, role: 'assistant', text: 'Tutor explanation\n\n```cpp\nint answer = 42;\n```', status: 'complete', activities: [] }]);
+		await publish('workspace', true, [{ id: 1, role: 'user', text: 'Student message', status: 'complete', activities: [] }, { id: 2, role: 'assistant', answerRevision: 73, text: 'Tutor explanation\n\n```cpp\nint answer = 42;\n```', status: 'complete', activities: [] }]);
 		for (const [selector, expected] of [['.user-content', 'Student message'], ['.assistant > .markdown p', 'Tutor explanation'], ['.code-block pre code', 'int answer = 42;']]) {
 			await page.locator(selector).click({ clickCount: 3 });
 			assert.ok((await page.evaluate(() => getSelection().toString())).includes(expected), 'Conversation text and code remain selectable');
 		}
+		const captured = await page.evaluate(() => {
+			const text = document.querySelector('.assistant > .markdown p');
+			const range = document.createRange(); range.selectNodeContents(text);
+			const select = getSelection(); select.removeAllRanges(); select.addRange(range);
+			const menu = element => {
+				element.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+				return JSON.parse(document.body.dataset.vscodeContext ?? '{}');
+			};
+			const valid = menu(text);
+			const invalid = [menu(document.querySelector('.composer textarea')), menu(document.querySelector('.code-block button'))];
+			range.setStart(document.querySelector('.user-content'), 0);
+			invalid.push(menu(text));
+			return { valid, invalid, events: window.messages.filter(message => message.type === 'answerSelection') };
+		});
+		await publish('workspace', true, [{ id: 3, role: 'assistant', answerRevision: 74, text: 'Width $8$ and $a_i^2$; 8 8.\n\nNext line.', status: 'complete', activities: [] }]);
+		await page.locator('.assistant .katex').first().waitFor();
+		const selected = await page.locator('.assistant > .markdown').evaluate(body => {
+			const range = document.createRange(); range.selectNodeContents(body);
+			const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
+			body.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+			return window.messages.filter(message => message.type === 'answerSelection').at(-1).text;
+		});
+		assert.equal(selected, 'Width \\(8\\) and \\(a_i^2\\); 8 8.\n\nNext line.');
+		assert.deepEqual(captured.invalid, [{}, {}, {}]);
+		assert.equal(captured.events.length, 1);
+		assert.deepEqual(captured.valid, { beCoderAnswerSelection: true, beCoderCaptureId: captured.events[0].captureId });
+		assert.deepEqual(captured.events[0], { type: 'answerSelection', captureId: captured.valid.beCoderCaptureId, id: 2, viewKey: 'intro', revision: 73, text: 'Tutor explanation' });
 		await page.close();
 	}
 	console.log('Mode copy and selection: Chinese/English, three modes, configuration priority, light/dark logos, non-selectable UI and selectable messages/code/input passed.');
@@ -194,8 +221,8 @@ async function renderTranslationSettings(context) {
 			window.postMessage({ type: 'settingsResult', requestId: request.requestId, ok: false, error: 'model-connection-save-error' }, '*');
 		});
 		await page.locator('.notification-text').filter({ hasText: 'model-connection-save-error' }).waitFor();
-		await page.getByRole('button', { name: t('Problem translation', '题面翻译'), exact: true }).click();
-		await page.getByRole('heading', { name: t('Problem translation', '题面翻译'), exact: true }).waitFor();
+		await page.getByRole('button', { name: t('Translation', '翻译'), exact: true }).click();
+		await page.getByRole('heading', { name: t('Translation', '翻译'), exact: true }).waitFor();
 		assert.equal(await page.locator('.translation-settings [role="alert"]').count(), 0, 'model connection errors do not appear as translation setting errors');
 		const selector = page.getByRole('combobox', { name: t('Translation service', '翻译服务'), exact: true });
 		assert.match(await selector.textContent(), new RegExp(t('Microsoft Translator', '微软翻译')));
@@ -230,7 +257,7 @@ async function renderTranslationSettings(context) {
 		await thinking.click(); await page.getByRole('option', { name: t('Prefer thinking off (default)', '优先关闭思考（默认）'), exact: true }).click();
 		const finalThinkingMessage = await page.evaluate(() => window.messages.at(-1));
 		await page.getByRole('button', { name: t('Model configuration', '模型配置'), exact: true }).click();
-		const translationCategory = page.getByRole('button', { name: t('Problem translation', '题面翻译'), exact: true });
+		const translationCategory = page.getByRole('button', { name: t('Translation', '翻译'), exact: true });
 		assert.ok(await translationCategory.isDisabled(), 'changing categories cannot drop a pending translation request');
 		await page.evaluate(old => window.postMessage({ type: 'settingsResult', requestId: old.requestId, ok: false, error: 'obsolete-translation-setting-error' }, '*'), thinkingMessage);
 		await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -277,8 +304,8 @@ async function renderCustomSettings(context) {
 		await page.addInitScript(() => { window.acquireVsCodeApi = () => ({ postMessage: () => {} }); });
 		await page.goto(`http://127.0.0.1:${server.address().port}/configuration`);
 		await page.evaluate(() => window.postMessage({ type: 'settingsSnapshot', settings: { revision: 1, pending: false, error: '', providers: Object.fromEntries(['deepseek', 'bailian', 'moonshot', 'ollama', 'custom'].map(id => [id, { baseURL: '', models: [] }])), keyConfigured: {} } }, '*'));
-		await page.getByRole('button', { name: '题面翻译', exact: true }).click({ timeout: 1500 });
-		await page.getByRole('heading', { name: '题面翻译', exact: true }).waitFor();
+		await page.getByRole('button', { name: '翻译', exact: true }).click({ timeout: 1500 });
+		await page.getByRole('heading', { name: '翻译', exact: true }).waitFor();
 		await page.close();
 	}
 	for (const language of ['zh', 'en']) {

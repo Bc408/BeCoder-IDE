@@ -12,7 +12,7 @@ import { compilerSettings } from './compilerConfiguration';
 import { CompilerRun, CompilerRunner, DiagnosticTarget, diagnosticInputKey } from './compilerRunner';
 import { ParsedGccError, byteRangeToUtf16 } from './diagnosticModel';
 import { DependencyIndex, localIncludes } from './dependencyIndex';
-import { DiagnosticStore } from './diagnosticStore';
+import { DiagnosticStore, PublishedDiagnostics } from './diagnosticStore';
 import { LatestRequestCoordinator, Trigger, VersionedTarget } from './latestCoordinator';
 import { bundledCompiler } from './toolchain';
 import { notebookDiagnosticTarget, notebookTargetIsCurrent } from './notebookTargets';
@@ -102,10 +102,11 @@ function toDiagnostic(error: ParsedGccError, target: DiagnosticTarget): { uri: v
 	return { uri: samePath(error.range.start.filePath, target.filePath) ? vscode.Uri.parse(target.uri) : vscode.Uri.file(error.range.start.filePath), diagnostic };
 }
 
-export function activate(context: vscode.ExtensionContext): void {
+export function activate(context: vscode.ExtensionContext): Pick<PublishedDiagnostics, 'resolvePublishedDiagnostic'> {
 	const output = vscode.window.createOutputChannel('BeCoder GCC Diagnostics', { log: true });
 	const collection = vscode.languages.createDiagnosticCollection(diagnosticSource);
 	const store = new DiagnosticStore<vscode.Diagnostic>();
+	const publications = new PublishedDiagnostics();
 	const runner = new CompilerRunner(context);
 	let configurationGeneration = 0;
 	const dependencies = new DependencyIndex();
@@ -148,6 +149,7 @@ export function activate(context: vscode.ExtensionContext): void {
 			const uri = vscode.Uri.parse(uriString);
 			const merged = store.merged(uriString);
 			if (merged.length === 0) {
+				publications.invalidate(uriString);
 				collection.delete(uri);
 				continue;
 			}
@@ -161,6 +163,7 @@ export function activate(context: vscode.ExtensionContext): void {
 				return true;
 			});
 			collection.set(uri, unique);
+			publications.publish(uriString, unique);
 		}
 	};
 
@@ -199,6 +202,10 @@ export function activate(context: vscode.ExtensionContext): void {
 				const diagnostics = grouped.get(key) ?? [];
 				diagnostics.push(converted.diagnostic);
 				grouped.set(key, diagnostics);
+			}
+			// Only the ordinary translation unit was compiled from this exact in-memory draft.
+			if (target.notebookInstance === undefined) {
+				publications.track(current, target.version, grouped.get(target.uri) ?? []);
 			}
 			refreshUris(store.replace(target.uri, grouped));
 			lastFailure = '';
@@ -381,6 +388,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.workspace.onDidOpenTextDocument(document => schedule(document, openDelayMs, 'open')),
 		vscode.workspace.onDidChangeTextDocument(event => {
 			if (!event.contentChanges.length) { return; }
+			publications.invalidate(event.document.uri.toString());
 			invalidate(event.document.uri, false, event.document.isDirty);
 			schedule(event.document, editDelayMs, 'edit');
 		}),
@@ -416,6 +424,7 @@ export function activate(context: vscode.ExtensionContext): void {
 				watchDirectories.clear();
 				headerVersions.clear();
 				notebookTargets.clear();
+				publications.clear();
 				store.clear();
 			}
 		}
@@ -438,4 +447,5 @@ export function activate(context: vscode.ExtensionContext): void {
 			scheduleRecentEligible();
 		}, error => { if (!disposed) { output.warn(String(error)); } });
 	}
+	return { resolvePublishedDiagnostic: ref => publications.resolvePublishedDiagnostic(ref) };
 }

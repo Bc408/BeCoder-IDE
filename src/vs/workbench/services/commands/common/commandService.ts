@@ -19,6 +19,9 @@ export class CommandService extends Disposable implements ICommandService {
 	private _extensionHostIsReady: boolean = false;
 	private _starActivation: CancelablePromise<void> | null;
 
+	private readonly _onWillRequestCommand = this._register(new Emitter<ICommandEvent>());
+	readonly onWillRequestCommand = this._onWillRequestCommand.event;
+
 	private readonly _onWillExecuteCommand: Emitter<ICommandEvent> = this._register(new Emitter<ICommandEvent>());
 	public readonly onWillExecuteCommand: Event<ICommandEvent> = this._onWillExecuteCommand.event;
 
@@ -51,6 +54,7 @@ export class CommandService extends Disposable implements ICommandService {
 
 	async executeCommand<T>(id: string, ...args: unknown[]): Promise<T> {
 		this._logService.trace('CommandService#executeCommand', id);
+		this._onWillRequestCommand.fire({ commandId: id, args });
 
 		const activationEvent = `onCommand:${id}`;
 		const commandIsRegistered = !!CommandsRegistry.getCommand(id);

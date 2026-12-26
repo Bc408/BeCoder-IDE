@@ -21,6 +21,8 @@ export interface ICommandEvent {
 
 export interface ICommandService {
 	readonly _serviceBrand: undefined;
+	/** Workbench request, before waiting for extension activation. The handler may never run. */
+	readonly onWillRequestCommand?: Event<ICommandEvent>;
 	readonly onWillExecuteCommand: Event<ICommandEvent>;
 	readonly onDidExecuteCommand: Event<ICommandEvent>;
 	executeCommand<R = unknown>(commandId: string, ...args: unknown[]): Promise<R | undefined>;

@@ -51,6 +51,7 @@ export class BrowserView extends Disposable {
 	private readonly _reportedFocus: BrowserViewReportedFocus;
 	private readonly _hostWindowFocusListeners = this._register(new MutableDisposable<DisposableStore>());
 	private _lastError: IBrowserViewLoadError | undefined = undefined;
+	private selectionDocument: 'loading' | 'ready' | undefined;
 	private _lastUserGestureTimestamp: number = -Infinity;
 	private _browserZoomIndex: number = browserZoomDefaultIndex;
 
@@ -292,6 +293,10 @@ export class BrowserView extends Disposable {
 			this.dialogs.settleAll();
 		};
 		contents.on('did-start-navigation', event => {
+			if (event.isMainFrame) {
+				// A history change cannot qualify a different document, even at the same URL.
+				this.selectionDocument = event.isSameDocument ? undefined : 'loading';
+			}
 			if (event.isMainFrame && !event.isSameDocument) {
 				reset();
 				navigationOrigin = URL.parse(event.url)?.origin;
@@ -313,6 +318,7 @@ export class BrowserView extends Disposable {
 			this.dialogs.cancelInvalid();
 		});
 		contents.on('login', (event, details, authInfo, callback) => {
+			this.selectionDocument = undefined;
 			if (authInfo.isProxy) {
 				return;
 			}
@@ -499,6 +505,7 @@ export class BrowserView extends Disposable {
 		webContents.on('did-stop-loading', () => fireLoadingEvent(false));
 		webContents.on('did-fail-load', (e, errorCode, errorDescription, validatedURL, isMainFrame) => {
 			if (isMainFrame) {
+				this.selectionDocument = undefined;
 				// Ignore ERR_ABORTED (-3) which is the expected error when user stops a page load.
 				if (errorCode === -3) {
 					fireLoadingEvent(false);
@@ -532,6 +539,7 @@ export class BrowserView extends Disposable {
 		this.session.trust.installCertErrorHandler(webContents);
 
 		webContents.on('render-process-gone', (_event, details) => {
+			this.selectionDocument = undefined;
 			this._lastError = {
 				url: webContents.getURL(),
 				errorCode: details.exitCode,
@@ -542,7 +550,10 @@ export class BrowserView extends Disposable {
 		});
 
 		// Navigation events (when URL actually changes)
-		webContents.on('did-navigate', (_, url) => fireNavigationEvent(url));
+		webContents.on('did-navigate', (_, url, status) => {
+			this.selectionDocument = this.selectionDocument === 'loading' && status === 200 ? 'ready' : undefined;
+			fireNavigationEvent(url);
+		});
 		webContents.on('did-navigate-in-page', (_, url, isMainFrame) => {
 			// Ignore subframe (iframe) navigations: they must not rewrite the
 			// main frame's URL bar or its history entry.
@@ -713,6 +724,10 @@ export class BrowserView extends Disposable {
 
 	get webContents(): Electron.WebContents {
 		return this._view.webContents;
+	}
+
+	get hasSuccessfulDocument(): boolean {
+		return !this._isDisposed && !this._lastError && this.selectionDocument === 'ready';
 	}
 
 	/**

@@ -7,7 +7,7 @@ import { Children, cloneElement, isValidElement, useCallback, useEffect, useRef,
 import { normalizeBaseURL, requiresApiKey, type ModelParameterName, type ProviderId } from '../src/connection';
 import { resolveCapabilities, type CapabilityField, type ModelCapabilities, type ModelSettings } from '../src/models';
 import { defaultModelName, modelParameterIssues, parameterPolicy, type ConfiguredModel, type SettingsCommand, type SettingsResult, type SettingsSnapshot } from '../src/modelConfiguration';
-import { ModelDiscoveryDialog, SettingsSelect, ProviderSelector, SettingsDialog } from './SettingsDialogs';
+import { ModelDiscoveryDialog, SettingsSelect, ProviderSelector, SettingsDialog, Switch } from './SettingsDialogs';
 import { Notifications, type Notification } from './Notifications';
 import { ApiKeyDialog, ProviderTestResults, SavedApiKey, type RunSettings as Run } from './ApiKeyControls';
 import { ProviderMark, providerName } from './ProviderIdentity';
@@ -22,9 +22,6 @@ export function capabilitySummary(capabilities: ModelCapabilities): string {
 }
 
 
-function Switch({ checked, disabled, label, onChange }: { checked: boolean; disabled?: boolean; label: string; onChange(value: boolean): void }) {
-	return <button type="button" className="settings-switch" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} onClick={() => onChange(!checked)}><span /></button>;
-}
 function Field({ label, children }: { label: string; children: ReactNode }) {
 	return <label className="settings-field"><span>{label}</span><span className="settings-field-control">{Children.map(children, child => isValidElement(child) && (child.type === 'input' || child.type === 'select') ? cloneElement(child as ReactElement<{ 'aria-label': string }>, { 'aria-label': label }) : child)}</span></label>;
 }
@@ -149,7 +146,7 @@ export function Settings({ post }: { post(message: unknown): void }) {
 	const [discovering, setDiscovering] = useState(false);
 	const [connectionDirty, setConnectionDirty] = useState(false);
 	const [operationResult, setResult] = useState<{ ok: boolean; text: string; type?: string }>();
-	const translationResult = operationResult && ['selectTranslationModel', 'setTranslationService', 'setTranslationThinking'].includes(operationResult.type ?? '');
+	const translationResult = operationResult && ['selectTranslationModel', 'setTranslationService', 'setTranslationThinking', 'setContestFirst'].includes(operationResult.type ?? '');
 	const result = (category === 'translation') === !!translationResult ? operationResult : undefined;
 	const [notices, setNotices] = useState<Notification[]>([]);
 	const [latestNotice, setLatestNotice] = useState<Notification>();
@@ -188,7 +185,7 @@ export function Settings({ post }: { post(message: unknown): void }) {
 				const failures = models.filter(model => model.status === 'failure');
 				const cancelled = models.filter(model => model.status === 'cancelled').length;
 				notify(t(`Connection tests: ${success} connected, ${failures.length} failed, ${cancelled} cancelled.`, `连接测试：${success} 个成功，${failures.length} 个失败，${cancelled} 个取消。`) + failures.map(model => `\n${model.id}: ${model.error ?? t('Connection failed', '连接失败')}`).join(''));
-			} else if (request.type !== 'fetchModels') { notify(['selectTranslationModel', 'setTranslationService', 'setTranslationThinking'].includes(request.type) ? t('Translation settings saved.', '翻译设置已保存。') : t('Model settings saved.', '模型设置已保存。')); }
+			} else if (request.type !== 'fetchModels') { notify(['selectTranslationModel', 'setTranslationService', 'setTranslationThinking', 'setContestFirst'].includes(request.type) ? t('Translation settings saved.', '翻译设置已保存。') : t('Model settings saved.', '模型设置已保存。')); }
 			request.done(value.ok);
 		};
 		window.addEventListener('message', listener); post({ type: 'ready' });
@@ -235,7 +232,7 @@ export function Settings({ post }: { post(message: unknown): void }) {
 	const hasAddress = provider !== 'custom' || !!profile.baseURL.trim();
 	const locked = state.pending || connectionDirty || !!editing || discovering || !!keyFlow;
 	return <main ref={settingsPage} className="settings-page settings-v3">
-		<aside className="settings-navigation"><nav aria-label={t('Settings categories', '设置分类')}><button type="button" className="settings-category" aria-current={category === 'models' ? 'page' : undefined} onClick={() => { setCategory('models'); settingsPage.current?.scrollTo({ top: 0 }); }}><Icon name="settings" /><span>{t('Model configuration', '模型配置')}</span></button><button type="button" className="settings-category" aria-current={category === 'translation' ? 'page' : undefined} disabled={!!keyFlow || !!editing || discovering || state.pending} onClick={() => { setCategory('translation'); settingsPage.current?.scrollTo({ top: 0 }); }}><Icon name="translate" /><span>{t('Problem translation', '题面翻译')}</span></button></nav></aside>
+		<aside className="settings-navigation"><nav aria-label={t('Settings categories', '设置分类')}><button type="button" className="settings-category" aria-current={category === 'models' ? 'page' : undefined} onClick={() => { setCategory('models'); settingsPage.current?.scrollTo({ top: 0 }); }}><Icon name="settings" /><span>{t('Model configuration', '模型配置')}</span></button><button type="button" className="settings-category" aria-current={category === 'translation' ? 'page' : undefined} disabled={!!keyFlow || !!editing || discovering || state.pending} onClick={() => { setCategory('translation'); settingsPage.current?.scrollTo({ top: 0 }); }}><Icon name="translate" /><span>{t('Translation', '翻译')}</span></button></nav></aside>
 		<div className="settings-main-content" hidden={category !== 'models'}><header className="settings-header"><h1>{t('Model services', '模型服务')}</h1></header>
 		<section className="settings-card settings-provider-selection"><div className="settings-row"><div className="settings-row-copy"><label className="settings-row-title" htmlFor="settings-provider">{t('Provider', '供应商')}</label><small>{t('Choose a model service', '选择模型服务')}</small></div><div className="settings-row-control"><ProviderSelector value={provider} disabled={locked} onChange={value => { flowEpoch.current++; setResult(undefined); setModelsOpen(true); setProvider(value); }} /></div></div></section>
 		{busy && <p className="settings-note">{t('Busy. Changes apply next round.', '正在忙碌，修改下一轮生效')}</p>}

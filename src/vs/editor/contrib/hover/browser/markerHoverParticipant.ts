@@ -53,6 +53,22 @@ export class MarkerHover implements IHoverPart {
 	}
 }
 
+interface IMarkerHoverAction {
+	readonly label: string;
+	readonly commandId: string;
+	run(): void;
+}
+
+type MarkerHoverActionProvider = (editor: ICodeEditor, marker: IMarker) => IMarkerHoverAction | undefined;
+
+const markerHoverActions = new Set<MarkerHoverActionProvider>();
+
+/** A shared status bar can only offer an action if exactly one hovered marker matches it. */
+export function registerMarkerHoverAction(provider: MarkerHoverActionProvider): IDisposable {
+	markerHoverActions.add(provider);
+	return toDisposable(() => markerHoverActions.delete(provider));
+}
+
 const markerCodeActionTrigger: CodeActionTrigger = {
 	type: CodeActionTriggerType.Invoke,
 	filter: { include: CodeActionKind.QuickFix },
@@ -114,7 +130,7 @@ export class MarkerHoverParticipant implements IEditorHoverParticipant<MarkerHov
 			context.fragment.appendChild(renderedMarkerHover.hoverElement);
 			renderedHoverParts.push(renderedMarkerHover);
 		});
-		const disposables = this._renderMarkerStatusbar(context, sortedHoverParts[0]);
+		const disposables = this._renderMarkerStatusbar(context, sortedHoverParts);
 		return new RenderedHoverParts(renderedHoverParts, disposables);
 	}
 
@@ -205,8 +221,9 @@ export class MarkerHoverParticipant implements IEditorHoverParticipant<MarkerHov
 		return renderedHoverPart;
 	}
 
-	private _renderMarkerStatusbar(context: IEditorHoverRenderContext, markerHover: MarkerHover): IDisposable {
+	private _renderMarkerStatusbar(context: IEditorHoverRenderContext, parts: readonly MarkerHover[]): IDisposable {
 		const disposables = new DisposableStore();
+		const markerHover = parts[0];
 		if (markerHover.marker.severity === MarkerSeverity.Error || markerHover.marker.severity === MarkerSeverity.Warning || markerHover.marker.severity === MarkerSeverity.Info) {
 			const markerController = MarkerController.get(this._editor);
 			if (markerController) {
@@ -231,6 +248,14 @@ export class MarkerHoverParticipant implements IEditorHoverParticipant<MarkerHov
 				}
 			}
 		}
+		// Capture the actual target before awaiting quick fixes. Menu actions keep their selection semantics.
+		const targeted: IMarkerHoverAction[] = [];
+		for (const provider of markerHoverActions) {
+			const matches = parts.map(part => provider(this._editor, part.marker)).filter(action => !!action);
+			if (matches.length === 1) {
+				targeted.push(matches[0]);
+			}
+		}
 		const renderMenuActions = () => {
 			for (const action of menuActions) {
 				context.statusBar.addAction({
@@ -244,6 +269,16 @@ export class MarkerHoverParticipant implements IEditorHoverParticipant<MarkerHov
 					}
 				});
 			}
+			for (const action of targeted) {
+				context.statusBar.addAction({
+					label: action.label,
+					commandId: action.commandId,
+					run: () => {
+						context.hide();
+						action.run();
+					}
+				});
+			}
 		};
 
 		if (!this._editor.getOption(EditorOption.readOnly)) {
@@ -251,7 +286,7 @@ export class MarkerHoverParticipant implements IEditorHoverParticipant<MarkerHov
 			if (this.recentMarkerCodeActionsInfo) {
 				if (IMarkerData.makeKey(this.recentMarkerCodeActionsInfo.marker) === IMarkerData.makeKey(markerHover.marker)) {
 					if (!this.recentMarkerCodeActionsInfo.hasCodeActions) {
-						if (menuActions.length === 0) {
+						if (menuActions.length === 0 && targeted.length === 0) {
 							quickfixPlaceholderElement.textContent = nls.localize('noQuickFixes', "No quick fixes available");
 						}
 					}
@@ -272,12 +307,15 @@ export class MarkerHoverParticipant implements IEditorHoverParticipant<MarkerHov
 
 				if (!this.recentMarkerCodeActionsInfo.hasCodeActions) {
 					actions.dispose();
-					if (menuActions.length === 0) {
+					if (menuActions.length === 0 && targeted.length === 0) {
 						quickfixPlaceholderElement.textContent = nls.localize('noQuickFixes', "No quick fixes available");
 					} else {
 						quickfixPlaceholderElement.style.display = 'none';
 					}
 					renderMenuActions();
+					if (targeted.length) {
+						context.onContentsChanged();
+					}
 					return;
 				}
 				quickfixPlaceholderElement.style.display = 'none';

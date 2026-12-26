@@ -29,9 +29,10 @@ export class TranslationValidationError extends Error {
 	constructor(readonly detail: TranslationFailureDetail) { super(detail.code + (detail.code === 'translation-protected-content' ? ':' + detail.issue : '')); }
 }
 interface PendingTranslationBatch extends TranslationBatch { parts: TranslationPart[]; protected: Record<string, string> }
-interface ProtectionRule { kind: 'atom' | 'open' | 'close' | 'fixed'; parent: string; zone: number; pair?: string }
+interface ProtectionRule { expression?: boolean; kind: 'atom' | 'open' | 'close' | 'fixed'; parent: string; zone: number; pair?: string }
 interface Slot { partId: string; field: 'title' | 'heading' | 'content'; sectionIndex?: number; start: number; end: number; html: boolean; attribute?: 'quoted' | 'unquoted'; tokens: string[]; delimiters: Record<string, string>; rules: Record<string, ProtectionRule> }
-export interface PreparedStatementTranslation { source: StatementRead; target: StatementLanguage; parts: TranslationPart[]; protected: Record<string, string>; slots: Slot[] }
+export interface PreparedTranslationContent { parts: TranslationPart[]; protected: Record<string, string>; slots: Slot[] }
+export interface PreparedStatementTranslation extends PreparedTranslationContent { source: StatementRead; target: StatementLanguage }
 interface TreeNode { type: string; tagName?: string; value?: string; name?: string; referenceType?: string; attributes?: Record<string, string>; data?: { directiveLabel?: boolean }; children?: TreeNode[]; position?: { start: { offset?: number }; end: { offset?: number } } }
 interface Range { start: number; end: number }
 interface Delimiter extends Range { text: string; side?: 'open' | 'close'; pair?: string }
@@ -40,7 +41,7 @@ const markdown = unified().use(remarkParse).use(remarkGfm).use(remarkMath).use(r
 const protectedTags = new Set(['pre', 'code', 'var', 'math', 'svg', 'script', 'style', 'textarea']);
 const blocks = new Set(['p', 'li', 'td', 'th', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'div', 'section', 'blockquote', 'summary', 'caption', 'ul', 'ol', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'details', 'article', 'header', 'footer', 'figure', 'figcaption', 'dl', 'dt', 'dd', 'pre', 'hr']);
 const protectedTokenPattern = /__BC(?:\d+_)*\d+__/g;
-const decimalLiteral = /[+-]?(?:\p{Nd}+(?:[.,]\p{Nd}+)*|\.\p{Nd}+)(?:[eE][+-]?\p{Nd}+)?/u;
+export const decimalLiteral = /[+-]?(?:\p{Nd}+(?:[.,]\p{Nd}+)*|\.\p{Nd}+)(?:[eE][+-]?\p{Nd}+)?/u;
 const numericAtom = new RegExp('^' + decimalLiteral.source + '$', 'u');
 // Match decimal digits across scripts, but keep entity names and URL schemes ASCII.
 const inlineAtomPattern = new RegExp([
@@ -126,7 +127,7 @@ function emphasisDelimiters(node: TreeNode): Delimiter[] {
 }
 
 /** Source AST ranges separate whole immutable atoms from paired inline syntax. */
-function protectionSource(raw: string, html: boolean): { atoms: Range[]; syntax: Delimiter[] } {
+function protectionSource(raw: string, html: boolean, additional: readonly Range[] = []): { atoms: Range[]; syntax: Delimiter[] } {
 	const atoms: Range[] = [], markdownTree = html ? undefined : markdown.parse(raw) as unknown as TreeNode;
 	const opaque = (node: TreeNode) => {
 		const range = bounds(node);
@@ -186,6 +187,7 @@ function protectionSource(raw: string, html: boolean): { atoms: Range[]; syntax:
 	// A literal marker inside a source attribute/destination is already immutable
 	// as part of that complete delimiter, and must not split its pairing boundary.
 	atoms.push(...Array.from(raw.matchAll(protectedTokenPattern), match => ({ start: match.index, end: match.index + match[0].length })).filter(range => !syntax.some(item => item.start <= range.start && item.end >= range.end)));
+	atoms.push(...additional);
 	const merged: Range[] = [];
 	for (const item of atoms.sort((a, b) => a.start - b.start || b.end - a.end)) {
 		const previous = merged.at(-1);
@@ -269,18 +271,18 @@ function groups(raw: string, html: boolean): Group[] {
 	}
 	return result.sort((left, right) => left.range.start - right.range.start);
 }
-export function prepareStatementTranslation(input: StatementRead, target: StatementLanguage): PreparedStatementTranslation {
-	if (!['zh-CN', 'en'].includes(target) || input.version.language === target || input.version.origin !== 'site') { throw new Error('translation-invalid-source'); }
-	const occupiedPrefixes = new Set(Array.from(JSON.stringify(input).matchAll(protectedTokenPattern), match => match[0].replace(/\d+__$/, '')));
+function createTranslationContent(input: string, selectionAtoms?: RegExp, additional?: readonly Range[]) {
+	const atoms = selectionAtoms ? new RegExp(inlineAtomPattern.source + '|' + selectionAtoms.source, 'gu') : inlineAtomPattern;
+	const occupiedPrefixes = new Set(Array.from(input.matchAll(protectedTokenPattern), match => match[0].replace(/\d+__$/, '')));
 	let prefix = '__BC', namespace = 0, nextToken = 0;
 	while (occupiedPrefixes.has(prefix)) { prefix = '__BC' + ++namespace + '_'; }
-	const prepared: PreparedStatementTranslation = { source: structuredClone(input), target, parts: [], protected: {}, slots: [] };
+	const prepared: PreparedTranslationContent = { parts: [], protected: {}, slots: [] };
 	const sources = new Map<string, ReturnType<typeof protectionSource>>();
 	const add = (raw: string, range: Range, textRanges: Range[], field: Slot['field'], sectionIndex: number | undefined, html: boolean, syntax: Delimiter[] = [], attribute?: Slot['attribute']) => {
 		let cursor = range.start, text = '', zone = 0;
 		const tokens: string[] = [], delimiters: Record<string, string> = {}, rules: Record<string, ProtectionRule> = {}, stack: string[] = [], pairs = new Map<string, string>();
 		const sourceKey = (html ? 'html:' : 'markdown:') + raw;
-		if (!sources.has(sourceKey)) { sources.set(sourceKey, protectionSource(raw, html)); }
+		if (!sources.has(sourceKey)) { sources.set(sourceKey, protectionSource(raw, html, additional)); }
 		const source = sources.get(sourceKey)!;
 		const replacements = [...source.syntax, ...syntax].filter(item => excludeRanges([item], source.atoms).some(range => range.start === item.start && range.end === item.end)).sort((a, b) => a.start - b.start);
 		const specials = [...source.atoms.map(item => ({ ...item, atom: true as const })), ...replacements.map(item => ({ ...item, atom: false as const }))].filter(item => item.start >= range.start && item.end <= range.end).sort((a, b) => a.start - b.start);
@@ -288,10 +290,13 @@ export function prepareStatementTranslation(input: StatementRead, target: Statem
 		for (const item of specials) { if (!item.atom && item.pair) { pairCounts.set(item.pair, (pairCounts.get(item.pair) ?? 0) + 1); } }
 		const emit = (value: string, kind: ProtectionRule['kind'], delimiter?: Delimiter) => {
 			if (!value) { return ''; }
+			// In a plain selection the model sees no atom values, so it cannot safely reorder them.
+			if (selectionAtoms && kind === 'atom') { kind = 'fixed'; }
 			const key = prefix + nextToken++ + '__', pair = delimiter?.pair ? pairs.get(delimiter.pair) : undefined;
 			prepared.protected[key] = value; tokens.push(key);
 			if (kind === 'close' && (!pair || stack.pop() !== pair)) { throw new Error('translation-invalid-structure'); }
-			rules[key] = { kind, parent: stack.at(-1) ?? '', zone, ...(pair ? { pair } : {}) };
+			const expression = selectionAtoms && /^[a-zA-Z]\w*\s*(?:[+*/%^=<>≤≥≠−-]|!=)/.test(value);
+			rules[key] = { kind, ...(expression && { expression: true }), parent: stack.at(-1) ?? '', zone, ...(pair ? { pair } : {}) };
 			if (kind === 'open') { pairs.set(delimiter!.pair!, key); stack.push(key); }
 			if (kind === 'fixed') { zone++; }
 			if (delimiter && delimiter.text !== value) { delimiters[key] = delimiter.text; }
@@ -315,7 +320,7 @@ export function prepareStatementTranslation(input: StatementRead, target: Statem
 		for (const piece of excludeRanges(textRanges, excluded).sort((a, b) => a.start - b.start)) {
 			if (piece.start < cursor || piece.end > range.end) { throw new Error('translation-invalid-structure'); }
 			text += preserve(raw.slice(cursor, piece.start), cursor);
-			text += raw.slice(piece.start, piece.end).replace(inlineAtomPattern, value => emit(value, /[\r\n]/.test(value) ? 'fixed' : 'atom'));
+			text += raw.slice(piece.start, piece.end).replace(atoms, value => emit(value, /[\r\n]/.test(value) ? 'fixed' : 'atom'));
 			cursor = piece.end;
 		}
 		text += preserve(raw.slice(cursor, range.end), cursor);
@@ -325,12 +330,27 @@ export function prepareStatementTranslation(input: StatementRead, target: Statem
 		prepared.parts.push({ id, text }); prepared.slots.push({ partId: id, field, sectionIndex, start: range.start, end: range.end, html, attribute, tokens, delimiters, rules });
 	};
 	const plain = (raw: string, field: Slot['field'], sectionIndex?: number) => add(raw, { start: 0, end: raw.length }, [{ start: 0, end: raw.length }], field, sectionIndex, false);
+	return { prepared, add, plain };
+}
+
+/** A single plain-text slot without a problem identity, samples or cached version. */
+export function prepareTranslationText(raw: string, extraAtoms: RegExp, additional?: readonly Range[]) {
+	const { prepared, plain } = createTranslationContent(raw, extraAtoms, additional);
+	plain(raw, 'content');
+	const prose = prepared.parts[0]?.text.replace(protectedTokenPattern, ' ') ?? '';
+	const restore = (verified: string) => verified.replace(protectedTokenPattern, key => prepared.protected[key]);
+	return { prepared, prose, restore };
+}
+
+export function prepareStatementTranslation(input: StatementRead, target: StatementLanguage): PreparedStatementTranslation {
+	if (!['zh-CN', 'en'].includes(target) || input.version.language === target || input.version.origin !== 'site') { throw new Error('translation-invalid-source'); }
+	const { prepared, add, plain } = createTranslationContent(JSON.stringify(input));
 	plain(input.version.title, 'title');
 	input.version.sections.forEach((section, index) => {
 		if (section.heading) { plain(section.heading, 'heading', index); }
 		for (const group of groups(section.content, section.format === 'html')) { add(section.content, group.range, group.text, 'content', index, group.html, group.delimiters, group.attribute); }
 	});
-	return prepared;
+	return { source: structuredClone(input), target, ...prepared };
 }
 export function translationPayload(batch: TranslationBatch, source: StatementRead, repair?: TranslationRepair): string {
 	return JSON.stringify({ from: batch.from, to: batch.to, parts: batch.parts, protected: batch.protected, context: { title: source.version.title, samples: source.samples, limits: source.limits, interactive: source.interactive }, ...(repair ? { repair } : {}) });
@@ -348,22 +368,26 @@ export function estimateTranslationTokens(text: string): number {
 	}
 	return Math.ceil(units / 6);
 }
-export function translationBatches(prepared: PreparedStatementTranslation, connection: Connection): readonly TranslationBatch[] {
+export function translationBudget(connection: Connection) {
 	const capabilities = connection.capabilities, inputLimit = capabilities?.maxInputTokens ?? 24576, contextWindow = capabilities?.contextWindow ?? 32768;
 	const serviceOutputLimit = capabilities?.maxOutputTokens ?? 8192, explicitOutputLimit = connection.parameters.maxOutputTokens;
 	if (![inputLimit, contextWindow, serviceOutputLimit, explicitOutputLimit ?? serviceOutputLimit].every(value => Number.isSafeInteger(value) && value > 0) || explicitOutputLimit !== undefined && explicitOutputLimit > serviceOutputLimit) { throw new Error('translation-capacity'); }
-	const outputLimit = explicitOutputLimit ?? serviceOutputLimit, softOutputTarget = Math.min(3072, outputLimit);
+	const outputLimit = explicitOutputLimit ?? serviceOutputLimit;
 	// Reasoning shares the output allowance. Unknown/custom defaults must not be
 	// squeezed into a text-only estimate, even for a very short statement.
 	const preserveReasoningBudget = connection.provider === 'custom' || connection.translationThinking === 'model-default' && connection.modelSettings?.thinking !== 'disabled';
 	const requestedOutput = (estimated: number) => preserveReasoningBudget ? outputLimit : estimated;
+	const fits = (input: number, output: number) => input <= inputLimit && output <= outputLimit && input + requestedOutput(output) <= contextWindow;
+	return { fits, requestedOutput, softOutputTarget: Math.min(3072, outputLimit) };
+}
+export function translationBatches(prepared: PreparedStatementTranslation, connection: Connection): readonly TranslationBatch[] {
+	const { fits, requestedOutput, softOutputTarget } = translationBudget(connection);
 	const batches: TranslationBatch[] = [];
 	const emptyBatch = (): PendingTranslationBatch => ({ id: String(batches.length + 1), from: prepared.source.version.language, to: prepared.target, parts: [], protected: {}, maxOutputTokens: 0 });
 	// Account for protocol framing, JSON escaping and target-language expansion separately.
 	const baseInput = estimateTranslationTokens(translationSystemPrompt) + estimateTranslationTokens(translationPayload(emptyBatch(), prepared.source)) + 128;
 	const baseOutput = estimateTranslationTokens('{"parts":[]}') + 128, expansion = prepared.target === 'zh-CN' ? 2 : 1.5;
 	const tokensByPart = new Map(prepared.slots.map(slot => [slot.partId, slot.tokens]));
-	const fits = (input: number, output: number) => input <= inputLimit && output <= outputLimit && input + requestedOutput(output) <= contextWindow;
 	let current = emptyBatch(), inputTokens = baseInput, outputTokens = baseOutput;
 	const finish = () => { current.maxOutputTokens = requestedOutput(outputTokens); batches.push(current); current = emptyBatch(); inputTokens = baseInput; outputTokens = baseOutput; };
 	for (const part of prepared.parts) {
@@ -400,7 +424,7 @@ function numericFrame(text: string, protectedContent: Readonly<Record<string, st
 		if (!Object.hasOwn(protectedContent, piece)) { gap += piece; continue; }
 		const value = protectedContent[piece];
 		const entity = /^&(?:#\d+|#x[a-f0-9]+|[a-z][a-z\d]*);?$/i.test(value) ? visibleText(fromHtml(value, { fragment: true }) as unknown as TreeNode) : undefined;
-		if (!numericAtom.test(entity ?? value) && !/^<(?:var|math|code)\b/i.test(value) && !/^(?:`|\$|\\[([])/.test(value)) {
+		if (!rules[piece]?.expression && !numericAtom.test(entity ?? value) && !/^<(?:var|math|code)\b/i.test(value) && !/^(?:`|\$|\\[([])/.test(value)) {
 			if (rules[piece]?.kind === 'open' || rules[piece]?.kind === 'close') { continue; }
 			gap += entity ?? (/^\\[!-/:-@[-`{-~]$/.test(value) ? value.slice(1) : ' ');
 			continue;
@@ -415,12 +439,17 @@ function numericFrame(text: string, protectedContent: Readonly<Record<string, st
 	return frame.sort((a, b) => a[0].localeCompare(b[0]));
 }
 
-function numericMismatch(raw: string, original: string, prepared: PreparedStatementTranslation, slot: Slot): TranslationFailureDetail['numericReason'] {
+function numericMismatch(raw: string, original: string, prepared: PreparedTranslationContent, slot: Slot): TranslationFailureDetail['numericReason'] {
 	if (/\p{Nd}/u.test(raw.replace(protectedTokenPattern, ''))) { return 'added-digits'; }
 	// Token identity and multiplicity have already been checked. Compare the
 	// sorted frames so natural word order changes remain valid.
 	const expected = numericFrame(original, prepared.protected, original, slot.rules);
 	const actual = numericFrame(raw, prepared.protected, original, slot.rules);
+	for (const token of slot.tokens) {
+		if (!slot.rules[token]?.expression) { continue; }
+		const edge = (text: string) => /^[+\-−＋－*/%^=<>≤≥≠]/.exec(text.slice(text.indexOf(token) + token.length).trimStart())?.[0];
+		if (edge(raw) !== edge(original)) { return 'sign'; }
+	}
 	for (const [index, [, sign, decimal, join]] of actual.entries()) {
 		if (sign !== expected[index][1]) { return 'sign'; }
 		if (decimal !== expected[index][2]) { return 'decimal'; }
@@ -440,7 +469,7 @@ function validProtectionOrder(slot: Slot, tokens: string[]): boolean {
 	}
 	return stack.length === 0;
 }
-function validHtmlEntityBoundaries(prepared: PreparedStatementTranslation, slot: Slot, text: string): boolean {
+function validHtmlEntityBoundaries(prepared: PreparedTranslationContent, slot: Slot, text: string): boolean {
 	if (!slot.html) { return true; }
 	const pieces = text.split(new RegExp('(' + protectedTokenPattern.source + ')', 'g'));
 	const restored = pieces.map(piece => Object.hasOwn(prepared.protected, piece) ? slot.delimiters[piece] ?? prepared.protected[piece] : escapeText(piece, true));
@@ -459,7 +488,7 @@ function validHtmlEntityBoundaries(prepared: PreparedStatementTranslation, slot:
 	return true;
 }
 /** Validated parts may be retained only inside their still-active translation task. */
-export function validateTranslationPart(prepared: PreparedStatementTranslation, part: TranslationPart): TranslationPart {
+export function validateTranslationPart(prepared: PreparedTranslationContent, part: TranslationPart): TranslationPart {
 	const slot = prepared.slots.find(slot => slot.partId === part.id), original = prepared.parts.find(value => value.id === part.id);
 	if (!slot || !original) { throw new TranslationValidationError({ code: 'translation-invalid-output', issue: 'part-id' }); }
 	if (!part.text.trim()) { throw new TranslationValidationError({ code: 'translation-invalid-output', issue: 'empty-part', partId: slot.partId }); }

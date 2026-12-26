@@ -3,30 +3,62 @@
  *  Licensed under the Apache License, Version 2.0. See ../LICENSE.
  *--------------------------------------------------------------------------------------------*/
 
-/** Read selected text from the existing text layer, never PDF bytes or unrelated controls. */
+/** Read only the selected portions of the loaded text layers, not annotations between pages. */
+function selectedText(document, window, target) {
+	const selection = window.getSelection();
+	if (selection?.rangeCount !== 1 || selection.isCollapsed) { return undefined; }
+	const range = selection.getRangeAt(0);
+	const viewer = document.querySelector('#viewer');
+	const layerOf = node => (node.nodeType === 1 ? node : node.parentElement)?.closest('.textLayer');
+	const start = layerOf(range.startContainer), end = layerOf(range.endContainer);
+	if (!start || !end || !viewer?.contains(start) || !viewer.contains(end)) { return undefined; }
+	if (target && (!target.closest?.('.textLayer') || !range.intersectsNode(target))) { return undefined; }
+	const parts = [];
+	for (const layer of start === end ? [start] : viewer.querySelectorAll('.textLayer')) {
+		if (!range.intersectsNode(layer)) { continue; }
+		const number = Number(layer.closest('.page')?.dataset.pageNumber);
+		if (!Number.isSafeInteger(number) || number < 1) { return undefined; }
+		if (start === end) {
+			const text = selection.toString();
+			return text.trim() ? { text, firstPage: number, lastPage: number } : undefined;
+		}
+		const part = range.cloneRange();
+		if (layer !== start) { part.setStart(layer, 0); }
+		if (layer !== end) { part.setEnd(layer, layer.childNodes.length); }
+		// Range.toString() drops PDF.js line breaks and can merge adjacent words.
+		const fragment = part.cloneContents();
+		for (const br of fragment.querySelectorAll('br')) { br.replaceWith('\n'); }
+		const text = fragment.textContent;
+		if (text.trim()) { parts.push({ number, text }); }
+	}
+	if (!parts.length) { return undefined; }
+	return { text: parts.map(part => part.text).join('\n'), firstPage: parts[0].number, lastPage: parts.at(-1).number };
+}
+
 export function installPdfSelectionCapture(document, window, send, version) {
 	let frozen;
-	const selection = () => {
-		const value = window.getSelection();
-		if (!value?.rangeCount || value.isCollapsed) { return undefined; }
-		const range = value.getRangeAt(0);
-		const start = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
-		const end = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
-		const viewer = document.querySelector('#viewer');
-		if (!start?.closest('.textLayer') || !end?.closest('.textLayer') || !viewer?.contains(start) || !viewer.contains(end)) { return undefined; }
-		const text = value.toString(); if (!text.trim()) { return undefined; }
-		return { text, firstPage: Number(start.closest('.page')?.dataset.pageNumber), lastPage: Number(end.closest('.page')?.dataset.pageNumber), version: version() };
-	};
 	document.addEventListener('contextmenu', event => {
-		frozen = event.target?.closest?.('.textLayer') ? selection() : undefined;
-		const existing = JSON.parse(document.body.dataset.vscodeContext ?? '{}');
-		document.body.dataset.vscodeContext = JSON.stringify({ ...existing, beCoderPdfSelection: !!frozen });
+		const selected = selectedText(document, window, event.target);
+		frozen = selected && { ...selected, version: version(), captureId: window.crypto.randomUUID() };
+		const context = JSON.parse(document.body.dataset.vscodeContext ?? '{}');
+		context.beCoderPdfSelection = !!frozen;
+		if (frozen) { context.beCoderCaptureId = frozen.captureId; } else { delete context.beCoderCaptureId; }
+		document.body.dataset.vscodeContext = JSON.stringify(context);
 	});
 	window.addEventListener('message', event => {
 		const request = event.data;
 		if (event.origin !== window.origin || request?.action !== 'becoderPdfCaptureSelection' || typeof request.request !== 'string' || request.version !== version()) { return; }
-		const current = frozen?.version === version() ? frozen : selection(); frozen = undefined;
-		send({ type: 'becoderPdfSelection', request: request.request, version: version(), text: current?.text ?? '', firstPage: current?.firstPage, lastPage: current?.lastPage });
+		// Only the original no-ID Ask command may read a selection without a menu.
+		const { captureId } = request;
+		let current;
+		if (captureId === undefined && !frozen) {
+			current = selectedText(document, window);
+		} else if (frozen && (captureId === undefined || captureId === frozen.captureId)) {
+			if (frozen.version === version()) { current = frozen; }
+			frozen = undefined;
+		}
+		send({ type: 'becoderPdfSelection', request: request.request, version: version(), ...(captureId === undefined ? {} : { captureId }),
+			text: current?.text ?? '', firstPage: current?.firstPage, lastPage: current?.lastPage });
 	});
 }
 

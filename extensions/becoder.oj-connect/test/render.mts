@@ -112,6 +112,19 @@ try {
 		{ site: 'nowcoder', nativeId: 'problem/18204', url: 'https://ac.nowcoder.com/acm/problem/18204' },
 		{ site: 'lanqiao', nativeId: '254', url: 'https://www.lanqiao.cn/problems/254/' }
 	];
+	const menuFor = (selector, target = selector) => page.evaluate(([selector, target]) => {
+		const selection = window.getSelection(); selection.removeAllRanges();
+		const range = document.createRange(); range.selectNodeContents(document.querySelector(selector)); selection.addRange(range);
+		const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+		document.querySelector(target).dispatchEvent(event);
+		if (event.defaultPrevented) { throw new Error('native context menu blocked'); }
+		return JSON.parse(document.body.dataset.vscodeContext ?? '{}');
+	}, [selector, target]);
+	const redeem = captureId => page.evaluate(captureId => {
+		const request = crypto.randomUUID();
+		window.dispatchEvent(new MessageEvent('message', { origin: window.origin, data: { type: 'captureProblemSelection', captureId, request } }));
+		return window.__messages.find(message => message.type === 'problemSelection' && message.request === request);
+	}, captureId);
 	const updateAcmState = async () => { await page.evaluate(value => { window.__OJ_STATE__ = value; window.dispatchEvent(new MessageEvent('message', { data: { type: 'state', state: value } })); }, state); };
 	for (const hostLabels of [labels, englishLabels]) {
 		for (const problem of acmProblems) {
@@ -121,9 +134,30 @@ try {
 				state.problem.difficulty = { label: problem.site === 'luogu' ? '入门' : '中 LV.8', color: '#faac2b' };
 				state.problem.tags = [{ label: '动态规划 DP' }, { label: 'Simulation' }, { label: '基础' }, { label: 'C++' }, { label: 'Unknown Tag: id 999' }];
 			}
+			state.selectionVersion = 1;
 			await page.setViewportSize({ width: 900, height: 820 }); await page.goto(url);
 			await page.locator('.sample-grid pre button').first().waitFor();
 			await page.locator('article pre button').waitFor();
+			const first = await menuFor('article p');
+			assert.equal(first.beCoderProblemSelection, true, problem.site);
+			assert.deepEqual(Object.keys(first).sort(), ['beCoderCaptureId', 'beCoderProblemSelection']);
+			assert.deepEqual(await page.evaluate(() => window.__messages.at(-1)), { type: 'problemSelectionFrozen', captureId: first.beCoderCaptureId, version: 1 });
+			const sample = await menuFor('.sample-grid pre code');
+			assert.ok(sample.beCoderCaptureId && sample.beCoderCaptureId !== first.beCoderCaptureId);
+			await page.evaluate(() => window.getSelection().removeAllRanges());
+			assert.ok(!(await redeem(first.beCoderCaptureId))?.contents);
+			const selected = await redeem(sample.beCoderCaptureId);
+			assert.equal(selected.captureId, sample.beCoderCaptureId); assert.equal(selected.contents.trim(), '1 2');
+			assert.ok(!(await redeem(sample.beCoderCaptureId))?.contents);
+			for (const target of ['header', '.statement-language', 'article pre button', '.sample-grid pre button']) {
+				assert.deepEqual(await menuFor('article p', target), { beCoderProblemSelection: false });
+			}
+			assert.deepEqual(await menuFor('.problemContent', 'article p'), { beCoderProblemSelection: false }, 'range encompasses copy controls');
+			await page.evaluate(() => document.querySelector('article p').append(document.createElement('input')));
+			assert.deepEqual(await menuFor('article p', 'article input'), { beCoderProblemSelection: false });
+			await page.evaluate(() => document.querySelector('article input').remove());
+			await page.evaluate(() => { document.body.dataset.vscodeContext = JSON.stringify({ section: 'statement' }); });
+			const stale = await menuFor('article p');
 			assert.equal(await page.locator('.problemContent h2').textContent(), 'Samples', 'English statement copy ignores the host locale');
 			assert.deepEqual(await page.locator('.statement-language option').allTextContents(), ['zh-CN(译文)', 'en'], 'language-option status uses its own language independently of the host and displayed statement');
 			assert.deepEqual(await page.locator('.sample-grid h3').allTextContents(), ['Input#1', 'Output#1']);
@@ -131,8 +165,10 @@ try {
 			assert.equal(await page.locator('.problem-action-cph').getAttribute('title'), 'Send to CPH');
 			await page.evaluate(() => { window.__samplePre = document.querySelector('.sample-grid pre'); });
 			for (const [locale, expected] of [['zh-CN', { samples: '输入输出样例', input: '输入#1', output: '输出#1', copy: '复制', failed: '复制失败，请选择文本后手动复制。', limit: '时间限制', importCph: '传送至 CPH', retry: 'Retry failed parts' }], ['en', { samples: 'Samples', input: 'Input#1', output: 'Output#1', copy: 'Copy', failed: 'Copy failed. Select the text and copy it manually.', limit: 'Time Limit', importCph: 'Send to CPH', retry: '重试失败片段' }]]) {
-				state.locale = locale; await updateAcmState();
+				state.locale = locale; state.selectionVersion++; await updateAcmState();
 				await page.waitForFunction(text => document.querySelector('.problemContent h2')?.textContent === text, expected.samples);
+				assert.deepEqual(await page.evaluate(() => JSON.parse(document.body.dataset.vscodeContext ?? '{}')), { section: 'statement' });
+				assert.ok(!(await redeem(stale.beCoderCaptureId))?.contents, 'locale changes retire frozen captures');
 				assert.deepEqual(await page.locator('.sample-grid h3').allTextContents(), [expected.input, expected.output]);
 				assert.deepEqual(await page.locator('.statement-language option').allTextContents(), ['zh-CN(译文)', 'en']);
 				assert.equal(await page.locator('.problem-limit > div').first().textContent(), expected.limit);
@@ -163,6 +199,12 @@ try {
 			assert.deepEqual(await page.locator('.statement-language option').allTextContents(), ['zh-CN(未翻译)', 'en']);
 		}
 	}
+	state = { ...state, locale: 'en', selectionVersion: 2, problem: { ...state.problem, bodies: [{ locale: 'en', sections: [{ format: 'markdown', content: 'Read width $8$ and $a_i^2$; 8 8.\n\nNext paragraph.' }] }] } };
+	await page.goto(url); await page.locator('article .katex').first().waitFor();
+	const formula = await menuFor('article p', 'article .katex-html');
+	assert.equal((await redeem(formula.beCoderCaptureId)).contents, 'Read width \\(8\\) and \\(a_i^2\\); 8 8.');
+	const partial = await menuFor('article .katex-html .mord');
+	assert.equal((await redeem(partial.beCoderCaptureId)).contents, '\\(8\\)');
 	for (const localLabels of [labels, englishLabels]) {
 		for (const sourceLocale of ['en', 'zh-CN']) {
 			const target = sourceLocale === 'en' ? 'zh-CN' : 'en', sourceLabels = sourceLocale === 'en' ? englishLabels : labels, targetLabels = target === 'en' ? englishLabels : labels;
@@ -258,6 +300,7 @@ try {
 			const record = { problem, id: '55', url: problem.url + '#record' };
 			state = { kind: 'record', labels: localLabels, sourceName: 'a.cpp', acmMode: true, record, tracking: false, snapshot: { ref: record, phase: 'finished', rawStatus: 'CE', sourceVerification: 'matched', problemDifficulty: { label: 'Hard', color: '#ff0000' }, language: 'C++20', submittedAt: '2026-11-21T09:00:00Z', codeLength: '128 B', time: '31 ms', memory: '20480 B', score: '42', source: 'int main() {}', compileSucceeded: false, compileMessage: 'PRIVATE COMPILER DIAGNOSTIC', groups: [{ name: 'Subtask #0', rows: [['1', 'WA', '31 ms', '20480 B', 'PRIVATE CHECKER DETAIL']] }], testCaseSummary: { passed: 1, total: 2 } } };
 			await page.goto(url); await page.locator('.record-verdict').waitFor();
+			assert.deepEqual(await menuFor('.record-verdict'), {}, 'record pages never enable problem selection');
 			assert.equal(await page.locator('.record-verdict').textContent(), 'Compile Error');
 			assert.equal(await page.locator('.testCaseData, .testcase, hr, pre').count(), 0, 'ACM leaves no testcase/compiler content or separators');
 			assert.equal(await page.getByText(localLabels.score, { exact: true }).count(), 0);
@@ -1293,6 +1336,7 @@ try {
 		await page.screenshot({ path: path.join(output, 'lanqiao-' + name + '.png'), fullPage: true });
 	}
 	await page.goto(url + 'accounts');
+	assert.deepEqual(await menuFor('.account'), {}, 'login views never enable problem selection');
 	assert.deepEqual(await page.evaluate(() => window.__messages.splice(0)), [{ ready: true }]);
 	await page.evaluate(() => { const style = document.createElement('style'); style.nonce = 'fixture'; style.textContent = 'body { background:#1e1e1e;--vscode-foreground:#ddd;--vscode-font-size:13px;--vscode-font-family:Segoe UI,sans-serif;--vscode-textLink-foreground:#4daafc;--vscode-descriptionForeground:#aaa;--vscode-disabledForeground:#777; }'; document.head.append(style); });
 	const modeSwitch = page.getByRole('checkbox', { name: 'ACM 模式', exact: true });

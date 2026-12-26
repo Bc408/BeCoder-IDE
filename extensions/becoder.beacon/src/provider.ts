@@ -19,6 +19,7 @@ import { measureBeaconRequest, beaconContextInputTokens, beaconFingerprint, beac
 import { compactBeaconContext, coveredCount, prefixFingerprint, projectCompaction, retainedUnits, selectCompaction, type BeaconCompaction, type EffectiveUnit } from './compaction';
 import { contextModelOutput, modelFailureOutput, normalizeNewToolFailures, sdkToolFailure, type BeaconModelFailure } from './toolModelOutput';
 import { adapters } from './modelProvider';
+import { chatRequestLimits } from './auxiliaryModel';
 export { listModels, inspectModel, testModelConnection, generateTranslationBatch, type TranslationRequestDiagnostic, type TranslationGenerationOptions } from './modelProvider';
 
 class BeaconPreparationError extends Error { constructor() { super('beacon-context-capacity'); } }
@@ -114,11 +115,8 @@ export function createGenerator(readConnection: () => PromiseLike<Connection>, f
 		if (!connection.model.trim()) { throw new Error('missing-model'); }
 		if (signal.aborted) { return; }
 		const capabilities = resolveCapabilities(connection.provider, connection.baseURL, connection.model, connection.capabilities, connection.modelSettings);
-		// Keep declared capacities intact. An unusable default reservation falls back
-		// to the existing 3:1 input/output split; explicit reservations still fail honestly.
-		const defaultOutputTokens = capabilities.maxOutputTokens! < capabilities.contextWindow! ? capabilities.maxOutputTokens! : Math.max(1, Math.floor(capabilities.contextWindow! / 4));
-		const maxOutputTokens = connection.parameters.maxOutputTokens ?? defaultOutputTokens;
-		const limits = { contextWindow: capabilities.contextWindow!, maxInputTokens: capabilities.maxInputTokens!, maxOutputTokens };
+		const limits = chatRequestLimits(capabilities, connection.parameters.maxOutputTokens);
+		const { maxOutputTokens } = limits;
 		if (!['chat', 'unknown'].includes(capabilities.purpose)) { throw new ModelCapabilityError('non-chat'); }
 		if (connection.parameters.maxOutputTokens && capabilities.maxOutputTokens && connection.parameters.maxOutputTokens > capabilities.maxOutputTokens) { throw new ModelCapabilityError('output-limit'); }
 		const providerOptions = reasoningOptions(connection.provider, connection.model, capabilities, connection.modelSettings ?? {});

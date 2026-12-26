@@ -25,6 +25,7 @@ export interface SelectionCapture {
 	contents: string;
 	name: string;
 	isCurrent(): boolean;
+	canFocus?(): Promise<boolean>;
 }
 
 interface ChatHost {
@@ -754,7 +755,10 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 			added = true;
 		}).catch(attachmentNotice);
 		await draftTail;
-		if (added && await allowed() && currentSelection()) { await vscode.commands.executeCommand('becoder.beacon.chat.focus'); publish(); }
+		if (added && await allowed() && currentSelection()) {
+			if ((!selected.canFocus || await selected.canFocus()) && currentSelection()) { await vscode.commands.executeCommand('becoder.beacon.chat.focus'); }
+			publish();
+		}
 	}
 	async function restore(): Promise<void> {
 		const owner = native.captureScope();
@@ -835,6 +839,8 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 	return {
 		restore, flush, dispose, publish, receive, refreshContext, webAccessChanged, busy, viewKey, addSelection,
 		get initialViewKey() { return restoredViewKey; },
+		hasAnswer(key: string, id: number, revision: number) { return alive && key === viewKey() && session.hasAnswer(id, revision); },
+		quote(key: string, id: number, revision: number) { return alive && key === viewKey() ? session.quote(id, revision) : undefined; },
 		drop: (uris: readonly vscode.Uri[], external: boolean) => track(addResources(uris, external ? 'external' : 'internal')),
 		notice(text: string) { requestNotice = { id: Date.now(), text }; }
 	};

@@ -1496,6 +1496,68 @@ suite('OI extension boundary', () => {
 		assert.ok(keybindings.some(binding => binding.command === 'pdfPreview.find' && binding.key === 'ctrl+f' && binding.when.includes(active)));
 	});
 
+	test('Beacon selection menu matrix is scoped to the owning reader', () => {
+		const folder = 'becoder.beacon';
+		const manifest = readJson<{
+			activationEvents: string[];
+			contributes: { commands: { command: string; title: string }[]; menus: Record<string, { command: string; when?: string }[]> };
+		}>(path.join(extensionsRoot, folder, 'package.json'));
+		const { commands, menus } = manifest.contributes;
+		const pdf = 'webviewId == pdf.view && beCoderPdfSelection';
+		const answer = 'webviewId == becoder.beacon.chat && beCoderAnswerSelection';
+		const problem = 'webviewId == becoder.ojConnect.problem && beCoderProblemSelection';
+		const expected = [
+			['becoder.beacon.askPdfSelection', pdf], ['becoder.beacon.quoteSelection', answer],
+			['becoder.beacon.translateAnswerSelection', answer], ['becoder.beacon.translatePdfSelection', pdf],
+			['becoder.beacon.translateProblemSelection', problem]
+		];
+		const checkMenus = (items: typeof menus) => {
+			assert.deepStrictEqual(items['webview/context'].map(({ command, when }) => [command, when]), expected);
+			assert.deepStrictEqual(items['editor/context'].map(({ command, when }) => [command, when]), [['becoder.beacon.askSelection', 'editorHasSelection']]);
+			for (const [id] of expected) {
+				assert.ok(items.commandPalette.some(item => item.command === id && item.when === 'false'), id);
+			}
+		};
+		checkMenus(menus);
+		const misplaced = structuredClone(menus);
+		misplaced['webview/context'][0].when = problem;
+		assert.throws(() => checkMenus(misplaced), assert.AssertionError);
+		assertSameLocalizationKeys(folder);
+		for (const locale of ['package.nls.json', 'package.nls.zh-cn.json']) {
+			const labels = readJson<Record<string, string>>(path.join(extensionsRoot, folder, locale));
+			for (const [id] of expected) {
+				const title = commands.find(item => item.command === id)?.title;
+				assert.ok(title && /^%[^%]+%$/.test(title) && labels[title.slice(1, -1)]?.trim(), id);
+			}
+		}
+		for (const id of ['_becoder.beacon.analyzeDiagnostic', '_becoder.beacon.browserSelection']) {
+			assert.ok(manifest.activationEvents.includes('onCommand:' + id));
+		}
+		assert.ok(!commands.some(item => item.command.startsWith('_becoder.')));
+	});
+
+	test('Beacon auxiliary assets and notices use the production bundle, never test fixtures or audio', () => {
+		const source = (file: string) => fs.readFileSync(path.join(extensionsRoot, 'becoder.beacon', file), 'utf8');
+		const build = source('build.mjs');
+		const verify = fs.readFileSync(path.join(repositoryRoot, 'build/azure-pipelines/win32/verify-becoder-package.ps1'), 'utf8');
+		const checkAssets = (script: string) => {
+			for (const name of ['extension.cjs', 'beacon.js', 'beacon.css', 'ThirdPartyNotices.txt']) {
+				assert.ok(script.includes(`becoder.beacon\\dist\\${name}'`), name);
+			}
+		};
+		checkAssets(verify);
+		assert.throws(() => checkAssets(verify.replaceAll('ThirdPartyNotices.txt', 'missing')), assert.AssertionError);
+		for (const name of ['extension.cjs', 'beacon.js', 'syntax-worker.js', 'ThirdPartyNotices.txt']) {
+			assert.ok(build.includes(`'dist/${name}'`), name);
+		}
+		assert.ok(build.includes('Object.keys(ui.metafile.inputs)'));
+		assert.ok(source('webview/main.tsx').includes('import(\'./Auxiliary\')'));
+		assert.ok(source('webview/Auxiliary.tsx').includes('import \'./auxiliary.css\''));
+		assert.doesNotMatch(source('webview/DictionaryCard.tsx'), /<audio\b|new Audio\(|speechSynthesis/);
+		const ignored = source('.vscodeignore').split(/\r?\n/);
+		assert.ok(ignored.includes('test/**') && ignored.includes('dist-test/**') && !ignored.includes('dist/**'));
+	});
+
 	test('isolates the PDF webview, preserves read-only navigation and exposes only loaded text to Beacon', () => {
 		const source = (file: string) => fs.readFileSync(path.join(extensionsRoot, 'becoder.pdf', file), 'utf8');
 		const host = source('src/extension.ts');

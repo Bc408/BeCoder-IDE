@@ -12,7 +12,7 @@
  *  See ThirdPartyNotices.txt for the original license.
  *--------------------------------------------------------------------------------------------*/
 
-import React, { useEffect, useId, useRef } from 'react';
+import React, { useId, useLayoutEffect, useRef } from 'react';
 import { VSCodeButton, VSCodeDropdown, VSCodeOption } from './uiToolkit';
 import SubmissionControls from './submissionControls';
 import type { PanelState } from '../../src/views/model';
@@ -24,6 +24,7 @@ import { lanqiaoStatement } from '../lanqiaoStatement';
 import { difficultyLabel, tagLabel } from '../problemMetadata';
 import type { Root } from 'hast';
 import send from '../request';
+import { installProblemSelection } from '../problemSelection';
 import CopyablePre from './copyablePre';
 import { installCodeCopyButtons } from './codeCopy';
 import { CphIcon, RetranslateIcon, Spinner, Tag, resourceText } from './presentation';
@@ -45,7 +46,8 @@ function Content({ section, url, scope, labels, lanqiao = false, problemTitle, o
 	const root = useRef<HTMLElement>(null);
 	// Reuse the displayed source on language changes; a saved translation can also open first.
 	const sourceTree = useRef<{ content: string; tree: Root }>();
-	useEffect(() => {
+	// Remove the previous body before the new menu generation can accept a selection.
+	useLayoutEffect(() => {
 		let disposed = false, cleanup: (() => void) | undefined, syntax: { dispose(): void } | undefined;
 		const article = root.current!;
 		article.replaceChildren();
@@ -86,7 +88,12 @@ function Content({ section, url, scope, labels, lanqiao = false, problemTitle, o
 }
 
 // Cropped from viewProblem/app.tsx: the original header, controls and paired sample layout.
-export default function Problem({ state: inputState }: { state: PanelState }) {
+export default function Problem({ state: inputState }: { state: PanelState & { selectionVersion?: number } }) {
+	const body = useRef<HTMLDivElement>(null);
+	const { selectionVersion } = inputState;
+	useLayoutEffect(() => {
+		return body.current && selectionVersion !== undefined ? installProblemSelection(body.current, selectionVersion) : undefined;
+	}, [selectionVersion]);
 	const data = inputState.problem!, problemId = data.ref.site === 'nowcoder' ? data.ref.nativeId.replace(/^problem\//, 'NC').replace(/^contest\//, '').replace('/', ' / ') : data.ref.nativeId.split('/').at(-1)!, languagesList = ['zh-CN', 'en'] as const;
 	const choosedLanguage = inputState.locale ?? data.bodies[0]?.locale;
 	const problemContent = data.bodies.find(body => body.locale === choosedLanguage) ?? data.bodies[0];
@@ -147,7 +154,7 @@ export default function Problem({ state: inputState }: { state: PanelState }) {
 			<div className={'statement-translation-actions'}>{translation.phase === 'retry' && <VSCodeButton appearance={'primary'} onClick={() => { void send({ action: 'retryTranslation' }).catch(() => undefined); }}>{progressLabels.retryTranslation}</VSCodeButton>}
 				<VSCodeButton appearance={'secondary'} onClick={() => { void send({ action: 'cancelTranslation' }); }}>{progressLabels.cancelTranslation}</VSCodeButton></div>
 		</div>}
-		<div className={'problemContent'}>
+		<div className={'problemContent'} ref={body}>
 			{content(false)}
 			{data.samples.length > 0 && <div>
 				<h2>{state.labels.samples}</h2>

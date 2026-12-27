@@ -48,10 +48,10 @@ Ollama 本地同步和测试无需密钥，代理服务可选填。回环地址�
 
 ## 选区与辅助窗口
 
-- **询问 Beacon** 把选区加入主聊天草稿，不直接发送。可用于代码、Notebook、PDF 文字和部分内置浏览器页面。浏览器目前只支持标题与地址相符、无子框架的英文 cppreference 部分算法与容器条目，不能用于一般网页或在线评测页面。
-- **引用追问** 只出现在已完成的回答正文。打开时不请求模型；发送时使用同一轮原问题、完整回答、引用文字和本标签的对话，不带原附件、工具记录或其他轮次。
+- **询问 Beacon** 把选区加入主聊天草稿，不直接发送。适用于编辑器、Markdown 源文和 Notebook 的代码、Markdown、输入数据编辑区。
+- **引用追问** 在辅助窗口新建标签，写好问题再发送。网页、PDF、Markdown 预览、Notebook 渲染正文和输出只带选区。OJ Connect 独立题面另附当前语种正文，已完成的 Beacon 回答另附对应问答。辅助窗口内也可引用：只关联当前原文和译文、当前词卡、分析结果或对应问答，不递归带入上游引用、源码、工具记录或其他轮次。浏览器只接受主文档的可复制正文，排除输入框、子框架选区及已识别的登录、验证、提交和评测页面。
 - **Beacon 报错分析** 位于可唯一确认的 BeCoder GCC 错误悬浮框。点击即尝试将当前文件整稿（含未保存修改）、错误和关联位置说明交给聊天模型。分析说明跟随 BeCoder 界面语言，使用编辑器行号，保留原始诊断和代码。不会打开关联文件、改写或运行代码。文件过大时拒绝发送，不改发局部代码。
-- **划词翻译** 用于 OJ Connect 独立题面正文、PDF 已加载文字、已完成的回答正文及上述受支持网页。中文译为英文，英文和其他语言译为简体中文。只处理选区，不切换题面语种，不写入整题缓存。单个英文单词优先离线查词，不自动请求翻译或模型。开发构建内置 521 个词头，其中 518 个含竞赛释义。选中 `increasing` 时先显示形容词，也可以切换到动词 `increase`。未收录与词典不可用会分别提示；只有点击“使用普通翻译”才会按翻译设置发送原选词。普通翻译未完成时可以先写草稿，拿到译文后才能发送追问。
+- **划词翻译** 用于上述编辑和阅读选区，另开标签并立即开始。中文译为英文，英文和其他语言译为简体中文。只处理选区，不切换题面语种，不写入整题缓存。单个英文单词优先离线查词，命中时不请求翻译或模型。开发构建内置 521 个词头，其中 518 个含竞赛释义。选中 `increasing` 时先显示形容词，也可以切换到动词 `increase`。未命中时自动将原选词交给当前划词翻译服务；词典不可用时才需手动选择“使用普通翻译”。普通翻译未完成时可以先写草稿，拿到译文后才能发送追问。
 - **离线词卡** 支持按已收录的词形切换词头。每个词头都有按词性分组的通用释义；有算法竞赛释义时固定排在前面。只展示有依据的地区音标，缺少音标时不留占位；词形、例句和来源按词条展示，不提供音频。切换保留草稿；追问和重试使用发送时的词卡。
 
 引用、分析和翻译共用工作台内的悬浮面板，每次新建一个标签。拖动顶栏空白处或标签可以移动面板，拖动边缘或四角可以调整大小。最大化只占用当前工作台，不会打开第二个系统窗口。
@@ -114,7 +114,7 @@ fetchProblem是五站正式题面入口，按oj＋规范problemId＋language优�
 
 执行／测评事实仅消费持久记录，所有档位不以功能页面作备用来源。Notebook自动文件读取和搜索先由Notebook owner提供内容投影，排除outputs、attempt和executionSummary；损坏或owner不可用时不回退原JSON。用户主动材料、独立Notebook真实输出和完整备份保留。哈希只证明相应表示的身份，不证明正确性、完整覆盖或当前代码已验证。
 
-PDF 使用已加载 PDF.js 文档按物理页提取文字；扫描页可能为空，不含 OCR 或完整图片/公式理解。网页 iframe、未渲染代码和图片等缺口如实反馈。文本、Notebook 和 PDF 文字选区通过“询问 Beacon”加入可查看、移除的草稿，由用户发送。
+PDF 使用已加载 PDF.js 文档按物理页提取文字；扫描页可能为空，不含 OCR 或完整图片/公式理解。网页 iframe、未渲染代码和图片等缺口如实反馈。编辑区选区通过“询问 Beacon”加入主草稿；PDF 文字等阅读选区用“引用追问”在临时标签中提问。
 
 模型不能创建、改写或运行笔记。用户仍可独立编辑、备份和运行 [BeCoder Notebook](../becoder.notebook/README.md)。“运行全部”按点击时的程序和输入执行，每个程序块在同一批次内只编译一次，每个 input 使用独立进程。某次运行失败不阻止后续输入；编译失败跳过该程序的剩余输入，用户停止则结束整批。记录保存失败不会阻止执行或清理。
 
@@ -150,9 +150,9 @@ Open it from the upper-right editor button or **Beacon: Toggle Beacon Sidebar**;
 
 ### Selections and the auxiliary window
 
-**Ask Beacon** adds a removable attachment to the main draft without sending it. **Ask about Quote** prepares a follow-up on a completed answer; only sending the question shares that turn and the selected text. **Analyze Error with Beacon** immediately requests analysis of the identified BeCoder GCC error and the full current file, including unsaved edits. It never reads related files or edits or runs code.
+**Ask Beacon** adds an editor or Notebook cell selection to the main draft without sending it. **Ask about Quote** opens a new temporary tab. Web pages, PDFs, Markdown previews and rendered Notebook cells and outputs contribute only the selected text. An OJ Connect statement adds the displayed statement body. A completed answer adds its own question and answer. Auxiliary results include only the relevant translation pair, current word card, analysis result or completed exchange, not earlier references. **Analyze Error with Beacon** immediately requests analysis of the identified BeCoder GCC error and the full current file, including unsaved edits. It never reads related files or edits or runs code.
 
-**Translate Selection** handles OJ Connect statement text, loaded PDF text, completed answers and a limited set of English cppreference algorithm and container articles. Browser actions require a matching title and address and no subframes; general web pages are not supported yet. Chinese translates into English; other languages translate into Simplified Chinese. For a single English word, Beacon checks for an offline entry without contacting a translation service or model. Development builds include 521 headwords, 518 with competitive programming meanings. Selecting `increasing` shows the adjective first, with the option to switch to the verb `increase`. Beacon distinguishes a missing entry from an unavailable dictionary. Only **Use regular translation** sends the original selection to the configured translation service.
+**Translate Selection** works on all these editing and reading selections and starts immediately in a new tab. Browser actions exclude editable fields, subframe selections and recognized sign-in, verification, submission and judging pages. Chinese translates into English; other languages translate into Simplified Chinese. For a single English word, Beacon checks for an offline entry without contacting a translation service or model. Development builds include 521 headwords, 518 with competitive programming meanings. Selecting `increasing` shows the adjective first, with the option to switch to the verb `increase`. A miss automatically sends the original selection to the configured translation service. If the dictionary is unavailable, choose **Use regular translation** to send it.
 
 **Offline word cards** support switching between recorded headwords. Every entry has general meanings grouped by part of speech, preceded by competitive programming meanings when available. Cards show documented UK and US IPA, forms, examples and sources, without audio. Switching preserves the draft. Follow-ups and retries use the card selected when the question was sent.
 

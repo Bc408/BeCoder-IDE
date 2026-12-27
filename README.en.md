@@ -109,11 +109,13 @@ Each code cell is an independent program; variables and declarations are not sha
 
 Click **Beacon** at the top right of the editor, configure a model service in its separate settings page and choose a chat model. Beacon requires an available model connection of your own. Local programming, sample testing and Notebook do not depend on an AI service.
 
-Select text in an OJ Connect statement, a loaded PDF page or a completed Beacon answer and choose **Translate Selection**. In development builds, a single English word opens the [offline dictionary](docs/beacon/offline-dictionary.md). Competitive programming meanings appear first when available, followed by general meanings grouped by part of speech. If the word is missing or the dictionary is unavailable, the selection is sent only if you choose regular translation.
+In the editor or a Notebook cell, choose **Ask Beacon** to add selected text to the main draft without sending it. When reading a web page in the built-in browser, PDF, OJ Connect statement, Markdown preview, rendered Notebook cell or output, completed Beacon answer or auxiliary result, choose **Ask about Quote** to open a new tab and write your question.
 
-A completed answer also offers **Ask about Quote**. On a uniquely identified BeCoder GCC error, **Analyze Error with Beacon** sends the diagnostic and the full current editor contents to the chat model. Translation, follow-ups and error analysis share a floating panel inside the workbench, separate from your main chat history. Minimizing keeps tasks running. Closing the panel closes all tabs and cancels their requests.
+**Translate Selection** is available in both editing and reading views. In development builds, a single English word opens the [offline dictionary](docs/beacon/offline-dictionary.md). Competitive programming meanings appear first when available, followed by general meanings grouped by part of speech. If no entry matches, Beacon automatically sends the original selection to the configured translation service. If the dictionary is unavailable, choose **Use regular translation** to send it.
 
-Ask about your current problem, visible source or notes. You can also add a selection to the draft, inspect it and then send. For example:
+On a uniquely identified BeCoder GCC error, **Analyze Error with Beacon** sends the diagnostic and the full current editor contents to the chat model. Translation, follow-ups and error analysis share a floating panel inside the workbench, separate from your main chat history. Minimizing keeps tasks running. Closing the panel closes all tabs and cancels their requests.
+
+Ask about your current problem, visible source or notes. You can also add an editor selection to the draft, inspect it and then send. For example:
 
 > I have implemented this approach, but one test case gives an unexpected result. Please help me check the boundary conditions first. Give me hints rather than the complete code for now.
 

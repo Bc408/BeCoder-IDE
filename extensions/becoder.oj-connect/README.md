@@ -101,9 +101,9 @@ Samples, limits, copy controls and compiler hints follow the displayed statement
 
 ## 题面翻译 / Statement translation
 
-只想看一小段时，选中独立题面的正文，右键选择 **划词翻译**。辅助窗口只处理选区，不改语种或整题缓存。单个英文单词在词典不可用时需手动选择普通翻译。题面没有新增“询问 Beacon”入口。
+只想看一小段时，选中独立题面的正文，右键选择 **划词翻译**。辅助窗口只处理选区，不改语种或整题缓存。单个英文词先在本地查找，未收录时自动使用当前翻译服务；只有词典不可用时才需手动选择普通翻译。选择 **引用追问** 则会新开一个临时标签，发送问题时附上选区和当前显示语种的题面正文。
 
-For a passage, select statement text and choose **Translate Selection**. The auxiliary window does not change the statement language or cache. When the dictionary is unavailable, choose regular translation manually for a single English word. The statement panel does not add an Ask Beacon action.
+For a passage, select statement text and choose **Translate Selection**. The auxiliary window does not change the statement language or cache. When the dictionary is unavailable, choose regular translation manually for a single English word. Choose **Ask about Quote** to open a new tab. Sending your question includes the selection and the statement body in the language on screen.
 
 题面语言栏常驻 `zh-CN`／`en`。各语言按原文、译文和未翻译状态固定使用 `zh-CN`、`zh-CN(译文)`、`zh-CN(未翻译)`、`en`、`en(translated)`、`en(not translated yet)`，不随正文或应用语言改写，也不是同时显示全部六项。用户选择缺失语种后使用“Beacon 设置 → 翻译”独立配置的服务翻译，可取消；完整校验并写入应用缓存后才切换，失败／取消保留原题面，公式、代码和样例保持原样。缓存默认保存 30 题，同题双语合并。缓存跨工作区共用，未选择 Beacon 工作区时也可用。获取题目仍重新读取站点，原文变化使旧译文失效。单纯 `fetchProblem` 读缓存或联网均不更新该缓存。
 

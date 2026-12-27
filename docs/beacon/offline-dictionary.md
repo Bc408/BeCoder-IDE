@@ -2,7 +2,7 @@
 
 [Beacon 文档](README.md) · [署名与许可](review/offline-dictionary-attribution.md) · [来源与批次记录](review/offline-dictionary-sources.md) · [开发指南](../development.md)
 
-单个英文词在 Beacon 扩展宿主中离线查找，不请求模型或翻译服务。通用义必备；竞赛义有则置顶，无则省略。未收录和资源不可用分别提示，只有用户主动选择普通翻译才发送原选词。这个流程独立于整题翻译和聊天历史。
+Beacon 扩展宿主先在本地查找单个英文词。命中时不请求模型或翻译服务。通用义必备；竞赛义有则置顶，无则省略。未命中时自动将原选词交给当前划词翻译服务；词典不可用时才需手动选择“使用普通翻译”。这个流程独立于整题翻译和聊天历史。
 
 ## 维护一张词卡
 
@@ -19,7 +19,9 @@
 
 待复核材料只留在审计记录中，不进入正式来源表，即使开发构建也不例外。根据可核对的依据补署名，或移除受影响的字段及其失效引用后再编制。台账不随应用分发，运行时和构建时均不联网取证。
 
-### 入库与分发分别记录
+### 入库、源码公开与发行分别记录
+
+本批次可随 `BeCoder_Perf` 公开词库源码及来源、署名和许可材料，详见[发行规则](../distribution.md)。该确认不是安装包或独立词库的分发批准，不写入 `distributionApproval`。
 
 - `review.json` 的 `decision` 只说明入库结果。当前 `D9.2-r3` 的 `distribution` 是 `development-only`，不得包含 `distributionApproval`。`RELEASE_VERSION` 非空时不允许编制该批次。
 - 只有负责人明确批准该快照对外分发后，才将 `distribution` 设为 `approved`，并单独记录 `distributionApproval`：`authorization` 为 `project-owner`，`decision` 为 `approved-for-distribution`，`date` 为不早于入库日的批准日期，`version`、`contentSha256`、`licensesSha256` 必须逐项匹配。改动内容或许可后须重新核对并批准，不能沿用旧批准。摘要用来识别快照，不是签名或授权证明。

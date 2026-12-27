@@ -263,9 +263,9 @@ suite('Beacon auxiliary window', () => {
 		const panel = f.panel();
 		const bounds = () => [panel.style.left, panel.style.top, panel.style.width, panel.style.height].map(x => parseFloat(x));
 		const drag = (phase: string, dx: number, dy: number) => f.messages.fire({ message: { type: 'drag', instance: 'first', phase, dx, dy } });
-		assert.deepStrictEqual(bounds(), [300, 183, 600, 504]);
+		assert.deepStrictEqual(bounds(), [300, 185, 600, 500]);
 		drag('start', 5000, -5000); drag('move', NaN, 1);
-		assert.deepStrictEqual(bounds(), [600, 35, 600, 504]);
+		assert.deepStrictEqual(bounds(), [600, 35, 600, 500]);
 		drag('end', 0, 0);
 		const grips = panel.querySelectorAll<HTMLElement>('.beacon-resize');
 		assert.strictEqual(grips.length, 8);
@@ -275,7 +275,7 @@ suite('Beacon auxiliary window', () => {
 			grip.dispatchEvent(new PointerEvent('pointerdown', options));
 			assert.ok(capture.calledOnceWith(2));
 			grip.dispatchEvent(new PointerEvent('pointermove', { ...options, clientX: 10, clientY: 10 }));
-			assert.notDeepStrictEqual(bounds(), [300, 183, 600, 504]);
+			assert.notDeepStrictEqual(bounds(), [300, 185, 600, 500]);
 			grip.dispatchEvent(new PointerEvent('pointermove', options));
 			grip.dispatchEvent(new PointerEvent('lostpointercapture', options));
 			capture.restore();
@@ -285,7 +285,7 @@ suite('Beacon auxiliary window', () => {
 		assert.deepStrictEqual(f.posted.at(-1), { type: 'windowState', instance: 'first', maximized: true });
 		drag('start', 200, 200);
 		f.control('toggleMaximize');
-		assert.deepStrictEqual(bounds(), [300, 183, 600, 504]);
+		assert.deepStrictEqual(bounds(), [300, 185, 600, 500]);
 		Object.assign(f.area, { width: 260, height: 210 }); f.layout.fire();
 		assert.deepStrictEqual(bounds(), [0, 35, 260, 210]);
 	});

@@ -30,7 +30,7 @@ export class BeaconAuxiliaryPanel extends Disposable {
 	constructor(private readonly layout: PanelLayout) {
 		super();
 		const { width, height } = layout.area();
-		const size = { width: 600, height: 504 };
+		const size = { width: 600, height: 500 };
 		this.normal = { left: Math.round((width - size.width) / 2), top: Math.round((height - size.height) / 2), ...size };
 		this.node.style.visibility = 'hidden';
 		this.node.inert = true;

@@ -52,12 +52,19 @@ export interface AuxSelection {
 	part: 'source' | 'card' | number;
 	text: string;
 }
+export interface QuoteBlock {
+	readonly kind: 'heading' | 'code';
+	readonly start: number;
+	readonly end: number;
+}
+
 export interface AuxTabView {
 	generation: number;
 	id: string;
 	title: string;
 	kind: 'diagnostic' | 'quote' | 'translation' | 'word';
 	source: string;
+	blocks?: readonly QuoteBlock[];
 	messages: { role: 'user' | 'assistant'; text: string; headword?: string; turnIndex?: number }[];
 	draft: string;
 	draftRevision: number;

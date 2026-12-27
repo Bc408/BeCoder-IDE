@@ -11,7 +11,7 @@
  *
  * It forwards workbench keybindings while leaving native editing shortcuts to
  * the page, and exposes selected text inside Electron's isolated world for the
- * browser find widget. Only the replacement for the native prompt is page-facing.
+ * browser find widget, selected quotes and scrolling behind the workbench panel. Only the replacement for the native prompt is page-facing.
  */
 function init() {
 	const { contextBridge, ipcRenderer } = require('electron');
@@ -139,7 +139,97 @@ function init() {
 		}
 	});
 
+	// Only the isolated browser world can request a quote. Recover structure from the
+	// selected range, never from page HTML, and check it against Chromium's visible text.
+	function getQuote() {
+		const selection = window.getSelection();
+		if (!selection || selection.rangeCount !== 1 || selection.isCollapsed) { return; }
+		const plain = selection.toString();
+		if (!plain.trim() || plain.length > 131072) { return; }
+		const range = selection.getRangeAt(0);
+		const common = range.commonAncestorContainer;
+		const parent = common instanceof Element ? common : common.parentElement;
+		const formula = 'mjx-container, .katex';
+		const root = parent?.closest(`${formula}, pre, h1, h2, h3, h4, h5, h6`) ?? parent;
+		if (!root || root.closest('input, textarea, select, [contenteditable]')) { return; }
+		const blocks: { kind: 'heading' | 'code'; start: number; end: number }[] = [];
+		let text = '', visible = '', separator = '', nodes = 0, hasMath = false;
+		const separate = () => {
+			if (!text || !separator) { return; }
+			// Do not trim the end of a recorded code block or move its offsets.
+			if (blocks.at(-1)?.end !== text.length) { text = text.trimEnd(); }
+			if (!text.endsWith(separator)) { text += text.endsWith('\n') ? separator.slice(1) : separator; }
+		};
+		const append = (value: string, rendered = value) => {
+			if (separator && !value.trim()) { return; }
+			separate();
+			text += separator ? value.trimStart() : value;
+			separator = '';
+			visible += rendered;
+		};
+		const visit = (node: Node, code: boolean): boolean => {
+			if (text.length > 262144) { return false; }
+			if (node instanceof Text) {
+				const data = node.data.slice(node === range.startContainer ? range.startOffset : 0, node === range.endContainer ? range.endOffset : undefined);
+				append(code ? data : data.replace(/[\t\r\n ]+/g, ' '));
+				return true;
+			}
+			if (!(node instanceof Element) || node.matches('script, style, template, input, textarea, select, [contenteditable], [hidden]')) { return true; }
+			const style = getComputedStyle(node);
+			if (style.display === 'none' || style.visibility !== 'visible' || style.userSelect === 'none') { return true; }
+			if (!code && node.matches(formula)) {
+				const math = node.querySelector<HTMLElement>(':scope > mjx-math');
+				const tex = (math?.getAttribute('data-latex') ?? node.querySelector('.katex-mathml annotation[encoding="application/x-tex"]')?.textContent)?.trim();
+				const rendered = (math ?? node as HTMLElement).innerText;
+				if (!tex || tex.length > 8192 || !rendered?.trim() || /\\[\])]/.test(tex)) { return false; }
+				const display = node.getAttribute('display') === 'true' || node.parentElement?.classList.contains('katex-display');
+				if (display) { separator = '\n\n'; }
+				append(display ? `\\[${tex}\\]` : `\\(${tex}\\)`, rendered);
+				if (display) { separator = '\n\n'; }
+				hasMath = true;
+				return true;
+			}
+			if (node.matches('br')) { append('\n'); return true; }
+			const kind = node.matches('pre') ? 'code' : node.matches('h1,h2,h3,h4,h5,h6') ? 'heading' : undefined;
+			const boundary = kind || node.matches('p, blockquote') ? '\n\n' : !code && node.matches('div,li,tr,section') ? '\n' : '';
+			if (boundary.length > separator.length) { separator = boundary; }
+			if (kind) {
+				separate();
+				separator = '';
+			}
+			const start = text.length;
+			for (const child of node.childNodes) {
+				if (++nodes > 20000 || (range.intersectsNode(child) && !visit(child, code || kind === 'code'))) { return false; }
+			}
+			if (kind && text.length > start) {
+				if ((blocks.at(-1)?.end ?? 0) > start) { return false; }
+				blocks.push({ kind, start, end: text.length });
+			}
+			if (boundary.length > separator.length) { separator = boundary; }
+			return true;
+		};
+		const compact = (value: string) => value.replace(/[\s\u200b]/g, '');
+		if (!visit(root, false) || text.length > 262144 || (!hasMath && !blocks.length) || compact(visible) !== compact(plain)) { return; }
+		return { plain, text, blocks };
+	}
+
 	const isolatedHelpers = {
+		getQuote,
+		scrollAt(x: number, y: number, dx: number, dy: number): boolean {
+			// Wheel coordinates are relative to the viewport, independent of workbench zoom.
+			for (let node = document.elementFromPoint(x * innerWidth, y * innerHeight); node; node = node.parentElement) {
+				const style = getComputedStyle(node);
+				const root = node === document.scrollingElement;
+				const left = root || /auto|scroll/.test(style.overflowX) ? dx : 0;
+				const top = root || /auto|scroll/.test(style.overflowY) ? dy : 0;
+				if (!left && !top) { continue; }
+				const { scrollLeft, scrollTop } = node;
+				node.scrollBy({ left, top, behavior: 'instant' });
+				if (scrollLeft !== node.scrollLeft || scrollTop !== node.scrollTop) { return true; }
+				if (root || (top && style.overscrollBehaviorY !== 'auto') || (left && style.overscrollBehaviorX !== 'auto')) { break; }
+			}
+			return false;
+		},
 		getSelectedText(): string {
 			try {
 				return window.getSelection()?.toString() ?? '';

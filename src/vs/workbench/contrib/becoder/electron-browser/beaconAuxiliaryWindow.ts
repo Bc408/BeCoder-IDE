@@ -118,6 +118,7 @@ export class BeaconAuxiliaryWindow extends Disposable {
 	private readonly closing = this._register(new MutableDisposable<Binding>());
 	private sequence = 0;
 	private currentIntent = 0;
+	private restoreIntent = 0;
 	private readonly issued = new Map<number, string | undefined>();
 
 	constructor(private readonly host: Host) {
@@ -129,11 +130,16 @@ export class BeaconAuxiliaryWindow extends Disposable {
 		if (this.issued.size >= 256) { this.issued.delete(this.issued.keys().next().value!); }
 		const token = ++this.sequence;
 		this.currentIntent = token;
+		this.restoreIntent = this.binding?.icon.value ? token : 0;
 		this.issued.set(token, captureId);
 		return token;
 	}
 
-	invalidateIntent(): void { this.currentIntent = 0; }
+	invalidateIntent(): void { this.currentIntent = this.restoreIntent = 0; }
+
+	// Focus can move to a native browser or back from its menu during dispatch.
+	// Revoking keyboard focus must not strand a new task in the minimized panel.
+	invalidateFocus(): void { this.currentIntent = 0; }
 
 	async handle(input: unknown): Promise<number | void> {
 		if (this._store.isDisposed || !record(input)) { throw new Error('beacon-auxiliary-invalid'); }
@@ -153,7 +159,7 @@ export class BeaconAuxiliaryWindow extends Disposable {
 			// A diagnostic can still be in workbench access checks when close revokes its ticket.
 			// Reject it before the extension chooses a runtime. Loss of focus alone keeps the ticket.
 			if (natural(intent) && intent > 0 && !this.issued.has(intent)) { throw new Error('beacon-auxiliary-intent'); }
-			return intent === this.currentIntent ? this.currentIntent : 0;
+			return intent === this.currentIntent || intent === this.restoreIntent ? intent : 0;
 		}
 		if (!identifier(instance)) { throw new Error('beacon-auxiliary-instance'); }
 		switch (type) {
@@ -373,7 +379,8 @@ export class BeaconAuxiliaryWindow extends Disposable {
 		await ready;
 		if (!binding || this.binding !== binding || !binding.panel || binding.intent !== intent) { return; }
 		const activate = intent === this.currentIntent && this.host.hasFocus();
-		if (!activate && binding.presented) { return; }
+		if (!activate && binding.presented && intent !== this.restoreIntent) { return; }
+		this.restoreIntent = 0;
 		binding.presented = true;
 		this.show(binding);
 		if (activate) {

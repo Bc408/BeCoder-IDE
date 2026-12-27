@@ -3,10 +3,11 @@
  *  Licensed under the GPL-3.0-or-later license. See LICENSE in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { raceTimeout } from '../../../base/common/async.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../base/common/uuid.js';
-import type { BrowserSelectionMenuAction, IBrowserSelectionMenu, IBrowserSelectionOwner, IBrowserSelectionRequest } from '../common/browserView.js';
+import { browserViewIsolatedWorldId, type BrowserSelectionMenuAction, type IBrowserQuoteBlock, type IBrowserSelectionMenu, type IBrowserSelectionOwner, type IBrowserSelectionRequest } from '../common/browserView.js';
 import type { BrowserView } from './browserView.js';
 
 interface IBinding {
@@ -20,9 +21,21 @@ interface IBinding {
 	cancelMenu?: () => void;
 }
 
+async function readQuote(view: BrowserView, original: string): Promise<{ text: string; blocks?: readonly IBrowserQuoteBlock[] }> {
+	try {
+		const result = await raceTimeout(view.webContents.executeJavaScriptInIsolatedWorld(browserViewIsolatedWorldId, [{ code: 'window.browserViewAPI?.getQuote?.()' }]), 500);
+		if (typeof result?.plain === 'string' && result.plain.replace(/\r\n/g, '\n') === original.replace(/\r\n/g, '\n')
+			&& typeof result.text === 'string' && result.text.trim() && Array.isArray(result.blocks)) {
+			return { text: result.text, blocks: result.blocks };
+		}
+	} catch { /* A missing or retired preload leaves the native selection intact. */ }
+	return { text: original };
+}
+
 interface ISelection {
 	readonly binding: IBinding;
 	readonly current: () => boolean;
+	quote?: Promise<{ text: string; blocks?: readonly IBrowserQuoteBlock[] }>;
 	text: string | undefined;
 }
 
@@ -158,7 +171,7 @@ export class BrowserSelections extends Disposable {
 			cancel();
 			if (!selected || !current()) { return; }
 			const id = generateUuid();
-			this.pending.set(id, { binding, current, text: selected });
+			this.pending.set(id, { binding, current, text: selected, quote: action === 'quote' ? readQuote(view, selected) : undefined });
 			binding.requests.fire({ windowId, viewId: view.id, action, id });
 		};
 		return {
@@ -178,16 +191,19 @@ export class BrowserSelections extends Disposable {
 		};
 	}
 
-	take(windowId: number, id: string) {
+	async take(windowId: number, id: string) {
 		const selection = this.pending.get(id);
 		if (!selection || selection.binding.windowId !== windowId || selection.text === undefined) { return undefined; }
 		if (!selection.current()) {
 			this.pending.delete(id);
 			return undefined;
 		}
-		const { text, binding } = selection;
+		const { text, binding, quote } = selection;
 		selection.text = undefined; // Keep only invalidation until draft/translation acceptance.
-		return { text, viewId: binding.view.id, revision: binding.revision };
+		selection.quote = undefined;
+		const material = quote ? await quote : { text };
+		if (this.pending.get(id) !== selection || !selection.current()) { return undefined; }
+		return { ...material, viewId: binding.view.id, revision: binding.revision };
 	}
 
 	release(windowId: number, id: string): void {

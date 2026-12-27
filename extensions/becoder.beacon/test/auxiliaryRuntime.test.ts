@@ -135,6 +135,20 @@ test('a blocked retry preserves previous output and a stale stop cannot abort a 
 	f.runtime.dispose();
 });
 
+test('web quote uses immutable preview offsets and sends only the selected semantic text', async () => {
+	const f = fixture();
+	const selection = 'Proof\n\n\\(a_i\\)';
+	const blocks = [{ kind: 'heading' as const, start: 0, end: 5 }];
+	const id = f.runtime.open({ kind: 'quote', selection, blocks }, 1);
+	blocks[0].end = 3;
+	assert.equal(f.tab(id).blocks?.[0].end, 5);
+	assert.equal(f.calls.length, 0);
+	f.send(id, 'why'); await tick();
+	const [message] = JSON.parse(f.calls[0]);
+	assert.deepEqual(JSON.parse(message.text.split('\n')[1]), { selection });
+	f.runtime.dispose();
+});
+
 test('quoted secrets are redacted before material is serialized', async () => {
 	const f = fixture();
 	const id = f.runtime.open({ ...quote, answer: 'const password = "quoted_marker";\nvisible' }, 1);

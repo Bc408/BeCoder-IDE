@@ -461,6 +461,26 @@ suite('Beacon auxiliary window', () => {
 		});
 	}
 
+	test('an explicit new task restores a minimized panel even when the browser holds focus', async () => {
+		const f = fixture();
+		await f.open();
+		f.control('minimize');
+		f.blur();
+		const quote = f.host.issueIntent();
+		f.host.invalidateFocus();
+		assert.strictEqual(await f.host.handle({ type: 'current', intent: quote }), quote);
+		await f.host.handle({ type: 'open', instance: 'first', intent: quote });
+		assert.strictEqual(f.panel().inert, false);
+		assert.strictEqual(f.entries.size, 0);
+		await f.host.handle({ ...view, activeIntent: 2 });
+		assert.strictEqual(f.counts().focuses, 0);
+		f.control('minimize');
+		const intent = f.host.issueIntent();
+		f.host.invalidateIntent();
+		await f.host.handle({ type: 'open', instance: 'first', intent });
+		assert.strictEqual(f.panel().inert, true);
+	});
+
 	test('opening from minimized waits for the new tab and later input revokes that focus', async () => {
 		const f = fixture();
 		await f.open();

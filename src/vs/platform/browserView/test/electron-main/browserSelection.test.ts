@@ -4,15 +4,17 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { Menu } from 'electron';
+import { BrowserWindow, Menu, nativeImage, WebContentsView } from 'electron';
 import { EventEmitter } from 'events';
 import * as sinon from 'sinon';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { FileAccess } from '../../../../base/common/network.js';
 import { ChannelClient, ChannelServer, ProxyChannel } from '../../../../base/parts/ipc/common/ipc.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import type { IBrowserSelectionRequest, IBrowserViewService } from '../../common/browserView.js';
+import { BrowserView } from '../../electron-main/browserView.js';
 import { BrowserViewMainService } from '../../electron-main/browserViewMainService.js';
 
 suite('Browser selection native menu', () => {
@@ -58,6 +60,92 @@ suite('Browser selection native menu', () => {
 		};
 		return { state, frame, contents, view, win, service, requests, invalid, bind, open, paramsFor, visibility, dialog };
 	}
+
+	test('wheel scrolling updates the hidden page bitmap without exposing its native view', async function () {
+		this.timeout(8000);
+		const host = new BrowserWindow({ show: false, opacity: 0, skipTaskbar: true, focusable: false });
+		const view = new WebContentsView({ webPreferences: {
+			preload: FileAccess.asFileUri('vs/platform/browserView/electron-browser/preload-browserView.js').fsPath, sandbox: true, contextIsolation: true
+		} });
+		const contents = view.webContents;
+		try {
+			host.contentView.addChildView(view);
+			host.showInactive();
+			view.setBounds({ x: 0, y: 0, width: 320, height: 200 });
+			await contents.loadURL('data:text/html,' + encodeURIComponent('<!doctype html><body style="margin:0;background:blue"><div style="height:100vh;background:red"></div><div style="height:150vh"></div>'));
+			await contents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+			const first = await contents.capturePage();
+			assert.ok(first.toBitmap()[2] > 200, 'first screen is red');
+			view.setVisible(false);
+			const throttled = contents.getBackgroundThrottling();
+			const owner = { webContents: contents, hasSuccessfulDocument: true, dialogs: {} } as unknown as BrowserView;
+			const scroll = (dy: number) => BrowserView.prototype.scrollBehindPanel.call(owner, contents.getURL(), 0.5, 0.5, 0, dy);
+			for (let i = 0; i < 8; i++) {
+				const frame = await scroll(220);
+				assert.ok(frame);
+				assert.ok(await contents.executeJavaScript('scrollY >= innerHeight'));
+				assert.ok(nativeImage.createFromBuffer(Buffer.from(frame.buffer)).toBitmap()[0] > 200, 'second screen is blue');
+				assert.strictEqual(view.getVisible(), false);
+				const back = await scroll(-220);
+				assert.ok(back && nativeImage.createFromBuffer(Buffer.from(back.buffer)).toBitmap()[2] > 200, 'scroll back to red');
+			}
+			assert.strictEqual(await scroll(-220), undefined);
+			await contents.executeJavaScript(`document.body.innerHTML = '<div id="box" style="height:100vh;overflow:auto"><div style="height:300vh"></div></div><div style="height:150vh"></div>'`);
+			await scroll(80);
+			assert.deepStrictEqual(await contents.executeJavaScript('[document.getElementById("box").scrollTop, scrollY]'), [80, 0]);
+			assert.strictEqual(contents.getBackgroundThrottling(), throttled);
+			assert.strictEqual(view.getVisible(), false);
+		} finally {
+			contents.close();
+			host.destroy();
+		}
+	});
+
+	test('an isolated quote keeps heading, inline and display math, literal code and selection boundaries', async () => {
+		const window = new BrowserWindow({ show: false, webPreferences: {
+			preload: FileAccess.asFileUri('vs/platform/browserView/electron-browser/preload-browserView.js').fsPath, sandbox: true, contextIsolation: true
+		} });
+		try {
+			const html = String.raw`<p>outside</p><article><h2>Proof</h2><p>For <mjx-container><mjx-math aria-hidden="true" data-latex="a_i">ai</mjx-math><mjx-assistive-mml style="user-select:none">duplicate</mjx-assistive-mml></mjx-container> and <span class="katex"><span class="katex-mathml" style="display:none"><annotation encoding="application/x-tex">b_j</annotation></span><span class="katex-html">bj</span></span>.</p><mjx-container display="true"><mjx-math data-latex="\sum_{i=1}^k a_i">sum</mjx-math></mjx-container><pre>  a\(x\)
+  b
+</pre><p>After</p><span hidden>secret</span></article><p>outside</p>`;
+			await window.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+			const read = (selector: string) => window.webContents.executeJavaScriptInIsolatedWorld(999, [{ code: `(() => {
+				getSelection().selectAllChildren(document.querySelector('${selector}'));
+				return window.browserViewAPI.getQuote?.() ?? { text: getSelection().toString() };
+			})()` }]);
+			const quote = await read('article');
+			assert.strictEqual(quote.text, 'Proof\n\nFor \\(a_i\\) and \\(b_j\\).\n\n\\[\\sum_{i=1}^k a_i\\]\n\n  a\\(x\\)\n  b\n\nAfter');
+			assert.deepStrictEqual(quote.blocks.map((b: { kind: string; start: number; end: number }) => [b.kind, quote.text.slice(b.start, b.end)]), [['heading', 'Proof'], ['code', '  a\\(x\\)\n  b\n']]);
+			assert.strictEqual((await read('article p')).text, 'For \\(a_i\\) and \\(b_j\\).');
+			assert.strictEqual(await window.webContents.executeJavaScript('typeof window.browserViewAPI'), 'undefined');
+		} finally { window.destroy(); }
+	});
+
+	test('only quote reads matching source text and a delayed read cannot survive navigation', async () => {
+		const f = fixture(); f.bind();
+		const selectionText = 'Proof\r\nai';
+		const result = { plain: 'Proof\nai', text: 'Proof\n\n\\(a_i\\)', blocks: [{ kind: 'heading', start: 0, end: 5 }] };
+		const read = sinon.stub().resolves(result);
+		Object.assign(f.contents, { executeJavaScriptInIsolatedWorld: read });
+		const take = async (action: number, text = selectionText) => {
+			(await f.open({ selectionText: text })).items[action].click();
+			return f.service.takeBrowserSelection(41, f.requests.at(-1)!.id);
+		};
+		assert.strictEqual((await take(1))?.text, selectionText);
+		assert.ok(read.notCalled);
+		const quote = await take(0);
+		assert.deepStrictEqual([quote?.text, quote?.blocks], [result.text, result.blocks]);
+		assert.strictEqual((await take(0, 'different'))?.text, 'different');
+		const pending = Promise.withResolvers<typeof result>();
+		read.returns(pending.promise);
+		const delayed = await f.open({ selectionText });
+		delayed.items[0].click();
+		const stale = f.service.takeBrowserSelection(41, f.requests.at(-1)!.id);
+		f.contents.emit('did-start-navigation', { isMainFrame: true, url: f.frame.url });
+		pending.resolve(result);
+		assert.strictEqual(await stale, undefined);
+	});
 
 	test('only a bound visible editor can request actions; preserve native menus', async () => {
 		const f = fixture();

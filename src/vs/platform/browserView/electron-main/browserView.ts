@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { screen, WebContentsView, webContents } from 'electron';
-import { RunOnceScheduler } from '../../../base/common/async.js';
+import { raceTimeout, RunOnceScheduler } from '../../../base/common/async.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { Emitter, Event } from '../../../base/common/event.js';
@@ -896,6 +896,28 @@ export class BrowserView extends Disposable {
 	 */
 	canGoForward(): boolean {
 		return this._view.webContents.navigationHistory.canGoForward();
+	}
+
+	/** Scroll the actual document without raising its native surface above the workbench. */
+	async scrollBehindPanel(url: string, x: number, y: number, dx: number, dy: number): Promise<VSBuffer | undefined> {
+		const contents = this.webContents;
+		const current = () => this.hasSuccessfulDocument && !this._wantsVisibility && !this.dialogs.pendingDialog && !contents.isDestroyed() && contents.getURL() === url;
+		if (!current() || ![x, y, dx, dy].every(Number.isFinite) || x < 0 || x > 1 || y < 0 || y > 1) { return; }
+		const zoom = contents.getZoomFactor();
+		const args = [x, y, dx / zoom, dy / zoom].join(',');
+		// A hidden view can return its pre-scroll bitmap. Let the compositor submit the
+		// next frame without ever raising the native view over the workbench.
+		const throttled = contents.getBackgroundThrottling();
+		try {
+			if (throttled) { contents.setBackgroundThrottling(false); }
+			const code = `window.browserViewAPI?.scrollAt?.(${args}) && new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`;
+			const moved = await raceTimeout(contents.executeJavaScriptInIsolatedWorld(browserViewIsolatedWorldId, [{ code }]), 500);
+			if (!moved || !current()) { return; }
+			const image = await contents.capturePage(undefined, { stayHidden: true });
+			return current() && !image.isEmpty() ? VSBuffer.wrap(image.toJPEG(80)) : undefined;
+		} finally {
+			if (throttled && !contents.isDestroyed()) { contents.setBackgroundThrottling(true); }
+		}
 	}
 
 	/**

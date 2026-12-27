@@ -241,12 +241,16 @@ suite('WebContentsViewHost', () => {
 	});
 
 	for (const [overlayClasses, paused] of [
+		[['beacon-auxiliary-panel'], false],
 		[['monaco-menu-container'], false],
 		[['monaco-dialog-modal-block'], false],
 		[['monaco-menu-container', 'notification-toast-container'], true],
 	] as const) {
 		test(`F3a 分离网页遮挡与变暗: hides the page under ${overlayClasses.join(' and ')} ${paused ? 'and shows' : 'without showing'} that it is paused`, async () => {
 			const calls: boolean[] = [];
+			const scrolls: number[] = [];
+			const frame = new DeferredPromise<VSBuffer>();
+			const nextFrame = new DeferredPromise<VSBuffer>();
 			let visible = false;
 			const model = upcastPartial<IBrowserViewModel>({
 				url: 'https://example.test',
@@ -264,6 +268,7 @@ suite('WebContentsViewHost', () => {
 					calls.push(value);
 					visible = value;
 				},
+				scrollBehindPanel: (_x, _y, _dx, dy) => { scrolls.push(dy); return scrolls.length === 1 ? frame.p : nextFrame.p; },
 				captureScreenshot: () => new Promise<VSBuffer>(() => { }),
 			});
 			const host = createHost();
@@ -277,6 +282,10 @@ suite('WebContentsViewHost', () => {
 					: 'position: fixed; left: 60px; top: 60px; width: 40px; height: 40px; z-index: 10001;';
 				return overlay;
 			});
+			host.pauseElement.style.cssText = 'position:absolute;inset:0';
+			container.append(host.pauseElement);
+			const beacon = overlayClasses[0] === 'beacon-auxiliary-panel';
+			if (beacon) { overlays[0].style.width = '40px'; }
 			mainWindow.document.body.appendChild(container);
 			store.add(toDisposable(() => { container.remove(); overlays.forEach(overlay => overlay.remove()); }));
 			host.onContainerCreated(container);
@@ -290,6 +299,23 @@ suite('WebContentsViewHost', () => {
 
 			assert.deepStrictEqual({ calls, paused: host.pauseElement.classList.contains('visible') }, { calls: [true, false], paused });
 			assert.strictEqual(host.pauseElement.classList.contains('occluded'), true);
+			const wheel = (ctrlKey = false) => host.pauseElement.dispatchEvent(new WheelEvent('wheel', { clientX: 70, clientY: 50, deltaY: 90, ctrlKey, cancelable: true }));
+			assert.strictEqual(wheel(true), true);
+			assert.strictEqual(wheel(), !beacon);
+			await new Promise(resolve => mainWindow.requestAnimationFrame(resolve));
+			assert.deepStrictEqual(scrolls, beacon ? [90] : []);
+			if (beacon) {
+				wheel(); wheel();
+				await frame.complete(VSBuffer.fromString('current'));
+				await new Promise(resolve => mainWindow.requestAnimationFrame(resolve));
+				assert.deepStrictEqual(scrolls, [90, 180]);
+				const current = host.screenshotElement.style.backgroundImage;
+				assert.ok(current);
+				overlays[0].remove(); host.layout();
+				await nextFrame.complete(VSBuffer.fromString('stale'));
+				await new Promise(resolve => mainWindow.requestAnimationFrame(resolve));
+				assert.strictEqual(host.screenshotElement.style.backgroundImage, current);
+			}
 			if (overlays.length > 1) {
 				overlays[1].remove();
 				host.layout();

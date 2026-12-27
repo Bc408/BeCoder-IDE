@@ -164,7 +164,7 @@ export class BeaconBrowserSelection extends Disposable {
 		entry.claimed = true;
 		const result = await this.browsers.takeBrowserSelection(this.windowId, id);
 		if (!result || result.viewId !== entry.request.viewId || !Number.isSafeInteger(result.revision) || this.pending.get(id) !== entry || !entry.current()) { return undefined; }
-		return { text: result.text, action: entry.request.action, intent: entry.intent };
+		return { text: result.text, ...(result.blocks?.length && { blocks: result.blocks }), action: entry.request.action, intent: entry.intent };
 	}
 
 	private invalidate(id: string): void {

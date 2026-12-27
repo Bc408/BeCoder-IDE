@@ -11,6 +11,7 @@ import { CodeWindow } from '../../../../base/browser/window.js';
 
 export enum BrowserOverlayType {
 	Menu = 'menu',
+	Beacon = 'beacon',
 	QuickInput = 'quickInput',
 	Hover = 'hover',
 	Dialog = 'dialog',
@@ -23,7 +24,7 @@ const OVERLAY_DEFINITIONS: ReadonlyArray<{ className: string; type: BrowserOverl
 	{ className: 'action-list-submenu-panel', type: BrowserOverlayType.Menu },
 	{ className: 'quick-input-widget', type: BrowserOverlayType.QuickInput },
 	{ className: 'monaco-hover', type: BrowserOverlayType.Hover },
-	{ className: 'beacon-auxiliary-panel', type: BrowserOverlayType.Unknown },
+	{ className: 'beacon-auxiliary-panel', type: BrowserOverlayType.Beacon },
 	{ className: 'editor-widget', type: BrowserOverlayType.Hover },
 	{ className: 'suggest-details-container', type: BrowserOverlayType.Hover },
 	{ className: 'monaco-dialog-modal-block', type: BrowserOverlayType.Dialog },

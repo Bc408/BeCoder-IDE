@@ -7,7 +7,13 @@
 .aux-reading { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 20px 23px 8px; user-select: text; overflow-wrap: anywhere; font-size: 14px; line-height: 1.76; }
 .aux-content { max-width: 740px; margin-inline: auto; }
 .aux-label { display: flex; align-items: center; gap: 8px; margin-bottom: 11px; color: var(--vscode-descriptionForeground); font-size: 13px; }
-.aux-quote { margin: 12px 0 21px; padding: 1px 0 1px 14px; border-left: 3px solid var(--aux-accent); white-space: pre-wrap; font-size: 15px; line-height: 1.86; }
+.aux-quote { margin: 12px 0 21px; padding: 1px 0 1px 14px; border-left: 3px solid var(--aux-accent); background: transparent; font-size: 15px; line-height: 1.7; }
+.aux-quote > * { display: block; margin: 0; }
+.aux-quote > * + * { margin-top: .75em; }
+.aux-quote > h3 { font-size: 1.16em; line-height: 1.4; font-weight: 600; }
+.aux-quote > pre { overflow-x: auto; padding: 10px 12px; border-radius: 6px; background: var(--vscode-textCodeBlock-background); white-space: pre; }
+.aux-quote .katex-display { margin: .4em 0; }
+.aux-quote .katex-display > .katex { width: max-content; min-width: 100%; white-space: nowrap; }
 .aux-composer.composer { flex: none; width: calc(100% - 26px); max-width: 762px; min-height: 0; margin: 9px auto 13px; padding: 11px 12px 9px 14px; border-radius: 21px; }
 .aux-composer.composer textarea { min-height: 36px; max-height: min(94px, 30vh); font-size: 14px; padding: 0 1px; scrollbar-gutter: stable; }
 .aux-composer textarea::placeholder { color: var(--vscode-input-placeholderForeground, var(--vscode-descriptionForeground)); }

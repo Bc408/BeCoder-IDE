@@ -253,6 +253,7 @@ export class AuxiliaryRuntime {
 		if (detail.pending?.type === 'ask') { items.push({ role: 'user', text: detail.pending.text, headword: detail.pending.wordContext?.card.word }); }
 		if (detail.pending && task.output) { items.push({ role: 'assistant', text: task.output, headword: detail.pending.type === 'ask' ? detail.pending.wordContext?.card.word : undefined }); }
 		return { id: task.tabId, title, kind, source, messages: items, draft: task.draft, draftRevision: task.draftRevision,
+			...(task.material.kind === 'quote' && task.material.blocks && { blocks: task.material.blocks }),
 			...(detail.general && { general: { ...detail.general } }),
 			...(choice && { dictionary: choice.candidates[choice.index].card, wordChoice: {
 				index: choice.index, listRevision: choice.listRevision, selectionRevision: choice.selectionRevision,

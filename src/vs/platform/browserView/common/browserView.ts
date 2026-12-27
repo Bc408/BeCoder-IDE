@@ -376,6 +376,12 @@ export interface IBrowserDeviceProfile {
  */
 export const browserViewIsolatedWorldId = 999;
 
+export interface IBrowserQuoteBlock {
+	readonly kind: 'heading' | 'code';
+	readonly start: number;
+	readonly end: number;
+}
+
 export interface IBrowserSelectionOwner {
 	readonly windowId: number;
 	readonly viewId: string;
@@ -400,7 +406,7 @@ export interface IBrowserViewService {
 	resolveBrowserSelectionMenu(owner: IBrowserSelectionOwner, id: string, action?: BrowserSelectionMenuAction): Promise<void>;
 	onDynamicDidRequestBrowserSelection(owner: IBrowserSelectionOwner): Event<IBrowserSelectionRequest>;
 	onDynamicDidInvalidateBrowserSelection(windowId: number): Event<{ windowId: number; id: string }>;
-	takeBrowserSelection(windowId: number, id: string): Promise<{ text: string; viewId: string; revision: number } | undefined>;
+	takeBrowserSelection(windowId: number, id: string): Promise<{ text: string; blocks?: readonly IBrowserQuoteBlock[]; viewId: string; revision: number } | undefined>;
 	releaseBrowserSelection(windowId: number, id: string): Promise<void>;
 
 	/**
@@ -503,6 +509,7 @@ export interface IBrowserViewService {
 	 * @param visible Whether the view should be visible
 	 */
 	setVisible(id: string, visible: boolean): Promise<void>;
+	scrollBehindPanel(id: string, url: string, x: number, y: number, dx: number, dy: number): Promise<VSBuffer | undefined>;
 
 	/**
 	 * Navigate the browser view to a URL

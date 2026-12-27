@@ -252,6 +252,7 @@ export interface IBrowserViewModel extends IDisposable {
 	goForward(): Promise<void>;
 	reload(hard?: boolean): Promise<void>;
 	toggleDevTools(): Promise<void>;
+	scrollBehindPanel(x: number, y: number, dx: number, dy: number): Promise<VSBuffer | undefined>;
 	captureScreenshot(options?: IBrowserViewCaptureScreenshotOptions): Promise<VSBuffer>;
 	focus(force?: boolean): Promise<void>;
 	findInPage(text: string, options?: IBrowserViewFindInPageOptions): Promise<void>;
@@ -553,6 +554,10 @@ export class BrowserViewModel extends Disposable implements IBrowserViewModel {
 
 	async toggleDevTools(): Promise<void> {
 		return this.browserViewService.toggleDevTools(this.id);
+	}
+
+	scrollBehindPanel(x: number, y: number, dx: number, dy: number): Promise<VSBuffer | undefined> {
+		return this.browserViewService.scrollBehindPanel(this.id, this.url, x, y, dx, dy);
 	}
 
 	async captureScreenshot(options?: IBrowserViewCaptureScreenshotOptions): Promise<VSBuffer> {

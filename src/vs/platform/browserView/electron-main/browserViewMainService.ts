@@ -330,6 +330,10 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		return this._getBrowserView(id).setVisible(visible);
 	}
 
+	async scrollBehindPanel(id: string, url: string, x: number, y: number, dx: number, dy: number) {
+		return this._getBrowserView(id).scrollBehindPanel(url, x, y, dx, dy);
+	}
+
 	async loadURL(id: string, url: string): Promise<void> {
 		return this._getBrowserView(id).loadURL(url);
 	}

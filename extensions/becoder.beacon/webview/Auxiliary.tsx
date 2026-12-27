@@ -177,21 +177,45 @@ function CopyButton({ text, label }: { text: string; label: string }) {
 }
 
 /** Selection prose is literal text, not Markdown (numbered lines are not lists). */
-function SelectionText({ text }: { text: string }) {
+function SelectionText({ text, quote = false }: { text: string; quote?: boolean }) {
 	const runs = [];
 	let offset = 0;
 	for (const match of text.matchAll(/\\\(([\s\S]*?)\\\)|\\\[([\s\S]*?)\\\]/g)) {
-		runs.push(text.slice(offset, match.index), <MathFormula key={match.index} expression={match[1] ?? match[2]} display={match[2] !== undefined} />);
+		const before = text.slice(offset, match.index);
+		const display = match[2] !== undefined;
+		runs.push(quote && display ? before.trimEnd() : before, <MathFormula key={match.index} expression={match[1] ?? match[2]} display={display} />);
 		offset = match.index + match[0].length;
+		if (quote && display) {
+			while (offset < text.length && /\s/.test(text[offset])) { offset++; }
+		}
 	}
 	return <span className="aux-selection">{runs}{text.slice(offset)}</span>;
+}
+
+// Web pages supply only offsets, never markup. Keep ordinary quotes literal and skip math in code.
+function QuoteText({ source, blocks }: AuxTabView) {
+	if (!blocks?.length) { return <SelectionText quote text={source} />; }
+	const parts: React.ReactNode[] = [];
+	const prose = (start: number, end: number) => {
+		const value = source.slice(start, end).trim();
+		if (value) { parts.push(<SelectionText quote key={start} text={value} />); }
+	};
+	let offset = 0;
+	for (const { start, end, kind } of blocks) {
+		prose(offset, start);
+		const value = source.slice(start, end);
+		parts.push(kind === 'heading' ? <h3 key={start}><SelectionText text={value} /></h3> : <pre key={start}><code>{value}</code></pre>);
+		offset = end;
+	}
+	prose(offset, source.length);
+	return parts;
 }
 
 function Material({ tab, onChoose, act }: ContentProps) {
 	switch (tab.kind) {
 		case 'quote': return <>
 			<div className="aux-label"><TaskIcon kind="quote" />{t('Quoted text', '引用内容')}</div>
-			<blockquote className="aux-quote" data-aux-part="source"><SelectionText text={tab.source} /></blockquote>
+			<blockquote className="aux-quote" data-aux-part="source"><QuoteText {...tab} /></blockquote>
 		</>;
 		case 'diagnostic': return <div className="aux-diagnostic">
 			<TaskIcon kind="diagnostic" /><div><span data-aux-part="source">{tab.source}</span><div className="aux-muted">BeCoder GCC</div></div>

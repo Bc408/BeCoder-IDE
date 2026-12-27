@@ -41,6 +41,8 @@ export class WebContentsViewHost extends Disposable {
 	private readonly _screenshotHandle = this._register(new MutableDisposable());
 	private _focusTimeout: ReturnType<typeof setTimeout> | undefined;
 	private _screenshotSequence = 0;
+	private _wheel?: { x: number; y: number; dx: number; dy: number };
+	private _scrolling = false;
 
 	get screenshotElement(): HTMLElement { return this._placeholderScreenshot; }
 	get pauseElement(): HTMLElement { return this._overlayPauseElement; }
@@ -83,6 +85,21 @@ export class WebContentsViewHost extends Disposable {
 
 	onContainerCreated(container: HTMLElement): void {
 		this._container = container;
+		this._register(addDisposableListener(this._overlayPauseElement, 'wheel', event => {
+			if (!this._canScrollBehindPanel() || event.ctrlKey || event.metaKey || event.altKey) { return; }
+			const rect = this._overlayPauseElement.getBoundingClientRect();
+			if (!rect.width || !rect.height) { return; }
+			event.preventDefault();
+			event.stopPropagation();
+			const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
+			const horizontal = event.shiftKey && !event.deltaX;
+			this._wheel = {
+				x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height,
+				dx: (this._wheel?.dx ?? 0) + unit * (horizontal ? event.deltaY : event.deltaX),
+				dy: (this._wheel?.dy ?? 0) + unit * (horizontal ? 0 : event.deltaY)
+			};
+			void this._scrollBehindPanel();
+		}, { passive: false }));
 		// What moves the container by transforms, such as a card dragged in a window, hides the page meanwhile: it does not move with it
 		this._register(registerOverlayAnchor(container, {
 			setHidden: hidden => {
@@ -186,6 +203,30 @@ export class WebContentsViewHost extends Disposable {
 		super.dispose();
 	}
 
+	private _canScrollBehindPanel(): boolean {
+		return this._editorVisible && !this._hiddenAsAnchor && !!this._model && !this._model.visible && !this._model.error
+			&& !isBrowserHomeUrl(this._model.url) && this._overlayTypes.size === 1 && this._overlayTypes.has(BrowserOverlayType.Beacon);
+	}
+
+	// Keep at most one capture in flight. Never paint over a different page or a newer overlay.
+	private async _scrollBehindPanel(): Promise<void> {
+		if (this._scrolling) { return; }
+		this._scrolling = true;
+		try {
+			while (this._wheel && this._model && this._canScrollBehindPanel()) {
+				const { x, y, dx, dy } = this._wheel;
+				this._wheel = undefined;
+				const sequence = this._screenshotSequence;
+				const frame = await this._model.scrollBehindPanel(x, y, dx, dy).catch(() => {
+					this.logService.trace('Browser scroll frame unavailable');
+				});
+				if (frame && sequence === this._screenshotSequence && this._canScrollBehindPanel()) { this._setBackgroundImage(frame); }
+			}
+		} finally {
+			this._scrolling = false;
+		}
+	}
+
 	private _shouldShowPage(): boolean {
 		return this._editorVisible
 			&& !this._obscured
@@ -196,6 +237,7 @@ export class WebContentsViewHost extends Disposable {
 
 	private _refresh(restartScreenshot = false, hideImmediately = false): void {
 		const model = this._model;
+		this._wheel = undefined;
 		const placeholderActive = !isBrowserHomeUrl(model?.url) && !model?.error;
 		const paused = placeholderActive && this._editorVisible && this._obscured;
 		const notification = paused && this._overlayTypes.has(BrowserOverlayType.Notification);

@@ -1,6 +1,6 @@
 {
   "name": "becoder-ide-dev",
-  "version": "2.5.0",
+  "version": "2.5.1",
   "packageManager": "pnpm@12.16.0",
   "nativeBuild": {
     "runtime": "electron",

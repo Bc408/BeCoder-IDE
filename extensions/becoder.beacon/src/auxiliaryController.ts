@@ -5,7 +5,7 @@
 
 import * as vscode from 'vscode';
 import { AuxiliaryRuntime } from './auxiliaryRuntime';
-import type { AuxModels } from './auxiliaryProtocol';
+import type { AuxModels, QuoteBlock } from './auxiliaryProtocol';
 import type { AuxMaterial } from './auxiliaryTasks';
 import type { ChatRuntime, SelectionCapture } from './chatRuntime';
 import { settingsError, type Connections } from './connections';
@@ -26,7 +26,7 @@ interface Host {
 interface Selection { contents: string; isCurrent(): boolean }
 interface PdfSelection extends Selection { uri: string; firstPage?: number }
 interface Answer { captureId: string; viewKey: string; id: number; revision: number; text: string }
-interface BrowserSelection { action: 'quote' | 'translate'; text: string; intent: number }
+interface BrowserSelection { action: 'quote' | 'translate'; text: string; intent: number; blocks?: readonly QuoteBlock[] }
 const windowCommand = '_becoder.beacon.auxiliary';
 const invoke = <T = void>(message: unknown) => vscode.commands.executeCommand<T>(windowCommand, message);
 
@@ -203,7 +203,7 @@ export function registerAuxiliary(host: Host) {
 			if (!selection || !isCurrent() || !selection.text.trim()) { return; }
 			const source = { contents: selection.text, isCurrent };
 			if (selection.action === 'translate') { await translate(source, selection.intent, version); }
-			if (selection.action === 'quote') { await open({ kind: 'quote', selection: selection.text }, selection.intent, isCurrent); }
+			if (selection.action === 'quote') { await open({ kind: 'quote', selection: selection.text, blocks: selection.blocks }, selection.intent, isCurrent); }
 		} finally {
 			browsers.delete(id);
 			await vscode.commands.executeCommand('_becoder.beacon.releaseBrowserSelection', id);

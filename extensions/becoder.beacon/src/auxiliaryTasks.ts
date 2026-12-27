@@ -4,14 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { randomUUID } from 'crypto';
-import type { DictionaryView } from './auxiliaryProtocol';
+import type { DictionaryView, QuoteBlock } from './auxiliaryProtocol';
 
 export type AuxKey = Readonly<{ instance: string; tabId: string; taskId: string; generation: number }>;
 export type AuxKind = 'model' | 'microsoft' | 'dictionary';
 export type AuxRange = Readonly<{ startLine: number; startColumn: number; endLine: number; endColumn: number }>;
 export type AuxRelated = Readonly<{ message: string; range: AuxRange; documentId?: string }>;
 export type AuxMaterial = Readonly<
-	| { kind: 'quote'; selection: string; context?: string; question?: string; answer?: string }
+	| { kind: 'quote'; selection: string; blocks?: readonly QuoteBlock[]; context?: string; question?: string; answer?: string }
 	| { kind: 'translation'; raw: string; source?: string; page?: number }
 	| { kind: 'word'; raw: string; word: string }
 	| { kind: 'diagnostic'; documentId: string; version: number; language: string; code: string; message: string; range: AuxRange; related?: readonly AuxRelated[] }
@@ -57,8 +57,14 @@ function snapshot(material: AuxMaterial): AuxMaterial {
 	switch (kind) {
 		case 'quote': {
 			const { selection, context, question, answer } = material;
+			let last = 0;
+			const blocks = material.blocks?.map(({ kind, start, end }) => {
+				requireMaterial((kind === 'heading' || kind === 'code') && Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= last && end > start && end <= selection.length);
+				last = end;
+				return Object.freeze({ kind, start, end });
+			});
 			requireMaterial((question === undefined) === (answer === undefined));
-			return Object.freeze({ kind, selection: text(selection), ...(context !== undefined && { context: text(context) }),
+			return Object.freeze({ kind, selection: text(selection), ...(blocks?.length && { blocks: Object.freeze(blocks) }), ...(context !== undefined && { context: text(context) }),
 				...(question !== undefined && answer !== undefined && { question: text(question), answer: text(answer) }) });
 		}
 		case 'translation': {

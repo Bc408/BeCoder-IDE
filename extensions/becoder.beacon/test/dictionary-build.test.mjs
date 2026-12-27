@@ -179,7 +179,12 @@ test('approved synthetic dataset projects multiple senses, references, IPA, form
 test('the approved snapshot builds identically for development and the authorized BeCoder release', async t => {
 	const input = path.join(import.meta.dirname, '../dictionary-src');
 	const { output } = await fixture(t);
-	const { version: releaseVersion } = JSON.parse(await readFile(path.join(import.meta.dirname, '../../../package.json'), 'utf8'));
+	// D9.2-r3 is approved for a specific release, independently of the development branch.
+	const releaseVersion = '2.5.0';
+	const { version: developmentVersion } = JSON.parse(await readFile(path.join(import.meta.dirname, '../../../package.json'), 'utf8'));
+	if (developmentVersion !== releaseVersion) {
+		await assert.rejects(compileDictionary(input, output, { releaseVersion: developmentVersion }), /not approved for this product version/);
+	}
 	await assert.rejects(compileDictionary(input, output, { releaseVersion: '0.0.0' }), /not approved for this product version/);
 	assert.equal(existsSync(output), false);
 	const notice = await compileDictionary(input, output, { releaseVersion });

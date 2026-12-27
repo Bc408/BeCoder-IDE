@@ -58,10 +58,11 @@ class BeaconAuxiliaryContribution extends Disposable implements IWorkbenchContri
 			}
 		}));
 		const invalidate = () => host.invalidateIntent();
-		for (const type of ['pointerdown', 'keydown', 'beforeinput', 'compositionstart', 'focusin']) {
+		for (const type of ['pointerdown', 'keydown', 'beforeinput', 'compositionstart']) {
 			this._register(addDisposableListener(mainWindow, type, invalidate, true));
 		}
-		this._register(addDisposableListener(mainWindow, 'blur', invalidate));
+		this._register(addDisposableListener(mainWindow, 'focusin', () => host.invalidateFocus(), true));
+		this._register(addDisposableListener(mainWindow, 'blur', () => host.invalidateFocus()));
 		this._register(editors.onDidActiveEditorChange(invalidate));
 		this._register(extensions.onDidChangeExtensionsStatus(ids => {
 			if (ids.some(id => id.value.toLowerCase() === 'becoder.beacon' && !extensions.getExtensionsStatus()[id.value]?.activationTimes)) {

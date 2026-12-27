@@ -26,17 +26,17 @@ export class CurrentProgram<K, T extends { stop(): Promise<void> }> {
 	private controller: AbortController | undefined;
 	private transition: Promise<void> = Promise.resolve();
 	private changing = false;
-	private disposed = false;
+	private disposal: Promise<void> | undefined;
 	private stopFailure: unknown;
 
-	constructor(private readonly start: (key: K, signal: AbortSignal) => Promise<T>) {}
+	constructor(private readonly start: (key: K, signal: AbortSignal) => Promise<T>, private readonly output?: { dispose(): void }) {}
 
 	get current(): { readonly key: K; readonly value: T } | undefined {
 		return this.active?.key === this.desired && !this.controller?.signal.aborted ? this.active : undefined;
 	}
 
 	select(key: K | undefined): void {
-		if (this.disposed || (this.desired === key && (this.changing || this.active))) { return; }
+		if (this.disposal || (this.desired === key && (this.changing || this.active))) { return; }
 		this.desired = key;
 		this.controller?.abort();
 		if (this.changing || this.stopFailure) { return; }
@@ -82,9 +82,12 @@ export class CurrentProgram<K, T extends { stop(): Promise<void> }> {
 		}
 	}
 
-	async dispose(): Promise<void> {
-		this.select(undefined);
-		this.disposed = true;
-		await this.ready();
+	dispose(): Promise<void> {
+		if (!this.disposal) {
+			this.select(undefined);
+			// The language client can still append stderr until the last child closes.
+			this.disposal = this.ready().finally(() => this.output?.dispose());
+		}
+		return this.disposal;
 	}
 }

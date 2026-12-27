@@ -20,7 +20,7 @@ export interface TranslationDiagnostic {
 	estimatedInputTokens?: number;
 	request?: TranslationRequestDiagnostic;
 	failure?: TranslationFailureDetail | { code: string };
-	failureStage?: 'prepare' | 'request' | 'parse' | 'part' | 'document';
+	failureStage?: 'prepare' | 'request' | 'parse' | 'part' | 'retry' | 'document';
 }
 export interface TranslationOptions {
 	generate?: typeof generateTranslationBatch;
@@ -169,6 +169,7 @@ export async function translateStatement(ticket: StatementTranslationTicket, con
 					}
 				}
 			};
+			failureStage = 'request';
 			const workers = Array.from({ length: Math.min(translationConcurrency, pending.length) }, worker);
 			try {
 				await Promise.all(workers);
@@ -179,15 +180,18 @@ export async function translateStatement(ticket: StatementTranslationTicket, con
 				failureStage = failedAt?.stage;
 				if (attempt !== 0 || !options.retry || !recoverable.has(failureCode(error))) { throw error; }
 				diagnostic({ stage: 'retry', failure: failureDetail(error), failureStage, batch: failedAt?.batch, parts: prepared.parts.length - verified.size });
+				failureStage = 'retry';
 				progress(completed(), batches.length, 'retry');
-				if (!await retryDecision(options.retry, requestSignal)) { throw error; }
+				if (!await retryDecision(options.retry, requestSignal)) { failureStage = failedAt?.stage; throw error; }
 				requestSignal.throwIfAborted(); progress(completed(), batches.length, 'waiting'); continue;
 			} finally { round.abort(); }
 			requestSignal.throwIfAborted(); progress(completed(), batches.length, 'validating'); failureStage = 'document';
 			const translated = applyStatementTranslation(prepared, [...verified.values()]); diagnostic({ stage: 'validated' }); return translated;
 		}
 	} catch (error) {
-		diagnostic({ stage: 'failed', failure: failureDetail(error), failureStage }); signal.throwIfAborted();
+		// Only the caller's signal denotes cancellation; provider aborts may be real failures.
+		const failure = signal.aborted ? { code: 'cancelled' } : failureDetail(controller.signal.aborted ? controller.signal.reason : error);
+		diagnostic({ stage: 'failed', failure, failureStage }); signal.throwIfAborted();
 		if (controller.signal.aborted) { throw controller.signal.reason; }
 		if (error instanceof Error && (error.message.startsWith('translation-') || error.message === 'statement-translation-owner')) { throw error; }
 		throw new Error('translation-service-failed', { cause: error });

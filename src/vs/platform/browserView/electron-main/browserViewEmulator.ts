@@ -71,7 +71,7 @@ export class BrowserViewEmulator extends Disposable {
 	}
 
 	async setDevice(device: IBrowserDeviceProfile | undefined): Promise<void> {
-		if (this._store.isDisposed || this.browser.webContents.isDestroyed()) {
+		if (this.isClosed()) {
 			return;
 		}
 		const prev = this._device;
@@ -151,8 +151,12 @@ export class BrowserViewEmulator extends Disposable {
 		}
 	}
 
+	private isClosed(): boolean {
+		return this._store.isDisposed || this.browser.webContents.isDestroyed();
+	}
+
 	private isSafeToApplyEmulation(): boolean {
-		return !this._store.isDisposed && !this.browser.webContents.isDestroyed() && !!this.browser.webContents.getURL();
+		return !this.isClosed() && !!this.browser.webContents.getURL();
 	}
 
 	private async _applyTouchAndMedia(): Promise<void> {
@@ -175,7 +179,7 @@ export class BrowserViewEmulator extends Disposable {
 	}
 
 	private async _applyMedia(): Promise<void> {
-		if (this._store.isDisposed || this.browser.webContents.isDestroyed()) {
+		if (this.isClosed()) {
 			return;
 		}
 		// Keep theme and device preferences in one command: either update replaces
@@ -187,11 +191,18 @@ export class BrowserViewEmulator extends Disposable {
 		if (this._device) {
 			features.push({ name: 'pointer', value: this._device.mobile ? 'coarse' : 'fine' });
 		}
-		await this.browser.debugger.sendCommandRaw('Emulation.setEmulatedMedia', { features });
-		if (this._colorScheme && !this._store.isDisposed && !this.browser.webContents.isDestroyed()) {
-			// Let Chromium recolor light pages while respecting their color-scheme declarations.
-			// Read the latest preference after awaiting: a newer theme may already be in flight.
-			await this.browser.debugger.sendCommandRaw('Emulation.setAutoDarkModeOverride', { enabled: this._colorScheme === 'dark' });
+		try {
+			await this.browser.debugger.sendCommandRaw('Emulation.setEmulatedMedia', { features });
+			if (this._colorScheme && !this.isClosed()) {
+				// Let Chromium recolor light pages while respecting their color-scheme declarations.
+				// Read the latest preference after awaiting: a newer theme may already be in flight.
+				await this.browser.debugger.sendCommandRaw('Emulation.setAutoDarkModeOverride', { enabled: this._colorScheme === 'dark' });
+			}
+		} catch (error) {
+			// Closing a tab detaches the debugger and rejects in-flight commands.
+			if (!this.isClosed()) {
+				throw error;
+			}
 		}
 	}
 

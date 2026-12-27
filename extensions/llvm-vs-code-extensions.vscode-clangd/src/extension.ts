@@ -17,7 +17,6 @@ export async function deactivate(): Promise<void> { await stop?.(); }
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
 	const output = vscode.window.createOutputChannel('BeCoder C/C++ Intelligence');
-	context.subscriptions.push(output);
 	const registry = new ManagedDocumentRegistry();
 	let notebookApi: NotebookLanguageDocumentApi | undefined;
 	const programs = new ProgramSelection();
@@ -44,7 +43,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 				registry.serverChanged(); service.select(undefined);
 				output.appendLine(vscode.l10n.t('The language service stopped repeatedly. Select the document again to retry.'));
 			}
-		}));
+		}), output);
 	const shutdown = () => {
 		if (!disposed) {
 			disposed = true;
@@ -55,7 +54,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		return service.dispose();
 	};
 	stop = shutdown;
-	context.subscriptions.push({ dispose: () => { void shutdown().catch(error => output.appendLine(String(error))); } });
+	// The host disposes subscriptions without waiting for deactivate().
+	context.subscriptions.push({ dispose: () => {
+		if (!disposed) { void shutdown().catch(error => console.error(error)); }
+	} });
 	const refresh = (reason: RefreshReason = 'check') => {
 		if (disposed) { return; }
 		const selection = currentSelection(vscode.window, programs.previous, notebookApi);
@@ -68,7 +70,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			const snapshot = document && registry.capture(document);
 			service.select(document && snapshot ? { document, registry, settings: compilerSettings(document.languageId as 'c' | 'cpp'), baseDirectory: snapshot.baseDirectory, serverGeneration: snapshot.serverGeneration } : undefined);
 		} catch (error) { service.select(undefined); output.appendLine(String(error)); }
-		void service.ready().catch(error => { programs.failedStart(); output.appendLine(String(error)); });
+		void service.ready().catch(error => {
+			if (!disposed) { programs.failedStart(); output.appendLine(String(error)); }
+		});
 	};
 	context.subscriptions.push(
 		vscode.commands.registerCommand(currentActionCommand, async (id: string) => {
@@ -101,6 +105,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			if (disposed) { return; }
 			if (notebookApi) { context.subscriptions.push(notebookApi.onDidChange(() => refresh())); }
 			refresh();
-		} catch (error) { output.appendLine(String(error)); }
+		} catch (error) { if (!disposed) { output.appendLine(String(error)); } }
 	}
 }

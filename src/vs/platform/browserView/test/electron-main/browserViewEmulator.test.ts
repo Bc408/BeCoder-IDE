@@ -14,7 +14,7 @@ suite('Browser appearance and device media', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function fixture(session = { userAgent: 'fixture' }) {
+	function fixture(session = { userAgent: 'fixture' }, onCommand?: (method: string) => Promise<void> | undefined) {
 		let userAgent = session.userAgent;
 		const commands: { method: string; params: unknown }[] = [];
 		const contents = Object.assign(new EventEmitter(), {
@@ -24,7 +24,10 @@ suite('Browser appearance and device media', () => {
 		const browser = {
 			webContents: contents, debugger: {
 				registerCommandInterceptor: () => ({ dispose() { } }),
-				sendCommandRaw: async (method: string, params: unknown) => { commands.push({ method, params }); }
+				sendCommandRaw: async (method: string, params: unknown) => {
+					commands.push({ method, params });
+					return onCommand?.(method);
+				}
 			}
 		} as unknown as BrowserView;
 		const emulator = store.add(new BrowserViewEmulator(browser, new NullLogService()));
@@ -66,6 +69,32 @@ suite('Browser appearance and device media', () => {
 			await f.settled();
 			assert.deepStrictEqual([f.contents.getUserAgent(), f.commands.length], ['fixture', sent], close);
 		}
+	});
+
+	test('closing a target during either media command ends the update without sending another command', async () => {
+		for (const method of ['Emulation.setEmulatedMedia', 'Emulation.setAutoDarkModeOverride']) {
+			const pending = Promise.withResolvers<void>();
+			const f = fixture(undefined, command => command === method ? pending.promise : undefined);
+			const update = f.emulator.setColorScheme('dark');
+			await f.settled();
+			assert.strictEqual(f.commands.at(-1)?.method, method);
+			const sent = f.commands.length;
+			if (method === 'Emulation.setEmulatedMedia') {
+				f.contents.isDestroyed = () => true;
+			} else {
+				f.emulator.dispose();
+			}
+			pending.reject(new Error('Target closed while handling command'));
+			await update;
+			assert.strictEqual(f.commands.length, sent);
+		}
+	});
+
+	test('a media command failure on a live target still reaches the caller', async () => {
+		const error = new Error('Target closed while handling command');
+		const f = fixture(undefined, async () => { throw error; });
+		await assert.rejects(f.emulator.setColorScheme('dark'), reason => reason === error);
+		assert.strictEqual(f.autoDark().length, 0);
 	});
 
 	test('dark theme enables automatic page darkening and light theme disables it', async () => {

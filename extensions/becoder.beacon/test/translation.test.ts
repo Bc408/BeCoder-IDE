@@ -213,6 +213,37 @@ test('a cancelled user-retry wait cannot start a request after a late click', as
 	decide(true); await flush(); assert.equal(calls, 2, 'only the original parallel requests ran');
 });
 
+test('cancelling after malformed output keeps the parse diagnostic separate from the retry decision', async () => {
+	const input = ticket(), controller = new AbortController(), gate = new translation.TranslationRetryGate(() => taskConnection);
+	const diagnostics: translation.TranslationDiagnostic[] = [];
+	let calls = 0;
+	const pending = translation.translateStatement(input, taskConnection, controller.signal, () => {}, {
+		diagnostic: event => diagnostics.push(event),
+		generate: async () => { calls++; return 'invalid JSON'; },
+		retry: signal => gate.wait(input.id, taskConnection, signal)
+	});
+	void pending.catch(() => {}); await flush();
+	const initialCalls = calls;
+	controller.abort(new Error('private cancellation reason'));
+	await assert.rejects(pending, error => error === controller.signal.reason);
+	gate.resume(input.id); await flush();
+	assert.equal(calls, initialCalls);
+	assert.deepEqual(diagnostics.slice(-2).map(event => [event.stage, event.failureStage, event.failure]), [
+		['retry', 'parse', { code: 'translation-invalid-output', issue: 'json' }],
+		['failed', 'retry', { code: 'cancelled' }]
+	]);
+	assert.doesNotMatch(JSON.stringify(diagnostics), /private cancellation reason/);
+});
+
+test('an abort error from the provider alone does not imply task cancellation', async () => {
+	const diagnostics: translation.TranslationDiagnostic[] = [];
+	await assert.rejects(translation.translateStatement(ticket(), taskConnection, new AbortController().signal, () => {}, {
+		diagnostic: event => diagnostics.push(event),
+		generate: async () => { throw new DOMException('aborted', 'AbortError'); }
+	}), /translation-service-failed/);
+	assert.deepEqual(diagnostics.at(-1)?.failure, { code: 'translation-service-failed' });
+});
+
 test('manual recovery is bounded and authentication failures never offer it', async () => {
 	for (const code of ['translation-invalid-output', 'translation-authentication']) {
 		let decisions = 0;
@@ -244,13 +275,17 @@ test('the retry gate rejects changed connections and ignores duplicate or cancel
 test('the task deadline cancels an unanswered retry decision and discards retained parts', async context => {
 	context.mock.timers.enable({ apis: ['setTimeout'] });
 	let awaiting = false, calls = 0;
+	const diagnostics: translation.TranslationDiagnostic[] = [];
 	const pending = translation.translateStatement(ticket(), taskConnection, new AbortController().signal, () => {}, {
+		diagnostic: event => diagnostics.push(event),
 		generate: async () => { calls++; throw new Error('translation-invalid-output'); },
 		retry: async () => { awaiting = true; return new Promise<boolean>(() => {}); }
 	});
 	void pending.catch(() => {}); await flush(); assert.equal(awaiting, true);
 	context.mock.timers.tick(180000);
 	await assert.rejects(pending, /translation-timeout/); assert.equal(calls, 2);
+	assert.deepEqual(diagnostics.at(-1)?.failure, { code: 'translation-timeout' });
+	assert.equal(diagnostics.at(-1)?.failureStage, 'retry');
 });
 
 test('retry validates the native task before requesting an obsolete source again', async () => {
@@ -512,7 +547,9 @@ test('a failed request stops a sibling completing in the same turn from starting
 
 test('user cancellation stops both batch requests without starting queued work', async () => {
 	const controller = new AbortController(); let calls = 0, aborted = 0;
+	const diagnostics: translation.TranslationDiagnostic[] = [];
 	const pending = translation.translateStatement(ticket(), taskConnection, controller.signal, () => {}, {
+		diagnostic: event => diagnostics.push(event),
 		generate: async (_connection, _system, _payload, signal) => {
 			calls++;
 			return await new Promise<string>((_resolve, reject) => signal.addEventListener('abort', () => { aborted++; reject(signal.reason); }, { once: true }));
@@ -521,6 +558,8 @@ test('user cancellation stops both batch requests without starting queued work',
 	void pending.catch(() => {}); await flush(); controller.abort();
 	await assert.rejects(pending, error => error instanceof Error && error.name === 'AbortError');
 	assert.equal(calls, 2); assert.equal(aborted, 2);
+	assert.deepEqual(diagnostics.at(-1)?.failure, { code: 'cancelled' });
+	assert.equal(diagnostics.at(-1)?.failureStage, 'request');
 });
 
 test('translation diagnostics contain timing and usage without content or credentials', async () => {

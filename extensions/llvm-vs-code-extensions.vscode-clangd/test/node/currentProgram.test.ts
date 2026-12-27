@@ -57,6 +57,36 @@ test('disposal waits for an unfinished start to retire', async () => {
 	assert.ok(stopped); assert.strictEqual(service.current, undefined);
 });
 
+test('deactivation and subscription cleanup share one pending shutdown', async () => {
+	const closed = barrier(), events: string[] = [];
+	const output = { dispose: () => events.push('disposed') };
+	const service = new CurrentProgram<string, { stop(): Promise<void> }>(async () => ({
+		stop: () => retireProgram(async () => {}, async () => {
+			await closed.promise; events.push('last stderr');
+		}, async () => { events.push('cleanup'); }, error => { throw error; })
+	}), output);
+	service.select('A'); await service.ready();
+	const pending = service.dispose();
+	assert.strictEqual(service.dispose(), pending);
+	service.select('B');
+	assert.deepStrictEqual(events, []);
+	closed.resolve(); await pending; await service.dispose();
+	assert.deepStrictEqual(events, ['last stderr', 'cleanup', 'disposed']);
+	assert.strictEqual(service.current, undefined);
+});
+
+test('shutdown releases the output once and keeps a retirement failure observable', async () => {
+	let releases = 0;
+	const failure = new Error('unconfirmed exit');
+	const service = new CurrentProgram<string, { stop(): Promise<void> }>(async () => ({
+		stop: async () => { throw failure; }
+	}), { dispose: () => { releases++; } });
+	service.select('A'); await service.ready();
+	await assert.rejects(service.dispose(), error => error === failure);
+	await assert.rejects(service.dispose(), error => error === failure);
+	assert.strictEqual(releases, 1);
+});
+
 test('the same selection can retry a failed start without a different document', async () => {
 	let attempts = 0;
 	const service = new CurrentProgram<string, { stop(): Promise<void> }>(async () => {

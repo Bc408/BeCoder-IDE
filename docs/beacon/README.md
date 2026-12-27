@@ -13,6 +13,7 @@ Beacon 是可选的算法与编程学习助手。配置与操作见[使用说明
 | [底层设计](foundation-design.md) | 采集资格、队列、存储、执行解耦与旧数据边界 |
 | [上下文压缩](context-compaction.md) | 输入预算、同步摘要、有效分支与有界恢复 |
 | [实现状态](implementation-status.md) | 当前源码、已知缺口，以及按日期保留的验证与验收 |
+| [划词翻译 D2 设计](../superpowers/specs/2026-12-27-beacon-online-dictionary-design.md) | 本地竞赛义与在线通用义的分工、访客与个人密钥；[UApiPro 使用范围核定](review/2026-12-27-uapipro-dictionary-authorization.md)与发行审批独立 |
 | [离线词典维护](offline-dictionary.md) | 正式词条、来源和许可、编制与查词验证、分发边界 |
 
 工作区决定软件采集资格，模式决定模型消费权限。有效根下 Blackout 仍采集用户业务记录，但模型不能列出或读取持久行为来源；当前可见 C/C++、BeCoder Notebook 内容及五站 `fetchProblem` 按各自权限可用。采集保存不占运行槽，发送门禁保留草稿，不排队或自动发送。完整规则见合同与底层设计，不在入口重复字段清单。

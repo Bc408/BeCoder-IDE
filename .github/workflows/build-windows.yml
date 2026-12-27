@@ -80,6 +80,7 @@ jobs:
           . build/azure-pipelines/win32/exec.ps1
           exec { pnpm run typecheck-client }
           exec { pnpm run compile-oi-extensions }
+          exec { pnpm --dir extensions/becoder.beacon run test }
           exec { pnpm --dir extensions/becoder.oj-connect run test }
           exec { pnpm -C build run typecheck }
           exec { pnpm run test-build-scripts }

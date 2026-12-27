@@ -515,3 +515,91 @@ test('cannot reference partial answers or use stale captures after a change of g
 	assert.equal(capture(f, 'source', '  '), undefined);
 	f.runtime.dispose();
 });
+
+const contestCards = candidates.map(({ card, ...rest }) => ({ ...rest, card: { ...card,
+	contest: [{ id: 'c', text: 'LOCAL_' + card.word, sourceIds: ['C'] }], sources: [...card.sources, { id: 'C', title: 'Contest' }]
+} }));
+const remote = (word: string) => ({ kind: 'hit' as const, entry: {
+	word, senses: [{ pos: 'n.', text: 'REMOTE_ONLY_' + word }], examples: [], forms: [], phrases: []
+} });
+
+test('preview: selecting an English word looks up general meanings immediately and keeps them out of follow-ups', async () => {
+	const network: string[] = [];
+	const f = fixture({ lookup: async () => ({ kind: 'hit', candidates: contestCards }),
+		dictionary: { async lookup(word) { network.push(word); return remote(word); } } });
+	const id = f.runtime.open(leaves, 1); await tick();
+	assert.equal(f.tab(id).general?.status, 'hit');
+	assert.equal(f.tab(id).dictionary?.contestWord, 'leaf');
+	assert.deepEqual(f.tab(id).dictionary?.sources.map(item => item.id), ['C']);
+	assert.doesNotMatch(JSON.stringify(f.tab(id)), /TREE_CARD|OTHER_CARD/);
+	assert.deepEqual(network, ['leaves']); assert.deepEqual(f.translations, []);
+	assert.equal(capture(f, 'card', 'REMOTE_ONLY_leaves'), undefined);
+	assert.equal(capture(f, 'source', 'REMOTE_ONLY_leaves'), undefined);
+	const local = capture(f, 'card', 'LOCAL_leaf');
+	assert.ok(local); assert.doesNotMatch(JSON.stringify(local.material), /REMOTE_ONLY|TREE_CARD/);
+	f.act('draft', id, { text: 'why?', draftRevision: 1 });
+	f.act('send', id, { text: 'why?', draftRevision: 1, listRevision: f.tab(id).wordChoice!.listRevision, wordIndex: 0 }); await tick();
+	assert.match(f.calls[0], /LOCAL_leaf/); assert.doesNotMatch(f.calls[0], /REMOTE_ONLY|TREE_CARD|OTHER_CARD/);
+	assert.equal(capture(f, 0, 'REMOTE_ONLY_leaves'), undefined);
+	f.runtime.dispose();
+});
+
+test('preview: online-first results are visible and local retry does not send the word again', async () => {
+	const held = Promise.withResolvers<void>();
+	let reads = 0, requests = 0;
+	const f = fixture({ lookup: async () => {
+		if (!reads++) { await held.promise; return { kind: 'unavailable' }; }
+		return { kind: 'hit', candidates: contestCards };
+	}, dictionary: { async lookup(word) { requests++; return remote(word); } } });
+	const id = f.runtime.open(leaves, 1); await tick();
+	assert.ok(f.tab(id).busy && f.tab(id).dictionary && f.tab(id).general?.entry);
+	const before = capture(f, 'card', 'leaves')!;
+	held.resolve(); await tick();
+	assert.equal(before.isCurrent(), false);
+	assert.equal(f.tab(id).general?.localError, true);
+	f.act('retryDictionary', id); await tick();
+	assert.equal(f.tab(id).general?.localError, false); assert.equal(requests, 1);
+	assert.equal(f.tab(id).dictionary?.contestWord, 'leaf');
+	assert.deepEqual(f.translations, []); f.runtime.dispose();
+});
+
+test('preview: only two definite misses translate the original once, after both lookups finish', async () => {
+	for (const kind of ['miss', 'quota', 'auth', 'forbidden', 'changed', 'storage', 'timeout', 'invalid', 'unavailable', 'rate'] as const) {
+		const held = Promise.withResolvers<void>();
+		const f = fixture({ lookup: async () => { await held.promise; return { kind: 'miss' }; },
+			dictionary: { async lookup() { return { kind }; } } });
+		const id = f.runtime.open(leaves, 1); await tick();
+		assert.deepEqual(f.translations, []);
+		held.resolve(); await tick();
+		assert.deepEqual(f.translations, kind === 'miss' ? [leaves.raw] : []);
+		f.act('translatePlain', id); f.act('translatePlain', id); await tick();
+		assert.deepEqual(f.translations, [leaves.raw]); assert.equal(f.tab(id).kind, 'translation');
+		assert.equal(f.tab(id).general, undefined); f.runtime.dispose();
+	}
+});
+
+test('preview: late replies cannot overwrite a reselected spelling, stopped lookup, retry or closed tab', async () => {
+	const requests: { word: string; signal: AbortSignal; done: () => void }[] = [];
+	const f = fixture({ lookup: async () => ({ kind: 'hit', candidates: contestCards }),
+		dictionary: { async lookup(word, signal) {
+			const held = Promise.withResolvers<void>();
+			const n = requests.push({ word, signal, done: held.resolve });
+			await held.promise; return remote(word + n);
+		} } });
+	const id = f.runtime.open(leaves, 1); await tick();
+	const listRevision = f.tab(id).wordChoice!.listRevision;
+	const select = (index: number) => f.act('selectWord', id, { index, listRevision });
+	f.act('draft', id, { text: 'keep', draftRevision: 1 });
+	select(1); select(0);
+	assert.deepEqual(requests.map(r => r.word), ['leaves', 'leaf', 'leaves']);
+	assert.deepEqual(requests.map(r => r.signal.aborted), [true, true, false]);
+	requests[2].done(); await tick(); requests[0].done(); requests[1].done(); await tick();
+	assert.equal(f.tab(id).general?.entry?.word, 'leaves3');
+	select(2); assert.equal(f.tab(id).general?.entry, undefined);
+	f.act('stop', id, { generation: f.tab(id).generation }); requests[3].done(); await tick();
+	assert.equal(f.tab(id).general?.stopped, true); assert.equal(f.tab(id).retry, false);
+	assert.equal(f.tab(id).dictionary?.word, 'leave'); assert.equal(f.tab(id).draft, 'keep');
+	f.act('retryDictionary', id); f.act('closeTab', id); const revision = f.view().revision;
+	requests[4].done(); await tick(); assert.ok(requests[4].signal.aborted); assert.equal(f.view().revision, revision);
+	assert.deepEqual(f.translations, []);
+});

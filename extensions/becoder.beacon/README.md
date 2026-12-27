@@ -48,11 +48,12 @@ Ollama 本地同步和测试无需密钥，代理服务可选填。回环地址�
 
 ## 选区与辅助窗口
 
-- **询问 Beacon** 把选区加入主聊天草稿，不直接发送。适用于编辑器、Markdown 源文和 Notebook 的代码、Markdown、输入数据编辑区。
+- **询问 Beacon** 把选区加入主聊天草稿，不直接发送。适用于编辑器、Markdown 源文、Notebook 的代码、Markdown、输入数据编辑区，以及 Beacon 主聊天中已完成的回答。选中回答文字时只添加该片段，不额外附加整轮问答。
 - **引用追问** 在辅助窗口新建标签，写好问题再发送。网页、PDF、Markdown 预览、Notebook 渲染正文和输出只带选区。OJ Connect 独立题面另附当前语种正文，已完成的 Beacon 回答另附对应问答。辅助窗口内也可引用：只关联当前原文和译文、当前词卡、分析结果或对应问答，不递归带入上游引用、源码、工具记录或其他轮次。浏览器只接受主文档的可复制正文，排除输入框、子框架选区及已识别的登录、验证、提交和评测页面。
 - **Beacon 报错分析** 位于可唯一确认的 BeCoder GCC 错误悬浮框。点击即尝试将当前文件整稿（含未保存修改）、错误和关联位置说明交给聊天模型。分析说明跟随 BeCoder 界面语言，使用编辑器行号，保留原始诊断和代码。不会打开关联文件、改写或运行代码。文件过大时拒绝发送，不改发局部代码。
-- **划词翻译** 用于上述编辑和阅读选区，另开标签并立即开始。中文译为英文，英文和其他语言译为简体中文。只处理选区，不切换题面语种，不写入整题缓存。单个英文单词优先离线查词，命中时不请求翻译或模型。开发构建内置 521 个词头，其中 518 个含竞赛释义。选中 `increasing` 时先显示形容词，也可以切换到动词 `increase`。未命中时自动将原选词交给当前划词翻译服务；词典不可用时才需手动选择“使用普通翻译”。普通翻译未完成时可以先写草稿，拿到译文后才能发送追问。
-- **离线词卡** 支持按已收录的词形切换词头。每个词头都有按词性分组的通用释义；有算法竞赛释义时固定排在前面。只展示有依据的地区音标，缺少音标时不留占位；词形、例句和来源按词条展示，不提供音频。切换保留草稿；追问和重试使用发送时的词卡。
+- **划词翻译** 在新标签中处理选区，不切换题面语种，也不写入整题缓存。短语、句子等走普通翻译，中文译为英文，其他语言译为简体中文。翻译期间可以写草稿，拿到译文后才能发送追问。
+- **英文词卡** 在本地查竞赛义与词形。同时由 UApiPro 按当前拼写查询通用义，不要求本地收录。先到的内容先显示，有竞赛义时排在前面。切换词头保留草稿；追问仅关联本轮词头及本地材料。在线释义、音标、搭配与例句只供阅读，不可直接引用或再次翻译。仅当两路都明确未收录时自动翻译原选词；查询失败时可手动使用普通翻译。
+- **在线查词** 请遵守 [UApiPro 使用条件](https://uapis.cn/docs/getting-started/privacy-policy)，未满 14 周岁请勿使用。主动划词时直接查询，默认使用访客额度。可在“设置 → 翻译”配置独立的个人 API Key。保存不测试，主动测试只查询一次 `constraint`。密钥失效、读取失败或额度不足时不自动切回访客；主动移除后下次恢复访客。
 
 引用、分析和翻译共用工作台内的悬浮面板，每次新建一个标签。拖动顶栏空白处或标签可以移动面板，拖动边缘或四角可以调整大小。最大化只占用当前工作台，不会打开第二个系统窗口。
 
@@ -150,11 +151,11 @@ Open it from the upper-right editor button or **Beacon: Toggle Beacon Sidebar**;
 
 ### Selections and the auxiliary window
 
-**Ask Beacon** adds an editor or Notebook cell selection to the main draft without sending it. **Ask about Quote** opens a new temporary tab. Web pages, PDFs, Markdown previews and rendered Notebook cells and outputs contribute only the selected text. An OJ Connect statement adds the displayed statement body. A completed answer adds its own question and answer. Auxiliary results include only the relevant translation pair, current word card, analysis result or completed exchange, not earlier references. **Analyze Error with Beacon** immediately requests analysis of the identified BeCoder GCC error and the full current file, including unsaved edits. It never reads related files or edits or runs code.
+**Ask Beacon** adds a selection from the editor, a Notebook cell or a completed main chat answer to the main draft without sending it. **Ask about Quote** opens a new temporary tab. Web pages, PDFs, Markdown previews and rendered Notebook cells and outputs contribute only the selected text. An OJ Connect statement adds the displayed statement body. A completed answer adds its own question and answer. Auxiliary results include only the relevant translation pair, current word card, analysis result or completed exchange, not earlier references. **Analyze Error with Beacon** immediately requests analysis of the identified BeCoder GCC error and the full current file, including unsaved edits. It never reads related files or edits or runs code.
 
-**Translate Selection** works on all these editing and reading selections and starts immediately in a new tab. Browser actions exclude editable fields, subframe selections and recognized sign-in, verification, submission and judging pages. Chinese translates into English; other languages translate into Simplified Chinese. For a single English word, Beacon checks for an offline entry without contacting a translation service or model. Development builds include 521 headwords, 518 with competitive programming meanings. Selecting `increasing` shows the adjective first, with the option to switch to the verb `increase`. A miss automatically sends the original selection to the configured translation service. If the dictionary is unavailable, choose **Use regular translation** to send it.
+**Translate Selection** works on all these editing and reading selections and starts immediately in a new tab. Browser actions exclude editable fields, subframe selections and recognized sign-in, verification, submission and judging pages. Chinese translates into English; other languages translate into Simplified Chinese. For a single English word, Beacon sends the word to [UApiPro](https://uapis.cn/docs/getting-started/privacy-policy) for general meanings and checks local competitive programming meanings in parallel. Only two confirmed misses trigger regular translation automatically. On failure, choose **Use regular translation** to send the selection instead.
 
-**Offline word cards** support switching between recorded headwords. Every entry has general meanings grouped by part of speech, preceded by competitive programming meanings when available. Cards show documented UK and US IPA, forms, examples and sources, without audio. Switching preserves the draft. Follow-ups and retries use the card selected when the question was sent.
+**Word cards** put competitive programming meanings first and preserve drafts when switching headwords. Online meanings, IPA, word forms, phrases and examples are for reading only. They are not included in follow-ups, quotes or further translations. Do not use the online dictionary if you are under 14. Guest access is the default. **Settings → Translation** accepts a personal API key. Saving does not send a request. Testing queries “constraint” once. Invalid keys or exhausted personal quotas never trigger a switch to guest access; remove the key to restore guest access.
 
 Translation, analysis and follow-ups open separate tabs in one temporary window per workbench. Restore it from the icon left of notifications. Its tabs are not saved or added to chat history. Only one auxiliary model request can run at once; additional requests are refused, not queued. Microsoft Translator runs independently.
 

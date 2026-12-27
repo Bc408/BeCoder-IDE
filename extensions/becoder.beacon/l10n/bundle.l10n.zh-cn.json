@@ -25,6 +25,7 @@
 	"Wait for the current response before adding a selection.": "请等待当前回答结束，再加入选区。",
 	"This selection exceeds the conversation attachment budget.": "此选区超出当前会话的附件容量。",
 	"Editor selection": "编辑器选区",
+	"Beacon answer selection": "Beacon 回答选区",
 	"This page is excluded from Beacon access.": "此页面不允许 Beacon 访问。",
 	"The provider connection timed out. Please retry.": "连接服务商超时，请重试。",
 	"Could not establish a connection to the provider. Check your network or proxy, then retry.": "无法建立与服务商的连接，请检查网络或代理后重试。",

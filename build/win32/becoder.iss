@@ -85,8 +85,10 @@ simplifiedChinese.NativeInstallMode=原生应用版（推荐）
 simplifiedChinese.PortableInstallMode=Portable 版
 simplifiedChinese.NativeInstallDescription=创建 Windows 卸载入口和公共开始菜单快捷方式。
 simplifiedChinese.PortableInstallDescription=不创建卸载入口和开始菜单快捷方式，可整体移动目录使用。
-english.LicenseExplanation=Please read BeCoder's GPL-3.0-or-later license below. Components retain their own licenses.
-simplifiedChinese.LicenseExplanation=请阅读 BeCoder 的 GPL-3.0-or-later 协议（英文原文）。独立组件保留各自许可。
+english.LicenseExplanation=Please read the BeCoder terms and the GPL-3.0-or-later license. Components retain their own licenses.
+simplifiedChinese.LicenseExplanation=请阅读 BeCoder 使用条款和 GPL-3.0-or-later 许可（英文原文）。独立组件保留各自许可。
+english.ServiceTerms=BeCoder terms of use and third-party services%n%nBy installing BeCoder, you confirm that you have read and understood these terms, are at least 14 years old and agree to comply with all applicable BeCoder and third-party terms.%n%nWhen you request an English word lookup or switch headwords, BeCoder sends the query word, which may be a code identifier, to UApiPro without the surrounding text. Lookups use guest quota or your personal API key and account quota. Additional lookups and connection tests may also use quota.%n%nUApiPro privacy policy and user agreement: https://uapis.cn/docs/getting-started/privacy-policy%n%nThe software license below applies independently. These terms do not restrict the rights granted by the GPL.
+simplifiedChinese.ServiceTerms=BeCoder 使用及第三方服务条款%n%n安装本软件即表明您已阅读并理解本条款，已满 14 周岁，并同意遵守 BeCoder 及相关第三方的所有适用条款。%n%n您主动查询英文单词或切换词头时，BeCoder 会将查询词发送至 UApiPro，不附带上下文。查询词可能是代码中的英文标识符。默认使用访客额度；配置个人 API 密钥后，使用该密钥认证并消耗个人额度。补查和测试连接也可能消耗额度。%n%nUApiPro 隐私政策和用户协议：https://uapis.cn/docs/getting-started/privacy-policy%n%n以下软件许可独立适用。上述条款不限制 GPL 授予的权利。
 english.ViewThirdPartyNotices=View third-party notices
 simplifiedChinese.ViewThirdPartyNotices=查看第三方声明
 english.ThirdPartyNoticesTitle=Third-party notices
@@ -280,7 +282,8 @@ begin
   { Keep the standard license layout and acceptance state. }
   WizardForm.LicenseLabel1.Caption := ExpandConstant('{cm:LicenseExplanation}');
   { Reflow only the display copy; the bundled license retains its original bytes. }
-  WizardForm.LicenseMemo.Text := ReflowLicenseText(WizardForm.LicenseMemo.Text);
+  WizardForm.LicenseMemo.Text := ExpandConstant('{cm:ServiceTerms}') + #13#10#13#10 +
+    ReflowLicenseText(WizardForm.LicenseMemo.Text);
   WizardForm.LicenseMemo.WordWrap := True;
   NoticesButton := TNewButton.Create(WizardForm);
   NoticesButton.Parent := WizardForm.LicenseMemo.Parent;

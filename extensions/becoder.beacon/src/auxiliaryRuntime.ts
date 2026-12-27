@@ -6,7 +6,7 @@
 import { randomUUID } from 'crypto';
 import { l10n } from 'vscode';
 import type { AuxiliaryRequest } from './auxiliaryModel';
-import type { AuxSelection, AuxTabView, AuxView } from './auxiliaryProtocol';
+import type { AuxSelection, AuxTabView, AuxView, DictionaryProgress, DictionaryView, GeneralResult } from './auxiliaryProtocol';
 import { AuxiliaryTasks, type AuxKey, type AuxMaterial, type AuxRange, type AuxTask, type WordContext } from './auxiliaryTasks';
 import type { TranslationConnection } from './connection';
 import { connectionError } from './connections';
@@ -14,6 +14,8 @@ import { redactContext } from './contextRedaction';
 import type { LookupResult, WordCandidate } from './offlineDictionary';
 
 export interface AuxiliaryHost {
+	dictionary?: { lookup(word: string, signal: AbortSignal): Promise<GeneralResult> };
+	dictionarySettings?(): void;
 	lookup(word: string, signal: AbortSignal): Promise<LookupResult>;
 	project(view: AuxView, activeIntent: number): void;
 	close(): void;
@@ -30,8 +32,11 @@ interface Origin {
 	onInvalidate(callback: () => void): { dispose(): void };
 }
 type Operation = { type: 'translate' | 'analyze' } | { type: 'ask'; text: string; revision: number; wordContext?: WordContext };
+type ViewCandidate = Omit<WordCandidate, 'card'> & { card: DictionaryView };
 interface Detail {
-	choice?: { candidates: readonly WordCandidate[]; index: number; listRevision: number; selectionRevision: number };
+	general?: DictionaryProgress;
+	local?: LookupResult['kind'];
+	choice?: { candidates: readonly ViewCandidate[]; index: number; listRevision: number; selectionRevision: number };
 	retryLookup?: boolean;
 	origin?: Origin;
 	listener?: { dispose(): void };
@@ -42,6 +47,21 @@ interface Detail {
 	settings?: boolean;
 	pending?: Operation;
 	retry?: Operation;
+}
+
+// Only local material enters the reference snapshot. Remote text is a separate, display-only projection.
+function contestCandidates(query: string, result: LookupResult): ViewCandidate[] {
+	const matches = result.kind === 'hit' ? result.candidates.filter(item => item.card.contest?.length) : [];
+	const candidates = matches.map(({ id, card, relations }) => {
+		const ids = new Set(card.contest!.flatMap(item => [...item.sourceIds, ...item.collocationSourceIds ?? [], ...item.noteSourceIds ?? [], ...item.formula?.sourceIds ?? []]));
+		return { id, relations, card: { word: card.word, contest: card.contest, senses: [], sources: card.sources.filter(source => ids.has(source.id)) } };
+	});
+	const first = candidates[0];
+	if (first?.id === query) { return candidates; }
+	// Keep the spelling the reader selected as a distinct, selectable query. Never relabel a lemma's IPA.
+	return [{ id: query, relations: first?.relations ?? ['exact'], card: {
+		word: query, senses: [], contest: first?.card.contest, sources: first?.card.sources ?? [], contestWord: first?.id
+	} }, ...candidates];
 }
 
 function describe(material: AuxMaterial): string {
@@ -60,7 +80,7 @@ function editorRange(range: AuxRange): AuxRange {
 // Only visible content from this turn's headword is reference material, never a candidate list.
 function wordMaterial({ raw, card, relations }: WordContext) {
 	return {
-		selection: raw, relations, word: card.word, ukIpa: card.ukIpa, usIpa: card.usIpa,
+		selection: raw, relations, word: card.word, contestWord: card.contestWord, ukIpa: card.ukIpa, usIpa: card.usIpa,
 		contest: card.contest?.map(({ text, collocations, note, formula }) => ({ text, collocations, note, formula: formula && { tex: formula.tex, text: formula.text } })),
 		senses: card.senses.map(({ pos, text }) => ({ pos, text })),
 		forms: card.forms?.map(({ word, relations, note }) => ({ word, relations, note })), formsNote: card.formsNote?.text,
@@ -100,7 +120,7 @@ export class AuxiliaryRuntime {
 	private lastIntent = 0;
 	private revision = 0;
 	private scopeRevision = 0;
-	private reading?: { task: AuxTask; since: number; generation: number; turns: number; choice?: number };
+	private reading?: { task: AuxTask; since: number; generation: number; turns: number; choice?: number; list?: number };
 	private selection?: { id: string; contents: string; part: AuxSelection['part']; consumed: boolean };
 	private listRevision = 0;
 	private blocked?: string;
@@ -125,6 +145,7 @@ export class AuxiliaryRuntime {
 
 	private async lookup(task: AuxTask, detail: Detail): Promise<void> {
 		if (task.key || task.material.kind !== 'word') { return; }
+		if (this.host.dictionary) { return this.lookupPair(task, detail); }
 		const key = this.tasks.begin(task.tabId, 'dictionary')!;
 		detail.executing = key;
 		detail.retryLookup = false;
@@ -153,6 +174,71 @@ export class AuxiliaryRuntime {
 		this.publish();
 	}
 
+	private async lookupPair(task: AuxTask, detail: Detail): Promise<void> {
+		const service = this.host.dictionary;
+		if (!service || task.key || task.material.kind !== 'word' || detail.plain === false || this.disposed) { return; }
+		const key = this.tasks.begin(task.tabId, 'dictionary', true)!;
+		const signal = this.tasks.signal(key)!;
+		const original = task.material.word;
+		const query = detail.choice?.candidates[detail.choice.index].id ?? original;
+		detail.executing = key;
+		detail.notice = undefined;
+		detail.retryLookup = false;
+		detail.plain = undefined;
+		const progress = detail.general ??= { query, status: 'loading', localError: false };
+		progress.stopped = false;
+		// Render the online result even when the local index is still loading.
+		detail.choice ??= { candidates: contestCandidates(original, { kind: 'miss' }), index: 0, listRevision: ++this.listRevision, selectionRevision: 0 };
+		const readLocal = async () => {
+			if (detail.local && detail.local !== 'unavailable') { return; }
+			progress.localLoading = true;
+			let local: LookupResult;
+			try { local = await this.host.lookup(original, signal); }
+			catch { local = { kind: 'unavailable' }; }
+			if (!this.tasks.accepts(key)) { return; }
+			const candidates = contestCandidates(original, local);
+			progress.localLoading = false;
+			progress.localError = local.kind === 'unavailable';
+			detail.local = progress.localError ? 'unavailable' : candidates.some(c => c.card.contest?.length) ? 'hit' : 'miss';
+			detail.choice = { candidates, index: 0, listRevision: ++this.listRevision, selectionRevision: 0 };
+			this.publish();
+		};
+		const readGeneral = async () => {
+			if (query === progress.query && (progress.status === 'hit' || progress.status === 'miss')) { return; }
+			progress.query = query;
+			progress.entry = undefined;
+			progress.status = 'loading';
+			let result: GeneralResult;
+			try { result = await service.lookup(query, signal); }
+			catch { result = { kind: 'unavailable' }; }
+			if (!this.tasks.accepts(key)) { return; }
+			progress.status = result.kind;
+			if (result.kind === 'hit') { progress.entry = result.entry; }
+			this.publish();
+		};
+		await Promise.all([readLocal(), readGeneral()]);
+		if (!this.tasks.accepts(key)) { return; }
+		const translate = !task.turns.length && !detail.pending && detail.local === 'miss' && progress.status === 'miss';
+		if (translate) {
+			try { await this.host.prepareTranslation(); } catch { /* run reports unavailable settings */ }
+			if (!this.tasks.accepts(key)) { return; }
+		}
+		this.release(key, detail);
+		this.tasks.finish(key);
+		detail.plain = progress.status !== 'hit' && !translate ? true : undefined;
+		if (translate) { this.plainTranslation(task, detail); }
+		task.unread = !task.key && this.activeId !== task.tabId;
+		this.publish();
+	}
+
+	private plainTranslation(task: AuxTask, detail: Detail): void {
+		detail.plain = false;
+		detail.choice = undefined;
+		detail.general = undefined;
+		detail.retryLookup = false;
+		void this.run(task, detail, { type: 'translate' });
+	}
+
 	private tab(task: AuxTask): AuxTabView {
 		const detail = this.details.get(task.tabId)!;
 		const { choice } = detail;
@@ -167,22 +253,24 @@ export class AuxiliaryRuntime {
 		if (detail.pending?.type === 'ask') { items.push({ role: 'user', text: detail.pending.text, headword: detail.pending.wordContext?.card.word }); }
 		if (detail.pending && task.output) { items.push({ role: 'assistant', text: task.output, headword: detail.pending.type === 'ask' ? detail.pending.wordContext?.card.word : undefined }); }
 		return { id: task.tabId, title, kind, source, messages: items, draft: task.draft, draftRevision: task.draftRevision,
+			...(detail.general && { general: { ...detail.general } }),
 			...(choice && { dictionary: choice.candidates[choice.index].card, wordChoice: {
 				index: choice.index, listRevision: choice.listRevision, selectionRevision: choice.selectionRevision,
 				options: choice.candidates.map(({ card, relations }) => ({ word: card.word, relations }))
 			} }),
-			unread: task.unread, stale: detail.stale, busy: !!task.key && task.key === detail.executing, generation: task.generation, notice: detail.notice, retry: !!detail.retry || !!detail.retryLookup, settings: detail.settings, plain: detail.plain };
+			unread: task.unread, stale: detail.stale, busy: !!task.key && task.key === detail.executing, generation: task.generation, notice: detail.notice, retry: !!detail.retry || !!detail.retryLookup, settings: detail.settings, plain: task.turns.length || detail.pending ? undefined : detail.plain };
 	}
 
 	publish(): void {
 		if (this.disposed || !this.activeId) { return; }
 		const task = this.tasks.get(this.activeId)!;
-		const choice = this.details.get(this.activeId)?.choice?.selectionRevision;
+		const current = this.details.get(this.activeId)?.choice;
+		const choice = current?.selectionRevision, list = current?.listRevision;
 		const revision = ++this.revision;
 		// Unrelated streams and draft projections must not retire a still-visible selection.
-		if (this.reading?.task !== task || this.reading.generation !== task.generation || this.reading.turns !== task.turns.length || this.reading.choice !== choice) {
+		if (this.reading?.task !== task || this.reading.generation !== task.generation || this.reading.turns !== task.turns.length || this.reading.choice !== choice || this.reading.list !== list) {
 			this.selection = undefined;
-			this.reading = { task, since: revision, generation: task.generation, turns: task.turns.length, choice };
+			this.reading = { task, since: revision, generation: task.generation, turns: task.turns.length, choice, list };
 		}
 		this.host.project({ type: 'auxiliaryView', instance: this.instance, activeId: this.activeId, revision,
 			tabs: this.tasks.tabs.map(task => this.tab(task)), blocked: this.blocked ?? (this.owner ? l10n.t('Another tab is using the model.') : undefined) }, task.intent);
@@ -212,9 +300,14 @@ export class AuxiliaryRuntime {
 		if (part === 'card') {
 			if (input.kind !== 'word' || !detail.choice) { return; }
 			const { card, relations } = detail.choice.candidates[detail.choice.index];
+			if (detail.general) {
+				const allowed = [input.raw, card.word, ...card.contest?.flatMap(item => [item.text, item.note, item.formula?.tex, item.formula?.text, ...item.collocations ?? []]) ?? []];
+				if (!allowed.some(field => field?.includes(contents))) { return; }
+			}
 			material = { ...material, context: JSON.stringify(wordMaterial({ raw: input.raw, card, relations })) };
 		} else {
 			const turn = task.turns[part === 'source' ? 0 : part];
+			if (detail.general && !turn?.answer.includes(contents)) { return; }
 			if (typeof part === 'number' && turn?.question) {
 				material = { ...material, question: turn.question, answer: turn.answer };
 			} else if (turn && !turn.question && turn.answer.trim()) {
@@ -269,6 +362,13 @@ export class AuxiliaryRuntime {
 				}
 				break;
 			}
+			case 'dictionarySettings':
+				if (detail.general && this.activeId === tabId) { this.host.dictionarySettings?.(); }
+				return;
+			case 'retryDictionary':
+				if (this.activeId !== tabId || !detail.general || task.key) { return; }
+				void this.lookupPair(task, detail);
+				break;
 			case 'settings': this.host.settings(); return;
 			case 'selectModel':
 				if (typeof index === 'number' && Number.isSafeInteger(index) && index >= 0 && typeof modelRevision === 'number' && Number.isSafeInteger(modelRevision)) {
@@ -281,8 +381,14 @@ export class AuxiliaryRuntime {
 			case 'selectWord': {
 				const choice = detail.choice;
 				if (!choice || listRevision !== choice.listRevision || typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= choice.candidates.length) { return; }
+				if (detail.general && task.key) {
+					if (task.kind !== 'dictionary') { return; }
+					this.release(task.key, detail);
+					this.tasks.stop(task.key);
+				}
 				choice.index = index;
 				choice.selectionRevision++;
+				if (detail.general) { void this.lookupPair(task, detail); }
 				break;
 			}
 			case 'send': {
@@ -302,8 +408,12 @@ export class AuxiliaryRuntime {
 			case 'stop':
 				if (task.key && task.key === detail.executing && generation === task.key.generation) {
 					this.release(task.key, detail);
-					detail.retryLookup = task.kind === 'dictionary';
-					detail.retry = detail.pending;
+					detail.retryLookup = task.kind === 'dictionary' && !detail.general;
+					if (detail.general && task.kind === 'dictionary') {
+						detail.general.localLoading = false;
+						detail.general.stopped = true;
+					}
+					if (task.kind !== 'dictionary') { detail.retry = detail.pending; }
 					detail.notice = l10n.t('Stopped.');
 					this.tasks.stop(task.key);
 				}
@@ -313,9 +423,8 @@ export class AuxiliaryRuntime {
 				else if (detail.retry) { void this.run(task, detail, detail.retry); }
 				break;
 			case 'translatePlain':
-				if (!detail.plain || task.key) { return; }
-				detail.plain = false;
-				void this.run(task, detail, { type: 'translate' });
+				if (!detail.plain || task.key || task.turns.length || detail.pending) { return; }
+				this.plainTranslation(task, detail);
 				break;
 			default: return;
 		}

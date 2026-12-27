@@ -48,17 +48,27 @@ end;
 		fs.writeFileSync(fixture, fixtureScript);
 		execFileSync(iscc, ['/Qp', fixture, '/dNameLong=BeCoder License Layout Test', '/dVersion=0.0.0', '/dExeBasename=BeCoder',
 			`/dSourceDir=${source}`, `/dRepoDir=${repository}`, `/dOutputDir=${output}`], { timeout: 60_000, windowsHide: true });
-		execFileSync(path.join(output, 'BeCoderSetup-x64-0.0.0.exe'), ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LANG=english',
-			'/BECODERPORTABLE=1', '/TASKS=', `/DIR=${path.join(root, 'installed')}`], { timeout: 30_000, windowsHide: true });
-		const displayed = fs.readFileSync(report, 'utf8').replace(/\r\n/g, '\n');
-		assert.ok(displayed.includes('The GNU General Public License is a free, copyleft license for software and other kinds of works.'), 'Ordinary prose still contains fixed line breaks.');
-		assert.strictEqual(displayed.replace(/\s+/g, ' ').trim(), original.replace(/\s+/g, ' ').trim());
-		assert.match(displayed, /GNU GENERAL PUBLIC LICENSE\n[^\n]*Version 3, 29 June 2007\n\n/);
-		assert.match(displayed, /\n[^\n]*Preamble\n\n/);
-		assert.match(displayed, /\n\(1\) assert copyright on the software, and \(2\) offer you this License/);
-		assert.ok(displayed.includes('    <one line to give the program\'s name and a brief idea of what it does.>\n    Copyright (C) <year>  <name of author>'));
-		assert.strictEqual(fs.readFileSync(path.join(app, 'LICENSE'), 'utf8'), original);
-		assert.strictEqual(fs.readFileSync(path.join(root, 'installed', 'resources', 'app', 'LICENSE'), 'utf8'), original);
+		for (const language of ['english', 'simplifiedChinese']) {
+			execFileSync(path.join(output, 'BeCoderSetup-x64-0.0.0.exe'), ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', `/LANG=${language}`,
+				'/BECODERPORTABLE=1', '/TASKS=', `/DIR=${path.join(root, language)}`], { timeout: 30_000, windowsHide: true });
+			const page = fs.readFileSync(report, 'utf8').replace(/\r\n/g, '\n');
+			const start = page.indexOf('GNU GENERAL PUBLIC LICENSE');
+			assert.ok(start > 0);
+			const terms = page.slice(0, start).trim();
+			assert.match(terms, language === 'english' ? /at least 14 years old/ : /已满 14 周岁/);
+			assert.match(terms, language === 'english' ? /all applicable BeCoder and third-party terms/ : /BeCoder 及相关第三方的所有适用条款/);
+			assert.ok(terms.includes('UApiPro') && terms.includes('https://uapis.cn/docs/getting-started/privacy-policy'));
+			assert.ok(terms.includes('\n\n') && !terms.includes('%n'));
+			const displayed = page.slice(start);
+			assert.ok(displayed.includes('The GNU General Public License is a free, copyleft license for software and other kinds of works.'), 'Ordinary prose still contains fixed line breaks.');
+			assert.strictEqual(displayed.replace(/\s+/g, ' ').trim(), original.replace(/\s+/g, ' ').trim());
+			assert.match(displayed, /GNU GENERAL PUBLIC LICENSE\n[^\n]*Version 3, 29 June 2007\n\n/);
+			assert.match(displayed, /\n[^\n]*Preamble\n\n/);
+			assert.match(displayed, /\n\(1\) assert copyright on the software, and \(2\) offer you this License/);
+			assert.ok(displayed.includes('    <one line to give the program\'s name and a brief idea of what it does.>\n    Copyright (C) <year>  <name of author>'));
+			assert.strictEqual(fs.readFileSync(path.join(app, 'LICENSE'), 'utf8'), original);
+			assert.strictEqual(fs.readFileSync(path.join(root, language, 'resources', 'app', 'LICENSE'), 'utf8'), original);
+		}
 	} finally {
 		fs.rmSync(root, { recursive: true, force: true });
 	}

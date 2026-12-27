@@ -2,7 +2,7 @@
 
 [Beacon 文档](README.md) · [署名与许可](review/offline-dictionary-attribution.md) · [来源与批次记录](review/offline-dictionary-sources.md) · [开发指南](../development.md)
 
-Beacon 扩展宿主先在本地查找单个英文词。命中时不请求模型或翻译服务。通用义必备；竞赛义有则置顶，无则省略。未命中时自动将原选词交给当前划词翻译服务；词典不可用时才需手动选择“使用普通翻译”。这个流程独立于整题翻译和聊天历史。
+本页描述保留的 D9.2-r3 输入格式与编制流程，通用义仍是本批数据的必填字段。[英文词卡](implementation-status.md)只从这些数据提取竞赛义、相关来源及词形关联，通用义改由 UApiPro 在线词典提供。只有两路均明确未收录时，才自动翻译原选词。在线返回内容不得入库。
 
 ## 维护一张词卡
 
@@ -17,7 +17,7 @@ Beacon 扩展宿主先在本地查找单个英文词。命中时不请求模型�
 
 更新 W 记录时，同时更新[逐修订台账](review/offline-dictionary-revisions.json)。先固定 `oldid`，按 English 分节核对实际词形关系、地区标签、语义和反查目标，再检查讨论页、历史摘要和相关模板。对导入、引用或版权异议查改动前后的差异，按字段记录[采用、补署名或阻断的依据](review/offline-dictionary-attribution.md)。不能把同词头的一个结论推广到整页，也不能只扫许可关键词。同步修改 `sources.json` 中的署名与修改说明，确保声明能随开发构建带出。
 
-待复核材料只留在审计记录中，不进入正式来源表，即使开发构建也不例外。根据可核对的依据补署名，或移除受影响的字段及其失效引用后再编制。台账不随应用分发，运行时和构建时均不联网取证。
+待复核材料只留在审计记录中，不进入正式来源表，即使开发构建也不例外。根据可核对的依据补署名，或移除受影响的字段及其失效引用后再编制。台账不随应用分发，本地词库的编制和读取均不联网取证。
 
 ### 入库、源码公开与发行分别记录
 
@@ -25,7 +25,7 @@ Beacon 扩展宿主先在本地查找单个英文词。命中时不请求模型�
 
 - `review.json` 的 `decision` 只说明入库结果。当前 `D9.2-r3` 的 `distribution` 是 `development-only`，不得包含 `distributionApproval`。`RELEASE_VERSION` 非空时不允许编制该批次。
 - 只有负责人明确批准该快照对外分发后，才将 `distribution` 设为 `approved`，并单独记录 `distributionApproval`：`authorization` 为 `project-owner`，`decision` 为 `approved-for-distribution`，`date` 为不早于入库日的批准日期，`version`、`contentSha256`、`licensesSha256` 必须逐项匹配。改动内容或许可后须重新核对并批准，不能沿用旧批准。摘要用来识别快照，不是签名或授权证明。
-- 批次分发清单只携带批准日期 `distributionApprovedOn`，不复制审阅记录。包验证器核对清单、声明和许可原文。开发包无批准日期；取消待复核标记、通过测试或更新产品版本都不会放行发行。
+- 批次分发清单只携带批准日期 `distributionApprovedOn`，不复制审阅记录。包验证器核对清单、声明和许可原文。仅入库的批次无分发批准日期；取消待复核标记、通过测试或更新产品版本都不会放行发行。
 
 ## 复核批次
 

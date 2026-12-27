@@ -1510,7 +1510,7 @@ suite('OI extension boundary', () => {
 		const reading = '(webviewId == markdown.preview || webviewId == vscode.markdown.preview.editor || webviewId == notebook.output) && beCoderReadingSelection';
 		const expected = [
 			['becoder.beacon.quotePdfSelection', pdf], ['becoder.beacon.translatePdfSelection', pdf],
-			['becoder.beacon.quoteSelection', answer], ['becoder.beacon.translateAnswerSelection', answer],
+			['becoder.beacon.askAnswerSelection', answer], ['becoder.beacon.quoteSelection', answer], ['becoder.beacon.translateAnswerSelection', answer],
 			['becoder.beacon.quoteProblemSelection', problem], ['becoder.beacon.translateProblemSelection', problem],
 			['becoder.beacon.quoteAuxiliarySelection', auxiliary], ['becoder.beacon.translateAuxiliarySelection', auxiliary],
 			['becoder.beacon.quoteReadingSelection', reading], ['becoder.beacon.translateReadingSelection', reading]
@@ -2540,7 +2540,7 @@ foreach ($case in Get-ChildItem -LiteralPath $env:BC_CASES -Directory) {
 			for (const command of [
 				'pnpm run preinstall', 'pnpm ci', 'node build/npm/check-allow-scripts.ts', 'git diff --exit-code -- pnpm-lock.yaml build/pnpm-lock.yaml',
 				'pnpm run electron', 'node scripts/test-becoder-native.cts', 'pnpm run typecheck-client',
-				'pnpm run compile-oi-extensions', 'pnpm --dir extensions/becoder.oj-connect run test',
+				'pnpm run compile-oi-extensions', 'pnpm --dir extensions/becoder.beacon run test', 'pnpm --dir extensions/becoder.oj-connect run test',
 				'pnpm -C build run typecheck', 'pnpm run test-build-scripts', 'pnpm run valid-layers-check', 'pnpm run gulp vscode-win32-x64-min',
 				'pnpm run gulp vscode-win32-x64-becoder-setup'
 			]) {

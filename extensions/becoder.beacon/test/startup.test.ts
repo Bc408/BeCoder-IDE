@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See LICENSE in this directory's extension root.
  *--------------------------------------------------------------------------------------------*/
 
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as path from 'path';
 import { pathToFileURL } from 'node:url';
@@ -574,6 +574,18 @@ test('a later edit wins when flush is rebinding a first draft after a metadata f
 });
 
 const auxiliaryCommand = '_becoder.beacon.auxiliary';
+function dictionaryRequests(t: TestContext) {
+	const requests: { url: string; headers?: HeadersInit; body?: BodyInit | null }[] = [];
+	t.mock.method(globalThis, 'fetch', async (url: unknown, options?: RequestInit) => {
+		requests.push({ url: String(url), headers: options?.headers, body: options?.body });
+		return new Response(null, { status: 503 });
+	});
+	return (...words: string[]) => {
+		assert.deepEqual(requests, words.map(word => ({
+			url: 'https://uapis.cn/api/v1/dictionary/lookup?word=' + word + '&engine=local', headers: {}, body: undefined
+		})));
+	};
+}
 const capture = '00000000-0000-4000-8000-000000000123';
 function auxiliaryHost(onView?: (view: import('../src/auxiliaryProtocol').AuxView) => void) {
 	let next = 0;
@@ -593,7 +605,7 @@ test('a cold word lookup only consumes the exact PDF menu token and never binds 
 	context.extensionUri = mock.Uri.file(path.join(__dirname, 'no-dictionary'));
 	const done = gate();
 	const views = auxiliaryHost(view => { if (view.tabs[0].plain) { done.resolve(); } });
-	const network = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected network'); });
+	const checkRequests = dictionaryRequests(t);
 	let captured: string | undefined;
 	mock.extensions.getExtension = () => ({ activate: async () => ({ captureSelection: async (id: string) => {
 		captured = id;
@@ -608,7 +620,7 @@ test('a cold word lookup only consumes the exact PDF menu token and never binds 
 		await done.promise;
 		const view = views.at(-1)!;
 		assert.equal(view.tabs[0].kind, 'word'); assert.equal(view.tabs[0].source, '“graph”');
-		assert.equal(view.tabs[0].plain, true); assert.equal(network.mock.callCount(), 0);
+		assert.equal(view.tabs[0].plain, true); checkRequests('graph');
 		assert.equal(mock.beaconConversations.size, 0);
 		assert.deepEqual(mock.commandCalls.filter(call => call.id === contextId).map(call => call.args[0]), ['checkPageAccess']);
 		assert.doesNotMatch(JSON.stringify(view), /selected.pdf|mock-secret/);
@@ -617,7 +629,7 @@ test('a cold word lookup only consumes the exact PDF menu token and never binds 
 	} finally { await stop(); }
 });
 
-test('cold lookup is independent of secrets, chat, workspace and model availability', { timeout: 5000 }, async t => {
+test('local contest lookup is independent of secrets, chat, workspace and model availability', { timeout: 5000 }, async t => {
 	const { withSampleDictionary } = await import(pathToFileURL(path.join(__dirname, '../test/dictionary-fixture.mjs')).href);
 	await withSampleDictionary(async (root: string) => {
 		const { context, start, stop } = setup();
@@ -625,7 +637,7 @@ test('cold lookup is independent of secrets, chat, workspace and model availabil
 		Object.assign(mock.beaconContext, { usable: false, root: undefined, workspaceState: 'none', mode: 'blackout', runtimeBusy: true });
 		const holding = gate(), started = gate(), done = gate();
 		context.secrets.get = async () => { started.resolve(); await holding.promise; return undefined; };
-		const views = auxiliaryHost(view => { if (view.tabs.length === 4 && view.tabs.every(tab => !tab.busy)) { done.resolve(); } });
+		const views = auxiliaryHost(view => { if (view.tabs.length === 4 && view.tabs.every(tab => tab.dictionary?.contest?.length && !tab.general?.localLoading)) { done.resolve(); } });
 		const network = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected network'); });
 		mock.extensions.getExtension = () => ({ activate: async () => ({
 			captureProblemSelection: async () => ({ contents: '“Graph”', isCurrent: () => true }),
@@ -640,7 +652,7 @@ test('cold lookup is independent of secrets, chat, workspace and model availabil
 			await execute(browserCommand, capture);
 			await started.promise; await done.promise;
 			const { tabs } = views.at(-1)!;
-			assert.deepEqual(tabs.map(tab => tab.dictionary?.word), ['graph', 'graph', 'index', 'query']);
+			assert.deepEqual(tabs.map(tab => tab.dictionary?.contestWord ?? tab.dictionary?.word), ['graph', 'graph', 'index', 'query']);
 			assert.notEqual(tabs[0].wordChoice!.listRevision, tabs[1].wordChoice!.listRevision);
 			assert.equal(network.mock.callCount(), 0);
 			assert.equal(mock.beaconConversations.size, 0);
@@ -652,7 +664,7 @@ test('cold lookup is independent of secrets, chat, workspace and model availabil
 test('auxiliary model selection shares chat settings without loading chat, changing translation or sending a request', async t => {
 	const { start, stop } = setup();
 	const views = auxiliaryHost();
-	const network = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected network'); });
+	const checkRequests = dictionaryRequests(t);
 	mock.extensions.getExtension = () => ({ activate: async () => ({ captureSelection: async () => ({
 		uri: mock.Uri.file('selected.pdf').toString(), contents: 'graph', isCurrent: () => true
 	}) }) });
@@ -689,20 +701,52 @@ test('auxiliary model selection shares chat settings without loading chat, chang
 		assert.equal(latest().model, 'deepseek-flash', 'External changes reach the open picker');
 		await action({ type: 'settings' });
 		assert.equal(mock.panels.length, 1);
-		assert.equal(network.mock.callCount(), 0);
+		checkRequests('graph');
 		assert.equal(mock.beaconConversations.size, 0);
 		assert.ok(mock.commandCalls.filter(call => call.id === contextId).every(call => ['checkPageAccess', 'context'].includes(String(call.args[0]))));
 	} finally { await stop(); }
 });
 
-test('answer menus consume only once, never copy the full question into the auxiliary view or start a request', { timeout: 5000 }, async t => {
+test('Ask Beacon attaches only the completed answer selection to the current draft once, without opening a panel or sending', { timeout: 5000 }, async t => {
+	const { start, stop } = setup();
+	const views = auxiliaryHost();
+	const network = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected network'); });
+	const key = mock.beaconContext.root + ':detail';
+	const messages = [{ id: 1, role: 'user', text: 'private question', activities: [], status: 'complete' },
+		{ id: 2, role: 'assistant', text: '**graph** and more', activities: [], status: 'complete' }];
+	mock.beaconConversations.set(key, { revision: 1, data: { id: 'detail', title: 'Stored', updatedAt: 1, workspace: [], error: '', messages } });
+	await start();
+	try {
+		const view = open(); await view.untilMessage('snapshot');
+		view.receive({ type: 'openHistory', conversationId: 'detail' });
+		const current = await view.untilMessage('snapshot', message => message.screen === 'conversation' && !message.busy);
+		const revision = (current.messages as { answerRevision: number }[])[1].answerRevision;
+		view.receive({ type: 'draft', text: 'keep me', viewKey: current.viewKey });
+		await view.untilMessage('snapshot', message => message.draftText === 'keep me');
+		const select = (text: string, version = revision) => view.receive({ type: 'answerSelection', text, id: 2, revision: version, captureId: capture, viewKey: current.viewKey });
+		const ask = () => execute('becoder.beacon.askAnswerSelection', { beCoderCaptureId: capture, text: 'ignore menu payload' });
+		select('stale', revision + 1); await ask();
+		select('hidden'); view.visible = false; await ask(); view.visible = true;
+		select('graph'); await ask(); await ask();
+		await execute('becoder.beacon.quoteSelection', { beCoderCaptureId: capture });
+		select('more'); await ask();
+		await execute('_becoder.beacon.flush');
+		const draft = mock.beaconConversations.get(key)?.data.draft;
+		assert.equal(draft?.text, 'keep me');
+		assert.deepEqual(draft?.attachments.map(item => (item as { contents: string }).contents), ['graph', 'more']);
+		assert.doesNotMatch(JSON.stringify(draft), /private question|ignore menu payload|and more/);
+		assert.deepEqual(views, []); assert.equal(network.mock.callCount(), 0);
+	} finally { await stop(); }
+});
+
+test('answer menus consume only once and send only the requested word to the dictionary', { timeout: 5000 }, async t => {
 	const { withSampleDictionary } = await import(pathToFileURL(path.join(__dirname, '../test/dictionary-fixture.mjs')).href);
 	await withSampleDictionary(async (root: string) => {
 		const { context, start, stop } = setup();
 		context.extensionUri = mock.Uri.file(path.resolve(root, '../..'));
 		const done = gate();
-		const views = auxiliaryHost(view => { if (view.tabs[1]?.dictionary) { done.resolve(); } });
-		const network = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected network'); });
+		const views = auxiliaryHost(view => { if (view.tabs[1]?.dictionary && !view.tabs[1].busy) { done.resolve(); } });
+		const checkRequests = dictionaryRequests(t);
 		const key = mock.beaconContext.root + ':detail';
 		const messages = [{ id: 1, role: 'user', text: 'private question', activities: [], status: 'complete' },
 			{ id: 2, role: 'assistant', text: '**graph** and other answers', activities: [], status: 'complete' }];
@@ -725,7 +769,7 @@ test('answer menus consume only once, never copy the full question into the auxi
 			assert.equal(views.at(-1)!.tabs[1].dictionary?.word, 'graph');
 			assert.deepEqual(views.at(-1)!.tabs.map(tab => [tab.kind, tab.source]), [['quote', 'graph'], ['word', 'graph']]);
 			assert.doesNotMatch(JSON.stringify(views), /private question|other answers/);
-			assert.equal(network.mock.callCount(), 0);
+			checkRequests('graph');
 		} finally { await stop(); }
 	});
 });
@@ -737,7 +781,7 @@ const releaseBrowser = '_becoder.beacon.releaseBrowserSelection';
 test('cold browser and OJ word lookups do not open chat, save history, or forward extra source fields', async t => {
 	const { start, stop } = setup();
 	const views = auxiliaryHost();
-	const network = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected network'); });
+	const checkRequests = dictionaryRequests(t);
 	mock.commandHandlers.set(takeBrowser, () => ({ action: 'translate', text: 'graph', intent: 1, url: 'https://private.example/path' }));
 	mock.commandHandlers.set(releaseBrowser, () => undefined);
 	mock.extensions.getExtension = () => ({ activate: async () => ({ captureProblemSelection: async (id: string) =>
@@ -745,12 +789,14 @@ test('cold browser and OJ word lookups do not open chat, save history, or forwar
 	await start();
 	try {
 		await execute(browserCommand, capture);
+		await new Promise(resolve => setImmediate(resolve));
 		await execute('becoder.beacon.translateProblemSelection', { beCoderCaptureId: capture });
+		await new Promise(resolve => setImmediate(resolve));
 		assert.deepEqual(views.at(-1)?.tabs.map(tab => tab.source), ['graph', 'permutation']);
 		assert.doesNotMatch(JSON.stringify(views), /private/);
 		assert.equal(mock.beaconConversations.size, 0);
 		assert.equal(mock.commandCalls.some(call => call.id === contextId), false);
-		assert.equal(network.mock.callCount(), 0);
+		checkRequests('graph', 'permutation');
 	} finally { await stop(); }
 });
 
@@ -851,6 +897,7 @@ test('temporary translation, follow-up, cancellation and reopening never persist
 	const logs: string[] = [], bodies: string[] = [];
 	t.mock.method(mock.window, 'createOutputChannel', () => ({ appendLine: (text: string) => logs.push(text), dispose() {} }));
 	const translated = gate(), sending = gate(), aborted = gate();
+	const lookups: string[] = [];
 	const project = mock.commandHandlers.get(auxiliaryCommand)!;
 	mock.commandHandlers.set(auxiliaryCommand, value => {
 		const result = project(value);
@@ -858,6 +905,10 @@ test('temporary translation, follow-up, cancellation and reopening never persist
 		return result;
 	});
 	t.mock.method(globalThis, 'fetch', async (_url: string | URL | Request, init: RequestInit) => {
+		if (init.method === 'GET' && !init.body) {
+			lookups.push(String(_url));
+			return new Response(null, { status: 503 });
+		}
 		bodies.push(String(init.body));
 		if (bodies.length === 1) { return Response.json([{ translations: [{ text: '译文标记', to: 'zh-Hans' }] }]); }
 		sending.resolve();
@@ -886,6 +937,7 @@ test('temporary translation, follow-up, cancellation and reopening never persist
 		assert.deepEqual(views.at(-1)?.tabs.map(tab => tab.source), ['heap']);
 		await act('send'); await execute('_becoder.beacon.flush');
 		assert.equal(bodies.length, 2); assert.deepEqual(mock.values, before);
+		assert.deepEqual(lookups, ['https://uapis.cn/api/v1/dictionary/lookup?word=heap&engine=local']);
 		assert.equal(mock.beaconConversations.size, 0);
 		const contextCalls = mock.commandCalls.filter(call => call.id === contextId);
 		assert.doesNotMatch(JSON.stringify([logs, chat.messages, contextCalls, [...mock.beaconResumes]]), /temporary marker|译文标记|followup marker/);

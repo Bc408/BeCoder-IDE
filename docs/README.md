@@ -30,7 +30,7 @@
 | [发行与安装维护](distribution.md) | 当前安装规则、数据所有权、载荷与发行入口 |
 | [C/C++ 语言服务决策](c-cpp-language-services-decisions.md) | clangd 进程的保留与释放、GCC 实时诊断的触发与复用、验证边界 |
 | [Beacon 需求与架构](beacon/README.md) | 需求、工具合同、架构及实现／验证状态 |
-| [离线词典维护](beacon/offline-dictionary.md) | 词条与来源、许可核对、编制、查词和开发构建 |
+| [离线词典维护](beacon/offline-dictionary.md) | 词条与来源、许可核对、编制、查词和分发审批 |
 | [OJ Connect 产品与开发](oj-connect/README.md) | 当前五站范围、扩展与宿主职责及技术依据 |
 | [维护与历史记录](maintenance-history.md) | 专项结项、历次交付、设计与审查证据索引 |
 | [许可与来源](../licenses/README.md) | 主产品、内置组件、第三方素材与对应源码 |

@@ -13,6 +13,8 @@ import type { BeaconContextClient } from './context';
 import { registerDiagnosticAnalysis } from './diagnosticAnalysis';
 
 interface Host {
+	dictionary?: import('./dictionarySettings').DictionarySettings;
+	dictionarySettings?(): Promise<void>;
 	extensionUri: vscode.Uri;
 	connections: Connections;
 	native: BeaconContextClient;
@@ -77,6 +79,8 @@ export function registerAuxiliary(host: Host) {
 				});
 			},
 			readScope: () => host.native.readScope(), model: diagnostic => host.connections.auxiliaryRequest(diagnostic),
+			dictionary: host.dictionary,
+			dictionarySettings: () => { void (host.dictionarySettings ?? host.settings)(); },
 			lookup: async (word, signal) => {
 				const root = vscode.Uri.joinPath(host.extensionUri, 'resources', 'dictionary');
 				return (await import('./offlineDictionary')).lookupWord(root.fsPath, word, signal);
@@ -128,6 +132,21 @@ export function registerAuxiliary(host: Host) {
 		const intent = await invoke<number>({ type: 'intent' });
 		if (intent && await allowed(selection.uri, version)) { await translate(selection, intent, version); }
 	}
+	function takeAnswer(id: string | undefined) {
+		const frozen = answer;
+		if (!frozen || frozen.captureId !== id) { return; }
+		answer = undefined;
+		const current = () => alive && host.visible() && !!host.chat()?.hasAnswer(frozen.viewKey, frozen.id, frozen.revision);
+		if (!current()) { return; }
+		return { frozen, selected: { contents: frozen.text, isCurrent: current } };
+	}
+	async function askAnswer(context: unknown): Promise<void> {
+		const captured = takeAnswer(captureId(context));
+		if (!captured) { return; }
+		// Attach only the highlighted text to this conversation. No editor or auxiliary focus intent.
+		await host.chat()?.addSelection({ ...captured.selected, uri: vscode.Uri.parse('becoder:answer'),
+			name: vscode.l10n.t('Beacon answer selection') }, captured.frozen.viewKey);
+	}
 	async function fromMenu(context: unknown, kind: 'pdf' | 'problem' | 'answer' | 'reading' | 'auxiliary', action: 'quote' | 'translate'): Promise<void> {
 		const id = captureId(context);
 		if (!alive || !id) { return; }
@@ -167,12 +186,9 @@ export function registerAuxiliary(host: Host) {
 			else if (selected?.statement?.trim()) { await use(selected, { kind: 'quote', selection: selected.contents, context: selected.statement }); }
 			return;
 		}
-		const frozen = answer;
-		if (!frozen || frozen.captureId !== id) { return; }
-		answer = undefined;
-		const current = () => host.visible() && !!host.chat()?.hasAnswer(frozen.viewKey, frozen.id, frozen.revision);
-		if (!current()) { return; }
-		const selected = { contents: frozen.text, isCurrent: current };
+		const captured = takeAnswer(id);
+		if (!captured) { return; }
+		const { frozen, selected } = captured;
 		if (action === 'translate') { return use(selected); }
 		const pair = host.chat()?.quote(frozen.viewKey, frozen.id, frozen.revision);
 		if (pair) { await use(selected, { kind: 'quote', ...pair, selection: frozen.text }); }
@@ -209,6 +225,7 @@ export function registerAuxiliary(host: Host) {
 		command('becoder.beacon.translatePdfSelection', context => fromMenu(context, 'pdf', 'translate')),
 		command('becoder.beacon.quoteProblemSelection', context => fromMenu(context, 'problem', 'quote')),
 		command('becoder.beacon.translateProblemSelection', context => fromMenu(context, 'problem', 'translate')),
+		command('becoder.beacon.askAnswerSelection', askAnswer),
 		command('becoder.beacon.quoteSelection', context => fromMenu(context, 'answer', 'quote')),
 		command('becoder.beacon.translateAnswerSelection', context => fromMenu(context, 'answer', 'translate')),
 		command('becoder.beacon.quoteReadingSelection', context => fromMenu(context, 'reading', 'quote')),

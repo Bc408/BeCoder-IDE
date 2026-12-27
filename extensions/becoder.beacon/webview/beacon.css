@@ -546,7 +546,7 @@ body[data-surface="configuration"] { background: var(--vscode-editor-background)
 .settings-v3 .settings-switch[aria-checked="true"] > span { transform: translateX(12px); }
 .settings-v3 .settings-form-actions { padding: 0 0 18px; margin: 0; }
 .settings-v3 button:not(.settings-icon):not(.settings-switch) { white-space: normal; overflow-wrap: anywhere; }
-.settings-v3 .settings-category { width: 100%; text-align: left; align-items: flex-start; }
+.settings-v3 .settings-category { width: 100%; justify-content: flex-start; text-align: left; align-items: flex-start; }
 .settings-category > svg { margin-top: 2px; }
 .settings-category > span { min-width: 0; }
 .settings-v3 .settings-header h1, .settings-note { overflow-wrap: anywhere; }
@@ -748,3 +748,9 @@ body[data-surface="configuration"] { background: var(--vscode-editor-background)
 .settings-select-menu > [role="option"] > svg:not(.provider-mark) { width: 14px; height: 14px; margin-left: auto; flex-shrink: 0; }
 /* Keep model drafts mounted while the independent translation category is visible. */
 .settings-main-content[hidden] { display: none; }
+
+.dictionary-settings .settings-row-copy:only-child { grid-column: 1 / -1; }
+.settings-v3 .dictionary-settings .settings-form-actions { align-items: center; flex-wrap: wrap; padding: 0; }
+.dictionary-settings .settings-row-copy .settings-form-actions { margin-top: 12px; }
+.dictionary-settings .settings-text-action { margin-top: 4px; }
+.settings-v3 .dictionary-settings h2 { margin: 0; font-size: 13px; font-weight: 600; }

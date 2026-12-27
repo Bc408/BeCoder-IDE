@@ -7,6 +7,8 @@ import { suite, test, type TestContext } from 'node:test';
 import * as assert from 'node:assert/strict';
 import type * as vscode from 'vscode';
 import { Connections, connectionError } from '../src/connections';
+import { DictionarySettings, type DictionaryState } from '../src/dictionarySettings';
+import type { OnlineResult } from '../src/onlineDictionary';
 import { activate, deactivate } from '../src/extension';
 import { RequestRecovery } from '../src/requestRecovery';
 import { isProvider, normalizeBaseURL, providers, requiresApiKey, secretName, type ProviderId } from '../src/connection';
@@ -37,6 +39,22 @@ suite('Beacon settings initialization', () => {
 		await activate(context as unknown as vscode.ExtensionContext);
 		return context;
 	}
+	test('settings show guest access without a request until an explicit dictionary test', async t => {
+		await start(t);
+		const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected network'); });
+		await open();
+		const panel = mock.panels[0];
+		panel.receive({ type: 'ready' });
+		panel.receive({ type: 'dictionaryCommand', action: 'enable', requestId: 1 });
+		await settle();
+		assert.equal(fetch.mock.callCount(), 0);
+		assert.deepEqual(panel.messages.findLast(message => message.type === 'dictionaryState')?.state, { credential: 'guest', writing: false, testing: false });
+		assert.equal(panel.messages.find(message => message.type === 'dictionaryResult')?.result, 'invalid');
+		panel.receive({ type: 'dictionaryCommand', action: 'test', requestId: 2 });
+		await settle();
+		assert.equal(fetch.mock.callCount(), 1);
+		assert.equal(panel.messages.findLast(message => message.type === 'dictionaryResult')?.result, 'unavailable');
+	});
 	test('explicitly opening an existing or new panel retries failed reads without retrying successful reads', async t => {
 		const context = await start(t);
 		const read = context.secrets.get;
@@ -1000,5 +1018,121 @@ test('Microsoft selection is independent from unavailable model secrets, never a
 		mock.values.set('modelConfiguration', { ...emptyConfiguration(), translationService: 'model' });
 		await connections.refresh();
 		assert.throws(() => connections.translationConnection('selection'));
+	});
+});
+
+suite('Beacon dictionary settings', () => {
+	const signal = new AbortController().signal;
+	function setup(t: TestContext, respond: () => Promise<OnlineResult> = async () => ({ kind: 'miss' })) {
+		const context = mock.reset('.');
+		const states: DictionaryState[] = [];
+		const calls: { word: string; key?: string; signal: AbortSignal; testOnly?: boolean }[] = [];
+		const make = () => {
+			const service = new DictionarySettings(context.secrets as unknown as vscode.SecretStorage, state => states.push(state), async (word, key, signal, testOnly) => {
+				calls.push({ word, key, signal, testOnly });
+				return respond();
+			});
+			t.after(() => service.dispose());
+			return service;
+		};
+		return { service: make(), make, states, calls, secrets: context.secrets };
+	}
+
+	test('opening settings and saving do not query; active lookups use guest or saved identity across windows', async t => {
+		const { service, make, states, calls, secrets } = setup(t);
+		await service.refresh();
+		assert.equal(states.at(-1)?.credential, 'guest');
+		assert.equal(calls.length, 0);
+		await service.lookup('graph', signal);
+		assert.equal(await service.command('save', 'synthetic-private'), 'saved');
+		assert.equal(await secrets.get(secretName('deepseek')), 'mock-secret');
+		assert.equal(states.at(-1)?.credential, 'saved');
+		assert.equal(calls.length, 1);
+		await make().lookup('tree', signal);
+		assert.deepEqual(calls.map(c => [c.word, c.key]), [['graph', undefined], ['tree', 'synthetic-private']]);
+		assert.doesNotMatch(JSON.stringify(states), /synthetic|private/);
+	});
+
+	test('tests use one fixed word and never save the draft or return the entry; removal restores guest only on success', async t => {
+		const { service, calls, states } = setup(t, async () => ({ kind: 'hit', entry: { word: 'constraint', senses: [{ pos: '', text: 'synthetic-entry' }], forms: [], phrases: [], examples: [] } }));
+		assert.equal(await service.command('test'), 'hit');
+		assert.equal(await service.command('save', 'synthetic-first'), 'saved');
+		assert.equal(await service.command('test', 'synthetic-draft'), 'hit');
+		assert.equal(await service.command('test'), 'hit');
+		assert.equal(await service.command('save', 'synthetic-second'), 'saved');
+		mock.controls.secretError = new Error('synthetic-secret-error');
+		assert.equal(await service.command('remove'), 'storage');
+		assert.equal(states.at(-1)?.credential, 'saved');
+		await service.lookup('tree', signal);
+		delete mock.controls.secretError;
+		assert.equal(await service.command('remove'), 'removed');
+		await service.lookup('leaf', signal);
+		assert.deepEqual(calls.map(c => [c.word, c.key, c.testOnly]), [
+			['constraint', undefined, true], ['constraint', 'synthetic-draft', true], ['constraint', 'synthetic-first', true],
+			['tree', 'synthetic-second', false], ['leaf', undefined, false]
+		]);
+		assert.doesNotMatch(JSON.stringify(states), /synthetic/);
+	});
+
+	test('read failure, invalid drafts and provider errors never retry as a guest or leak errors', async t => {
+		const { service, secrets, calls, states } = setup(t, async () => { throw new Error('synthetic-service-error'); });
+		await service.command('save', 'synthetic-first');
+		assert.equal(await service.command('test'), 'unavailable');
+		assert.equal(await service.command('test', '  '), 'badKey');
+		assert.equal(await service.command('save', 'bad\nheader'), 'badKey');
+		secrets.get = async () => { throw new Error('synthetic-read-error'); };
+		await service.refresh();
+		assert.equal(states.at(-1)?.credential, 'storage');
+		assert.deepEqual(await service.lookup('tree', signal), { kind: 'storage' });
+		assert.equal(await service.command('test'), 'storage');
+		assert.equal(calls.length, 1);
+		assert.doesNotMatch(JSON.stringify(states), /synthetic/);
+	});
+
+	test('key rotation aborts pending tests and lookups, discards late results and does not replay', async t => {
+		const held = Promise.withResolvers<OnlineResult>();
+		const { service, calls } = setup(t, () => held.promise);
+		const lookup = service.lookup('tree', signal), test = service.command('test', 'synthetic-draft');
+		await new Promise<void>(resolve => setImmediate(resolve));
+		assert.equal(await service.command('test'), 'busy');
+		assert.equal(calls.length, 2);
+		assert.equal(await service.command('save', 'synthetic-new'), 'saved');
+		assert.ok(calls.every(c => c.signal.aborted));
+		held.resolve({ kind: 'miss' });
+		assert.deepEqual(await lookup, { kind: 'changed' });
+		assert.equal(await test, 'changed');
+		assert.equal(calls.length, 2);
+	});
+
+	test('settings links are explicit and ignore supplied URLs; closing the panel cancels only its test', async t => {
+		const held = Promise.withResolvers<OnlineResult>();
+		const { service, calls } = setup(t, () => held.promise);
+		const urls: string[] = [];
+		t.mock.method(mock.env, 'openExternal', async (uri: vscode.Uri) => { urls.push(uri.toString()); return true; });
+		await service.refresh();
+		assert.deepEqual(urls, []);
+		assert.equal(await service.command('terms'), 'invalid');
+		await service.command('console', 'https://example.invalid');
+		assert.deepEqual(urls, ['https://uapis.cn/console/api-keys']);
+		const test = service.command('test', 'synthetic-draft'), lookup = service.lookup('tree', signal);
+		await new Promise<void>(resolve => setImmediate(resolve));
+		service.cancelTest();
+		assert.deepEqual(calls.map(c => [c.testOnly, c.signal.aborted]), [[true, true], [false, false]]);
+		held.resolve({ kind: 'miss' });
+		assert.equal(await test, 'changed');
+		assert.deepEqual(await lookup, { kind: 'miss' });
+	});
+
+	test('another window changing a key while storage is being read prevents a stale request', async t => {
+		const { service, make, calls, secrets } = setup(t);
+		const other = make(), held = Promise.withResolvers<string>();
+		const get = secrets.get;
+		secrets.get = () => held.promise;
+		const lookup = service.lookup('tree', signal);
+		secrets.get = get;
+		await other.command('save', 'synthetic-replacement');
+		held.resolve('synthetic-old');
+		assert.deepEqual(await lookup, { kind: 'changed' });
+		assert.equal(calls.length, 0);
 	});
 });

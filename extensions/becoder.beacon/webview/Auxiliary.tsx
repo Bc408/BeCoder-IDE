@@ -6,7 +6,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { readContentSelection } from '../../becoder.shared/browser/content/selection';
 import type { AuxModels, AuxSelection, AuxTabView, AuxView } from '../src/auxiliaryProtocol';
-import { DictionaryCard } from './DictionaryCard';
+import { DictionaryCard, type DictionaryAction } from './DictionaryCard';
 import { MathFormula, MessageResponse } from './elements';
 import { Icon } from './Icon';
 import { ModelPicker } from './ModelPicker';
@@ -187,7 +187,7 @@ function SelectionText({ text }: { text: string }) {
 	return <span className="aux-selection">{runs}{text.slice(offset)}</span>;
 }
 
-function Material({ tab, onChoose }: { tab: AuxTabView; onChoose(index: number): void }) {
+function Material({ tab, onChoose, act }: ContentProps) {
 	switch (tab.kind) {
 		case 'quote': return <>
 			<div className="aux-label"><TaskIcon kind="quote" />{t('Quoted text', '引用内容')}</div>
@@ -198,7 +198,7 @@ function Material({ tab, onChoose }: { tab: AuxTabView; onChoose(index: number):
 			{tab.messages[0]?.role === 'assistant' && tab.messages[0].text && <CopyButton text={tab.messages[0].text} label={t('Copy response', '复制回复')} />}
 		</div>;
 		case 'word': return tab.dictionary && tab.wordChoice
-			? <DictionaryCard entry={tab.dictionary} raw={tab.source} choice={tab.wordChoice} onChoose={onChoose} />
+			? <DictionaryCard general={tab.general} busy={tab.busy} act={act} entry={tab.dictionary} raw={tab.source} choice={tab.wordChoice} onChoose={onChoose} />
 			: <h2 className="aux-word-raw" data-aux-part="source">{tab.source}</h2>;
 		case 'translation': return <div className="aux-original" data-aux-part="source">
 			<div className="aux-label">{t('Original', '原文')}</div><SelectionText text={tab.source} />
@@ -206,7 +206,7 @@ function Material({ tab, onChoose }: { tab: AuxTabView; onChoose(index: number):
 	}
 }
 
-type TaskAction = 'retry' | 'settings' | 'translatePlain';
+type TaskAction = DictionaryAction | 'retry' | 'settings' | 'translatePlain';
 
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 function onMotionChange(update: () => void) {
@@ -225,7 +225,7 @@ function Contents({ tab, act, onChoose, loading }: ContentProps) {
 	// This surface does not use the main conversation's scrolling/motion provider.
 	const reduced = useSyncExternalStore(onMotionChange, () => reducedMotion.matches);
 	return <div className="aux-content">
-		<Material tab={tab} onChoose={onChoose} />
+		<Material tab={tab} onChoose={onChoose} loading={loading} act={act} />
 		{tab.messages.map(({ role, text, headword, turnIndex }, index) => {
 			const subject = headword && <div className="aux-headword">{t('Headword', '词头')} · <span lang="en">{headword}</span></div>;
 			if (role === 'user') { return <Fragment key={index}>{subject}<div className="user-content">{text}</div></Fragment>; }
@@ -238,7 +238,7 @@ function Contents({ tab, act, onChoose, loading }: ContentProps) {
 				{!translation && !(tab.kind === 'diagnostic' && index === 0) && copy}
 			</div>;
 		})}
-		{tab.busy && <div className="running-text" role="status">{t('Working…', '处理中…')}</div>}
+		{tab.busy && !tab.general?.localLoading && (tab.general?.stopped || tab.general?.status !== 'loading') && <div className="running-text" role="status">{t('Working…', '处理中…')}</div>}
 		{tab.notice && <div className="aux-muted" role="status">{tab.notice}</div>}
 		{(tab.plain || tab.retry || tab.settings) && <div className="aux-actions">
 			{tab.plain && <button disabled={tab.busy || loading} onClick={() => act('translatePlain')}>{t('Use regular translation', '使用普通翻译')}</button>}
@@ -275,7 +275,7 @@ function Reading({ tab, positions, minimized, act, onChoose, loading }: ContentP
 	</article>;
 }
 
-const excluded = 'button, input, textarea, select, [contenteditable], [role="button"], [role="toolbar"], .aux-sources, .aux-label, .aux-headword';
+const excluded = 'button, input, textarea, select, [contenteditable], [role="button"], [role="toolbar"], .aux-sources, .aux-online, .aux-label, .aux-headword';
 
 function readSelection(target: EventTarget | null, view: AuxView, tab: AuxTabView): AuxSelection | undefined {
 	if (!(target instanceof Element) || target.closest(excluded + ', .aux-references')) { return; }

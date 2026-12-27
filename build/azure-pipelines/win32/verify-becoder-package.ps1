@@ -1166,8 +1166,8 @@ if ($electronComponent.version -ne '43.10.1' -or
 }
 if ($languagePackComponent.version -ne $languagePackManifest.version -or
 	$languagePackComponent.sha256 -ne '51d66d6f3d3d5c2424272cd3f6f423448f64a11b35c40461871a980ed77d753e' -or
-	$languagePackComponent.contentSha256 -ne '08d073520bf69619dacc1341b1d55a82afef4d079b20144079df62313d9e30a9' -or
-	$languagePackComponent.packagedContentSha256 -ne '4256efb0e52a7069004f78a9212a2f40f02a118bf66947b8fb98e74efa02d244') {
+	$languagePackComponent.contentSha256 -ne '81696944ecfeb78801e1d431287b6c066d6568f8e1773da8a57a858e09cd8e53' -or
+	$languagePackComponent.packagedContentSha256 -ne '34f0a338419422ddceb31d5a3edfcd42e4eb34c21d20b37fc8d1859976df286b') {
 	throw 'The bundled component inventory does not pin the approved Simplified Chinese language pack snapshot.'
 }
 if ($mermaidComponent.version -ne '10.0.0' -or

@@ -22,7 +22,7 @@ import { BeaconAuxiliaryPanel, PanelLayout } from './beaconAuxiliaryPanel.js';
 
 export const restoreBeaconAuxiliary = '_becoder.beacon.restoreAuxiliary';
 const restoreEntry = 'status.beaconAuxiliary';
-const actions = ['select', 'closeTab', 'retry', 'translatePlain', 'settings'] as const;
+const actions = ['select', 'closeTab', 'retry', 'translatePlain', 'settings', 'dictionarySettings', 'retryDictionary'] as const;
 export type BeaconAuxiliaryAction =
 	| { type: 'ready' | 'dispose'; instance: string }
 	| { type: typeof actions[number]; instance: string; tabId: string }

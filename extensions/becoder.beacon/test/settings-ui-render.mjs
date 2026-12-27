@@ -97,6 +97,21 @@ try {
 		await thinking.waitFor({ state: 'detached' });
 		while (await page.locator('.settings-notifications .notification-close:enabled').count()) { await page.locator('.settings-notifications .notification-close:enabled').first().click({ force: true }); }
 		await page.waitForFunction(() => document.querySelectorAll('.settings-notifications .notification-card').length === 0);
+		await page.evaluate(() => window.postMessage({ type: 'dictionaryState', state: { credential: 'guest', writing: false, testing: false } }, '*'));
+		const key = page.locator('#dictionary-key');
+		await key.waitFor();
+		assert.equal(await key.getAttribute('type'), 'password');
+		const testButton = page.getByRole('button', { name: t('Test connection', '测试连接'), exact: true });
+		assert.ok(await testButton.isEnabled());
+		assert.doesNotMatch(await page.locator('.dictionary-settings').innerText(), /符合使用条件|仅查本地|用户协议|I meet the terms|Local only|user agreement/i);
+		const offsets = await page.locator('.settings-category > span').evaluateAll(items => items.map(item => item.getBoundingClientRect().left));
+		assert.equal(offsets.length, 2); assert.equal(offsets[0], offsets[1]);
+		await key.fill('synthetic-test-key');
+		await testButton.click();
+		const sent = await page.evaluate(() => window.messages.filter(item => item.type === 'dictionaryCommand'));
+		assert.equal(sent.length, 1);
+		assert.deepEqual([sent[0].action, sent[0].key], ['test', 'synthetic-test-key']);
+		await key.fill('');
 		for (const theme of ['light', 'dark']) {
 			await page.evaluate(theme => { document.body.className = 'vscode-' + theme; document.documentElement.style.setProperty('--vscode-editor-background', theme === 'light' ? '#fff' : '#282c34'); document.documentElement.style.setProperty('--vscode-foreground', theme === 'light' ? '#222' : '#d4d5d8'); document.documentElement.style.setProperty('--vscode-input-background', theme === 'light' ? '#f4f5f6' : '#21252b'); document.documentElement.style.setProperty('--vscode-input-foreground', theme === 'light' ? '#222' : '#d4d5d8'); document.documentElement.style.setProperty('--vscode-menu-background', theme === 'light' ? '#fff' : '#21252b'); }, theme);
 			for (const width of [280, 360, 540, 900, 1440]) {

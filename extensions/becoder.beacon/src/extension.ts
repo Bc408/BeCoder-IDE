@@ -7,6 +7,7 @@ import { randomBytes } from 'crypto';
 import * as vscode from 'vscode';
 import { registerAuxiliary } from './auxiliaryController';
 import { Connections, settingsError } from './connections';
+import { DictionarySettings } from './dictionarySettings';
 import { isProvider } from './connection';
 import type { SettingsCommand } from './modelConfiguration';
 import { BeaconContextClient, withPdfPages, type PdfPageApi } from './context';
@@ -41,7 +42,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	let failed = false;
 	let readyView: vscode.WebviewView | undefined;
 	let closing: Promise<void> | undefined;
-	const auxiliary = registerAuxiliary({ extensionUri: context.extensionUri, connections, native, chat: () => chat, visible: () => !!readyView?.visible, settings: openSettings, editorSelection });
+	const dictionary = new DictionarySettings(context.secrets, state => {
+		if (alive) { void configurationPanel?.webview.postMessage({ type: 'dictionaryState', state }); }
+	});
+	const auxiliary = registerAuxiliary({ extensionUri: context.extensionUri, connections, native, chat: () => chat, visible: () => !!readyView?.visible, settings: openSettings, dictionary, dictionarySettings: () => openSettings(true), editorSelection });
 	context.subscriptions.push(auxiliary);
 
 	async function ensureConnections(): Promise<void> {
@@ -163,6 +167,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	async function close(): Promise<void> {
 		alive = false;
 		auxiliary.dispose();
+		dictionary.dispose();
 		for (const job of translationJobs.values()) { job.abort(); }
 		connections.dispose();
 		// If restore is in flight, shutdown owns its cleanup and any release failure.
@@ -201,15 +206,34 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		void refreshContext();
 		return ensureConnections();
 	}
-	function openSettings(): Promise<void> {
-		if (configurationPanel) { configurationPanel.reveal(vscode.ViewColumn.Active); return loadSettings(); }
+	let translationRequested = false;
+	let settingsReady = false;
+	function showTranslation(): void {
+		if (translationRequested && settingsReady && configurationPanel) {
+			translationRequested = false;
+			void configurationPanel.webview.postMessage({ type: 'showTranslation' });
+		}
+	}
+	function openSettings(translation = false): Promise<void> {
+		if (translation === true) { translationRequested = true; }
+		if (configurationPanel) { configurationPanel.reveal(vscode.ViewColumn.Active); showTranslation(); return loadSettings(); }
 		const panel = vscode.window.createWebviewPanel('becoder.beacon.settings', vscode.l10n.t('Beacon Settings'), vscode.ViewColumn.Active, { enableScripts: true, retainContextWhenHidden: true });
 		configurationPanel = panel;
 		settingsStamp = '';
 		const received = panel.webview.onDidReceiveMessage((message: unknown) => {
 			if (!alive || configurationPanel !== panel || !message || typeof message !== 'object') { return; }
 			const type = (message as { type?: string }).type;
-			if (type === 'ready') { settingsStamp = ''; publishSettings(); }
+			if (type === 'ready') {
+				settingsReady = true; settingsStamp = ''; publishSettings(); showTranslation();
+				void dictionary.refresh();
+			}
+			else if (type === 'dictionaryCommand') {
+				const { requestId, action, key } = message as { requestId?: number; action?: unknown; key?: unknown };
+				if (!settingsReady || !Number.isSafeInteger(requestId)) { return; }
+				void dictionary.command(action, key).then(result => {
+					if (alive && configurationPanel === panel) { void panel.webview.postMessage({ type: 'dictionaryResult', requestId, result }); }
+				});
+			}
 			else if (type === 'openChat') { void vscode.commands.executeCommand('becoder.beacon.chat.focus'); }
 			else if (!connectionsReady) { return; }
 			else if (type === 'connectionKey') {
@@ -227,7 +251,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			}
 			else { void changeSettings(message, panel.webview); }
 		});
-		const disposed = panel.onDidDispose(() => { connections.closeSettings(); received.dispose(); disposed.dispose(); if (configurationPanel === panel) { configurationPanel = undefined; } });
+		const disposed = panel.onDidDispose(() => {
+			connections.closeSettings(); received.dispose(); disposed.dispose();
+			if (configurationPanel === panel) {
+				configurationPanel = undefined; settingsReady = false; translationRequested = false; dictionary.cancelTest();
+			}
+		});
 		context.subscriptions.push(panel, received, disposed);
 		panel.webview.html = html(panel.webview, 'configuration');
 		return loadSettings();

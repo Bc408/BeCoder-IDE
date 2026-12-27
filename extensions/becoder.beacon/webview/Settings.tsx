@@ -12,6 +12,7 @@ import { Notifications, type Notification } from './Notifications';
 import { ApiKeyDialog, ProviderTestResults, SavedApiKey, type RunSettings as Run } from './ApiKeyControls';
 import { ProviderMark, providerName } from './ProviderIdentity';
 import { Icon } from './Icon';
+import type { DictionaryState } from '../src/dictionarySettings';
 import { TranslationSettings } from './TranslationSettings';
 
 const zh = document.documentElement.lang.startsWith('zh');
@@ -133,6 +134,8 @@ function ModelForm({ provider, snapshot, model, run, close }: { provider: Provid
 export function Settings({ post }: { post(message: unknown): void }) {
 	const [category, setCategory] = useState<'models' | 'translation'>('models');
 	const settingsPage = useRef<HTMLElement>(null);
+	const translationTab = useRef<HTMLButtonElement>(null);
+	const [dictionary, setDictionary] = useState<DictionaryState>();
 	const [incomingSnapshot, setSnapshot] = useState<SettingsSnapshot>();
 	const [provider, setProvider] = useState<ProviderId>('deepseek');
 	const snapshot = incomingSnapshot && { ...incomingSnapshot, providerTest: incomingSnapshot.providerTest?.provider && incomingSnapshot.providerTest.provider !== provider ? undefined : incomingSnapshot.providerTest };
@@ -172,6 +175,12 @@ export function Settings({ post }: { post(message: unknown): void }) {
 	}, [snapshot?.discovery, snapshot?.pending, discovering, localPending, notify]);
 	useEffect(() => {
 		const listener = (event: MessageEvent) => {
+			if (event.data?.type === 'dictionaryState') { setDictionary(event.data.state); return; }
+			if (event.data?.type === 'showTranslation') {
+				// Preserve the normal navigation lock while a model dialog is open.
+				if (translationTab.current) { translationTab.current.click(); } else { setCategory('translation'); }
+				return;
+			}
 			if (event.data?.type === 'settingsSnapshot') { currentSnapshot.current = event.data.settings; setSnapshot(event.data.settings); busyRef.current = !!(event.data.busy || event.data.context?.runtimeBusy); setBusy(busyRef.current); }
 			if (event.data?.type !== 'settingsResult') { return; }
 			const value = event.data as SettingsResult;
@@ -233,7 +242,7 @@ export function Settings({ post }: { post(message: unknown): void }) {
 	const hasAddress = provider !== 'custom' || !!profile.baseURL.trim();
 	const locked = state.pending || connectionDirty || !!editing || discovering || !!keyFlow;
 	return <main ref={settingsPage} className="settings-page settings-v3">
-		<aside className="settings-navigation"><nav aria-label={t('Settings categories', '设置分类')}><button type="button" className="settings-category" aria-current={category === 'models' ? 'page' : undefined} onClick={() => { setCategory('models'); settingsPage.current?.scrollTo({ top: 0 }); }}><Icon name="settings" /><span>{t('Model configuration', '模型配置')}</span></button><button type="button" className="settings-category" aria-current={category === 'translation' ? 'page' : undefined} disabled={!!keyFlow || !!editing || discovering || state.pending} onClick={() => { setCategory('translation'); settingsPage.current?.scrollTo({ top: 0 }); }}><Icon name="translate" /><span>{t('Translation', '翻译')}</span></button></nav></aside>
+		<aside className="settings-navigation"><nav aria-label={t('Settings categories', '设置分类')}><button type="button" className="settings-category" aria-current={category === 'models' ? 'page' : undefined} onClick={() => { setCategory('models'); settingsPage.current?.scrollTo({ top: 0 }); }}><Icon name="settings" /><span>{t('Model configuration', '模型配置')}</span></button><button ref={translationTab} type="button" className="settings-category" aria-current={category === 'translation' ? 'page' : undefined} disabled={!!keyFlow || !!editing || discovering || state.pending} onClick={() => { setCategory('translation'); settingsPage.current?.scrollTo({ top: 0 }); }}><Icon name="translate" /><span>{t('Translation', '翻译')}</span></button></nav></aside>
 		<div className="settings-main-content" hidden={category !== 'models'}><header className="settings-header"><h1>{t('Model services', '模型服务')}</h1></header>
 		<section className="settings-card settings-provider-selection"><div className="settings-row"><div className="settings-row-copy"><label className="settings-row-title" htmlFor="settings-provider">{t('Provider', '供应商')}</label><small>{t('Choose a model service', '选择模型服务')}</small></div><div className="settings-row-control"><ProviderSelector value={provider} disabled={locked} onChange={value => { flowEpoch.current++; setResult(undefined); setModelsOpen(true); setProvider(value); }} /></div></div></section>
 		{busy && <p className="settings-note">{t('Busy. Changes apply next round.', '正在忙碌，修改下一轮生效')}</p>}
@@ -251,6 +260,6 @@ export function Settings({ post }: { post(message: unknown): void }) {
 		</div><footer>{!state.pending && profile.models.length > 0 && <button disabled={busy} onClick={startTests}>{t('Test again', '重新检测')}</button>}<button className="settings-primary" onClick={closeFlow}>{state.pending ? t('Cancel tests', '取消检测') : t('Done', '完成')}</button></footer></SettingsDialog>}
 
 		{editing && <SettingsDialog title={editing === 'new' ? t('Add model', '添加模型') : t('Edit model', '编辑模型')} close={() => { if (!state.pending) { setEditing(undefined); } }}>{result && !result.ok && <p className="settings-feedback failure" role="alert">{result.text}</p>}<ModelForm provider={provider} snapshot={state} model={editing === 'new' ? undefined : editing} run={run} close={() => setEditing(undefined)} /></SettingsDialog>}
-		</div>{category === 'translation' && <div className="settings-main-content translation-settings"><TranslationSettings snapshot={state} run={runForProvider} error={result && !result.ok ? result.text : undefined} /></div>}<div className="settings-notifications"><Notifications notices={notices} latest={latestNotice} dismiss={dismissNotice} /></div>
+		</div>{category === 'translation' && <div className="settings-main-content translation-settings"><TranslationSettings dictionary={dictionary} post={post} snapshot={state} run={runForProvider} error={result && !result.ok ? result.text : undefined} /></div>}<div className="settings-notifications"><Notifications notices={notices} latest={latestNotice} dismiss={dismissNotice} /></div>
 	</main>;
 }

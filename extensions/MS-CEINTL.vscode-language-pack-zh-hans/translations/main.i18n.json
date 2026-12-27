@@ -6046,7 +6046,7 @@
 			"browser.home.search": "搜索网页",
 			"browser.home.searchClear": "清空",
 			"browser.home.searchSubmit": "搜索",
-			"browser.home.showOnStartup": "启动时显示欢迎页",
+			"browser.home.showOnStartup": "启动时显示首页",
 			"browser.home.subtitle": "一切就绪"
 		},
 		"vs/workbench/contrib/browserView/electron-browser/features/localhostLinkOpener": {

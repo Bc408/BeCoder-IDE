@@ -44,7 +44,7 @@ await build({ ...shared, entryPoints: ['test/startup.test.ts'], outfile: 'dist-t
 } }] });
 await build({ ...shared, entryPoints: ['test/settings.test.ts'], outfile: 'dist-test/settings.test.cjs', platform: 'node', format: 'cjs', target: 'node22', minify: false, plugins: [{ name: 'test-vscode', setup(builder) { builder.onResolve({ filter: /^vscode$/ }, () => ({ path: path.join(root, 'test/vscodeMock.ts') })); } }] });
 await build({ ...shared, entryPoints: ['src/offlineDictionary.ts'], outfile: 'dist-test/offlineDictionary.cjs', platform: 'node', format: 'cjs', target: 'node22', minify: false });
-for (const name of ['offlineDictionary', 'auxiliaryTasks', 'auxiliaryRuntime', 'diagnosticAnalysis', 'auxiliaryModel', 'selectionTranslation']) {
+for (const name of ['offlineDictionary', 'onlineDictionary', 'auxiliaryTasks', 'auxiliaryRuntime', 'diagnosticAnalysis', 'auxiliaryModel', 'selectionTranslation']) {
 	await build({
 		...shared, entryPoints: [`test/${name}.test.ts`], outfile: `dist-test/${name}.test.cjs`, platform: 'node', format: 'cjs', target: 'node22', minify: false,
 		plugins: [{ name: 'test-vscode', setup(builder) { builder.onResolve({ filter: /^vscode$/ }, () => ({ path: path.join(root, 'test/vscodeMock.ts') })); } }]

@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See LICENSE in this directory's extension root.
  *--------------------------------------------------------------------------------------------*/
 
+import type { OnlineEntry, OnlineResult } from './onlineDictionary';
 import type { ModelPickerState } from './connection';
 
 /** Keep model updates independent of streaming task and focus revisions. */
@@ -31,7 +32,16 @@ export interface WordCard {
 	examples?: { en: string; zh: string; sourceIds: string[] }[];
 	sources: { id: string; title: string; url?: string }[];
 }
-export type DictionaryView = WordCard;
+export type DictionaryView = WordCard & { contestWord?: string };
+export type GeneralResult = OnlineResult | { kind: 'changed' | 'storage' };
+export interface DictionaryProgress {
+	status: GeneralResult['kind'] | 'loading';
+	stopped?: boolean;
+	localLoading?: boolean;
+	query: string;
+	entry?: OnlineEntry;
+	localError: boolean;
+}
 /** A numeric part is the index of a completed turn, never a projected message index. */
 export interface AuxSelection {
 	type: 'captureSelection';
@@ -59,6 +69,7 @@ export interface AuxTabView {
 	settings?: boolean;
 	plain?: boolean;
 	dictionary?: DictionaryView;
+	general?: DictionaryProgress;
 	wordChoice?: { listRevision: number; selectionRevision: number; index: number; options: { word: string; relations: string[] }[] };
 }
 export interface AuxView {

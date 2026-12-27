@@ -175,6 +175,30 @@ async function checkReadingMenu() {
 		sources: [{ id: 'a', title: 'source' }] }, wordChoice: { index: 0, listRevision: 1, selectionRevision: 0, options: [{ word: 'graph', relations: ['exact'] }] } }]);
 	await expectCapture('.aux-dictionary p span[lang="en"]', 'card', 'A graph');
 	assert.deepEqual(await menu('.aux-sources p'), {});
+	await actions();
+	const preview = { ...word, dictionary: { word: 'graph', senses: [], sources: [], contest: [{ id: 'c', text: '图结构', sourceIds: [] }] },
+		wordChoice: { index: 0, listRevision: 2, selectionRevision: 0, options: [{ word: 'graph', relations: ['exact'] }] } };
+	const online = (status, entry) => show([{ ...preview, general: { status, query: 'graph', localError: false, entry } }]);
+	await online('loading');
+	assert.equal(await page.locator('.aux-online button').count(), 0);
+	await online('quota');
+	await page.getByRole('button', { name: '词典设置' }).click();
+	assert.deepEqual(await actions(), [{ instance, tabId: word.id, type: 'dictionarySettings' }]);
+	await online('hit', { word: 'graph', ukIpa: '/test/', senses: [{ pos: 'n.', text: '图表' }], forms: [], phrases: [],
+		examples: Array.from({ length: 4 }, (_, i) => ({ en: `Example ${i}`, zh: `示例 ${i}` })) });
+	assert.deepEqual((await page.locator('.aux-dictionary h3').allTextContents()).slice(0, 2), ['算法竞赛释义', '通用释义']);
+	assert.ok(await page.getByText('Example 3').isHidden());
+	await page.locator('.aux-online summary').click();
+	assert.ok(await page.getByText('Example 3').isVisible());
+	await expectCapture('.aux-contest p', 'card', '图结构');
+	assert.deepEqual(await menu('.aux-online .aux-senses p'), {});
+	assert.deepEqual(await actions(), [{ type: 'clearSelection', instance, tabId: word.id }]);
+	await page.evaluate(() => {
+		const local = document.querySelector('.aux-contest p'), remote = document.querySelector('.aux-online .aux-senses p');
+		window.getSelection().setBaseAndExtent(local.firstChild, 0, remote.firstChild, 1);
+		local.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+	});
+	assert.deepEqual(await actions(), [{ type: 'clearSelection', instance, tabId: word.id }]);
 	await page.close();
 }
 

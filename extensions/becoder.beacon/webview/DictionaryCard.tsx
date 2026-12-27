@@ -40,7 +40,7 @@ export function DictionaryCard({ entry, raw, choice, onChoose }: Props) {
 		const refs = ids.map(id => numbers.get(id)).filter(Boolean).join(', ');
 		return refs && <sup className="aux-references" aria-label={`${t('Sources', '来源')}: ${refs}`}>[{refs}]</sup>;
 	};
-	return <div className="aux-dictionary">
+	return <div className="aux-dictionary" data-aux-part="card">
 		<h2 lang="en">{entry.word}</h2>
 		{(raw !== entry.word || selected.relations.some(value => value !== 'exact')) && <div className="aux-relation aux-muted">
 			{t('Original', '原文')} <span className="aux-word-raw" lang="en">{raw}</span> · {describe(selected.relations)}

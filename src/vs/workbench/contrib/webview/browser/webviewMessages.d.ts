@@ -42,13 +42,21 @@ export type FromWebviewMessage = {
 	'no-csp-found': void;
 	'did-keydown': KeyEvent;
 	'did-keyup': KeyEvent;
-	'did-context-menu': { clientX: number; clientY: number; context: { [key: string]: unknown } };
+	'did-context-menu': { clientX: number; clientY: number; context: { [key: string]: unknown }; reading?: ReadingSelectionMessage };
 	'drag-start': void;
 	'drag': WebViewDragEvent;
 	'updated-intrinsic-content-size': { width: number; height: number };
 };
 
+interface ReadingSelectionMessage {
+	readonly page: number;
+	readonly contents: string;
+	readonly kind: 'markdown' | 'markup' | 'output';
+	readonly id: string;
+}
+
 interface UpdateContentEvent {
+	readonly reading?: { readonly kind: 'markdown' | 'notebook'; readonly page: number };
 	contents: string;
 	title: string | undefined;
 	options: {

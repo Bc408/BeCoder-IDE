@@ -18,14 +18,13 @@ interface Host {
 	native: BeaconContextClient;
 	chat(): ChatRuntime | undefined;
 	visible(): boolean;
-	captureDraft(): () => boolean;
 	settings(): Promise<void>;
-	addSelection(capture: () => Promise<SelectionCapture | undefined>): Promise<void>;
+	editorSelection(resource?: vscode.Uri): SelectionCapture | undefined;
 }
 interface Selection { contents: string; isCurrent(): boolean }
 interface PdfSelection extends Selection { uri: string; firstPage?: number }
 interface Answer { captureId: string; viewKey: string; id: number; revision: number; text: string }
-interface BrowserSelection { action: 'ask' | 'translate'; text: string; intent: number }
+interface BrowserSelection { action: 'quote' | 'translate'; text: string; intent: number }
 const windowCommand = '_becoder.beacon.auxiliary';
 const invoke = <T = void>(message: unknown) => vscode.commands.executeCommand<T>(windowCommand, message);
 
@@ -34,8 +33,8 @@ function captureId(context: unknown): string | undefined {
 	return typeof id === 'string' && /^[a-f0-9-]{36}$/i.test(id) ? id : undefined;
 }
 
-async function pdfSelection(id?: string): Promise<PdfSelection | undefined> {
-	const extension = vscode.extensions.getExtension<{ captureSelection(id?: string): Promise<PdfSelection | undefined> }>('becoder.pdf');
+async function pdfSelection(id: string): Promise<PdfSelection | undefined> {
+	const extension = vscode.extensions.getExtension<{ captureSelection(id: string): Promise<PdfSelection | undefined> }>('becoder.pdf');
 	const result = extension && await (await extension.activate()).captureSelection(id);
 	return result && typeof result.contents === 'string' && result.contents.trim() && result.isCurrent() && vscode.Uri.parse(result.uri).scheme === 'file' ? result : undefined;
 }
@@ -82,17 +81,20 @@ export function registerAuxiliary(host: Host) {
 				const root = vscode.Uri.joinPath(host.extensionUri, 'resources', 'dictionary');
 				return (await import('./offlineDictionary')).lookupWord(root.fsPath, word, signal);
 			},
+			prepareTranslation: async () => { await host.connections.ensureLoaded(); },
 			connection: () => host.connections.translationConnection('selection'),
 			translate: async (...args) => (await import('./selectionTranslation')).translateSelection(...args)
 		});
 		return owner;
 	}
-	async function open(material: AuxMaterial, intent: number, isCurrent: () => boolean, diagnostic?: Parameters<AuxiliaryRuntime['open']>[2]): Promise<void> {
+	async function open(material: AuxMaterial, intent: number, isCurrent: () => boolean, diagnostic?: Parameters<AuxiliaryRuntime['open']>[2], verify?: () => Thenable<boolean>): Promise<void> {
 		if (!alive || !Number.isSafeInteger(intent) || intent <= 0 || !isCurrent()) { return; }
 		const version = epoch;
 		if (material.kind !== 'word') { await host.connections.ensureLoaded(); }
 		if (!alive || version !== epoch) { return; }
 		const current = await invoke<number>({ type: 'current', intent });
+		// A preview may have changed during the focus check. Verify its token last.
+		if (verify && !await verify()) { return; }
 		if (!alive || version !== epoch || !isCurrent()) { return; }
 		const owner = runtime ??= create();
 		// Start mounting the workbench panel before publishing. Neither an admission nor a competing
@@ -102,34 +104,67 @@ export function registerAuxiliary(host: Host) {
 		// The picker can refresh independently. A blocked credential store must not block local reading.
 		if (material.kind === 'word') { void host.connections.ensureLoaded().catch(() => {}); }
 	}
-	async function translate(selection: Selection, intent: number, version: number, page?: number): Promise<void> {
+	async function translate(selection: Selection, intent: number, version: number, page?: number, verify?: () => Thenable<boolean>): Promise<void> {
 		const { classifySelection } = await import('./selectionTranslation');
 		if (!alive || version !== epoch || !selection.isCurrent() || !selection.contents.trim()) { return; }
 		const { raw, word } = classifySelection(selection.contents);
 		const input: AuxMaterial = word ? { kind: 'word', raw, word }
 			: { kind: 'translation', raw, page };
-		await open(input, intent, () => selection.isCurrent());
+		await open(input, intent, () => selection.isCurrent(), undefined, verify);
 	}
-	async function fromMenu(context: unknown, kind: 'pdf' | 'problem' | 'quote' | 'answer'): Promise<void> {
+	async function allowed(uri: vscode.Uri, version: number): Promise<boolean> {
+		if (uri.scheme === 'file') {
+			try { await vscode.commands.executeCommand('_becoder.beacon.context', 'checkPageAccess', { source: uri.fsPath }); }
+			catch {
+				if (alive && version === epoch) { void vscode.window.showInformationMessage(vscode.l10n.t('This page is excluded from Beacon access.')); }
+				return false;
+			}
+		}
+		return alive && version === epoch;
+	}
+	async function translateEditor(resource?: vscode.Uri): Promise<void> {
+		const selection = host.editorSelection(resource), version = epoch;
+		if (!selection) { return; }
+		const intent = await invoke<number>({ type: 'intent' });
+		if (intent && await allowed(selection.uri, version)) { await translate(selection, intent, version); }
+	}
+	async function fromMenu(context: unknown, kind: 'pdf' | 'problem' | 'answer' | 'reading' | 'auxiliary', action: 'quote' | 'translate'): Promise<void> {
 		const id = captureId(context);
 		if (!alive || !id) { return; }
 		const version = epoch;
 		const intent = await invoke<number>({ type: 'intent', captureId: id });
 		if (!alive || version !== epoch || !intent) { return; }
+		const use = async (selection: Selection, material?: AuxMaterial, page?: number, verify?: () => Thenable<boolean>) => {
+			if (!alive || version !== epoch || !selection.contents.trim() || !selection.isCurrent()) { return; }
+			if (action === 'translate') { return translate(selection, intent, version, page, verify); }
+			await open(material ?? { kind: 'quote', selection: selection.contents }, intent, () => selection.isCurrent(), undefined, verify);
+		};
+		if (kind === 'reading') {
+			try {
+				const selected = await vscode.commands.executeCommand<{ contents: string; uri: string } | undefined>('_becoder.beacon.takeReadingSelection', id);
+				if (!selected) { return; }
+				const uri = vscode.Uri.parse(selected.uri);
+				if ((uri.scheme !== 'file' && uri.scheme !== 'untitled') || !await allowed(uri, version)) { return; }
+				await use({ contents: selected.contents, isCurrent: () => alive && version === epoch }, undefined, undefined,
+					() => vscode.commands.executeCommand<boolean>('_becoder.beacon.isReadingSelectionCurrent', id));
+			} finally { await vscode.commands.executeCommand('_becoder.beacon.releaseReadingSelection', id); }
+			return;
+		}
+		if (kind === 'auxiliary') {
+			const selected = runtime?.captureSelection(id);
+			if (selected) { await use(selected, selected.material); }
+			return;
+		}
 		if (kind === 'pdf') {
-			const selection = await pdfSelection(id);
-			if (!alive || version !== epoch || !selection) { return; }
-			try { await vscode.commands.executeCommand('_becoder.beacon.context', 'checkPageAccess', { source: vscode.Uri.parse(selection.uri).fsPath }); }
-			catch {
-				if (alive && version === epoch) { void vscode.window.showInformationMessage(vscode.l10n.t('This page is excluded from Beacon access.')); }
-				return;
-			}
-			return translate(selection, intent, version, selection.firstPage);
+			const selected = await pdfSelection(id);
+			if (selected && await allowed(vscode.Uri.parse(selected.uri), version)) { await use(selected, undefined, selected.firstPage); }
+			return;
 		}
 		if (kind === 'problem') {
-			const extension = vscode.extensions.getExtension<{ captureProblemSelection(id: string): Promise<Selection | undefined> }>('becoder.oj-connect');
-			const selection = extension && await (await extension.activate()).captureProblemSelection(id);
-			if (selection) { await translate(selection, intent, version); }
+			const extension = vscode.extensions.getExtension<{ captureProblemSelection(id: string, includeStatement: boolean): Promise<(Selection & { statement?: string }) | undefined> }>('becoder.oj-connect');
+			const selected = extension && await (await extension.activate()).captureProblemSelection(id, action === 'quote');
+			if (selected && action === 'translate') { await use(selected); }
+			else if (selected?.statement?.trim()) { await use(selected, { kind: 'quote', selection: selected.contents, context: selected.statement }); }
 			return;
 		}
 		const frozen = answer;
@@ -137,28 +172,22 @@ export function registerAuxiliary(host: Host) {
 		answer = undefined;
 		const current = () => host.visible() && !!host.chat()?.hasAnswer(frozen.viewKey, frozen.id, frozen.revision);
 		if (!current()) { return; }
-		if (kind === 'answer') { return translate({ contents: frozen.text, isCurrent: current }, intent, version); }
+		const selected = { contents: frozen.text, isCurrent: current };
+		if (action === 'translate') { return use(selected); }
 		const pair = host.chat()?.quote(frozen.viewKey, frozen.id, frozen.revision);
-		if (pair) { await open({ kind: 'quote', ...pair, selection: frozen.text }, intent, current); }
+		if (pair) { await use(selected, { kind: 'quote', ...pair, selection: frozen.text }); }
 	}
 	async function browser(id: unknown): Promise<void> {
 		if (!alive || typeof id !== 'string' || id.length !== 36 || browsers.has(id)) { return; }
 		const version = epoch;
 		browsers.add(id);
-		const currentDraft = host.captureDraft();
 		try {
 			const selection = await vscode.commands.executeCommand<BrowserSelection | undefined>('_becoder.beacon.takeBrowserSelection', id);
-			const isCurrent = () => alive && browsers.has(id);
+			const isCurrent = () => alive && version === epoch && browsers.has(id);
 			if (!selection || !isCurrent() || !selection.text.trim()) { return; }
 			const source = { contents: selection.text, isCurrent };
 			if (selection.action === 'translate') { await translate(source, selection.intent, version); }
-			if (selection.action === 'ask' && currentDraft()) {
-				const canFocus = async () => {
-					try { return await invoke<number>({ type: 'current', intent: selection.intent }) === selection.intent; }
-					catch { return false; }
-				};
-				await host.addSelection(async () => ({ ...source, canFocus, uri: vscode.Uri.parse('becoder-selection:browser'), name: vscode.l10n.t('Browser selection') }));
-			}
+			if (selection.action === 'quote') { await open({ kind: 'quote', selection: selection.text }, selection.intent, isCurrent); }
 		} finally {
 			browsers.delete(id);
 			await vscode.commands.executeCommand('_becoder.beacon.releaseBrowserSelection', id);
@@ -175,16 +204,17 @@ export function registerAuxiliary(host: Host) {
 			else if (message.type === 'ready') { publishModels(); runtime.publish(); void runtime.refresh(); }
 			else { runtime.action(message); }
 		}),
-		command('becoder.beacon.askPdfSelection', context => host.addSelection(async () => {
-			const id = captureId(context);
-			if (context !== undefined && !id) { return; }
-			const result = await pdfSelection(id);
-			return result && { ...result, uri: vscode.Uri.parse(result.uri), name: vscode.l10n.t('PDF selection') };
-		})),
-		command('becoder.beacon.translatePdfSelection', context => fromMenu(context, 'pdf')),
-		command('becoder.beacon.translateProblemSelection', context => fromMenu(context, 'problem')),
-		command('becoder.beacon.translateAnswerSelection', context => fromMenu(context, 'answer')),
-		command('becoder.beacon.quoteSelection', context => fromMenu(context, 'quote'))
+		command('becoder.beacon.translateEditorSelection', translateEditor),
+		command('becoder.beacon.quotePdfSelection', context => fromMenu(context, 'pdf', 'quote')),
+		command('becoder.beacon.translatePdfSelection', context => fromMenu(context, 'pdf', 'translate')),
+		command('becoder.beacon.quoteProblemSelection', context => fromMenu(context, 'problem', 'quote')),
+		command('becoder.beacon.translateProblemSelection', context => fromMenu(context, 'problem', 'translate')),
+		command('becoder.beacon.quoteSelection', context => fromMenu(context, 'answer', 'quote')),
+		command('becoder.beacon.translateAnswerSelection', context => fromMenu(context, 'answer', 'translate')),
+		command('becoder.beacon.quoteReadingSelection', context => fromMenu(context, 'reading', 'quote')),
+		command('becoder.beacon.translateReadingSelection', context => fromMenu(context, 'reading', 'translate')),
+		command('becoder.beacon.quoteAuxiliarySelection', context => fromMenu(context, 'auxiliary', 'quote')),
+		command('becoder.beacon.translateAuxiliarySelection', context => fromMenu(context, 'auxiliary', 'translate'))
 	];
 	return {
 		capture(value?: unknown) {

@@ -1506,14 +1506,18 @@ suite('OI extension boundary', () => {
 		const pdf = 'webviewId == pdf.view && beCoderPdfSelection';
 		const answer = 'webviewId == becoder.beacon.chat && beCoderAnswerSelection';
 		const problem = 'webviewId == becoder.ojConnect.problem && beCoderProblemSelection';
+		const auxiliary = 'webviewId == becoder.beacon.auxiliary && beCoderAuxiliarySelection';
+		const reading = '(webviewId == markdown.preview || webviewId == vscode.markdown.preview.editor || webviewId == notebook.output) && beCoderReadingSelection';
 		const expected = [
-			['becoder.beacon.askPdfSelection', pdf], ['becoder.beacon.quoteSelection', answer],
-			['becoder.beacon.translateAnswerSelection', answer], ['becoder.beacon.translatePdfSelection', pdf],
-			['becoder.beacon.translateProblemSelection', problem]
+			['becoder.beacon.quotePdfSelection', pdf], ['becoder.beacon.translatePdfSelection', pdf],
+			['becoder.beacon.quoteSelection', answer], ['becoder.beacon.translateAnswerSelection', answer],
+			['becoder.beacon.quoteProblemSelection', problem], ['becoder.beacon.translateProblemSelection', problem],
+			['becoder.beacon.quoteAuxiliarySelection', auxiliary], ['becoder.beacon.translateAuxiliarySelection', auxiliary],
+			['becoder.beacon.quoteReadingSelection', reading], ['becoder.beacon.translateReadingSelection', reading]
 		];
 		const checkMenus = (items: typeof menus) => {
 			assert.deepStrictEqual(items['webview/context'].map(({ command, when }) => [command, when]), expected);
-			assert.deepStrictEqual(items['editor/context'].map(({ command, when }) => [command, when]), [['becoder.beacon.askSelection', 'editorHasSelection']]);
+			assert.deepStrictEqual(items['editor/context'].map(({ command, when }) => [command, when]), [['becoder.beacon.askSelection', 'editorHasSelection'], ['becoder.beacon.translateEditorSelection', 'editorHasSelection']]);
 			for (const [id] of expected) {
 				assert.ok(items.commandPalette.some(item => item.command === id && item.when === 'false'), id);
 			}

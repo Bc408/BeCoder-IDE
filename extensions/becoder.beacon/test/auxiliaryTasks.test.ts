@@ -39,7 +39,8 @@ suite('Beacon temporary auxiliary tasks', () => {
 			kind: 'diagnostic' as const, documentId: 'local', version: 4, language: 'cpp', code: '  unsaved\n',
 			message: 'error', range, related: [{ message: 'note', range, documentId: 'other' }]
 		};
-		for (const material of [quote, translation, word, diagnostic]) {
+		for (const material of [quote, translation, word, diagnostic, { kind: 'quote', selection: 'text' } as const,
+			{ kind: 'quote', selection: 'statement', context: 'visible problem' } as const]) {
 			const id = tasks.openTask({ ...material, ...{ apiKey: 'excluded', history: ['excluded'] } }, 1);
 			const stored = tasks.get(id)!.material;
 			assert.deepEqual(stored, material);
@@ -58,6 +59,7 @@ suite('Beacon temporary auxiliary tasks', () => {
 	test('unknown or malformed material is refused before a tab is registered', () => {
 		const tasks = new AuxiliaryTasks('window');
 		for (const invalid of [null, { kind: 'command' }, { ...quote, selection: '   ' }, { ...translation, page: -1 },
+			{ ...quote, answer: undefined }, { ...quote, question: undefined }, { ...quote, context: ' ' },
 			{ ...word, word: '' }, { ...quote, answer: { key: 'not text' } }, { kind: 'diagnostic', code: 'partial' }]) {
 			assert.throws(() => tasks.openTask(invalid as AuxMaterial, 1), TypeError);
 		}

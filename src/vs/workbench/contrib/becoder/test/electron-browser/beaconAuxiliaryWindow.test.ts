@@ -11,6 +11,7 @@ import { Emitter } from '../../../../../base/common/event.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { ExtensionIdentifier, IExtensionDescription } from '../../../../../platform/extensions/common/extensions.js';
+import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -38,7 +39,9 @@ suite('Beacon auxiliary window', () => {
 		const container = document.createElement('div');
 		let opens = 0, disposed = 0, focuses = 0, html = '', focused = true;
 		let info: WebviewInitInfo | undefined;
+		const contextKeys = new MockContextKeyService();
 		const host = store.add(new BeaconAuxiliaryWindow({
+			contextKeys,
 			layout: { container, area: () => area, onChange: layout.event },
 			extensions: { getExtension: async id => {
 				if (builtin) { await opening.p; }
@@ -49,6 +52,7 @@ suite('Beacon auxiliary window', () => {
 				return {
 					onMessage: messages.event, onFatalError: failure.event, onDidDispose: webviewDisposed.event,
 					focus: () => { assert.ok(focused); focuses++; },
+					setContextKeyService: (service: unknown) => assert.strictEqual(service, contextKeys),
 					setHtml: (value: string) => html = value,
 					mountTo: (surface: HTMLElement, window: CodeWindow) => {
 						assert.strictEqual(window, mainWindow);
@@ -130,18 +134,20 @@ suite('Beacon auxiliary window', () => {
 		assert.strictEqual(f.panel().inert, false);
 	});
 
-	test('selection intents are single-use, owner-local and confined to four commands', async () => {
+	test('selection intents are single-use, owner-local and confined to supported selection commands', async () => {
 		const f = fixture(), other = fixture();
 		const commands = store.add(new CommandService(store.add(new TestInstantiationService()), new NullExtensionService(), new NullLogService()));
 		store.add(registerBeaconSelectionIntents(commands, () => f.host));
-		for (const name of ['translatePdfSelection', 'translateProblemSelection', 'quoteSelection', 'translateAnswerSelection', 'unknown']) {
+		for (const name of ['translatePdfSelection', 'translateProblemSelection', 'quoteSelection', 'translateAnswerSelection',
+			'quotePdfSelection', 'quoteProblemSelection', 'quoteReadingSelection', 'translateReadingSelection',
+			'quoteAuxiliarySelection', 'translateAuxiliarySelection', 'askPdfSelection', 'unknown']) {
 			const id = `becoder.beacon.${name}`;
 			store.add(CommandsRegistry.registerCommand(id, () => { }));
 			await commands.executeCommand(id, { beCoderCaptureId: name });
 			const claim = { type: 'intent', captureId: name };
 			assert.strictEqual(await other.host.handle(claim), 0);
 			const intent = await f.host.handle(claim);
-			assert.strictEqual(!!intent, name !== 'unknown');
+			assert.strictEqual(!!intent, name !== 'unknown' && name !== 'askPdfSelection');
 			assert.strictEqual(await f.host.handle(claim), 0);
 			assert.strictEqual(await f.host.handle({ type: 'current', intent }), intent);
 		}
@@ -487,6 +493,23 @@ suite('Beacon auxiliary window', () => {
 		for (const message of [{ ...edit, revision: 2 }, send, close]) { f.messages.fire({ message }); }
 		assert.deepStrictEqual(f.actions, [{ type: 'ready', instance: 'first' }, edit, send, close]);
 		assert.ok(f.panel());
+	});
+
+	test('only forwards scoped selection data from the visible active tab; no host context from the renderer', async () => {
+		const f = fixture();
+		await f.open();
+		await f.host.handle({ ...view, tabs: [{ id: 't' }, { id: 'u' }] });
+		const capture = { type: 'captureSelection', instance: 'first', tabId: 't', revision: 2,
+			captureId: '1a52176a-2ff0-4114-bfd3-99ec37fe0781', part: 0, text: 'selection' };
+		const clear = { type: 'clearSelection', instance: 'first', tabId: 't' };
+		for (const fields of [{ part: -1 }, { part: '0' }, { part: 'draft' }, { text: ' ' }, { revision: 3 }, { captureId: 'bad' },
+			{ instance: 'other' }, { tabId: 'u' }, { tabId: 'closed' }, { context: 'hidden' }, { answer: 'hidden' }]) {
+			f.messages.fire({ message: { ...capture, ...fields } });
+		}
+		for (const message of [capture, clear]) { f.messages.fire({ message }); }
+		f.control('minimize');
+		f.messages.fire({ message: capture });
+		assert.deepStrictEqual(f.actions.slice(1), [capture, clear]);
 	});
 
 	test('routes only bounded word actions', async () => {

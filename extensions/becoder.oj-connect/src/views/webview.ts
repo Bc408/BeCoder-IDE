@@ -20,7 +20,7 @@ export class Panel implements vscode.Disposable {
 	private closed = false;
 	private selectionVersion = 0;
 	private frozenCaptureId?: string;
-	private readonly pendingSelections = new Map<string, (captureId?: string, contents?: unknown) => void>();
+	private readonly pendingSelections = new Map<string, (captureId?: string, contents?: unknown, statement?: unknown) => void>();
 	constructor(context: vscode.ExtensionContext, readonly state: PanelState, action: (value: PanelAction) => Promise<void>, onClose: () => void, readingColumn: vscode.ViewColumn = vscode.ViewColumn.Beside, recordLayoutId?: string) {
 		const resources = vscode.Uri.joinPath(context.extensionUri, 'dist');
 		const configuration = vscode.workspace.getConfiguration('becoder.ojConnect');
@@ -44,7 +44,7 @@ export class Panel implements vscode.Disposable {
 				return;
 			}
 			if (raw?.type === 'problemSelection') {
-				if (Object.keys(raw).length === 4) { this.pendingSelections.get(raw.request)?.(raw.captureId, raw.contents); }
+				if (Object.keys(raw).length === (Object.hasOwn(raw, 'statement') ? 5 : 4)) { this.pendingSelections.get(raw.request)?.(raw.captureId, raw.contents, raw.statement); }
 				return;
 			}
 			const request = raw && raw.type === 'ojAction' && typeof raw.uuid === 'string' && /^[a-f0-9-]{36}$/i.test(raw.uuid) && Object.keys(raw).length === 3 ? raw : undefined;
@@ -67,25 +67,27 @@ export class Panel implements vscode.Disposable {
 		this.frozenCaptureId = undefined;
 		for (const finish of this.pendingSelections.values()) { finish(); }
 	}
-	async captureProblemSelection(captureId: string) {
+	async captureProblemSelection(captureId: string, includeStatement: boolean) {
 		const version = this.selectionVersion;
 		const isCurrent = () => this.isActiveProblem && this.selectionVersion === version;
 		if (!isCurrent() || !captureId || captureId !== this.frozenCaptureId) { return undefined; }
 		this.frozenCaptureId = undefined;
 		const request = randomUUID();
-		const contents = await new Promise<string | undefined>(resolve => {
-			const finish = (id?: string, text?: unknown) => {
+		const selection = await new Promise<{ contents: string; statement?: string } | undefined>(resolve => {
+			const finish = (id?: string, text?: unknown, statement?: unknown) => {
 				if (!this.pendingSelections.delete(request)) { return; }
 				clearTimeout(timer);
-				resolve(id === captureId && typeof text === 'string' && text.trim() && Buffer.byteLength(text) <= 8 * 1024 * 1024 ? text : undefined);
+				if (id !== captureId || typeof text !== 'string' || !text.trim() || Buffer.byteLength(text) > 8 * 1024 * 1024) { resolve(undefined); return; }
+				if (!includeStatement) { resolve({ contents: text }); return; }
+				resolve(typeof statement === 'string' && statement.trim() && Buffer.byteLength(statement) <= 8 * 1024 * 1024 ? { contents: text, statement } : undefined);
 			};
 			const timer = setTimeout(() => finish(), 5000);
 			this.pendingSelections.set(request, finish);
 			try {
-				void this.panel.webview.postMessage({ type: 'captureProblemSelection', request, captureId }).then(sent => { if (!sent) { finish(); } }, () => finish());
+				void this.panel.webview.postMessage({ type: 'captureProblemSelection', request, captureId, includeStatement }).then(sent => { if (!sent) { finish(); } }, () => finish());
 			} catch { finish(); }
 		});
-		return contents && isCurrent() ? { contents, isCurrent } : undefined;
+		return selection && isCurrent() ? { ...selection, isCurrent } : undefined;
 	}
 	update(value: Partial<PanelState>): void {
 		if (this.closed) { return; }

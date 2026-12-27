@@ -286,6 +286,7 @@ test('offline word follow-ups reach the real adapter one chosen card per turn, w
 			},
 			close() {}, settings() {}, selectModel() {},
 			lookup: (word, signal) => lookupWord(root, word, signal),
+			prepareTranslation: async () => assert.fail('a hit must not load translation settings'),
 			readScope: async () => ({ runtimeBusy: false, collectionPending: false }),
 			model: () => connections.auxiliaryRequest(),
 			connection: () => assert.fail('unexpected translation'), translate: async () => assert.fail('unexpected translation')

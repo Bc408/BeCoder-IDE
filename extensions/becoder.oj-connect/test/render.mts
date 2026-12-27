@@ -120,11 +120,11 @@ try {
 		if (event.defaultPrevented) { throw new Error('native context menu blocked'); }
 		return JSON.parse(document.body.dataset.vscodeContext ?? '{}');
 	}, [selector, target]);
-	const redeem = captureId => page.evaluate(captureId => {
+	const redeem = (captureId, includeStatement = false) => page.evaluate(([captureId, includeStatement]) => {
 		const request = crypto.randomUUID();
-		window.dispatchEvent(new MessageEvent('message', { origin: window.origin, data: { type: 'captureProblemSelection', captureId, request } }));
+		window.dispatchEvent(new MessageEvent('message', { origin: window.origin, data: { type: 'captureProblemSelection', captureId, request, includeStatement } }));
 		return window.__messages.find(message => message.type === 'problemSelection' && message.request === request);
-	}, captureId);
+	}, [captureId, includeStatement]);
 	const updateAcmState = async () => { await page.evaluate(value => { window.__OJ_STATE__ = value; window.dispatchEvent(new MessageEvent('message', { data: { type: 'state', state: value } })); }, state); };
 	for (const hostLabels of [labels, englishLabels]) {
 		for (const problem of acmProblems) {
@@ -148,6 +148,10 @@ try {
 			assert.ok(!(await redeem(first.beCoderCaptureId))?.contents);
 			const selected = await redeem(sample.beCoderCaptureId);
 			assert.equal(selected.captureId, sample.beCoderCaptureId); assert.equal(selected.contents.trim(), '1 2');
+			assert.equal(selected.statement, undefined);
+			const quote = await redeem((await menuFor('article p')).beCoderCaptureId, true);
+			assert.match(quote.statement, /Statement code:/); assert.match(quote.statement, /1 2/);
+			assert.doesNotMatch(quote.statement, /Language fixture|Copy|Submit|https?:/);
 			assert.ok(!(await redeem(sample.beCoderCaptureId))?.contents);
 			for (const target of ['header', '.statement-language', 'article pre button', '.sample-grid pre button']) {
 				assert.deepEqual(await menuFor('article p', target), { beCoderProblemSelection: false });

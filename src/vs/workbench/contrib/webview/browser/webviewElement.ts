@@ -29,13 +29,15 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { WebviewPortMappingManager } from '../../../../platform/webview/common/webviewPortMapping.js';
+import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { decodeAuthority, webviewGenericCspSource, webviewMouseActivityEvent, webviewRootResourceAuthority } from '../common/webview.js';
+import { isMarkdownPreview, markdownPreviewUri, parseReadingUri, readingSelections, ReadingSource } from './readingSelection.js';
 import { loadLocalResource, WebviewResourceResponse } from './resourceLoading.js';
 import { WebviewThemeDataProvider } from './themeing.js';
 import { areWebviewContentOptionsEqual, IWebviewElement, WebviewContentOptions, WebviewExtensionDescription, WebviewInitInfo, WebviewMessageReceivedEvent, WebviewOptions } from './webview.js';
 import { WebviewFindDelegate, WebviewFindWidget } from './webviewFindWidget.js';
-import { FromWebviewMessage, KeyEvent, ToWebviewMessage, WebViewDragEvent } from './webviewMessages.js';
+import { FromWebviewMessage, KeyEvent, ReadingSelectionMessage, ToWebviewMessage, WebViewDragEvent } from './webviewMessages.js';
 
 interface WebviewContent {
 	readonly html: string;
@@ -142,6 +144,10 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 	private readonly _resourceLoadingDisposables = this._register(new DisposableStore());
 
 	private _contextKeyService: IContextKeyService | undefined;
+	private readonly notebookReadingSource: WebviewInitInfo['notebookReadingSource'];
+	private readingPage = 0;
+	private markdownUri: URI | undefined;
+	private readingCapture: string | undefined;
 
 	private _confirmBeforeClose: string;
 
@@ -181,6 +187,8 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 		super();
 
 		this.providedViewType = initInfo.providedViewType;
+		this.notebookReadingSource = initInfo.notebookReadingSource;
+		this._register(toDisposable(() => readingSelections.release(this.readingCapture)));
 		this.origin = initInfo.origin ?? this.id;
 
 		this.options = initInfo.options;
@@ -271,8 +279,21 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 				return;
 			}
 			const elementBox = this.element.getBoundingClientRect();
+			readingSelections.release(this.readingCapture);
+			const context = { ...data.context };
+			// Never let page-provided data-vscode-context opt into the reading commands.
+			delete context.beCoderReadingSelection;
+			if (this.providedViewType === 'notebook.output' || this.providedViewType === 'markdown.preview' || this.providedViewType === 'vscode.markdown.preview.editor') {
+				delete context.beCoderCaptureId;
+			}
+			const capture = data.reading && this.captureReadingSelection(data.reading);
+			this.readingCapture = capture;
+			if (capture) {
+				context.beCoderReadingSelection = true;
+				context.beCoderCaptureId = capture;
+			}
 			const contextKeyService = this._contextKeyService.createOverlay([
-				...Object.entries(data.context),
+				...Object.entries(context),
 				[webviewIdContext, this.providedViewType],
 			]);
 			contextMenuService.showContextMenu({
@@ -280,7 +301,8 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 				getActions: this.options.getContextMenuActions,
 				menuActionOptions: { shouldForwardArgs: true },
 				contextKeyService,
-				getActionsContext: (): WebviewActionContext => ({ ...data.context, webview: this.providedViewType }),
+				getActionsContext: (): WebviewActionContext => ({ ...context, webview: this.providedViewType }),
+				onHide: cancelled => { if (cancelled) { readingSelections.release(capture); } },
 				getAnchor: () => ({
 					x: elementBox.x + data.clientX,
 					y: elementBox.y + data.clientY
@@ -403,7 +425,34 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 	private readonly _onDidDispose = this._register(new Emitter<void>());
 	public readonly onDidDispose = this._onDidDispose.event;
 
+	private captureReadingSelection(selection: ReadingSelectionMessage): string | undefined {
+		const { kind, page, id, contents } = selection;
+		const element = this.element;
+		if (!element || page !== this.readingPage) { return undefined; }
+		const editors = this._instantiationService.invokeFunction(accessor => accessor.get(IEditorService));
+		const pane = editors.activeEditorPane;
+		if (!pane) { return undefined; }
+		let source: ReadingSource | undefined;
+		if (kind === 'markdown' && this.markdownUri && isMarkdownPreview(this.providedViewType, this.extension?.id)) {
+			const input = pane.input as { webview?: { container: HTMLElement } };
+			source = { uri: this.markdownUri, isCurrent: () => !!input.webview?.container?.contains(element) };
+		} else if ((kind === 'markup' || kind === 'output') && this.providedViewType === 'notebook.output') {
+			source = this.notebookReadingSource?.(kind, id);
+		}
+		if (!source) { return undefined; }
+		return readingSelections.capture(contents, {
+			uri: source.uri,
+			isCurrent: () => this.readingPage === page && element.isConnected && element.checkVisibility({ visibilityProperty: true })
+				&& editors.activeEditorPane === pane && pane.isVisible() && source.isCurrent(),
+		}, editors.onDidActiveEditorChange);
+	}
+
 	public postMessage(message: any, transfer?: ArrayBuffer[]): Promise<boolean> {
+		if (message?.type === 'updateContent' && isMarkdownPreview(this.providedViewType, this.extension?.id)) {
+			readingSelections.release(this.readingCapture);
+			this.readingPage++;
+			this.markdownUri = parseReadingUri(message.source);
+		}
 		return this._send('message', { message, transfer });
 	}
 
@@ -727,10 +776,16 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 		this._logService.debug(`Webview(${this.id}): will update content`);
 
 		this._content = newContent;
+		readingSelections.release(this.readingCapture);
+		const page = ++this.readingPage;
+		const markdown = isMarkdownPreview(this.providedViewType, this.extension?.id);
+		this.markdownUri = markdown ? markdownPreviewUri(newContent.html) : undefined;
+		const notebook = this.providedViewType === 'notebook.output' && this.notebookReadingSource;
 
 		const allowScripts = !!this._content.options.allowScripts;
 		this.perfMark('set-content');
 		this._send('content', {
+			reading: markdown ? { kind: 'markdown', page } : notebook ? { kind: 'notebook', page } : undefined,
 			contents: this._content.html,
 			title: this._content.title,
 			options: {

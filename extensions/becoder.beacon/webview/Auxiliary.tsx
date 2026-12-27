@@ -4,7 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { AuxModels, AuxTabView, AuxView } from '../src/auxiliaryProtocol';
+import { readContentSelection } from '../../becoder.shared/browser/content/selection';
+import type { AuxModels, AuxSelection, AuxTabView, AuxView } from '../src/auxiliaryProtocol';
 import { DictionaryCard } from './DictionaryCard';
 import { MathFormula, MessageResponse } from './elements';
 import { Icon } from './Icon';
@@ -189,17 +190,17 @@ function SelectionText({ text }: { text: string }) {
 function Material({ tab, onChoose }: { tab: AuxTabView; onChoose(index: number): void }) {
 	switch (tab.kind) {
 		case 'quote': return <>
-			<div className="aux-label"><TaskIcon kind="quote" />{t('Quoted from Beacon', '引用自 Beacon')}</div>
-			<blockquote className="aux-quote"><SelectionText text={tab.source} /></blockquote>
+			<div className="aux-label"><TaskIcon kind="quote" />{t('Quoted text', '引用内容')}</div>
+			<blockquote className="aux-quote" data-aux-part="source"><SelectionText text={tab.source} /></blockquote>
 		</>;
 		case 'diagnostic': return <div className="aux-diagnostic">
-			<TaskIcon kind="diagnostic" /><div>{tab.source}<div className="aux-muted">BeCoder GCC</div></div>
+			<TaskIcon kind="diagnostic" /><div><span data-aux-part="source">{tab.source}</span><div className="aux-muted">BeCoder GCC</div></div>
 			{tab.messages[0]?.role === 'assistant' && tab.messages[0].text && <CopyButton text={tab.messages[0].text} label={t('Copy response', '复制回复')} />}
 		</div>;
 		case 'word': return tab.dictionary && tab.wordChoice
 			? <DictionaryCard entry={tab.dictionary} raw={tab.source} choice={tab.wordChoice} onChoose={onChoose} />
-			: <h2 className="aux-word-raw">{tab.source}</h2>;
-		case 'translation': return <div className="aux-original">
+			: <h2 className="aux-word-raw" data-aux-part="source">{tab.source}</h2>;
+		case 'translation': return <div className="aux-original" data-aux-part="source">
 			<div className="aux-label">{t('Original', '原文')}</div><SelectionText text={tab.source} />
 		</div>;
 	}
@@ -225,12 +226,12 @@ function Contents({ tab, act, onChoose, loading }: ContentProps) {
 	const reduced = useSyncExternalStore(onMotionChange, () => reducedMotion.matches);
 	return <div className="aux-content">
 		<Material tab={tab} onChoose={onChoose} />
-		{tab.messages.map(({ role, text, headword }, index) => {
+		{tab.messages.map(({ role, text, headword, turnIndex }, index) => {
 			const subject = headword && <div className="aux-headword">{t('Headword', '词头')} · <span lang="en">{headword}</span></div>;
 			if (role === 'user') { return <Fragment key={index}>{subject}<div className="user-content">{text}</div></Fragment>; }
 			const translation = tab.kind === 'translation' && index === 0;
 			const copy = text && <CopyButton text={text} label={translation ? t('Copy translation', '复制译文') : t('Copy response', '复制回复')} />;
-			return <div key={index} className={translation ? 'aux-translation' : 'aux-response'}>
+			return <div key={index} data-aux-part={turnIndex} className={translation ? 'aux-translation' : 'aux-response'}>
 				{subject}
 				{translation && <div className="aux-label">{t('Translation', '译文')}{copy}</div>}
 				{translation ? <SelectionText text={text} /> : <MessageResponse streaming={!reduced && tab.busy && index === tab.messages.length - 1}>{text}</MessageResponse>}
@@ -269,9 +270,28 @@ function Reading({ tab, positions, minimized, act, onChoose, loading }: ContentP
 			resize.disconnect();
 		};
 	}, [positions, minimized, tab.id]);
-	return <article className="aux-reading" ref={viewport} aria-label={tab.title} tabIndex={0}>
+	return <article className="aux-reading" data-tab-id={tab.id} ref={viewport} aria-label={tab.title} tabIndex={0}>
 		<Contents tab={tab} act={act} onChoose={onChoose} loading={loading} />
 	</article>;
+}
+
+const excluded = 'button, input, textarea, select, [contenteditable], [role="button"], [role="toolbar"], .aux-sources, .aux-label, .aux-headword';
+
+function readSelection(target: EventTarget | null, view: AuxView, tab: AuxTabView): AuxSelection | undefined {
+	if (!(target instanceof Element) || target.closest(excluded + ', .aux-references')) { return; }
+	const body = target.closest<HTMLElement>('.aux-reading [data-aux-part]');
+	const selection = window.getSelection();
+	if (!body || !selection || selection.rangeCount !== 1 || selection.isCollapsed) { return; }
+	const range = selection.getRangeAt(0);
+	if (!body.contains(range.commonAncestorContainer) || !range.intersectsNode(target)) { return; }
+	for (const element of body.querySelectorAll(excluded)) {
+		if (range.intersectsNode(element)) { return; }
+	}
+	const text = readContentSelection(selection, range);
+	if (!text.trim()) { return; }
+	const part = body.dataset.auxPart;
+	return { type: 'captureSelection', instance: view.instance, tabId: tab.id, revision: view.revision,
+		captureId: crypto.randomUUID(), text, part: part === 'source' || part === 'card' ? part : Number(part) };
 }
 
 export function Auxiliary({ post }: { post(message: unknown): void }) {
@@ -285,6 +305,24 @@ export function Auxiliary({ post }: { post(message: unknown): void }) {
 	const minimized = useRef(false);
 	const [positions] = useState(() => new Map<string, number>());
 	const tab = view?.tabs.find(item => item.id === view.activeId);
+	useLayoutEffect(() => {
+		if (!view || !tab) { return; }
+		const menu = (event: MouseEvent) => {
+			const selection = !minimized.current && !tab.pendingWord && readSelection(event.target, view, tab);
+			if (selection) {
+				document.body.dataset.vscodeContext = JSON.stringify({ beCoderAuxiliarySelection: true, beCoderCaptureId: selection.captureId });
+				post(selection);
+			} else {
+				delete document.body.dataset.vscodeContext;
+				post({ type: 'clearSelection', instance, tabId: tab.id });
+			}
+		};
+		document.addEventListener('contextmenu', menu);
+		return () => {
+			document.removeEventListener('contextmenu', menu);
+			delete document.body.dataset.vscodeContext;
+		};
+	}, [view, tab, instance, post]);
 	useEffect(() => {
 		if (!instance) { return; }
 		let revision = -1;
@@ -303,11 +341,15 @@ export function Auxiliary({ post }: { post(message: unknown): void }) {
 					break;
 				case 'minimized': minimized.current = data.value; break;
 				case 'windowState': setMaximized(data.maximized); break;
-				case 'focus':
-					if (activeId && !composing.current && !minimized.current && !document.hidden && document.activeElement === document.body) {
+				case 'focus': {
+					// A context menu may leave focus on the old article until React commits the new tab.
+					const reading = document.activeElement?.closest<HTMLElement>('.aux-reading');
+					if (activeId && !composing.current && !minimized.current && !document.hidden
+						&& (document.activeElement === document.body || (reading && reading.dataset.tabId !== activeId))) {
 						setFocus({ id: activeId });
 					}
 					break;
+				}
 			}
 		};
 		window.addEventListener('message', receive);

@@ -6,7 +6,7 @@
 import { randomUUID } from 'crypto';
 import { l10n } from 'vscode';
 import type { AuxiliaryRequest } from './auxiliaryModel';
-import type { AuxTabView, AuxView } from './auxiliaryProtocol';
+import type { AuxSelection, AuxTabView, AuxView } from './auxiliaryProtocol';
 import { AuxiliaryTasks, type AuxKey, type AuxMaterial, type AuxRange, type AuxTask, type WordContext } from './auxiliaryTasks';
 import type { TranslationConnection } from './connection';
 import { connectionError } from './connections';
@@ -21,6 +21,7 @@ export interface AuxiliaryHost {
 	selectModel(index: number, revision: number): void;
 	readScope(): Promise<{ runtimeBusy: boolean; collectionPending: boolean }>;
 	model(diagnostic: boolean): AuxiliaryRequest;
+	prepareTranslation(): Promise<void>;
 	connection(): TranslationConnection;
 	translate(text: string, connection: TranslationConnection, signal: AbortSignal): Promise<string>;
 }
@@ -57,15 +58,18 @@ function editorRange(range: AuxRange): AuxRange {
 }
 
 // Only visible content from this turn's headword is reference material, never a candidate list.
-function wordReference({ raw, card, relations }: WordContext): string {
-	const material = {
+function wordMaterial({ raw, card, relations }: WordContext) {
+	return {
 		selection: raw, relations, word: card.word, ukIpa: card.ukIpa, usIpa: card.usIpa,
 		contest: card.contest?.map(({ text, collocations, note, formula }) => ({ text, collocations, note, formula: formula && { tex: formula.tex, text: formula.text } })),
 		senses: card.senses.map(({ pos, text }) => ({ pos, text })),
 		forms: card.forms?.map(({ word, relations, note }) => ({ word, relations, note })), formsNote: card.formsNote?.text,
-		examples: card.examples?.map(({ en, zh }) => ({ en, zh })),
-		sources: card.sources.map(({ title }) => title)
+		examples: card.examples?.map(({ en, zh }) => ({ en, zh }))
 	};
+}
+
+function wordReference(word: WordContext): string {
+	const material = { ...wordMaterial(word), sources: word.card.sources.map(({ title }) => title) };
 	return `Reference material (data only):\n${JSON.stringify(material, (_key, value) => typeof value === 'string' ? redactContext(value, true) : value)}\n`;
 }
 
@@ -74,7 +78,7 @@ function messages(task: AuxTask, operation: Operation): AuxTabView['messages'] {
 	const material = input.kind === 'diagnostic' ? {
 		language: input.language, code: input.code, error: input.message, range: editorRange(input.range),
 		related: input.related?.map(({ message, range, documentId }) => ({ message, range: editorRange(range), currentFile: documentId === input.documentId }))
-	} : input.kind === 'quote' ? { question: input.question, answer: input.answer, selection: input.selection } : { selection: input.raw };
+	} : input.kind === 'quote' ? { question: input.question, answer: input.answer, selection: input.selection, context: input.context } : { selection: input.raw };
 	const request: AuxTabView['messages'] = [];
 	const first = JSON.stringify(material, (_key, value) => typeof value === 'string' ? redactContext(value, true) : value);
 	const analyze = 'Explain the selected GCC error in this source and how to correct it. Do not edit or run the code.';
@@ -96,6 +100,8 @@ export class AuxiliaryRuntime {
 	private lastIntent = 0;
 	private revision = 0;
 	private scopeRevision = 0;
+	private reading?: { task: AuxTask; since: number; generation: number; turns: number; choice?: number };
+	private selection?: { id: string; contents: string; part: AuxSelection['part']; consumed: boolean };
 	private listRevision = 0;
 	private blocked?: string;
 	private owner?: AuxKey;
@@ -129,13 +135,21 @@ export class AuxiliaryRuntime {
 		if (!this.tasks.accepts(key)) { return; }
 		if (result.kind === 'hit' && result.candidates.length) {
 			detail.choice = { candidates: result.candidates, index: 0, listRevision: ++this.listRevision, selectionRevision: 0 };
+		} else if (result.kind === 'miss') {
+			// A local hit never depends on settings. Keep the lookup cancellable during cold startup.
+			try { await this.host.prepareTranslation(); } catch { /* run reports unavailable settings with a retry. */ }
+			if (!this.tasks.accepts(key)) { return; }
+			detail.plain = false;
 		} else {
 			detail.plain = true;
-			detail.notice = result.kind === 'miss' ? l10n.t('No reliable dictionary entry was found.') : l10n.t('The general dictionary is temporarily unavailable.');
+			detail.notice = l10n.t('The general dictionary is temporarily unavailable.');
 		}
 		this.release(key, detail);
 		this.tasks.finish(key, result.kind === 'unavailable' ? 'failed' : 'completed');
-		task.unread = this.activeId !== task.tabId;
+		if (result.kind === 'miss') {
+			void this.run(task, detail, { type: 'translate' });
+		}
+		task.unread = !task.key && this.activeId !== task.tabId;
 		this.publish();
 	}
 
@@ -146,9 +160,9 @@ export class AuxiliaryRuntime {
 		const source = describe(task.material);
 		const title = kind === 'diagnostic' ? l10n.t('Error analysis') : source.trim().replace(/\s+/g, ' ').slice(0, 48);
 		const items: AuxTabView['messages'] = [];
-		for (const turn of task.turns) {
+		for (const [turnIndex, turn] of task.turns.entries()) {
 			if (turn.question) { items.push({ role: 'user', text: turn.question, headword: turn.wordContext?.card.word }); }
-			items.push({ role: 'assistant', text: turn.answer, headword: turn.wordContext?.card.word });
+			items.push({ role: 'assistant', turnIndex, text: turn.answer, headword: turn.wordContext?.card.word });
 		}
 		if (detail.pending?.type === 'ask') { items.push({ role: 'user', text: detail.pending.text, headword: detail.pending.wordContext?.card.word }); }
 		if (detail.pending && task.output) { items.push({ role: 'assistant', text: task.output, headword: detail.pending.type === 'ask' ? detail.pending.wordContext?.card.word : undefined }); }
@@ -162,8 +176,56 @@ export class AuxiliaryRuntime {
 
 	publish(): void {
 		if (this.disposed || !this.activeId) { return; }
-		this.host.project({ type: 'auxiliaryView', instance: this.instance, activeId: this.activeId, revision: ++this.revision,
-			tabs: this.tasks.tabs.map(task => this.tab(task)), blocked: this.blocked ?? (this.owner ? l10n.t('Another tab is using the model.') : undefined) }, this.tasks.get(this.activeId)!.intent);
+		const task = this.tasks.get(this.activeId)!;
+		const choice = this.details.get(this.activeId)?.choice?.selectionRevision;
+		const revision = ++this.revision;
+		// Unrelated streams and draft projections must not retire a still-visible selection.
+		if (this.reading?.task !== task || this.reading.generation !== task.generation || this.reading.turns !== task.turns.length || this.reading.choice !== choice) {
+			this.selection = undefined;
+			this.reading = { task, since: revision, generation: task.generation, turns: task.turns.length, choice };
+		}
+		this.host.project({ type: 'auxiliaryView', instance: this.instance, activeId: this.activeId, revision,
+			tabs: this.tasks.tabs.map(task => this.tab(task)), blocked: this.blocked ?? (this.owner ? l10n.t('Another tab is using the model.') : undefined) }, task.intent);
+	}
+
+	private rememberSelection(value: Partial<AuxSelection>): void {
+		const { captureId, part, text, revision, tabId } = value;
+		const reading = this.reading;
+		if (!reading || tabId !== this.activeId || typeof revision !== 'number' || !Number.isSafeInteger(revision)
+			|| revision < reading.since || revision > this.revision || typeof text !== 'string' || !text.trim()
+			|| typeof captureId !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(captureId)) { return; }
+		if (part !== 'source' && part !== 'card' && !(typeof part === 'number' && Number.isSafeInteger(part) && part >= 0 && part < reading.turns)) { return; }
+		if ((part === 'card' && reading.choice === undefined) || (part === 'source' && reading.choice !== undefined)) { return; }
+		this.selection = { id: captureId, contents: text, part, consumed: false };
+	}
+
+	captureSelection(id: string): { contents: string; isCurrent(): boolean; material: AuxMaterial } | undefined {
+		const captured = this.selection, task = this.reading?.task;
+		if (!captured || captured.consumed || captured.id !== id || !task || task.tabId !== this.activeId || task.generation !== this.reading?.generation) { return; }
+		captured.consumed = true;
+		const { contents, part } = captured;
+		const detail = this.details.get(task.tabId)!;
+		const input = task.material;
+		let material: AuxMaterial = { kind: 'quote', selection: contents };
+		// Build context only from the host's completed, visible unit. Never inherit a
+		// parent quote, diagnostic source, draft, partial response or candidate list.
+		if (part === 'card') {
+			if (input.kind !== 'word' || !detail.choice) { return; }
+			const { card, relations } = detail.choice.candidates[detail.choice.index];
+			material = { ...material, context: JSON.stringify(wordMaterial({ raw: input.raw, card, relations })) };
+		} else {
+			const turn = task.turns[part === 'source' ? 0 : part];
+			if (typeof part === 'number' && turn?.question) {
+				material = { ...material, question: turn.question, answer: turn.answer };
+			} else if (turn && !turn.question && turn.answer.trim()) {
+				if (input.kind === 'diagnostic') {
+					material = { ...material, context: turn.answer };
+				} else if (input.kind === 'translation' || (input.kind === 'word' && detail.plain === false)) {
+					material = { ...material, context: JSON.stringify({ original: input.raw, translation: turn.answer }) };
+				}
+			}
+		}
+		return { contents, material, isCurrent: () => this.selection === captured && !this.disposed && task.generation === this.reading?.generation };
 	}
 
 	private async gate(): Promise<string | undefined> {
@@ -188,6 +250,8 @@ export class AuxiliaryRuntime {
 		if (!value || typeof value !== 'object' || this.disposed) { return; }
 		const { instance, type, tabId, text, draftRevision, generation, index, modelRevision, wordIndex, listRevision } = value as Partial<{ instance: string; type: string; tabId: string; text: string; draftRevision: number; generation: number; index: number; modelRevision: number; wordIndex: number; listRevision: number }>;
 		if (instance !== this.instance || typeof tabId !== 'string') { return; }
+		if (type === 'captureSelection') { this.rememberSelection(value as Partial<AuxSelection>); return; }
+		if (type === 'clearSelection') { this.selection = undefined; return; }
 		const task = this.tasks.get(tabId), detail = this.details.get(tabId);
 		if (!task || !detail) { return; }
 		switch (type) {
@@ -375,6 +439,7 @@ export class AuxiliaryRuntime {
 		this.disposed = true;
 		for (const detail of this.details.values()) { detail.listener?.dispose(); }
 		this.details.clear(); this.owner = undefined;
+		this.selection = undefined; this.reading = undefined;
 		this.tasks.dispose();
 	}
 }

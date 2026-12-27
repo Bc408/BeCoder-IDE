@@ -204,6 +204,10 @@ test('problem locale changed while menu open: only the active statement revision
 		assert.strictEqual(await first, undefined);
 		const current = await second;
 		assert.strictEqual(current.contents, ' second '); assert.strictEqual(current.isCurrent(), true);
+		const quote = panels.captureProblemSelection(freeze(), true);
+		const { request, captureId } = requests.at(-1)!;
+		receive({ type: 'problemSelection', request, captureId, contents: 'A', statement: 'A+B' });
+		assert.strictEqual((await quote).statement, 'A+B');
 		const pending = capture(freeze()); switchBack();
 		assert.strictEqual(current.isCurrent(), false); assert.strictEqual(await pending, undefined);
 		reply(requests.at(-1)!, 'late');

@@ -11,7 +11,7 @@ export type AuxKind = 'model' | 'microsoft' | 'dictionary';
 export type AuxRange = Readonly<{ startLine: number; startColumn: number; endLine: number; endColumn: number }>;
 export type AuxRelated = Readonly<{ message: string; range: AuxRange; documentId?: string }>;
 export type AuxMaterial = Readonly<
-	| { kind: 'quote'; question: string; answer: string; selection: string }
+	| { kind: 'quote'; selection: string; context?: string; question?: string; answer?: string }
 	| { kind: 'translation'; raw: string; source?: string; page?: number }
 	| { kind: 'word'; raw: string; word: string }
 	| { kind: 'diagnostic'; documentId: string; version: number; language: string; code: string; message: string; range: AuxRange; related?: readonly AuxRelated[] }
@@ -55,8 +55,12 @@ function snapshotRange({ startLine, startColumn, endLine, endColumn }: AuxRange)
 function snapshot(material: AuxMaterial): AuxMaterial {
 	const { kind } = material;
 	switch (kind) {
-		case 'quote':
-			return Object.freeze({ kind, question: text(material.question), answer: text(material.answer), selection: text(material.selection) });
+		case 'quote': {
+			const { selection, context, question, answer } = material;
+			requireMaterial((question === undefined) === (answer === undefined));
+			return Object.freeze({ kind, selection: text(selection), ...(context !== undefined && { context: text(context) }),
+				...(question !== undefined && answer !== undefined && { question: text(question), answer: text(answer) }) });
+		}
 		case 'translation': {
 			const { raw, source, page } = material;
 			requireMaterial(page === undefined || (Number.isSafeInteger(page) && page > 0));

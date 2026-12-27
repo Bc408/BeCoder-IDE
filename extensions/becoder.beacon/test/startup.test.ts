@@ -158,7 +158,7 @@ test('a failed restore does not write an empty history and can be retried explic
 	} finally { await stop(); }
 });
 
-for (const invalidation of ['root', 'editor', 'disposed view', 'PDF'] as const) {
+for (const invalidation of ['root', 'editor', 'disposed view', 'closed document'] as const) {
 	test('a delayed selection cannot cross a changed ' + invalidation, async () => {
 		const { native, start, stop } = setup();
 		const held = gate(), reading = gate();
@@ -167,17 +167,16 @@ for (const invalidation of ['root', 'editor', 'disposed view', 'PDF'] as const) 
 			if (operation === 'resume') { reading.resolve(); await held.promise; }
 			return native(operation, input);
 		});
-		mock.window.activeTextEditor = { document: { uri: mock.Uri.file('selected.cpp'), isClosed: false, getText: () => 'stale' }, selection: { isEmpty: false } };
-		mock.extensions.getExtension = () => ({ activate: async () => ({ captureSelection: async () => ({ uri: mock.Uri.file('test.pdf').toString(), contents: 'stale PDF', isCurrent: () => valid }) }) });
+		mock.window.activeTextEditor = { document: { uri: mock.Uri.file('selected.cpp'), get isClosed() { return invalidation === 'closed document' && !valid; }, getText: () => 'stale' }, selection: { isEmpty: false } };
 		await start();
 		try {
 			const view = open(); await reading.promise;
-			const selection = execute(invalidation === 'PDF' ? 'becoder.beacon.askPdfSelection' : 'becoder.beacon.askSelection');
+			const selection = execute('becoder.beacon.askSelection');
 			await new Promise<void>(resolve => setImmediate(resolve));
 			if (invalidation === 'root') { await native('select', { root: path.resolve('different') }); }
 			if (invalidation === 'editor') { mock.window.activeTextEditor = undefined; }
 			if (invalidation === 'disposed view') { view.dispose(); }
-			if (invalidation === 'PDF') { valid = false; }
+			if (invalidation === 'closed document') { valid = false; }
 			held.resolve(); await selection;
 			assert.equal(mock.beaconConversations.size, 0);
 			assert.equal(mock.commandCalls.some(call => call.id === 'becoder.beacon.chat.focus'), false);
@@ -235,27 +234,21 @@ test('shutdown during restore retires the generation and reports a real release 
 	} finally { held.resolve(); await stop().catch(() => undefined); }
 });
 
-test('a delayed PDF captured during restore cannot attach to a later conversation', async () => {
-	const { native, start, stop } = setup();
-	const captured = gate(), held = gate(), reading = gate(), restored = gate();
-	mock.commandHandlers.set(contextId, async (operation, input) => {
-		if (operation === 'resume') { reading.resolve(); await restored.promise; }
-		return native(operation, input);
-	});
+test('a PDF quote must still belong to the active page when capture finishes', async () => {
+	const { start, stop } = setup();
+	const views = auxiliaryHost(), captured = gate(), held = gate();
+	let active = true;
 	mock.extensions.getExtension = () => ({ activate: async () => ({ captureSelection: async () => {
 		captured.resolve(); await held.promise;
-		return { uri: mock.Uri.file('test.pdf').toString(), contents: 'stale PDF', isCurrent: () => true };
+		return { uri: mock.Uri.file('test.pdf').toString(), contents: 'stale PDF', isCurrent: () => active };
 	} }) });
 	await start();
 	try {
-		const view = open(); await reading.promise;
-		const selection = execute('becoder.beacon.askPdfSelection'); await captured.promise;
-		restored.resolve(); const first = await view.untilMessage('snapshot');
-		view.receive({ type: 'newChat' });
-		await view.untilMessage('snapshot', next => next.viewKey !== first.viewKey && !next.busy);
-		held.resolve(); await selection;
+		const selection = execute('becoder.beacon.quotePdfSelection', { beCoderCaptureId: capture }); await captured.promise;
+		active = false; held.resolve(); await selection;
+		assert.equal(views.length, 0);
 		assert.equal(mock.beaconConversations.size, 0);
-	} finally { held.resolve(); restored.resolve(); await stop(); }
+	} finally { held.resolve(); await stop(); }
 });
 
 test('a first draft that cannot open storage vetoes closing until it can be saved', async () => {
@@ -517,13 +510,12 @@ for (const owner of ['same', 'different conversation', 'different workspace', 'd
 	});
 }
 
-for (const invalidation of ['editor', 'PDF', 'disposed view', 'page access', 'mode', 'conversation', 'root', 'before focus'] as const) {
+for (const invalidation of ['editor', 'closed document', 'disposed view', 'page access', 'mode', 'conversation', 'root', 'before focus'] as const) {
 	test('first selection is rechecked after open: ' + invalidation, async () => {
 		const { native, start, stop } = setup();
 		const entered = gate(), held = gate();
 		let valid = true;
-		mock.window.activeTextEditor = { document: { uri: mock.Uri.file('selected.cpp'), isClosed: false, getText: () => 'stale' }, selection: { isEmpty: false } };
-		mock.extensions.getExtension = () => ({ activate: async () => ({ captureSelection: async () => ({ uri: mock.Uri.file('test.pdf').toString(), contents: 'stale PDF', isCurrent: () => valid }) }) });
+		mock.window.activeTextEditor = { document: { uri: mock.Uri.file('selected.cpp'), get isClosed() { return invalidation === 'closed document' && !valid; }, getText: () => 'stale' }, selection: { isEmpty: false } };
 		await start();
 		try {
 			const view = open(); await view.untilMessage('snapshot');
@@ -534,11 +526,11 @@ for (const invalidation of ['editor', 'PDF', 'disposed view', 'page access', 'mo
 				if (action === (invalidation === 'before focus' ? 'view' : 'open')) { entered.resolve(); await held.promise; }
 				return result;
 			});
-			const selection = execute(invalidation === 'PDF' ? 'becoder.beacon.askPdfSelection' : 'becoder.beacon.askSelection');
+			const selection = execute('becoder.beacon.askSelection');
 			await entered.promise;
 			const id = mock.beaconContext.activeId;
 			if (invalidation === 'editor' || invalidation === 'before focus') { mock.window.activeTextEditor = undefined; }
-			if (invalidation === 'PDF' || invalidation === 'page access') { valid = false; }
+			if (invalidation === 'closed document' || invalidation === 'page access') { valid = false; }
 			if (invalidation === 'disposed view') { view.dispose(); }
 			if (invalidation === 'mode') { await native('mode', { mode: 'flood' }); }
 			if (invalidation === 'conversation') { await native('open', { id: 'other', create: true }); }
@@ -763,14 +755,16 @@ test('cold browser and OJ word lookups do not open chat, save history, or forwar
 });
 
 for (const change of ['none', 'new chat', 'navigation', 'focus'] as const) {
-	test('a browser ask binds the original draft before taking text: ' + change, async () => {
+	test('a browser quote stays independent of the main draft: ' + change, async () => {
 		const { start, stop } = setup();
 		const held = gate(), entered = gate();
 		mock.commandHandlers.set(takeBrowser, async () => {
 			entered.resolve(); await held.promise;
-			return { action: 'ask', text: 'browser marker', intent: 51, url: 'https://private.example/path' };
+			return { action: 'quote', text: 'browser marker', intent: 51, url: 'https://private.example/path' };
 		});
-		mock.commandHandlers.set(auxiliaryCommand, () => change === 'focus' ? 0 : 51);
+		const views = auxiliaryHost();
+		const project = mock.commandHandlers.get(auxiliaryCommand)!;
+		mock.commandHandlers.set(auxiliaryCommand, message => (message as { type: string }).type === 'current' ? (change === 'focus' ? 0 : 51) : project(message));
 		mock.commandHandlers.set(releaseBrowser, () => undefined);
 		await start();
 		try {
@@ -783,13 +777,72 @@ for (const change of ['none', 'new chat', 'navigation', 'focus'] as const) {
 			if (change === 'navigation') { await execute('_becoder.beacon.invalidateBrowserSelection', capture); }
 			held.resolve(); await request; await execute('_becoder.beacon.flush');
 			const saved = JSON.stringify([...mock.beaconConversations.values()]);
-			assert.equal(saved.includes('browser marker'), change === 'none' || change === 'focus');
-			assert.doesNotMatch(saved, /private.example/);
-			assert.equal(mock.commandCalls.some(call => call.id === 'becoder.beacon.chat.focus'), change === 'none');
+			assert.doesNotMatch(saved, /browser marker|private.example/);
+			assert.doesNotMatch(JSON.stringify(views), /private.example/);
+			assert.deepEqual(views.at(-1)?.tabs.map(tab => [tab.kind, tab.source]) ?? [], change === 'navigation' ? [] : [['quote', 'browser marker']]);
+			assert.equal(mock.commandCalls.some(call => call.id === 'becoder.beacon.chat.focus'), false);
 			assert.equal(mock.commandCalls.filter(call => call.id === releaseBrowser).length, 1);
 		} finally { held.resolve(); await stop(); }
 	});
 }
+
+test('reader quotes open independent unsent tabs, recheck the document and never publish hidden context', async t => {
+	const { start, stop } = setup();
+	const views = auxiliaryHost();
+	const network = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected network'); });
+	const uri = mock.Uri.file('local.md').toString();
+	let current = true, released = 0;
+	const project = mock.commandHandlers.get(auxiliaryCommand)!;
+	mock.commandHandlers.set(auxiliaryCommand, value => {
+		// The preview can be replaced while the workbench checks the focus intent.
+		if (!released && (value as { type: string }).type === 'current') { current = false; }
+		return project(value);
+	});
+	mock.commandHandlers.set('_becoder.beacon.takeReadingSelection', () => ({ contents: 'preview', uri }));
+	mock.commandHandlers.set('_becoder.beacon.isReadingSelectionCurrent', () => current);
+	mock.commandHandlers.set('_becoder.beacon.releaseReadingSelection', () => released++);
+	mock.extensions.getExtension = () => ({ activate: async () => ({
+		captureSelection: async () => ({ uri: mock.Uri.file('local.pdf').toString(), contents: 'PDF', isCurrent: () => true }),
+		captureProblemSelection: async (_id: string, include: boolean) => ({ contents: 'problem', statement: include ? 'private statement' : undefined, isCurrent: () => true })
+	}) });
+	await start();
+	try {
+		const menu = { beCoderCaptureId: capture };
+		await execute('becoder.beacon.quoteReadingSelection', menu);
+		assert.equal(views.length, 0);
+		current = true;
+		for (const type of ['Reading', 'Pdf', 'Problem']) { await execute(`becoder.beacon.quote${type}Selection`, menu); }
+		assert.deepEqual(views.at(-1)?.tabs.map(tab => [tab.kind, tab.source]), [['quote', 'preview'], ['quote', 'PDF'], ['quote', 'problem']]);
+		assert.equal(views.at(-1)?.activeId, views.at(-1)?.tabs[2].id);
+		assert.equal(released, 2);
+		assert.doesNotMatch(JSON.stringify(views), /private statement|local\.md|local\.pdf/);
+		assert.equal(mock.beaconConversations.size, 0);
+		assert.equal(network.mock.callCount(), 0);
+	} finally { await stop(); }
+});
+
+test('editor translation checks the owning file and rejects a changed selection', async () => {
+	const { start, stop, native } = setup();
+	const views = auxiliaryHost();
+	const editor = { document: { uri: mock.Uri.file('selected.md'), isClosed: false, getText: () => 'graph' }, selection: { isEmpty: false } };
+	mock.window.activeTextEditor = editor;
+	let change = true;
+	mock.commandHandlers.set(contextId, (operation, input) => {
+		if (operation === 'checkPageAccess' && change) { mock.window.activeTextEditor = undefined; }
+		return native(operation, input);
+	});
+	await start();
+	try {
+		await execute('becoder.beacon.translateEditorSelection', mock.Uri.file('another.md'));
+		assert.equal(mock.window.activeTextEditor, editor);
+		await execute('becoder.beacon.translateEditorSelection', editor.document.uri);
+		assert.equal(views.length, 0);
+		change = false; mock.window.activeTextEditor = editor;
+		await execute('becoder.beacon.translateEditorSelection');
+		assert.equal(views.at(-1)?.tabs[0].source, 'graph');
+		assert.equal(mock.beaconConversations.size, 0);
+	} finally { await stop(); }
+});
 
 test('temporary translation, follow-up, cancellation and reopening never persist or replay the material', { timeout: 5000 }, async t => {
 	const { start, stop } = setup();

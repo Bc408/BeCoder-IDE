@@ -2216,13 +2216,17 @@
 		},
 		"vs/platform/browserView/electron-main/browserViewMainService": {
 			"browser.contextMenu.back": "返回",
-			"browser.contextMenu.askBeacon": "询问 Beacon",
+			"browser.contextMenu.cut": "剪切",
+			"browser.contextMenu.copy": "复制",
+			"browser.contextMenu.paste": "粘贴",
+			"browser.contextMenu.pasteAndMatchStyle": "粘贴并匹配样式",
+			"browser.contextMenu.selectAll": "全选",
+			"browser.contextMenu.quoteSelection": "引用追问",
 			"browser.contextMenu.translateSelection": "划词翻译",
 			"browser.contextMenu.copyImage": "复制图像",
 			"browser.contextMenu.copyImageUrl": "复制图像 URL",
 			"browser.contextMenu.copyLink": "复制链接",
 			"browser.contextMenu.forward": "转发",
-			"browser.contextMenu.inspect": "检查",
 			"browser.contextMenu.openImageInNewTab": "在新标签页中打开图像",
 			"browser.contextMenu.openLinkInExternalBrowser": "在外部浏览器中打开链接",
 			"browser.contextMenu.openLinkInNewTab": "在新选项卡中打开链接",
@@ -5774,6 +5778,13 @@
 			"authentication": "身份验证",
 			"authenticationid": "ID",
 			"authenticationlabel": "标签"
+		},
+		"vs/workbench/contrib/becoder/electron-browser/beaconBrowserSelection": {
+			"quote": "引用追问",
+			"translate": "划词翻译",
+			"cut": "剪切",
+			"copy": "复制",
+			"paste": "粘贴"
 		},
 		"vs/workbench/contrib/becoder/electron-browser/beCoderDisplayLanguage.contribution": {
 			"becoderDisplayLanguageRegistrationMissing": "BeCoder 受保护的 Setup 扩展缺失或已损坏，显示语言设置不可用。请使用官方安装包重新安装 BeCoder。"

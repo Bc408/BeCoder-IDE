@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See LICENSE in this directory's extension root.
  *--------------------------------------------------------------------------------------------*/
 
+import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import { AuxiliaryRuntime, type AuxiliaryHost } from '../src/auxiliaryRuntime';
@@ -16,6 +17,7 @@ function fixture(overrides: Partial<AuxiliaryHost> = {}) {
 	const calls: string[] = [], translations: string[] = [];
 	const runtime = new AuxiliaryRuntime({
 		lookup: async () => ({ kind: 'unavailable' }),
+		prepareTranslation: async () => {},
 		project(value) { view = value; },
 		close() {},
 		settings() {},
@@ -48,7 +50,7 @@ test('quote opens without a request, competing tab is rejected before async gate
 	f.runtime.dispose();
 });
 
-test('word never auto-translates, explicit fallback keeps identity and Microsoft does not use the model gate', async () => {
+test('unavailable dictionary never auto-translates, explicit fallback keeps identity and Microsoft does not use the model gate', async () => {
 	const f = fixture({ readScope: async () => ({ collectionPending: true, runtimeBusy: false }) });
 	const id = f.runtime.open({ kind: 'word', word: 'graph', raw: '“Graph”' }, 1);
 	await tick();
@@ -223,7 +225,7 @@ test('freezes each question before gate, across a failed stream, retry and later
 	f.runtime.dispose();
 });
 
-test('fallback requires a click; a closed lookup cannot replace its sibling', async () => {
+test('a miss translates once in place; a closed lookup cannot replace its sibling', async () => {
 	const pending = Promise.withResolvers<void>();
 	const signals: AbortSignal[] = [];
 	const f = fixture({ lookup: async (_, signal) => {
@@ -236,10 +238,30 @@ test('fallback requires a click; a closed lookup cannot replace its sibling', as
 	assert.deepEqual(signals.map(s => s.aborted), [true, false]);
 	const revision = f.view().revision; pending.resolve(); await tick();
 	assert.equal(f.view().revision, revision);
-	assert.match(f.tab(next).notice!, /No reliable/);
-	assert.deepEqual([f.calls, f.translations], [[], []]);
+	assert.equal(f.tab(next).notice, undefined);
+	assert.equal(f.tab(next).kind, 'translation');
+	assert.deepEqual(f.tab(next).messages, [{ role: 'assistant', turnIndex: 0, text: '译文', headword: undefined }]);
+	assert.deepEqual([f.calls, f.translations], [[], [leaves.raw]]);
 	f.act('translatePlain', next); f.act('translatePlain', next); await tick();
 	assert.deepEqual(f.translations, [leaves.raw]);
+	f.runtime.dispose();
+});
+
+test('a cold miss waits for settings, not for a second click; closing or stopping cancels the handoff', async () => {
+	const ready = Promise.withResolvers<void>();
+	const word = { kind: 'word', word: 'description', raw: 'Description' } as const;
+	const f = fixture({ lookup: async () => ({ kind: 'miss' }), prepareTranslation: () => ready.promise });
+	const id = f.runtime.open(word, 1), closed = f.runtime.open(word, 2), stopped = f.runtime.open(word, 3);
+	await tick();
+	assert.deepEqual(f.translations, []);
+	f.act('closeTab', closed);
+	f.act('stop', stopped, { generation: f.tab(stopped).generation });
+	ready.resolve(); await tick();
+	assert.deepEqual(f.translations, [word.raw]);
+	assert.equal(f.tab(id).source, word.raw);
+	assert.equal(f.tab(id).kind, 'translation');
+	assert.equal(f.view().activeId, stopped);
+	assert.ok(f.tab(stopped).retry && f.tab(id).unread);
 	f.runtime.dispose();
 });
 
@@ -362,10 +384,11 @@ test('rejected draft cannot replace a visible retry or its partial answer', asyn
 });
 
 for (const provider of ['microsoft', 'deepseek'] as const) {
-	test(`explicit ${provider} fallback ignores cancelled and closed generations`, async () => {
+	test(`automatic ${provider} fallback ignores cancelled and closed generations`, async () => {
 		const pending = Promise.withResolvers<string>();
 		const calls: { text: string; signal: AbortSignal }[] = [];
 		const f = fixture({
+			lookup: async () => ({ kind: 'miss' }),
 			connection: () => ({ provider, baseURL: '', model: '', parameters: {} }),
 			translate: async (text, _, signal) => {
 				calls.push({ text, signal });
@@ -376,7 +399,6 @@ for (const provider of ['microsoft', 'deepseek'] as const) {
 		});
 		const id = f.runtime.open(leaves, 1); await tick();
 		f.act('draft', id, { text: 'keep', draftRevision: 1 });
-		f.act('translatePlain', id); await tick();
 		f.act('stop', id, { generation: f.tab(id).generation });
 		assert.ok(calls[0].signal.aborted && f.tab(id).retry);
 		const tryFollowUp = () => f.act('send', id, { text: 'keep', draftRevision: 1 });
@@ -397,3 +419,99 @@ for (const provider of ['microsoft', 'deepseek'] as const) {
 		assert.equal(f.view().revision, revision);
 	});
 }
+
+function capture(f: ReturnType<typeof fixture>, part: 'source' | 'card' | number, text: string, revision = f.view().revision) {
+	const id = randomUUID();
+	f.act('captureSelection', f.view().activeId, { revision, captureId: id, part, text });
+	assert.equal(f.runtime.captureSelection('wrong'), undefined);
+	const result = f.runtime.captureSelection(id);
+	assert.equal(f.runtime.captureSelection(id), undefined);
+	return result;
+}
+
+test('internal quote is one-shot, opens a fresh tab and sends only the selected completed turn', async () => {
+	const f = fixture();
+	const parent = f.runtime.open(quote, 1);
+	f.send(parent, 'first question'); await tick();
+	f.send(parent, 'second question', 2); await tick();
+	f.act('draft', parent, { text: 'unsent', draftRevision: 3 });
+	assert.deepEqual(f.tab(parent).messages.map(m => m.turnIndex), [undefined, 0, undefined, 1]);
+	const selected = capture(f, 1, 'ans')!;
+	assert.deepEqual(selected.material, { kind: 'quote', selection: 'ans', question: 'second question', answer: 'answer' });
+	assert.equal(selected.isCurrent(), true);
+	const child = f.runtime.open(selected.material, 2);
+	assert.equal(selected.isCurrent(), false);
+	assert.equal(f.view().activeId, child);
+	assert.equal(f.tab(parent).draft, 'unsent');
+	assert.deepEqual(f.tab(child).messages, []);
+	assert.equal(f.calls.length, 2);
+	assert.deepEqual(capture(f, 'source', 'an')!.material, { kind: 'quote', selection: 'an' });
+	f.send(child, 'explain'); await tick();
+	assert.match(f.calls[2], /second question/);
+	assert.doesNotMatch(f.calls[2], /original|first question|unsent/);
+	f.runtime.dispose();
+});
+
+test('translation and diagnostic references isolate displayed content from source code and other turns', async () => {
+	const f = fixture();
+	const translation = f.runtime.open({ kind: 'translation', raw: 'original text' }, 1); await tick();
+	for (const part of ['source', 0] as const) {
+		const selected = capture(f, part, 'text')!;
+		assert.equal(selected.contents, 'text');
+		assert.deepEqual(selected.material, { kind: 'quote', selection: 'text', context: JSON.stringify({ original: 'original text', translation: '译文' }) });
+	}
+	const selection = capture(f, 0, '译')!;
+	const id = f.runtime.open(diagnostic, 2); await tick();
+	assert.equal(selection.isCurrent(), false);
+	const analysis = capture(f, 0, 'ans')!;
+	assert.deepEqual(analysis.material, { kind: 'quote', selection: 'ans', context: 'answer' });
+	const next = f.runtime.open(analysis.material, 3);
+	assert.equal(f.tab(next).source, 'ans');
+	f.send(next, 'detail'); await tick();
+	assert.match(f.calls[1], /answer/);
+	assert.doesNotMatch(f.calls[1], /first|hidden|private-path|semicolon/);
+	f.act('select', id);
+	const current = capture(f, 0, 'ans')!;
+	f.act('closeTab', id);
+	assert.equal(current.isCurrent(), false);
+	f.act('select', translation);
+	assert.equal(selection.isCurrent(), false);
+	f.runtime.dispose();
+});
+
+test('a capture cannot outlive a headword switch, a newer menu, a tab round trip or disposal', async () => {
+	const f = fixture({ lookup: async () => ({ kind: 'hit', candidates }) });
+	const other = f.runtime.open(quote, 1);
+	const id = f.runtime.open(leaves, 2); await tick();
+	const { listRevision } = f.tab(id).wordChoice!;
+	const before = f.view().revision;
+	const card = capture(f, 'card', 'TREE')!;
+	assert.match(JSON.stringify(card.material), /TREE_CARD/);
+	assert.doesNotMatch(JSON.stringify(card.material), /OTHER_CARD|sources|sourceIds|BeCoder/);
+	f.act('selectWord', id, { index: 1, listRevision });
+	f.act('selectWord', id, { index: 0, listRevision });
+	assert.equal(card.isCurrent(), false);
+	assert.equal(capture(f, 'card', 'old', before), undefined);
+	const newer = capture(f, 'card', 'tree')!;
+	f.act('clearSelection', id);
+	assert.equal(newer.isCurrent(), false);
+	const latest = capture(f, 'card', 'tree')!;
+	f.act('select', other); f.act('select', id);
+	assert.equal(latest.isCurrent(), false);
+	const last = capture(f, 'card', 'tree')!;
+	f.runtime.dispose();
+	assert.equal(last.isCurrent(), false);
+});
+
+test('cannot reference partial answers or use stale captures after a change of generation', async () => {
+	const f = fixture({ model: () => async function* () { yield 'partial'; throw new Error('failed'); } });
+	const id = f.runtime.open({ kind: 'quote', selection: 'only' }, 1);
+	const initial = capture(f, 'source', 'on')!;
+	f.send(id, 'question'); await tick();
+	assert.equal(initial.isCurrent(), false);
+	assert.equal(f.tab(id).messages.at(-1)?.turnIndex, undefined);
+	assert.equal(capture(f, 0, 'partial'), undefined);
+	assert.equal(capture(f, 'card', 'unknown'), undefined);
+	assert.equal(capture(f, 'source', '  '), undefined);
+	f.runtime.dispose();
+});

@@ -43,8 +43,18 @@
 				"category": "Beacon"
 			},
 			{
-				"command": "becoder.beacon.askPdfSelection",
-				"title": "%command.askSelection%",
+				"command": "becoder.beacon.translateEditorSelection",
+				"title": "%command.translateSelection%",
+				"category": "Beacon"
+			},
+			{
+				"command": "becoder.beacon.quotePdfSelection",
+				"title": "%command.quoteSelection%",
+				"category": "Beacon"
+			},
+			{
+				"command": "becoder.beacon.translatePdfSelection",
+				"title": "%command.translateSelection%",
 				"category": "Beacon"
 			},
 			{
@@ -58,12 +68,32 @@
 				"category": "Beacon"
 			},
 			{
-				"command": "becoder.beacon.translatePdfSelection",
-				"title": "%command.translateSelection%",
+				"command": "becoder.beacon.quoteProblemSelection",
+				"title": "%command.quoteSelection%",
 				"category": "Beacon"
 			},
 			{
 				"command": "becoder.beacon.translateProblemSelection",
+				"title": "%command.translateSelection%",
+				"category": "Beacon"
+			},
+			{
+				"command": "becoder.beacon.quoteAuxiliarySelection",
+				"title": "%command.quoteSelection%",
+				"category": "Beacon"
+			},
+			{
+				"command": "becoder.beacon.translateAuxiliarySelection",
+				"title": "%command.translateSelection%",
+				"category": "Beacon"
+			},
+			{
+				"command": "becoder.beacon.quoteReadingSelection",
+				"title": "%command.quoteSelection%",
+				"category": "Beacon"
+			},
+			{
+				"command": "becoder.beacon.translateReadingSelection",
 				"title": "%command.translateSelection%",
 				"category": "Beacon"
 			}
@@ -74,6 +104,11 @@
 					"command": "becoder.beacon.askSelection",
 					"when": "editorHasSelection",
 					"group": "navigation@99"
+				},
+				{
+					"command": "becoder.beacon.translateEditorSelection",
+					"when": "editorHasSelection",
+					"group": "navigation@100"
 				}
 			],
 			"editor/title": [
@@ -91,7 +126,15 @@
 					"command": "becoder.beacon.settings"
 				},
 				{
-					"command": "becoder.beacon.askPdfSelection",
+					"command": "becoder.beacon.translateEditorSelection",
+					"when": "false"
+				},
+				{
+					"command": "becoder.beacon.quotePdfSelection",
+					"when": "false"
+				},
+				{
+					"command": "becoder.beacon.translatePdfSelection",
 					"when": "false"
 				},
 				{
@@ -103,19 +146,40 @@
 					"when": "false"
 				},
 				{
-					"command": "becoder.beacon.translatePdfSelection",
+					"command": "becoder.beacon.quoteProblemSelection",
 					"when": "false"
 				},
 				{
 					"command": "becoder.beacon.translateProblemSelection",
+					"when": "false"
+				},
+				{
+					"command": "becoder.beacon.quoteAuxiliarySelection",
+					"when": "false"
+				},
+				{
+					"command": "becoder.beacon.translateAuxiliarySelection",
+					"when": "false"
+				},
+				{
+					"command": "becoder.beacon.quoteReadingSelection",
+					"when": "false"
+				},
+				{
+					"command": "becoder.beacon.translateReadingSelection",
 					"when": "false"
 				}
 			],
 			"webview/context": [
 				{
-					"command": "becoder.beacon.askPdfSelection",
+					"command": "becoder.beacon.quotePdfSelection",
 					"when": "webviewId == pdf.view && beCoderPdfSelection",
 					"group": "navigation@99"
+				},
+				{
+					"command": "becoder.beacon.translatePdfSelection",
+					"when": "webviewId == pdf.view && beCoderPdfSelection",
+					"group": "navigation@100"
 				},
 				{
 					"command": "becoder.beacon.quoteSelection",
@@ -128,13 +192,33 @@
 					"group": "navigation@100"
 				},
 				{
-					"command": "becoder.beacon.translatePdfSelection",
-					"when": "webviewId == pdf.view && beCoderPdfSelection",
-					"group": "navigation@100"
+					"command": "becoder.beacon.quoteProblemSelection",
+					"when": "webviewId == becoder.ojConnect.problem && beCoderProblemSelection",
+					"group": "navigation@99"
 				},
 				{
 					"command": "becoder.beacon.translateProblemSelection",
 					"when": "webviewId == becoder.ojConnect.problem && beCoderProblemSelection",
+					"group": "navigation@100"
+				},
+				{
+					"command": "becoder.beacon.quoteAuxiliarySelection",
+					"when": "webviewId == becoder.beacon.auxiliary && beCoderAuxiliarySelection",
+					"group": "navigation@99"
+				},
+				{
+					"command": "becoder.beacon.translateAuxiliarySelection",
+					"when": "webviewId == becoder.beacon.auxiliary && beCoderAuxiliarySelection",
+					"group": "navigation@100"
+				},
+				{
+					"command": "becoder.beacon.quoteReadingSelection",
+					"when": "(webviewId == markdown.preview || webviewId == vscode.markdown.preview.editor || webviewId == notebook.output) && beCoderReadingSelection",
+					"group": "navigation@99"
+				},
+				{
+					"command": "becoder.beacon.translateReadingSelection",
+					"when": "(webviewId == markdown.preview || webviewId == vscode.markdown.preview.editor || webviewId == notebook.output) && beCoderReadingSelection",
 					"group": "navigation@100"
 				}
 			]

@@ -293,11 +293,9 @@ export class BrowserView extends Disposable {
 			this.dialogs.settleAll();
 		};
 		contents.on('did-start-navigation', event => {
-			if (event.isMainFrame) {
-				// A history change cannot qualify a different document, even at the same URL.
-				this.selectionDocument = event.isSameDocument ? undefined : 'loading';
-			}
 			if (event.isMainFrame && !event.isSameDocument) {
+				// A history change keeps the current document; a reload must qualify again.
+				this.selectionDocument = 'loading';
 				reset();
 				navigationOrigin = URL.parse(event.url)?.origin;
 			}

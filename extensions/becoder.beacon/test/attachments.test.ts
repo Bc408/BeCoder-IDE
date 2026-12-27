@@ -1173,29 +1173,17 @@ suite('Beacon attachments', () => {
 			} finally { release(); await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
 		}));
 	}
-	test('late PDF selections are discarded after workspace switches or page closure', async () => fixture(async directory => {
-		const context = mock.reset(directory); const view = mock.makeView();
-		const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as { busy: boolean; attachments: Attachment[] };
-		let start!: () => void; let finish!: () => void; const started = new Promise<void>(resolve => { start = resolve; }); const held = new Promise<void>(resolve => { finish = resolve; });
-		try {
-			await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
-			mock.extensions.getExtension = () => ({ activate: async () => ({ captureSelection: async () => { start(); await held; return { uri: mock.Uri.file(path.join(directory, 'missing.pdf')).toString(), contents: 'old selection', isCurrent: () => true }; } }) });
-			const request = mock.commands.executeCommand('becoder.beacon.askPdfSelection'); await started;
-			view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy); finish(); await request;
-			assert.equal(snapshot().attachments.length, 0); assert.equal(mock.beaconConversations.size, 0);
-			mock.extensions.getExtension = () => ({ activate: async () => ({ captureSelection: async () => ({ uri: mock.Uri.file(path.join(directory, 'missing.pdf')).toString(), contents: 'closed', isCurrent: () => false }) }) });
-			await mock.commands.executeCommand('becoder.beacon.askPdfSelection'); assert.equal(snapshot().attachments.length, 0);
-		} finally { finish(); await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
-	}));
 	for (const selected of [true, false]) {
-		test(`PDF selection joins the ${selected ? 'workspace' : 'blackout'} draft without sending or opening the file`, async () => fixture(async directory => {
+		test(`Notebook cell selection joins the ${selected ? 'workspace' : 'blackout'} draft without sending or opening the file`, async () => fixture(async directory => {
 			const context = mock.reset(directory); const view = mock.makeView();
 			const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as { activeId: string; canSend: boolean; busy: boolean; attachments: Attachment[]; messages: unknown[] };
 			try {
 				await activate(context as unknown as vscode.ExtensionContext); await openChat(view);
 				if (selected) { view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy); }
-				mock.extensions.getExtension = () => ({ activate: async () => ({ captureSelection: async () => ({ uri: mock.Uri.file(path.join(directory, 'missing.pdf')).toString(), contents: ' selected problem\ntext ', isCurrent: () => true }) }) });
-				await mock.commands.executeCommand('becoder.beacon.askPdfSelection');
+				const document = { uri: mock.Uri.file(path.join(directory, 'cell.cpp')), isClosed: false, getText: () => ' selected problem\ntext ' };
+				mock.window.activeTextEditor = { document, selection: { isEmpty: false } };
+				mock.workspace.notebookDocuments = [{ uri: mock.Uri.file(path.join(directory, 'problem.bcnb')), getCells: () => [{ document }] }];
+				await mock.commands.executeCommand('becoder.beacon.askSelection');
 				assert.equal(snapshot().attachments.length, 1); assert.equal(snapshot().messages.length, 0); assert.equal(snapshot().canSend, true);
 				assert.equal(snapshot().attachments[0].contents, '', 'UI summaries do not carry attachment bodies');
 				assert.equal(mock.beaconConversations.size, selected ? 1 : 0, 'Only workspace drafts create hidden entities');
@@ -1285,7 +1273,7 @@ suite('Beacon attachments', () => {
 			assert.equal(mock.beaconConversations.size, 0);
 		} finally { await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }
 	}));
-	for (const [source, change] of [['clipboard', 'first input'], ['clipboard', 'new home'], ['PDF', 'first input'], ['PDF', 'new home']] as const) {
+	for (const [source, change] of [['clipboard', 'first input'], ['clipboard', 'new home'], ['editor', 'first input'], ['editor', 'new home']] as const) {
 		test(`${source} captures follow the originating view across ${change}`, async () => fixture(async directory => {
 			const context = mock.reset(directory); const view = mock.makeView();
 			const snapshot = () => view.messages.filter(message => message.type === 'snapshot').at(-1) as unknown as Snapshot & { activeId: string; viewKey: string; draftText: string; attachments: Attachment[] };
@@ -1295,11 +1283,13 @@ suite('Beacon attachments', () => {
 				view.receive({ type: 'selectWorkspace', root: directory }); await until(() => mock.beaconContext.usable && !snapshot().busy);
 				const { activeId, viewKey } = snapshot();
 				assert.equal(activeId, '');
-				mock.extensions.getExtension = () => ({ activate: async () => ({ captureSelection: async () => {
-					started.resolve(); await capture.promise;
-					return { uri: mock.Uri.file(path.join(directory, 'problem.pdf')).toString(), contents: 'PDF snippet', isCurrent: () => true };
-				} }) });
-				const pending = source === 'PDF' ? mock.commands.executeCommand('becoder.beacon.askPdfSelection') : undefined;
+				mock.window.activeTextEditor = { document: { uri: mock.Uri.file(path.join(directory, 'problem.cpp')), isClosed: false, getText: () => 'editor snippet' }, selection: { isEmpty: false } };
+				const native = mock.commandHandlers.get('_becoder.beacon.context')!;
+				mock.commandHandlers.set('_becoder.beacon.context', async (operation, input) => {
+					if (operation === 'checkPageAccess') { started.resolve(); await capture.promise; }
+					return native(operation, input);
+				});
+				const pending = source === 'editor' ? mock.commands.executeCommand('becoder.beacon.askSelection') : undefined;
 				if (pending) { await started.promise; }
 				if (change === 'first input') {
 					view.receive({ type: 'draft', text: 'question', viewKey }); await until(() => !!snapshot().activeId && snapshot().draftText === 'question');
@@ -1311,7 +1301,7 @@ suite('Beacon attachments', () => {
 				if (pending) { capture.resolve(); await pending; }
 				else { view.receive({ type: 'pasteImages', activeId, viewKey, images: [{ name: 'copied.png', mediaType: 'image/png', contents: png }] }); }
 				await mock.commands.executeCommand('_becoder.beacon.flush'); view.receive({ type: 'ready' });
-				assert.deepStrictEqual(snapshot().attachments.map(item => item.name), change === 'first input' ? [source === 'PDF' ? 'PDF selection' : 'copied.png'] : []);
+				assert.deepStrictEqual(snapshot().attachments.map(item => item.name), change === 'first input' ? [source === 'editor' ? 'Editor selection' : 'copied.png'] : []);
 				assert.equal(mock.beaconConversations.size, change === 'first input' ? 1 : 0);
 				assert.equal(snapshot().draftText, change === 'first input' ? 'question' : '');
 			} finally { capture.resolve(); await deactivate(); for (const item of context.subscriptions) { item.dispose(); } }

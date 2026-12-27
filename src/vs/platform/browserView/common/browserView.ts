@@ -381,13 +381,23 @@ export interface IBrowserSelectionOwner {
 	readonly viewId: string;
 }
 
+export interface IBrowserSelectionMenu extends IBrowserSelectionOwner {
+	readonly id: string;
+	readonly x: number;
+	readonly y: number;
+}
+
+export type BrowserSelectionMenuAction = 'quote' | 'translate' | 'copy';
+
 export interface IBrowserSelectionRequest extends IBrowserSelectionOwner {
 	readonly id: string;
-	readonly action: 'ask' | 'translate';
+	readonly action: 'quote' | 'translate';
 }
 
 export interface IBrowserViewService {
 	/** A visible, non-task browser editor subscribes for its own lifetime. Never broadcast selection ids. */
+	onDynamicDidRequestBrowserSelectionMenu(owner: IBrowserSelectionOwner): Event<IBrowserSelectionMenu>;
+	resolveBrowserSelectionMenu(owner: IBrowserSelectionOwner, id: string, action?: BrowserSelectionMenuAction): Promise<void>;
 	onDynamicDidRequestBrowserSelection(owner: IBrowserSelectionOwner): Event<IBrowserSelectionRequest>;
 	onDynamicDidInvalidateBrowserSelection(windowId: number): Event<{ windowId: number; id: string }>;
 	takeBrowserSelection(windowId: number, id: string): Promise<{ text: string; viewId: string; revision: number } | undefined>;

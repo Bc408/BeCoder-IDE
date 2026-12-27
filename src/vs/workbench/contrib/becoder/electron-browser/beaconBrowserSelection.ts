@@ -3,10 +3,15 @@
  *  Licensed under the GPL-3.0-or-later license. See LICENSE in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
+import { getZoomFactor } from '../../../../base/browser/browser.js';
+import { Separator, toAction } from '../../../../base/common/actions.js';
+import { disposableTimeout } from '../../../../base/common/async.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Disposable, DisposableMap, DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ProxyChannel } from '../../../../base/parts/ipc/common/ipc.js';
-import { IBrowserSelectionRequest, IBrowserViewService, ipcBrowserViewChannelName } from '../../../../platform/browserView/common/browserView.js';
+import { localize } from '../../../../nls.js';
+import { BrowserSelectionMenuAction, IBrowserSelectionMenu, IBrowserSelectionRequest, IBrowserViewService, ipcBrowserViewChannelName } from '../../../../platform/browserView/common/browserView.js';
 import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
@@ -30,7 +35,8 @@ export class BeaconBrowserSelection extends Disposable {
 		private readonly windowId: number,
 		private readonly browsers: IBrowserViewService,
 		private readonly editorService: IEditorService,
-		private readonly commands: ICommandService
+		private readonly commands: ICommandService,
+		private readonly menus?: IContextMenuService
 	) {
 		super();
 		this._register(browsers.onDynamicDidInvalidateBrowserSelection(windowId)(e => {
@@ -68,15 +74,69 @@ export class BeaconBrowserSelection extends Disposable {
 				store.add(model.onWillDispose(() => binding.clear()));
 				store.add(model.onDidClose(() => binding.clear()));
 				store.add(this.browsers.onDynamicDidRequestBrowserSelection({ windowId: this.windowId, viewId: model.id })(request => {
-					if (request.windowId === this.windowId && request.viewId === model.id && (request.action === 'ask' || request.action === 'translate')) {
+					if (request.windowId === this.windowId && request.viewId === model.id && (request.action === 'quote' || request.action === 'translate')) {
 						void this.dispatch(request, current);
 					}
 				}));
+				if (this.menus) {
+					const menu = store.add(new MutableDisposable<DisposableStore>());
+					store.add(model.onWillNavigate(() => menu.clear()));
+					store.add(model.onDidNavigate(() => menu.clear()));
+					store.add(this.browsers.onDynamicDidRequestBrowserSelectionMenu({ windowId: this.windowId, viewId: model.id })(request => {
+						if (request.windowId !== this.windowId || request.viewId !== model.id) { return; }
+						menu.value = new DisposableStore();
+						this.showMenu(request, model, current, menu.value);
+					}));
+				}
 			};
 			listeners.add(input.onWillDispose(() => this.editors.deleteAndDispose(input)));
 			listeners.add(input.onDidResolveModel(bind));
 			if (input.model) { bind(input.model); }
 		}
+	}
+
+	private showMenu(request: IBrowserSelectionMenu, model: IBrowserViewModel, current: () => boolean, lifetime: DisposableStore): void {
+		const { windowId, viewId, id, x, y } = request;
+		let resolved = false;
+		let chosen = false;
+		const resolve = (action?: BrowserSelectionMenuAction) => {
+			if (resolved) { return; }
+			resolved = true;
+			void this.browsers.resolveBrowserSelectionMenu({ windowId, viewId }, id, action).catch(() => { });
+			lifetime.dispose();
+		};
+		lifetime.add(toDisposable(() => resolve()));
+		if (!this.menus || !current()) { resolve(); return; }
+		const choose = (action: BrowserSelectionMenuAction) => {
+			if (resolved || chosen) { return; }
+			chosen = true;
+			// OverlayManager hides WebContentsView while the workbench menu covers it.
+			// Do not force it visible or defer an action to a subsequent editor activation.
+			if (model.visible) { resolve(current() ? action : undefined); return; }
+			lifetime.add(model.onDidChangeVisibility(e => {
+				if (e.visible) { resolve(current() ? action : undefined); }
+			}));
+			disposableTimeout(() => resolve(), 500, lifetime);
+		};
+		const zoom = getZoomFactor(mainWindow);
+		this.menus.showContextMenu({
+			getAnchor: () => ({ x: x / zoom, y: y / zoom }),
+			getActions: () => [
+				toAction({ id: 'becoder.browser.quote', label: localize('quote', 'Ask about Quote'), run: () => choose('quote') }),
+				toAction({ id: 'becoder.browser.translate', label: localize('translate', 'Translate Selection'), run: () => choose('translate') }),
+				new Separator(),
+				toAction({ id: 'editor.action.clipboardCutAction', label: localize('cut', 'Cut'), enabled: false, run: () => { } }),
+				toAction({ id: 'editor.action.clipboardCopyAction', label: localize('copy', 'Copy'), run: () => choose('copy') }),
+				toAction({ id: 'editor.action.clipboardPasteAction', label: localize('paste', 'Paste'), enabled: false, run: () => { } })
+			],
+			skipTelemetry: true,
+			onHide: cancelled => {
+				if (resolved || chosen) { return; }
+				if (cancelled) { resolve(); return; }
+				// The native delegate calls onHide before invoking the chosen action.
+				disposableTimeout(() => { if (!chosen) { resolve(); } }, 500, lifetime);
+			}
+		});
 	}
 
 	private async dispatch(request: IBrowserSelectionRequest, current: () => boolean): Promise<void> {
@@ -127,11 +187,12 @@ class BeaconBrowserSelectionContribution extends Disposable implements IWorkbenc
 	constructor(
 		@IMainProcessService main: IMainProcessService,
 		@IEditorService editors: IEditorService,
-		@ICommandService commands: ICommandService
+		@ICommandService commands: ICommandService,
+		@IContextMenuService menus: IContextMenuService
 	) {
 		super();
 		const browsers = ProxyChannel.toService<IBrowserViewService>(main.getChannel(ipcBrowserViewChannelName));
-		const bridge = this._register(new BeaconBrowserSelection(mainWindow.vscodeWindowId, browsers, editors, commands));
+		const bridge = this._register(new BeaconBrowserSelection(mainWindow.vscodeWindowId, browsers, editors, commands, menus));
 		this._register(CommandsRegistry.registerCommand('_becoder.beacon.takeBrowserSelection', (_accessor, id: unknown) => bridge.take(id)));
 		this._register(CommandsRegistry.registerCommand('_becoder.beacon.releaseBrowserSelection', (_accessor, id: unknown) => bridge.release(id)));
 	}

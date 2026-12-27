@@ -3,7 +3,7 @@
  *  Licensed under the GPL-3.0-or-later license. See LICENSE in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { readContentSelection } from '../../becoder.shared/browser/content/selection';
+import { readContentBody, readContentSelection } from '../../becoder.shared/browser/content/selection';
 import { vscode } from './request';
 
 const excluded = 'button, input, textarea, select, [contenteditable], [role="button"], [role="alert"], [role="status"], [aria-busy="true"], .copyButton';
@@ -35,13 +35,16 @@ export function installProblemSelection(body: HTMLElement, version: number) {
 	};
 	const receive = ({ origin, data }: MessageEvent) => {
 		if (origin !== window.origin || data?.type !== 'captureProblemSelection' || typeof data.request !== 'string' || typeof data.captureId !== 'string') { return; }
-		let contents = '';
+		let contents = '', statement: string | undefined;
 		if (frozen && frozen.captureId === data.captureId) {
 			const { range } = frozen;
-			if (!range.collapsed && body.isConnected && body.contains(range.commonAncestorContainer)) { contents = frozen.contents; }
+			if (!range.collapsed && body.isConnected && body.contains(range.commonAncestorContainer)) {
+				contents = frozen.contents;
+				if (data.includeStatement === true) { statement = readContentBody(body, excluded); }
+			}
 			frozen = undefined;
 		}
-		vscode.postMessage({ type: 'problemSelection', request: data.request, captureId: data.captureId, contents });
+		vscode.postMessage({ type: 'problemSelection', request: data.request, captureId: data.captureId, contents, ...(statement !== undefined && { statement }) });
 	};
 	document.addEventListener('contextmenu', contextMenu);
 	window.addEventListener('message', receive);

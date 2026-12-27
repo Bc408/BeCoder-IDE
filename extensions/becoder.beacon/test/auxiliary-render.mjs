@@ -138,6 +138,46 @@ const models = {
 		choices: [{ provider: 'deepseek', id: 'flash', name: 'DeepSeek Flash' }, { provider: 'deepseek', id: 'chat', name: 'DeepSeek Chat' }] }
 };
 
+async function checkReadingMenu() {
+	const { page, actions, show, input } = await fixture();
+	const menu = selector => page.locator(selector).first().evaluate(element => {
+		const selection = window.getSelection();
+		selection.selectAllChildren(element);
+		element.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+		return JSON.parse(document.body.dataset.vscodeContext ?? '{}');
+	});
+	const expectCapture = async (selector, part, text) => {
+		const data = await menu(selector);
+		const [capture] = await actions();
+		assert.equal(capture.type, 'captureSelection');
+		assert.deepEqual(data, { beCoderAuxiliarySelection: true, beCoderCaptureId: capture.captureId });
+		assert.match(capture.captureId, /^[\da-f-]{36}$/i);
+		assert.equal(capture.part, part);
+		assert.equal(capture.text, text);
+	};
+	const completed = { ...translation, messages: [{ ...translation.messages[0], turnIndex: 0 },
+		{ role: 'user', text: 'question' }, { role: 'assistant', text: 'answer', turnIndex: 1 },
+		{ role: 'assistant', text: 'partial' }] };
+	await show([completed]);
+	await expectCapture('.aux-original .aux-selection', 'source', translation.source);
+	await expectCapture('.aux-translation .aux-selection', 0, translation.messages[0].text);
+	await expectCapture('.aux-response p', 1, 'answer');
+	for (const selector of ['.user-content', '.aux-response:not([data-aux-part]) p', '.aux-copy', 'textarea']) {
+		assert.deepEqual(await menu(selector), {});
+		assert.deepEqual(await actions(), [{ type: 'clearSelection', instance, tabId: 't' }]);
+	}
+	await page.getByRole('article').focus();
+	await show([quote, completed], {}, { type: 'focus', instance });
+	assert.ok(await input.evaluate(element => document.activeElement === element));
+	assert.equal(await page.locator('.aux-label').innerText(), '引用内容');
+	await expectCapture('.aux-quote .aux-selection', 'source', quote.source);
+	await show([{ ...word, dictionary: { word: 'graph', senses: [], examples: [{ en: 'A graph', zh: '一张图', sourceIds: ['a'] }],
+		sources: [{ id: 'a', title: 'source' }] }, wordChoice: { index: 0, listRevision: 1, selectionRevision: 0, options: [{ word: 'graph', relations: ['exact'] }] } }]);
+	await expectCapture('.aux-dictionary p span[lang="en"]', 'card', 'A graph');
+	assert.deepEqual(await menu('.aux-sources p'), {});
+	await page.close();
+}
+
 async function checkModelPicker() {
 	const { page, actions, show, deliver, input } = await fixture('en', 318, 238);
 	const choices = [...models.connection.choices, ...Array.from({ length: 20 }, (_, i) => ({ provider: 'custom', id: String(i), name: 'Long model name '.repeat(4) + i }))];
@@ -265,7 +305,8 @@ async function checkContent() {
 	await show([{ ...word, busy: true, generation: 1 }]);
 	assert.ok((await text()).includes(word.source));
 	assert.equal(await read.getByRole('button').count(), 0, 'A lookup in progress is not a miss');
-	for (const notice of ['未找到可靠词条', '词典暂不可用']) {
+	{
+		const notice = '词典暂不可用';
 		await show([{ ...word, notice, plain: true, retry: true, settings: true }]);
 		assert.ok((await text()).includes(notice));
 		assert.equal(await read.locator('.aux-dictionary').count(), 0);
@@ -759,6 +800,7 @@ async function checkDrafts() {
 try {
 	await checkFocus();
 	await checkActivation();
+	await checkReadingMenu();
 	await checkStream();
 	await checkComposerFocus();
 	await checkCompactPanel();

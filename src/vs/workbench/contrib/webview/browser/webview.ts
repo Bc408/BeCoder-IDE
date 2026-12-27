@@ -19,6 +19,7 @@ import { createDecorator } from '../../../../platform/instantiation/common/insta
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IWebviewPortMapping } from '../../../../platform/webview/common/webviewPortMapping.js';
 import { Memento } from '../../../common/memento.js';
+import type { ReadingSource } from './readingSelection.js';
 
 /**
  * Set when the find widget in a webview in a webview is visible.
@@ -70,6 +71,8 @@ export interface IWebviewService {
 }
 
 export interface WebviewInitInfo {
+	/** Host-only capability for an individual rendered BeCoder Notebook cell or output. */
+	readonly notebookReadingSource?: (kind: 'markup' | 'output', id: string) => ReadingSource | undefined;
 	readonly providedViewType?: string;
 	readonly origin?: string;
 

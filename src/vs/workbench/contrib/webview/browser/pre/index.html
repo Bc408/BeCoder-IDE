@@ -5,7 +5,7 @@
 	<meta charset="UTF-8">
 
 	<meta http-equiv="Content-Security-Policy"
-		content="default-src 'none'; script-src 'sha256-O3I8Ok/KUmx/J4lsqKB6SE452zTZK4mvwmeIjeoYqpQ=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+		content="default-src 'none'; script-src 'sha256-ElNquHWiaeIeR/mfS8XrCc0DU+nHsLHFnlo+eILpm9M=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -79,6 +79,35 @@
 		const getActiveFrame = () => {
 			return /** @type {HTMLIFrameElement | undefined} */ (document.getElementById('active-frame'));
 		};
+
+		/**
+		 * Called only by the isolated shell, never by the webview API. A selection in a
+		 * renderer shadow tree must stay inside the one cell under the context click.
+		 * @param {MouseEvent} event
+		 * @param {HTMLElement} block
+		 */
+		function readingText(event, block) {
+			if (!event.isTrusted || !block.isConnected || !block.checkVisibility({ visibilityProperty: true })) {
+				return;
+			}
+			const excluded = 'input,textarea,select,button,[contenteditable]:not([contenteditable="false"]),[role="textbox"],.monaco-editor';
+			const target = /** @type {HTMLElement} */ (event.composedPath()[0]);
+			const root = /** @type {Document | (ShadowRoot & {getSelection?(): Selection | null})} */ (target.getRootNode());
+			const selection = root.getSelection?.();
+			if (!selection || selection.isCollapsed || selection.rangeCount !== 1 || target.closest(excluded) || target.isContentEditable) {
+				return;
+			}
+			const range = selection.getRangeAt(0);
+			const scope = root === block.ownerDocument ? block : block.shadowRoot;
+			if (!scope || !scope.contains(range.commonAncestorContainer) ||
+				Array.from(scope.querySelectorAll(excluded)).some(el => range.intersectsNode(el))) {
+				return;
+			}
+			const hit = Array.from(range.getClientRects()).some(r => r.width && r.height && event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom);
+			if (!hit) { return; }
+			const text = selection.toString();
+			return text.length <= 65536 && text.trim() ? text : undefined;
+		}
 
 		const getPendingFrame = () => {
 			return /** @type {HTMLIFrameElement | undefined} */ (document.getElementById('pending-frame'));
@@ -1265,12 +1294,34 @@
 					contentWindow.addEventListener('keydown', handleInnerKeydown);
 					contentWindow.addEventListener('keyup', handleInnerKeyup);
 					contentWindow.addEventListener('mousemove', handleMouseMove, true);
+					const reading = data.reading;
+					let page = reading?.page ?? 0;
+					if (reading?.kind === 'markdown') {
+						// The built-in preview reconciles updates without replacing its iframe.
+						contentWindow.addEventListener('vscode.markdown.updateContent', () => page++);
+					}
 					contentWindow.addEventListener('contextmenu', e => {
-						if (e.defaultPrevented) {
+						if (e.defaultPrevented || newFrame !== getActiveFrame()) {
 							// Extension code has already handled this event
 							return;
 						}
 
+						let selection;
+						if (reading && currentUpdateId === updateId) {
+							const target = /** @type {HTMLElement} */ (e.target);
+							const markdown = reading.kind === 'markdown';
+							const block = /** @type {HTMLElement | null} */ (target.closest(markdown ? 'body > .markdown-body' : '#container > .markup > .preview, #container > .cell_container > .output_container > .output'));
+							if (block) {
+								const kind = markdown ? 'markdown' : block.classList.contains('preview') ? 'markup' : 'output';
+								const contents = readingText(e, block);
+								if (contents) { selection = { page, contents, kind, id: block.id }; }
+								if (kind === 'markup') {
+									// Without a selection let the cell listener open its normal menu.
+									if (!selection) { e.preventDefault(); return; }
+									e.stopPropagation();
+								}
+							}
+						}
 						e.preventDefault();
 
 						/** @type { Record<string, boolean>} */
@@ -1301,9 +1352,10 @@
 						hostMessaging.postMessage('did-context-menu', {
 							clientX: e.clientX,
 							clientY: e.clientY,
-							context: context
+							context: context,
+							reading: selection
 						});
-					});
+					}, reading?.kind === 'notebook');
 
 					contentWindow.addEventListener('dragenter', handleInnerDragStartEvent);
 					contentWindow.addEventListener('dragover', handleInnerDragEvent);

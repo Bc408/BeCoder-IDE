@@ -6,7 +6,7 @@
 import { Emitter, Event } from '../../../base/common/event.js';
 import { combinedDisposable, Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
-import { IBrowserViewBounds, IBrowserViewState, IBrowserViewService, IBrowserSelectionOwner, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, BrowserViewCommandId, IBrowserViewOwner, IBrowserViewInfo, IBrowserViewCreatedEvent, IBrowserViewOpenOptions, IBrowserViewCreateOptions, IBrowserViewDialogResponse, BrowserViewStorageScope, IBrowserViewWindowConfiguration, IBrowserDeviceProfile } from '../common/browserView.js';
+import { IBrowserViewBounds, IBrowserViewState, IBrowserViewService, BrowserSelectionMenuAction, IBrowserSelectionOwner, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, BrowserViewCommandId, IBrowserViewOwner, IBrowserViewInfo, IBrowserViewCreatedEvent, IBrowserViewOpenOptions, IBrowserViewCreateOptions, IBrowserViewDialogResponse, BrowserViewStorageScope, IBrowserViewWindowConfiguration, IBrowserDeviceProfile } from '../common/browserView.js';
 import { clipboard, Menu, MenuItem } from 'electron';
 import { IEnvironmentMainService } from '../../environment/electron-main/environmentMainService.js';
 import { createDecorator, IInstantiationService } from '../../instantiation/common/instantiation.js';
@@ -223,6 +223,14 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			result.push(this._getViewInfo(view));
 		}
 		return result;
+	}
+
+	onDynamicDidRequestBrowserSelectionMenu(owner: IBrowserSelectionOwner) {
+		return this.selections.subscribeMenu(owner);
+	}
+
+	async resolveBrowserSelectionMenu(owner: IBrowserSelectionOwner, id: string, action?: BrowserSelectionMenuAction): Promise<void> {
+		this.selections.resolveMenu(owner, id, action);
 	}
 
 	onDynamicDidRequestBrowserSelection(owner: IBrowserSelectionOwner) {
@@ -1554,6 +1562,20 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		const windowConfiguration = this._windowConfigurations.get(view.owner.mainWindowId);
 		const menu = new Menu();
 
+		const selection = this.selections.capture(view, params);
+		if (selection) {
+			if (!params.linkURL && !params.hasImageContents && selection.showMenu()) { return; }
+			menu.append(new MenuItem({
+				label: localize('browser.contextMenu.quoteSelection', 'Ask about Quote'),
+				click: () => selection.request('quote')
+			}));
+			menu.append(new MenuItem({
+				label: localize('browser.contextMenu.translateSelection', 'Translate Selection'),
+				click: () => selection.request('translate')
+			}));
+			menu.append(new MenuItem({ type: 'separator' }));
+		}
+
 		if (params.linkURL) {
 			menu.append(new MenuItem({
 				label: localize('browser.contextMenu.openLinkInNewTab', 'Open Link in New Tab'),
@@ -1583,7 +1605,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		}
 
 		if (params.hasImageContents && params.srcURL) {
-			if (menu.items.length > 0) {
+			if (params.linkURL) {
 				menu.append(new MenuItem({ type: 'separator' }));
 			}
 			menu.append(new MenuItem({
@@ -1608,26 +1630,13 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		}
 
 		if (params.isEditable) {
-			menu.append(new MenuItem({ role: 'cut', enabled: params.editFlags.canCut }));
-			menu.append(new MenuItem({ role: 'copy', enabled: params.editFlags.canCopy }));
-			menu.append(new MenuItem({ role: 'paste', enabled: params.editFlags.canPaste }));
-			menu.append(new MenuItem({ role: 'pasteAndMatchStyle', enabled: params.editFlags.canPaste }));
-			menu.append(new MenuItem({ role: 'selectAll', enabled: params.editFlags.canSelectAll }));
+			menu.append(new MenuItem({ label: localize('browser.contextMenu.cut', 'Cut'), role: 'cut', enabled: params.editFlags.canCut }));
+			menu.append(new MenuItem({ label: localize('browser.contextMenu.copy', 'Copy'), role: 'copy', enabled: params.editFlags.canCopy }));
+			menu.append(new MenuItem({ label: localize('browser.contextMenu.paste', 'Paste'), role: 'paste', enabled: params.editFlags.canPaste }));
+			menu.append(new MenuItem({ label: localize('browser.contextMenu.pasteAndMatchStyle', 'Paste and Match Style'), role: 'pasteAndMatchStyle', enabled: params.editFlags.canPaste }));
+			menu.append(new MenuItem({ label: localize('browser.contextMenu.selectAll', 'Select All'), role: 'selectAll', enabled: params.editFlags.canSelectAll }));
 		} else if (params.selectionText) {
-			menu.append(new MenuItem({ role: 'copy' }));
-		}
-
-		const selection = this.selections.capture(view, params);
-		if (selection) {
-			menu.append(new MenuItem({ type: 'separator' }));
-			menu.append(new MenuItem({
-				label: localize('browser.contextMenu.askBeacon', 'Ask Beacon'),
-				click: () => selection.request('ask')
-			}));
-			menu.append(new MenuItem({
-				label: localize('browser.contextMenu.translateSelection', 'Translate Selection'),
-				click: () => selection.request('translate')
-			}));
+			menu.append(new MenuItem({ label: localize('browser.contextMenu.copy', 'Copy'), role: 'copy' }));
 		}
 
 		// Add navigation items as defaults
@@ -1652,12 +1661,6 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 				click: () => webContents.reload()
 			}));
 		}
-
-		menu.append(new MenuItem({ type: 'separator' }));
-		menu.append(new MenuItem({
-			label: localize('browser.contextMenu.inspect', 'Inspect'),
-			click: () => webContents.inspectElement(params.x, params.y)
-		}));
 
 		const viewBounds = view.getWebContentsView().getBounds();
 		menu.popup({

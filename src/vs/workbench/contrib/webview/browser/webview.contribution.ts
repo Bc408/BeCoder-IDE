@@ -10,13 +10,19 @@ import { MultiCommand, RedoCommand, SelectAllCommand, UndoCommand } from '../../
 import { CopyAction, CutAction, PasteAction } from '../../../../editor/contrib/clipboard/browser/clipboard.js';
 import * as nls from '../../../../nls.js';
 import { MenuId, MenuRegistry } from '../../../../platform/actions/common/actions.js';
+import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { AccessibleViewRegistry } from '../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { IWebviewService, IWebview } from './webview.js';
 import { WebviewInput } from '../../webviewPanel/browser/webviewEditorInput.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
+import { readingSelections } from './readingSelection.js';
 import { WebviewFindAccessibilityHelp } from './webviewFindAccessibilityHelp.js';
 
+
+CommandsRegistry.registerCommand('_becoder.beacon.takeReadingSelection', (_accessor, id: unknown) => readingSelections.take(id));
+CommandsRegistry.registerCommand('_becoder.beacon.isReadingSelectionCurrent', (_accessor, id: unknown) => readingSelections.isCurrent(id));
+CommandsRegistry.registerCommand('_becoder.beacon.releaseReadingSelection', (_accessor, id: unknown) => readingSelections.release(id));
 
 const PRIORITY = 100;
 

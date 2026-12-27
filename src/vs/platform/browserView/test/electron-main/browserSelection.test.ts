@@ -44,18 +44,19 @@ suite('Browser selection native menu', () => {
 		const bind = (windowId = win.id) => store.add(service.onDynamicDidRequestBrowserSelection({ windowId, viewId: view.id })(e => requests.push(e)));
 		const popup = sinon.stub(Menu.prototype, 'popup');
 		store.add({ dispose: () => popup.restore() });
+		const paramsFor = (overrides = {}) => ({
+			pageURL: frame.url, frameURL: '', frame, x: 24, y: 15, mediaType: 'none', formControlType: 'none', isEditable: false,
+			selectionText: '  selected text\n', selectionRect: { x: 20, y: 10, width: 90, height: 18 }, editFlags: { canCopy: true }, ...overrides
+		});
 		const open = async (overrides = {}) => {
-			const params = {
-				pageURL: frame.url, frameURL: '', frame, x: 24, y: 15, mediaType: 'none', formControlType: 'none', isEditable: false,
-				selectionText: '  selected text\n', selectionRect: { x: 20, y: 10, width: 90, height: 18 }, editFlags: { canCopy: true }, ...overrides
-			};
+			const params = paramsFor(overrides);
 			await service['showContextMenu'](view as never, params as never);
 			const menu = popup.lastCall.thisValue as Menu;
-			const items = menu.items.filter(item => item.label === 'Ask Beacon' || item.label === 'Translate Selection');
+			const items = menu.items.filter(item => item.label === 'Ask about Quote' || item.label === 'Translate Selection');
 			const close = popup.lastCall.args[0]?.callback;
 			return { items, menu, params, cancel: () => close?.() };
 		};
-		return { state, frame, contents, view, win, service, requests, invalid, bind, open, visibility, dialog };
+		return { state, frame, contents, view, win, service, requests, invalid, bind, open, paramsFor, visibility, dialog };
 	}
 
 	test('only a bound visible editor can request actions; preserve native menus', async () => {
@@ -65,13 +66,23 @@ suite('Browser selection native menu', () => {
 		assert.strictEqual((await f.open()).items.length, 0);
 		f.bind();
 		const normal = await f.open({ linkURL: 'https://example.org/link' });
-		assert.deepStrictEqual(normal.items.map(item => item.label), ['Ask Beacon', 'Translate Selection']);
+		assert.deepStrictEqual(normal.items.map(item => item.label), ['Ask about Quote', 'Translate Selection']);
 		assert.ok(normal.menu.items.some(item => item.role === 'copy'));
 		assert.ok(normal.menu.items.some(item => item.label === 'Copy Link'));
 		const edit = await f.open({ isEditable: true });
 		assert.deepStrictEqual(edit.menu.items.filter(item => item.role).map(item => item.role), ['cut', 'copy', 'paste', 'pasteandmatchstyle', 'selectall']);
 		assert.strictEqual(edit.items.length, 0);
 		assert.ok((await f.open({ selectionText: '' })).menu.items.some(item => item.label === 'Reload'));
+	});
+
+	test('native page, link, image and selection menus have no inspection action or empty groups', async () => {
+		const f = fixture(); f.bind();
+		for (const overrides of [{}, { selectionText: '' }, { isEditable: true }, { linkURL: 'https://example.org' }, { hasImageContents: true, srcURL: 'https://example.org/image.png' }]) {
+			const { menu } = await f.open(overrides);
+			assert.ok(!menu.items.some(item => item.label === 'Inspect'));
+			assert.notStrictEqual(menu.items.at(-1)?.type, 'separator');
+			assert.ok(!menu.items.some((item, index) => item.type === 'separator' && (!index || menu.items[index - 1].type === 'separator')));
+		}
 	});
 
 	test('other window cannot consume or release; freeze only native selection, consume once', async () => {
@@ -158,7 +169,7 @@ suite('Browser selection native menu', () => {
 			{ frame: null }, { frame: { ...f.frame } }, { frameURL: 'https://example.org/' }, { pageURL: 'https://example.org/' },
 			{ selectionRect: { x: 0, y: 0, width: 0, height: 0 } }, { x: -1 }
 		]) { assert.strictEqual((await f.open(params)).items.length, 0, JSON.stringify(params)); }
-		for (const state of [{ visible: false }, { loading: true }, { successful: false }, { title: 'Just a moment...' }, { title: '请稍候…' }, { title: 'Sign in' }, { title: 'std::upper_bound - cppreference.com' }]) {
+		for (const state of [{ visible: false }, { loading: true }, { successful: false }, { title: 'Just a moment...' }, { title: '请稍候…' }, { title: 'Sign in' }]) {
 			const before = { ...f.state }; Object.assign(f.state, state);
 			assert.strictEqual((await f.open()).items.length, 0);
 			Object.assign(f.state, before);
@@ -167,12 +178,56 @@ suite('Browser selection native menu', () => {
 		assert.strictEqual((await f.open()).items.length, 0);
 		f.view.dialogs.pendingDialog = undefined;
 		f.frame.frames.push({});
-		assert.strictEqual((await f.open()).items.length, 0);
+		assert.strictEqual((await f.open()).items.length, 2);
+		assert.strictEqual((await f.open({ frame: f.frame.frames[0] })).items.length, 0);
 	});
 
-	test('no login, verification, records, unknown pages or credentials even with a normal-looking title', async () => {
+	test('workbench menu contains only an anchor and token; restore visibility before resolving once', async () => {
 		const f = fixture(); f.bind();
-		for (const url of ['https://www.luogu.com.cn/auth/login', 'https://www.luogu.com.cn/record/123', 'https://codeforces.com/enter', 'https://example.org/article', 'https://en.cppreference.com/w/cpp/login/lower_bound', 'https://user@en.cppreference.com/w/cpp/algorithm/lower_bound', `${f.frame.url}?verify`, `${f.frame.url}#login`, 'file:///notes.txt']) {
+		const owner = { windowId: 41, viewId: 'tab' };
+		const menus: { id: string }[] = [];
+		store.add(f.service.onDynamicDidRequestBrowserSelectionMenu(owner)(menu => menus.push(menu)));
+		const open = async () => {
+			await f.service['showContextMenu'](f.view as never, f.paramsFor() as never);
+			return menus.at(-1)!;
+		};
+		const first = await open();
+		assert.deepStrictEqual(first, { ...owner, x: 24, y: 15, id: first.id });
+		await f.service.resolveBrowserSelectionMenu({ ...owner, windowId: 42 }, first.id, 'quote');
+		assert.strictEqual(f.requests.length, 0);
+		f.state.visible = false; f.visibility.fire({ visible: false });
+		f.state.visible = true; f.visibility.fire({ visible: true });
+		await f.service.resolveBrowserSelectionMenu(owner, first.id, 'translate');
+		await f.service.resolveBrowserSelectionMenu(owner, first.id, 'quote');
+		assert.deepStrictEqual(f.requests.map(r => r.action), ['translate']);
+		assert.strictEqual((await f.service.takeBrowserSelection(41, f.requests[0].id))?.text, '  selected text\n');
+		const stale = await open();
+		f.contents.emit('did-start-navigation');
+		await f.service.resolveBrowserSelectionMenu(owner, stale.id, 'quote');
+		const cancelled = await open();
+		await f.service.resolveBrowserSelectionMenu(owner, cancelled.id);
+		await f.service.resolveBrowserSelectionMenu(owner, cancelled.id, 'translate');
+		const hidden = await open();
+		f.state.visible = false;
+		await f.service.resolveBrowserSelectionMenu(owner, hidden.id, 'quote');
+		assert.strictEqual(f.requests.length, 1);
+	});
+
+	test('ordinary documents and task pages expose the same two actions before copy', async () => {
+		const f = fixture(); f.bind();
+		for (const url of ['https://atcoder.jp/contests/abc490/tasks/abc490_a', 'https://example.org/article#section', 'http://localhost:8000/notes']) {
+			Object.assign(f.frame, { url, origin: new URL(url).origin });
+			f.state.title = 'A - Checkout for Merchandise';
+			const { menu } = await f.open({ selectionText: 'merchandise' });
+			assert.deepStrictEqual(menu.items.slice(0, 2).map(item => item.label), ['Ask about Quote', 'Translate Selection']);
+			assert.strictEqual(menu.items[2].type, 'separator');
+			assert.ok(menu.items.some(item => item.role === 'copy'));
+		}
+	});
+
+	test('no login, verification, records, submissions or credentials even with a normal-looking title', async () => {
+		const f = fixture(); f.bind();
+		for (const url of ['https://www.luogu.com.cn/auth/login', 'https://www.luogu.com.cn/record/123', 'https://codeforces.com/enter', 'https://atcoder.jp/contests/abc490/submissions/123', 'https://example.org/%6Cogin', 'https://example.org/captcha', 'https://example.org/oauth/authorize', 'https://en.cppreference.com/w/cpp/login/lower_bound', 'https://user@en.cppreference.com/w/cpp/algorithm/lower_bound', `${f.frame.url}?verify`, `${f.frame.url}#login`, 'file:///notes.txt']) {
 			Object.assign(f.frame, { url, origin: new URL(url).origin });
 			assert.strictEqual((await f.open()).items.length, 0, url);
 		}

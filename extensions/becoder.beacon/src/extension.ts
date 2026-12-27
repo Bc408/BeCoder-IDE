@@ -41,7 +41,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	let failed = false;
 	let readyView: vscode.WebviewView | undefined;
 	let closing: Promise<void> | undefined;
-	const auxiliary = registerAuxiliary({ extensionUri: context.extensionUri, connections, native, chat: () => chat, visible: () => !!readyView?.visible, settings: openSettings, addSelection, captureDraft });
+	const auxiliary = registerAuxiliary({ extensionUri: context.extensionUri, connections, native, chat: () => chat, visible: () => !!readyView?.visible, settings: openSettings, editorSelection });
 	context.subscriptions.push(auxiliary);
 
 	async function ensureConnections(): Promise<void> {
@@ -127,26 +127,33 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		return chatLoad;
 	}
 
-	// Browser selection retrieval crosses IPC before we know whether this is an ask or a translation.
-	// Snapshot only identity: a translation must never restore history or acquire a draft lease.
-	function captureDraft(): () => boolean {
-		const origin = view, target = chat?.viewKey(), owner = chat && native.captureScope();
-		const available = !chat?.busy();
-		return () => alive && available && (!origin || origin === view) && (!owner || native.matchesWorkspace(owner))
-			&& (!chat || (!chat.busy() && chat.viewKey() === (target ?? chat.initialViewKey)));
+	function editorSelection(resource?: vscode.Uri): SelectionCapture | undefined {
+		const editor = vscode.window.activeTextEditor;
+		if (!editor || editor.selection.isEmpty || (resource && resource.toString() !== editor.document.uri.toString())) { return; }
+		const { document, selection } = editor;
+		const { version } = document;
+		const contents = document.getText(selection);
+		if (!contents.trim()) { return; }
+		const notebook = vscode.workspace.notebookDocuments.find(book => book.getCells().some(cell => cell.document === document));
+		return {
+			uri: notebook?.uri ?? document.uri, contents, name: vscode.l10n.t('Editor selection'),
+			isCurrent: () => vscode.window.activeTextEditor === editor && !document.isClosed && document.version === version
+				&& (editor.selection === selection || selection.isEqual(editor.selection))
+		};
 	}
 
-	async function addSelection(capture: () => Promise<SelectionCapture | undefined>): Promise<void> {
+	async function addSelection(resource?: vscode.Uri): Promise<void> {
 		if (!alive) { return; }
+		const selected = editorSelection(resource);
+		if (!selected) { return; }
 		const origin = view, target = chat?.viewKey();
-		const selection = capture();
-		let selected: SelectionCapture | undefined, owner: typeof native.state;
-		try { [selected, owner] = await Promise.all([selection, chat ? native.captureScope() : native.readScope()]); }
+		let owner: typeof native.state;
+		try { owner = chat ? native.captureScope() : await native.readScope(); }
 		catch { void vscode.window.showInformationMessage(vscode.l10n.t('The selected page is no longer available. Select the text again.')); return; }
-		if (!alive || !selected?.isCurrent() || (origin && view !== origin)) { return; }
+		if (!alive || !selected.isCurrent() || (origin && view !== origin)) { return; }
 		const runtime = await ensureChat().catch(() => undefined);
 		if (!runtime) {
-			if ((!selected.canFocus || await selected.canFocus()) && alive && !origin && !view && selected.isCurrent() && native.matchesWorkspace(owner)) { await vscode.commands.executeCommand('becoder.beacon.chat.focus'); }
+			if (alive && !origin && !view && selected.isCurrent() && native.matchesWorkspace(owner)) { await vscode.commands.executeCommand('becoder.beacon.chat.focus'); }
 			return;
 		}
 		if (!alive || (origin && view !== origin) || !native.matchesWorkspace(owner) || !selected.isCurrent()) { return; }
@@ -267,12 +274,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			}
 		}),
 		vscode.commands.registerCommand('becoder.beacon.settings', openSettings),
-		vscode.commands.registerCommand('becoder.beacon.askSelection', () => addSelection(async () => {
-			const editor = vscode.window.activeTextEditor; if (!editor || editor.selection.isEmpty) { return; }
-			const notebook = vscode.workspace.notebookDocuments.find(document => document.getCells().some(cell => cell.document === editor.document));
-			const version = editor.document.version, selection = editor.selection;
-			return { uri: notebook?.uri ?? editor.document.uri, contents: editor.document.getText(editor.selection), name: vscode.l10n.t('Editor selection'), isCurrent: () => vscode.window.activeTextEditor === editor && !editor.document.isClosed && editor.document.version === version && (editor.selection === selection || selection.isEqual(editor.selection)) };
-		})),
+		vscode.commands.registerCommand('becoder.beacon.askSelection', addSelection),
 		vscode.window.registerWebviewViewProvider('becoder.beacon.chat', {
 			resolveWebviewView(resolved) {
 				view = resolved; readyView = undefined; auxiliary.capture();

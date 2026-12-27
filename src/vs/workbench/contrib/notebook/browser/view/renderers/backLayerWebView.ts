@@ -12,7 +12,7 @@ import { DeferredPromise, runWhenGlobalIdle } from '../../../../../../base/commo
 import { decodeBase64 } from '../../../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { IDisposable } from '../../../../../../base/common/lifecycle.js';
-import { getExtensionForMimeType, isTextStreamMime } from '../../../../../../base/common/mime.js';
+import { getExtensionForMimeType, isTextStreamMime, Mimes } from '../../../../../../base/common/mime.js';
 import { FileAccess, Schemas, matchesScheme, matchesSomeScheme } from '../../../../../../base/common/network.js';
 import { equals } from '../../../../../../base/common/objects.js';
 import * as osPath from '../../../../../../base/common/path.js';
@@ -50,6 +50,8 @@ import { INotebookKernel } from '../../../common/notebookKernelService.js';
 import { INotebookLoggingService } from '../../../common/notebookLoggingService.js';
 import { IScopedRendererMessaging } from '../../../common/notebookRendererMessagingService.js';
 import { INotebookService } from '../../../common/notebookService.js';
+import { beCoderNotebookStatusMime, beCoderNotebookStreamMime, beCoderNotebookType } from '../../../../becoder/common/beCoderNotebook.js';
+import type { ReadingSource } from '../../../../webview/browser/readingSelection.js';
 import { IWebviewElement, IWebviewService, WebviewContentPurpose, WebviewOriginStore } from '../../../../webview/browser/webview.js';
 import { WebviewWindowDragMonitor } from '../../../../webview/browser/webviewWindowDragMonitor.js';
 import { asWebviewUri, webviewGenericCspSource } from '../../../../webview/common/webview.js';
@@ -1209,6 +1211,35 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 		await this.openerService.open(newFileUri);
 	}
 
+	private readingSource(kind: 'markup' | 'output', id: string): ReadingSource | undefined {
+		const isActive = () => {
+			const control = this.editorService.activeEditorPane?.getControl() as { getId?(): string } | undefined;
+			return !this._disposed && control?.getId?.() === this.id;
+		};
+		if (kind === 'markup') {
+			const cell = this.markupPreviewMapping.get(id);
+			if (cell?.mime !== Mimes.markdown) { return undefined; }
+			const content = cell.content;
+			return {
+				uri: this.documentUri,
+				isCurrent: () => isActive() && this.markupPreviewMapping.get(id) === cell && cell.visible && cell.content === content,
+			};
+		}
+		const output = this.reversedInsetMapping.get(id);
+		const inset = output && this.insetMapping.get(output);
+		const content = inset?.cachedCreation.content;
+		if (!output || !inset || content?.type !== RenderOutputType.Extension ||
+			![beCoderNotebookStreamMime, beCoderNotebookStatusMime, Mimes.text].includes(content.output.mime)) {
+			return undefined;
+		}
+		const version = inset.versionId;
+		return {
+			uri: this.documentUri,
+			isCurrent: () => isActive() && this.insetMapping.get(output) === inset && !this.hiddenInsetMapping.has(output)
+				&& output.model.versionId === version && this.reversedInsetMapping.get(id) === output,
+		};
+	}
+
 	private _createInset(webviewService: IWebviewService, content: string) {
 		this.localResourceRootsCache = this._getResourceRootsCache();
 		const webview = webviewService.createWebviewElement({
@@ -1226,7 +1257,8 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 				localResourceRoots: this.localResourceRootsCache,
 			},
 			extension: undefined,
-			providedViewType: 'notebook.output'
+			providedViewType: 'notebook.output',
+			notebookReadingSource: this.notebookViewType === beCoderNotebookType ? (kind, id) => this.readingSource(kind, id) : undefined,
 		});
 
 		webview.setHtml(content);

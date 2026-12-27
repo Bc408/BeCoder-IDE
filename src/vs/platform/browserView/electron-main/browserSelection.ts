@@ -6,7 +6,7 @@
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../base/common/uuid.js';
-import type { IBrowserSelectionOwner, IBrowserSelectionRequest } from '../common/browserView.js';
+import type { BrowserSelectionMenuAction, IBrowserSelectionMenu, IBrowserSelectionOwner, IBrowserSelectionRequest } from '../common/browserView.js';
 import type { BrowserView } from './browserView.js';
 
 interface IBinding {
@@ -14,6 +14,8 @@ interface IBinding {
 	readonly windowId: number;
 	readonly win: Electron.BrowserWindow;
 	readonly requests: Emitter<IBrowserSelectionRequest>;
+	readonly menus: Emitter<IBrowserSelectionMenu>;
+	menu?: { id: string; resolve(action?: BrowserSelectionMenuAction): void };
 	revision: number;
 	cancelMenu?: () => void;
 }
@@ -24,12 +26,18 @@ interface ISelection {
 	text: string | undefined;
 }
 
-// A successful HTTP response and an ordinary-looking URL alone are insufficient:
-// verification interstitials can be served at the original document URL. Only
-// accept the documented C++ reference route with its matching article title.
+// Filter familiar sensitive routes and interstitial titles, including SPA fragments.
+// This is a UI precaution, not a page classifier: only an explicit user selection may leave the view.
 function isReadingPage(url: string, title: string): boolean {
-	const article = /^https:\/\/en\.cppreference\.com\/w\/cpp\/(?:algorithm|container)\/([a-zA-Z_][a-zA-Z0-9_]*)$/.exec(url);
-	return !!article && title === `std::${article[1]} - cppreference.com`;
+	const page = new URL(url);
+	if ((page.protocol !== 'https:' && page.protocol !== 'http:') || page.username || page.password || !title.trim()) {
+		return false;
+	}
+	const route = decodeURIComponent(`${page.hostname}${page.pathname}${page.search}${page.hash}`);
+	if (/(?:^|[^a-z0-9])(?:auth|oauth2?|authorize|login|log-in|signin|sign-in|signup|sign-up|register|enter|logout|password|captcha|challenge|verify|verification|submissions?|submit|records?|judgement|verdict|results?)(?:$|[^a-z0-9])/i.test(route)) {
+		return false;
+	}
+	return !/\b(?:just a moment|checking your browser|verify (?:you are|that you are|your identity)|security verification|attention required|sign[ -]?in|log[ -]?in|captcha|access denied)\b|请稍候|请稍等|人机验证|安全验证|登录|登入|评测记录/i.test(title);
 }
 
 /** A live editor subscription is the authority to show a menu, not a browser session. */
@@ -53,7 +61,8 @@ export class BrowserSelections extends Disposable {
 			}
 			const store = new DisposableStore();
 			const requests = store.add(new Emitter<IBrowserSelectionRequest>());
-			const binding = Object.assign(store, { view, win, windowId, requests, revision: 0 });
+			const menus = store.add(new Emitter<IBrowserSelectionMenu>());
+			const binding = Object.assign(store, { view, win, windowId, requests, menus, revision: 0 });
 			this.bindings.set(viewId, binding);
 			const invalidate = () => this.invalidate(view);
 			const detach = () => {
@@ -64,7 +73,9 @@ export class BrowserSelections extends Disposable {
 			store.add(Event.fromNodeEventEmitter(win, 'minimize')(invalidate));
 			store.add(Event.fromNodeEventEmitter(win, 'hide')(invalidate));
 			store.add(view.onDidNavigate(invalidate));
-			store.add(view.onDidChangeVisibility(invalidate));
+			// A workbench menu temporarily occludes the native view. Already dispatched
+			// requests still expire; only the menu handle can survive until it is visible again.
+			store.add(view.onDidChangeVisibility(() => this.invalidate(view, true)));
 			store.add(view.onDidChangeLoadingState(e => { if (e.loading || e.error) { invalidate(); } }));
 			store.add(view.onDidChangeTitle(invalidate));
 			store.add(view.dialogs.onDidChangeDialog(invalidate));
@@ -77,11 +88,26 @@ export class BrowserSelections extends Disposable {
 		};
 	}
 
-	invalidate(view: BrowserView): void {
+	subscribeMenu({ windowId, viewId }: IBrowserSelectionOwner): Event<IBrowserSelectionMenu> {
+		return (listener, thisArgs, disposables) => {
+			const binding = this.bindings.get(viewId);
+			if (!binding || binding.windowId !== windowId || binding.menus.hasListeners()) { return Disposable.None; }
+			return binding.menus.event(listener, thisArgs, disposables);
+		};
+	}
+
+	resolveMenu({ windowId, viewId }: IBrowserSelectionOwner, id: string, action?: BrowserSelectionMenuAction): void {
+		const binding = this.bindings.get(viewId);
+		if (binding?.windowId === windowId && binding.menu?.id === id) { binding.menu.resolve(action); }
+	}
+
+	invalidate(view: BrowserView, occlusion = false): void {
 		const binding = this.bindings.get(view.id);
 		if (binding?.view !== view) { return; }
-		binding.revision++;
-		binding.cancelMenu?.();
+		if (!occlusion || !binding.menu) {
+			binding.revision++;
+			binding.cancelMenu?.();
+		}
 		for (const [id, selection] of this.pending) {
 			if (selection.binding === binding) {
 				this.pending.delete(id);
@@ -109,7 +135,7 @@ export class BrowserSelections extends Disposable {
 					|| win !== binding.win || this.findWindow(windowId) !== win || win.isDestroyed() || !win.isVisible() || win.isMinimized()
 					|| !child.getVisible() || !win.contentView.children.includes(child) || child.webContents !== contents
 					|| contents.isDestroyed() || contents.isLoading() || !view.hasSuccessfulDocument || view.dialogs.pendingDialog
-					|| frame.isDestroyed() || frame.detached || frame !== contents.mainFrame || frame.frames.length !== 0
+					|| frame.isDestroyed() || frame.detached || frame !== contents.mainFrame
 					|| pageURL !== contents.getURL() || frame.url !== pageURL || !isReadingPage(pageURL, contents.getTitle()) || frame.origin !== new URL(pageURL).origin) {
 					return false;
 				}
@@ -124,18 +150,30 @@ export class BrowserSelections extends Disposable {
 		let text: string | undefined = params.selectionText;
 		const cancel = () => {
 			text = undefined;
-			if (binding.cancelMenu === cancel) { binding.cancelMenu = undefined; }
+			if (binding.cancelMenu === cancel) { binding.cancelMenu = undefined; binding.menu = undefined; }
 		};
 		binding.cancelMenu = cancel;
+		const request = (action: IBrowserSelectionRequest['action']) => {
+			const selected = text;
+			cancel();
+			if (!selected || !current()) { return; }
+			const id = generateUuid();
+			this.pending.set(id, { binding, current, text: selected });
+			binding.requests.fire({ windowId, viewId: view.id, action, id });
+		};
 		return {
-			cancel,
-			request: (action: IBrowserSelectionRequest['action']) => {
-				const selected = text;
-				cancel();
-				if (!selected || !current()) { return; }
+			cancel, request,
+			showMenu: () => {
+				if (!binding.menus.hasListeners() || !text || !current()) { return false; }
 				const id = generateUuid();
-				this.pending.set(id, { binding, current, text: selected });
-				binding.requests.fire({ windowId, viewId: view.id, action, id });
+				const bounds = view.getWebContentsView().getBounds();
+				binding.menu = { id, resolve: action => {
+					if (action === 'quote' || action === 'translate') { request(action); return; }
+					cancel();
+					if (action === 'copy' && current()) { view.webContents.copy(); }
+				} };
+				binding.menus.fire({ windowId, viewId: view.id, id, x: bounds.x + x, y: bounds.y + y });
+				return true;
 			}
 		};
 	}

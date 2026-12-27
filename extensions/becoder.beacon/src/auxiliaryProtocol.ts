@@ -32,13 +32,23 @@ export interface WordCard {
 	sources: { id: string; title: string; url?: string }[];
 }
 export type DictionaryView = WordCard;
+/** A numeric part is the index of a completed turn, never a projected message index. */
+export interface AuxSelection {
+	type: 'captureSelection';
+	instance: string;
+	tabId: string;
+	revision: number;
+	captureId: string;
+	part: 'source' | 'card' | number;
+	text: string;
+}
 export interface AuxTabView {
 	generation: number;
 	id: string;
 	title: string;
 	kind: 'diagnostic' | 'quote' | 'translation' | 'word';
 	source: string;
-	messages: { role: 'user' | 'assistant'; text: string; headword?: string }[];
+	messages: { role: 'user' | 'assistant'; text: string; headword?: string; turnIndex?: number }[];
 	draft: string;
 	draftRevision: number;
 	unread: boolean;

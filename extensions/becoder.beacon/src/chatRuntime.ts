@@ -25,7 +25,6 @@ export interface SelectionCapture {
 	contents: string;
 	name: string;
 	isCurrent(): boolean;
-	canFocus?(): Promise<boolean>;
 }
 
 interface ChatHost {
@@ -733,6 +732,11 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 				catch { void vscode.window.showInformationMessage(vscode.l10n.t('This page is excluded from Beacon access.')); return false; }
 			}
 			const current = await native.readScope();
+			// Typing the first character can bind this same empty draft while access is checked.
+			// Only follow the binding our own history acquired, never another view or workspace.
+			if (!expectedId && current.activeId && current.activeId === history.activeId && viewKey() === target && native.matchesWorkspace(scope)) {
+				expectedId = current.activeId;
+			}
 			return native.matchesWorkspace(current) && current.activeId === expectedId;
 		};
 		if (!await allowed() || !currentSelection()) { return; }
@@ -756,7 +760,7 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 		}).catch(attachmentNotice);
 		await draftTail;
 		if (added && await allowed() && currentSelection()) {
-			if ((!selected.canFocus || await selected.canFocus()) && currentSelection()) { await vscode.commands.executeCommand('becoder.beacon.chat.focus'); }
+			await vscode.commands.executeCommand('becoder.beacon.chat.focus');
 			publish();
 		}
 	}

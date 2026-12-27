@@ -17,6 +17,7 @@ import { errorHandler, setUnexpectedErrorHandler } from '../../../../../base/com
 import { Event, setGlobalLeakWarningThreshold } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { newWriteableStream, WriteableStream } from '../../../../../base/common/stream.js';
+import { isUUID } from '../../../../../base/common/uuid.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -36,11 +37,13 @@ import { ILogService, NullLogService } from '../../../../../platform/log/common/
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { UriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentityService.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { SASH_GRIPPERS_HIDDEN_ATTRIBUTE, SashGrippersController } from '../../../sash/browser/sash.js';
+import { readingSelections } from '../../browser/readingSelection.js';
 import { WebviewThemeDataProvider } from '../../browser/themeing.js';
 import { WebviewElement } from '../../browser/webviewElement.js';
-import { WebviewOptions } from '../../browser/webview.js';
+import { WebviewInitInfo, WebviewOptions } from '../../browser/webview.js';
 import { FromWebviewMessage, ToWebviewMessage } from '../../browser/webviewMessages.js';
 import { WebviewMouseActivity, webviewMouseActivityEvent } from '../../common/webview.js';
 
@@ -59,7 +62,7 @@ suite('WebviewElement', () => {
 		}, { standard: false, delegated: true });
 	});
 
-	async function createWebview(extensionId?: string, platform = 'browser', connect = true, targetWindow = mainWindow, hashParentOrigin?: (parentOrigin: string, defaultHash: () => Promise<string>) => Promise<string>, options: WebviewOptions = {}) {
+	async function createWebview(extensionId?: string, platform = 'browser', connect = true, targetWindow = mainWindow, hashParentOrigin?: (parentOrigin: string, defaultHash: () => Promise<string>) => Promise<string>, options: WebviewOptions = {}, reading?: Pick<WebviewInitInfo, 'providedViewType' | 'notebookReadingSource'>) {
 		let initialized = new DeferredPromise<string>();
 		class TestWebviewElement extends WebviewElement {
 			public override get element(): HTMLIFrameElement | undefined { return super.element; }
@@ -96,6 +99,7 @@ suite('WebviewElement', () => {
 		});
 
 		const webview = store.add(instantiationService.createInstance(TestWebviewElement, {
+			...reading,
 			title: 'Test view',
 			options,
 			contentOptions: {},
@@ -186,6 +190,78 @@ suite('WebviewElement', () => {
 			{ menuId: MenuId.WebviewContext, actions: ['test.preview'] },
 			{ menuId: MenuId.WebviewContext, actions: undefined },
 		]);
+	});
+
+	async function readingView(type: string, extension?: string, notebookReadingSource?: WebviewInitInfo['notebookReadingSource']) {
+		const view = await createWebview(extension, 'browser', true, mainWindow, undefined, {}, { providedViewType: type, notebookReadingSource });
+		const { webview, container, instantiationService, contextMenus, port } = view;
+		const editor = { webview: { container } };
+		instantiationService.stub(IEditorService, {
+			activeEditorPane: { input: editor, isVisible: () => true } as unknown as IEditorService['activeEditorPane'],
+			onDidActiveEditorChange: Event.None,
+		});
+		webview.setContextKeyService(store.add(new MockContextKeyService()));
+		webview.setHtml('<meta id="vscode-markdown-preview-data" data-settings="{&quot;source&quot;:&quot;file:///a.md&quot;}">');
+		return {
+			...view,
+			async menu(reading?: FromWebviewMessage['did-context-menu']['reading']) {
+				await sendWebviewMessage(webview, port, 'did-context-menu', {
+					clientX: 1, clientY: 2, context: { beCoderReadingSelection: true, beCoderCaptureId: 'forged' }, reading,
+				});
+				return contextMenus.at(-1)!.getActionsContext?.() as { webview: string; beCoderReadingSelection?: boolean; beCoderCaptureId?: string };
+			},
+		};
+	}
+
+	test('Markdown menus expose only a one-use handle tied to the current preview and incremental revision', async () => {
+		const { webview, menu } = await readingView('markdown.preview', 'vscode.markdown-language-features');
+		const selection = { page: 1, contents: 'private text', kind: 'markdown' as const, id: '' };
+		const context = await menu(selection);
+		const id = context.beCoderCaptureId;
+		assert.ok(id && isUUID(id));
+		assert.deepStrictEqual(context, { webview: 'markdown.preview', beCoderReadingSelection: true, beCoderCaptureId: id });
+		assert.deepStrictEqual(readingSelections.take(id), { uri: 'file:///a.md', contents: 'private text' });
+		assert.strictEqual(readingSelections.take(id), undefined);
+		assert.strictEqual(readingSelections.isCurrent(id), true);
+		await webview.postMessage({ type: 'updateContent', source: 'file:///b.md', content: 'new' });
+		assert.strictEqual(readingSelections.isCurrent(id), false);
+		assert.deepStrictEqual(await menu(selection), { webview: 'markdown.preview' });
+		const next = await menu({ ...selection, page: 2, contents: 'new' });
+		assert.deepStrictEqual(readingSelections.take(next.beCoderCaptureId), { uri: 'file:///b.md', contents: 'new' });
+		webview.setHtml('');
+		assert.strictEqual(readingSelections.isCurrent(next.beCoderCaptureId), false);
+	});
+
+	test('reading flags cannot come from rendered markup, unrelated providers, or an ordinary notebook', async () => {
+		for (const [type, extension] of [['markdown.preview', 'other.owner'], ['vscode.markdown.preview.editor', 'vscode.markdown-language-features'], ['notebook.output', undefined]] as const) {
+			const { menu } = await readingView(type, extension);
+			const selection = { page: 1, contents: 'text', kind: type === 'notebook.output' ? 'output' as const : 'markdown' as const, id: 'c' };
+			assert.deepStrictEqual(await menu(), { webview: type });
+			assert.deepStrictEqual(await menu({ ...selection, contents: '  ' }), { webview: type });
+			const result = await menu(selection);
+			assert.strictEqual(!!result.beCoderReadingSelection, type === 'vscode.markdown.preview.editor');
+			readingSelections.release(result.beCoderCaptureId);
+			assert.strictEqual(readingSelections.take(result.beCoderCaptureId), undefined);
+		}
+	});
+
+	test('notebook reading handles are bound to a rendered cell and never survive replacement, hiding or disposal', async () => {
+		let visible = true;
+		const { menu, webview } = await readingView('notebook.output', undefined, (_kind, id) => id === 'cell'
+			? { uri: URI.parse('untitled:Notebook'), isCurrent: () => visible } : undefined);
+		const output = { kind: 'output' as const, page: 1, contents: 'compiler error', id: 'cell' };
+		assert.deepStrictEqual(await menu({ ...output, id: 'other' }), { webview: 'notebook.output' });
+		const markup = await menu({ ...output, kind: 'markup' });
+		assert.ok(markup.beCoderCaptureId);
+		const current = await menu(output);
+		assert.strictEqual(readingSelections.take(markup.beCoderCaptureId), undefined);
+		assert.deepStrictEqual(readingSelections.take(current.beCoderCaptureId), { contents: output.contents, uri: 'untitled:Notebook' });
+		visible = false;
+		assert.strictEqual(readingSelections.isCurrent(current.beCoderCaptureId), false);
+		visible = true;
+		const closed = await menu(output);
+		webview.dispose();
+		assert.strictEqual(readingSelections.take(closed.beCoderCaptureId), undefined);
 	});
 
 	test('assigns the isolated shell URL before attaching or remounting its iframe', async () => {

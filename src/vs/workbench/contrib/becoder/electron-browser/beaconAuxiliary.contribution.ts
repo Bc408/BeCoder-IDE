@@ -8,6 +8,7 @@ import { mainWindow } from '../../../../base/browser/window.js';
 import { Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
+import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { getWorkbenchContribution, IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
@@ -25,6 +26,7 @@ class BeaconAuxiliaryContribution extends Disposable implements IWorkbenchContri
 	constructor(
 		@IWorkbenchLayoutService layout: IWorkbenchLayoutService,
 		@IWebviewService webviews: IWebviewService,
+		@IContextKeyService contextKeys: IContextKeyService,
 		@IExtensionService extensions: IExtensionService,
 		@IStatusbarService statusbar: IStatusbarService,
 		@IEditorService editors: IEditorService,
@@ -33,7 +35,7 @@ class BeaconAuxiliaryContribution extends Disposable implements IWorkbenchContri
 	) {
 		super();
 		const host = this.host = this._register(new BeaconAuxiliaryWindow({
-			webviews, extensions, statusbar,
+			webviews, extensions, statusbar, contextKeys,
 			layout: {
 				container: layout.mainContainer,
 				onChange: Event.any<unknown>(layout.onDidLayoutMainContainer, layout.onDidChangePartVisibility),

@@ -7,10 +7,21 @@
  * Equations are atomic, including a selection whose endpoints are inside the visual tree.
  * The translation pipeline already protects TeX delimiters from both providers. */
 export function readContentSelection(selection: Selection, range: Range): string {
+	return readRange(range, () => selection.toString());
+}
+
+/** Read just the rendered statement, reusing the selection rules for equations. */
+export function readContentBody(body: HTMLElement, excluded: string): string {
+	const range = document.createRange();
+	range.selectNodeContents(body);
+	return readRange(range, () => '', excluded);
+}
+
+function readRange(range: Range, fallback: () => string, excluded?: string): string {
 	const common = range.commonAncestorContainer;
 	const parent = common instanceof Element ? common : common.parentElement;
 	const root = parent?.closest('.katex, sup, sub') ?? parent;
-	if (!root || (!root.matches('.katex, sup, sub') && !root.querySelector('.katex, sup, sub'))) { return selection.toString(); }
+	if (!root || (!excluded && !root.matches('.katex, sup, sub') && !root.querySelector('.katex, sup, sub'))) { return fallback(); }
 
 	let result = '', separator = '', math = false;
 	const append = (text: string) => {
@@ -27,7 +38,7 @@ export function readContentSelection(selection: Selection, range: Range): string
 			append(text);
 			return;
 		}
-		if (!(node instanceof Element) || node.matches('script, style, [hidden], [aria-hidden="true"]')) { return; }
+		if (!(node instanceof Element) || (excluded && node.matches(excluded)) || node.matches('script, style, [hidden], [aria-hidden="true"]')) { return; }
 		if (node.classList.contains('katex')) {
 			const tex = node.querySelector('annotation[encoding="application/x-tex"]')?.textContent;
 			const display = node.parentElement?.classList.contains('katex-display');
@@ -55,5 +66,5 @@ export function readContentSelection(selection: Selection, range: Range): string
 		if (node.matches('th, td')) { separator = '\t'; }
 	};
 	visit(root);
-	return math ? result : selection.toString();
+	return math || excluded ? result : fallback();
 }

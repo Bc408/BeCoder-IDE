@@ -9,9 +9,10 @@ import { Disposable, DisposableStore, MutableDisposable } from '../../../../base
 import { Schemas } from '../../../../base/common/network.js';
 import { Language } from '../../../../base/common/platform.js';
 import { URI } from '../../../../base/common/uri.js';
-import { generateUuid } from '../../../../base/common/uuid.js';
+import { generateUuid, isUUID } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
@@ -25,6 +26,8 @@ const actions = ['select', 'closeTab', 'retry', 'translatePlain', 'settings'] as
 export type BeaconAuxiliaryAction =
 	| { type: 'ready' | 'dispose'; instance: string }
 	| { type: typeof actions[number]; instance: string; tabId: string }
+	| { type: 'captureSelection'; instance: string; tabId: string; revision: number; captureId: string; part: 'source' | 'card' | number; text: string }
+	| { type: 'clearSelection'; instance: string; tabId: string }
 	| { type: 'selectModel'; instance: string; tabId: string; index: number; modelRevision: number }
 	| { type: 'selectWord'; instance: string; tabId: string; index: number; listRevision: number }
 	| { type: 'stop'; instance: string; tabId: string; generation: number }
@@ -39,6 +42,7 @@ type WebviewMessage =
 	| { type: 'auxiliaryView'; instance: string; revision: number; activeId: string; tabs: readonly Record<string, unknown>[]; blocked?: string };
 
 interface Host {
+	readonly contextKeys?: IContextKeyService;
 	readonly extensions: Pick<IExtensionService, 'getExtension'>;
 	readonly layout: PanelLayout;
 	readonly webviews: Pick<IWebviewService, 'createWebviewElement'>;
@@ -58,6 +62,7 @@ class Binding extends Disposable {
 	revision = -1;
 	modelsRevision = -1;
 	tabs = new Set<string>();
+	activeId = '';
 	presented = false;
 	intent = 0;
 	constructor(readonly instance: string) { super(); }
@@ -88,7 +93,10 @@ function html(dist: URI, instance: string): string {
 }
 
 const selectionCommands = new Set([
-	'becoder.beacon.translatePdfSelection', 'becoder.beacon.translateProblemSelection',
+	'becoder.beacon.quotePdfSelection', 'becoder.beacon.translatePdfSelection',
+	'becoder.beacon.quoteProblemSelection', 'becoder.beacon.translateProblemSelection',
+	'becoder.beacon.quoteReadingSelection', 'becoder.beacon.translateReadingSelection',
+	'becoder.beacon.quoteAuxiliarySelection', 'becoder.beacon.translateAuxiliarySelection',
 	'becoder.beacon.quoteSelection', 'becoder.beacon.translateAnswerSelection'
 ]);
 
@@ -182,6 +190,7 @@ export class BeaconAuxiliaryWindow extends Disposable {
 				if (this.binding !== binding || revision <= binding.revision) { return; }
 				binding.revision = revision;
 				binding.tabs = ids;
+				binding.activeId = activeId;
 				// Window state and input focus belong to the workbench, not to a snapshot.
 				await this.post(binding, { type, instance, revision, activeId, tabs, ...(blocked === undefined ? {} : { blocked }) });
 				// A delayed older tab (even its first projection) cannot spend a newer focus grant.
@@ -220,6 +229,7 @@ export class BeaconAuxiliaryWindow extends Disposable {
 			extension: { id: extension.identifier, location: extension.extensionLocation },
 			contentOptions: { allowScripts: true, allowForms: false, enableCommandUris: false, localResourceRoots: [dist] }
 		}));
+		if (this.host.contextKeys) { webview.setContextKeyService(this.host.contextKeys); }
 		resources.add(webview.onDidDispose(() => {
 			if (this.binding === binding) {
 				resources.deleteAndLeak(webview); // Already disposing externally.
@@ -290,6 +300,20 @@ export class BeaconAuxiliaryWindow extends Disposable {
 		// Snapshots can advance while a keystroke or a click is in flight. Only the
 		// live instance and tab route the action; Beacon checks draft and word list revisions.
 		if (!identifier(tabId) || !binding.tabs.has(tabId)) { return; }
+		if (type === 'captureSelection' || type === 'clearSelection') {
+			if (binding.icon.value || tabId !== binding.activeId) { return; }
+			if (type === 'clearSelection') {
+				if (Object.keys(message).length === 3) { this.host.dispatch({ type, instance, tabId }); }
+				return;
+			}
+			const { captureId, revision, part } = message;
+			if (Object.keys(message).length !== 7 || typeof captureId !== 'string' || !isUUID(captureId)
+				|| !natural(revision) || revision > binding.revision || typeof text !== 'string' || !text.trim()
+				|| (part !== 'source' && part !== 'card' && !natural(part))) { return; }
+			// Capturing a menu is not a task activation. Its command owns the focus grant.
+			this.host.dispatch({ type, instance, tabId, revision, captureId, part, text });
+			return;
+		}
 		const editing = type === 'draft' || type === 'send';
 		for (const key of Object.keys(message)) {
 			if (key === 'type' || key === 'instance' || key === 'tabId' || key === 'revision') { continue; }

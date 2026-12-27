@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { compileDictionary } from '../dictionary-src/compile.mjs';
 
 // Artificial compiler input only. This review record is never attached to real words.
 async function fixture(t, change = () => {}) {
-	const root = await mkdtemp(path.join(tmpdir(), 'beacon-compiler-'));
+	const root = await mkdtemp(path.join(await realpath(tmpdir()), 'beacon-compiler-'));
 	t.after(() => rm(root, { recursive: true, force: true }));
 	const input = path.join(root, 'input'), output = path.join(root, 'out');
 	await mkdir(input);

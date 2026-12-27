@@ -1,5 +1,5 @@
 /* Copyright (c) BeCoder contributors. Licensed under MIT. */
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { dictionaryFiles } from '../dictionary-src/compile.mjs';
@@ -9,7 +9,7 @@ export async function withSampleDictionary(callback) {
 	const input = path.join(import.meta.dirname, 'fixtures/dictionary');
 	const records = await Promise.all(['general', 'contest', 'sources'].map(async name => JSON.parse(await readFile(path.join(input, `${name}.json`), 'utf8'))));
 	const files = dictionaryFiles(...records, 'D1.1-test');
-	const extension = await mkdtemp(path.join(tmpdir(), 'beacon-sample-'));
+	const extension = await mkdtemp(path.join(await realpath(tmpdir()), 'beacon-sample-'));
 	const root = path.join(extension, 'resources/dictionary');
 	try {
 		await mkdir(root, { recursive: true });

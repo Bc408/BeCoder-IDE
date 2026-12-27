@@ -201,7 +201,7 @@ test('page metadata retains loaded dirty documents without requiring a surviving
 });
 
 test('page access is checked again after delivery when its junction becomes protected', async () => {
-	const directory = await fs.mkdtemp(path.join(tmpdir(), 'beacon-page-access-'));
+	const directory = await fs.mkdtemp(path.join(await fs.realpath(tmpdir()), 'beacon-page-access-'));
 	try {
 		const ordinary = path.join(directory, 'ordinary'), privateRoot = path.join(directory, 'private-becoder'), alias = path.join(directory, 'notes-link');
 		await fs.mkdir(ordinary); await fs.mkdir(privateRoot); await fs.symlink(ordinary, alias, 'junction');

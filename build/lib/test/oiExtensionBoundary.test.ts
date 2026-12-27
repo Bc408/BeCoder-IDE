@@ -1571,7 +1571,8 @@ suite('OI extension boundary', () => {
 		const compiler = source('dictionary-src/compile.mjs');
 		assert.match(source('build.mjs'), /development: !process\.env\.RELEASE_VERSION/);
 		assert.match(compiler, /review\.decision === 'approved'/);
-		assert.match(compiler, /internal && development !== true/);
+		assert.match(source('build.mjs'), /releaseVersion: process\.env\.RELEASE_VERSION/);
+		assert.match(compiler, /internal && \(development !== true \|\| releaseVersion\)/);
 		assert.match(compiler, /internal \|\| review\.distribution === 'approved'/);
 		assert.match(compiler, /BeCoder Dictionary: [\s\S]*Dictionary manifest SHA-256: .*manifest\.json[\s\S]*Dictionary source notices: \$\{JSON\.stringify\(/);
 		const auxiliary = fs.readFileSync(path.join(repositoryRoot, 'src/vs/workbench/contrib/becoder/electron-browser/beaconAuxiliaryWindow.ts'), 'utf8');

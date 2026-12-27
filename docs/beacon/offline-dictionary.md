@@ -21,9 +21,9 @@
 
 ### 入库、源码公开与发行分别记录
 
-本批次可随 `BeCoder_Perf` 公开词库源码及来源、署名和许可材料，详见[发行规则](../distribution.md)。该确认不是安装包或独立词库的分发批准，不写入 `distributionApproval`。
+负责人已批准 D9.2-r3 同步至 main 并随 BeCoder 2.5.0 分发，不单独发布词库。此前开发分支源码公开与本次分发分别记录，见[发行规则](../distribution.md)。
 
-- `review.json` 的 `decision` 只说明入库结果。当前 `D9.2-r3` 的 `distribution` 是 `development-only`，不得包含 `distributionApproval`。`RELEASE_VERSION` 非空时不允许编制该批次。
+- `review.json` 的 `decision` 只说明入库结果。仅批准入库时使用 `development-only`，不得包含 `distributionApproval`。正式发行时编制器还会核对 `RELEASE_VERSION` 与批准的 `productVersion`。
 - 只有负责人明确批准该快照对外分发后，才将 `distribution` 设为 `approved`，并单独记录 `distributionApproval`：`authorization` 为 `project-owner`，`decision` 为 `approved-for-distribution`，`date` 为不早于入库日的批准日期，`version`、`contentSha256`、`licensesSha256` 必须逐项匹配。改动内容或许可后须重新核对并批准，不能沿用旧批准。摘要用来识别快照，不是签名或授权证明。
 - 批次分发清单只携带批准日期 `distributionApprovedOn`，不复制审阅记录。包验证器核对清单、声明和许可原文。仅入库的批次无分发批准日期；取消待复核标记、通过测试或更新产品版本都不会放行发行。
 
@@ -71,4 +71,4 @@ pnpm --dir extensions/becoder.beacon run test-render
 | `resources/dictionary/manifest.json` | 数据版本、分发范围、词头数、索引与分片摘要 |
 | `dist/ThirdPartyNotices.txt` | 搜索 `BeCoder Dictionary:` 查看清单摘要、按来源列出的作者、修订、贡献历史和修改；搜索 `Dictionary license:` 定位许可原文 |
 
-`dictionary-src/`、`test/` 与 `dist-test/` 不随扩展打包。核验发行候选时按[发行维护](../distribution.md)执行包和 Setup 检查，不能只看文件是否存在。当前批次仅供开发，不得将本地构建成功当作分发批准。
+`dictionary-src/`、`test/` 与 `dist-test/` 不随扩展打包。核验发行候选时按[发行维护](../distribution.md)执行包和 Setup 检查，不能只看文件是否存在。构建结果不代替分发批准。

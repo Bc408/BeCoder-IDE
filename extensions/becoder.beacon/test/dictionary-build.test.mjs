@@ -176,17 +176,20 @@ test('approved synthetic dataset projects multiple senses, references, IPA, form
 	assert.deepEqual((await read('index.json')).demos, [{ id: 'demo', relations: ['plural', 'thirdPerson'] }]);
 });
 
-test('owner-authorized intake is reproducible without inventing reviews or releasing the batch', async t => {
+test('the approved snapshot builds identically for development and the authorized BeCoder release', async t => {
 	const input = path.join(import.meta.dirname, '../dictionary-src');
 	const { output } = await fixture(t);
-	await assert.rejects(compileDictionary(input, output), /not cleared for distribution/);
+	const { version: releaseVersion } = JSON.parse(await readFile(path.join(import.meta.dirname, '../../../package.json'), 'utf8'));
+	await assert.rejects(compileDictionary(input, output, { releaseVersion: '0.0.0' }), /not approved for this product version/);
 	assert.equal(existsSync(output), false);
-	const notice = await compileDictionary(input, output, { development: true });
+	const notice = await compileDictionary(input, output, { releaseVersion });
 	assert.equal(await compileDictionary(input, output, { development: true }), notice);
 	const manifest = JSON.parse(await readFile(path.join(output, 'manifest.json'), 'utf8'));
 	const load = async name => JSON.parse(await readFile(path.join(input, `${name}.json`), 'utf8'));
 	const [general, contest, references, batch] = await Promise.all(['general', 'contest', 'sources', 'review'].map(load));
-	assert.equal(manifest.distribution, 'development-only');
+	assert.equal(manifest.distribution, 'approved');
+	assert.equal(manifest.distributionApprovedOn, batch.distributionApproval.date);
+	assert.equal(batch.distributionApproval.productVersion, releaseVersion);
 	assert.equal(manifest.dataVersion, batch.version);
 	assert.equal(manifest.headwordCount, new Set(general.map(row => row.id)).size);
 	assert.equal(manifest.contestCount, new Set(contest.map(row => row.id)).size);
@@ -249,8 +252,11 @@ test('revision ledger covers only retained Wiktionary fields and keeps the addit
 		}
 	}
 	assert.deepEqual([...remaining.keys()], []);
-	assert.equal(review.distributionApproval, undefined);
-	assert.equal(review.distribution, 'development-only');
+	assert.equal(review.distribution, 'approved');
+	assert.equal(review.distributionApproval.decision, 'approved-for-distribution');
+	for (const key of ['version', 'contentSha256', 'licensesSha256']) {
+		assert.equal(review.distributionApproval[key], ledger[key], key);
+	}
 });
 
 test('separate distribution approval binds both digests and the version of a synthetic batch', async t => {
@@ -267,6 +273,13 @@ test('separate distribution approval binds both digests and the version of a syn
 	const batch = { version, contentSha256, licensesSha256, authorization: 'project-owner', date: '2026-01-01' };
 	const save = distributionApproval => writeFile(file, JSON.stringify({ ...batch, decision: 'approved', distribution: 'approved', distributionApproval }));
 	const approval = { ...batch, decision: 'approved-for-distribution' };
+	await writeFile(file, JSON.stringify({ ...batch, decision: 'approved', distribution: 'development-only' }));
+	await assert.rejects(compileDictionary(input, output), /not cleared for distribution/);
+	await assert.rejects(compileDictionary(input, output, { development: true, releaseVersion: '2.5.0' }), /not cleared for distribution/);
+	assert.equal(existsSync(output), false);
+	const developmentOutput = path.join(path.dirname(output), 'development');
+	await compileDictionary(input, developmentOutput, { development: true });
+	assert.equal(JSON.parse(await readFile(path.join(developmentOutput, 'manifest.json'), 'utf8')).distribution, 'development-only');
 	for (const change of [{ decision: undefined }, { decision: 'approved' }, { decision: 'rejected' }, { version: 'other' }, { contentSha256: 'other' }, { licensesSha256: 'other' }, { authorization: 'other' }, { date: '2025-12-31' }, { date: '2026-02-30' }]) {
 		await save({ ...approval, ...change });
 		await assert.rejects(compileDictionary(input, output));
@@ -284,7 +297,8 @@ test('owner intake rejects changed data, invalid evidence, mixed decisions and i
 		x => x.review.decision = 'pending', x => x.review.authorization = 'unknown', x => x.review.date = '2026-02-30', x => x.review.date = '2026-13-31',
 		x => x.review.senses = [], x => x.review.reviewer = 'test', x => x.review.distribution = 'pending',
 		x => x.sources.find(s => s.history).license = 'CC BY-SA 4.0（逐页例外待复核）',
-		x => x.review.distributionApproval = {}, x => x.review.distribution = 'approved', x => x.review.version = 'D1.1-test', x => x.review.version = 'another',
+		x => x.review.distributionApproval = {}, x => delete x.review.distributionApproval, x => x.review.distribution = 'development-only',
+		x => x.review.version = 'D1.1-test', x => x.review.version = 'another',
 		x => x.review.contentSha256 = '0'.repeat(64), x => x.licenses['CC/BY-4.0.txt'] += 'changed',
 		x => delete x.licenses['OEWN/LICENSE.md'], x => x.sources.find(s => s.history).url = 'https://example.org/',
 		x => x.sources.find(s => s.history).version = 'oldid=1',

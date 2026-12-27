@@ -19,9 +19,9 @@
 
 ### 离线词典的分发限制
 
-当前 [Beacon 词典批次 D9.2-r3](../extensions/becoder.beacon/dictionary-src/review.json)为 `development-only`。**本地 Stage 可供开发验收，不能据此公开分发应用、安装包或独立词库。** 负责人已单独确认，本批次的词库源码、来源、署名和许可材料可随 `BeCoder_Perf` 分支公开。这不改变构建清单的分发状态，也不覆盖后续批次。独立构建测试通过不代表获准发行。
+负责人于 2026-12-27 批准[本地词库 D9.2-r3](../extensions/becoder.beacon/dictionary-src/review.json)同步至 main 并随 BeCoder 2.5.0 安装包分发，不发布独立词库。批准只针对记录中的内容和许可摘要，不延伸至新批次、其他产品版本或 [UApiPro 在线响应](beacon/review/2026-12-27-uapipro-dictionary-authorization.md)。
 
-- 云端正式发布工作流设置 `RELEASE_VERSION`。[Beacon 构建入口](../extensions/becoder.beacon/build.mjs)会拒绝仅限开发的批次；[包验证器](../build/azure-pipelines/win32/verify-becoder-package.ps1)也会核对分发状态和批次批准日期。仅入库的批次不能写入分发批准日期；按批次分发时必须有[独立的批准记录](beacon/offline-dictionary.md)。不得通过清空变量、修改生成文件或只改批准字段绕过限制。
+- 云端正式发布工作流设置 `RELEASE_VERSION`。[Beacon 构建入口](../extensions/becoder.beacon/build.mjs)会拒绝仅限开发的批次及批准的产品版本与发行版本不一致的快照；[包验证器](../build/azure-pipelines/win32/verify-becoder-package.ps1)也会核对分发状态和批次批准日期。仅入库的批次不能写入分发批准日期；按批次分发时必须有[独立的批准记录](beacon/offline-dictionary.md)。不得通过清空变量、修改生成文件或只改批准字段绕过限制。
 - 本地构建不一定有该变量。走本地发布路径时，同样要在制作发布候选前核对[第三方条件](beacon/review/offline-dictionary-attribution.md)、对应版本与摘要的分发批准，确认没有待核实的来源。未满足时停止发布，不沿用开发产物。
 - 获准后，在同一提交上重新编制并按下文验证最终包和 Setup。核对 `resources/app/extensions/becoder.beacon/` 下的 `resources/dictionary/manifest.json` 与 `dist/ThirdPartyNotices.txt`，确保版本、来源、许可全文和实际载荷一致。根声明和安装器中的索引不能替代扩展声明。
 

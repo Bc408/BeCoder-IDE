@@ -1,15 +1,15 @@
 # BeCoder Dictionary · 词卡来源与分发核对
 
-2026-12-27 · [实施计划 D1、D9](../../superpowers/plans/2026-12-26-beacon-offline-dictionary.md) · [20 个查询样本](offline-dictionary-samples.md) · [数据署名与许可核对](offline-dictionary-attribution.md) · 负责人已验收 D1.1 样本与来源方案，并审阅、验收 D1.2 内容，**已授权按批次正式入库并继续开发，未批准对外分发**。
+2026-12-27 · [实施计划 D1、D9](../../superpowers/plans/2026-12-26-beacon-offline-dictionary.md) · [20 个查询样本](offline-dictionary-samples.md) · [数据署名与许可核对](offline-dictionary-attribution.md) · 负责人已验收 D1.1 样本与来源方案，并审阅、验收 D1.2 内容，**入库与分发分别记录，当前快照的分发决定见第 11 节**。
 
 ## 先看结论
 
-- **当前开发批次 `D9.2-r3`。** 521 个词头中有 518 个含竞赛义。首批 D1 的取材与审阅记录见第 1 至 6 节，扩库增量和来源缺项见第 8、9 节，逐页核对和两组音标的移除见第 10、11 节。
+- **当前批次 `D9.2-r3`。** 521 个词头中有 518 个含竞赛义。首批 D1 的取材与审阅记录见第 1 至 6 节，扩库增量和来源缺项见第 8、9 节，逐页核对和两组音标的移除见第 10、11 节。
 
 - **通用义以 Open English Wordnet 为主，中文由 BeCoder 编写。** 首批 22 个候选词头均找到英文义项，但不是每个义项都能由这一来源单独支持。尤其是 `chosen` 的形容词、`constraint` 的一般限制和 `path` 的文件路径，须单列补充依据。英文原义、中文释义与竞赛讲解不是同一份作品。
 - **D1.3 直接依据英文 Wiktionary 指定修订，Kaikki 只作对照。** [独立词典许可路线](offline-dictionary-attribution.md)已获确认。下文第 1 至 4 节保留已验收的 D1.2 取材记录，D1.3 的实际依据和版本差异见第 5、6 节。首批 19 张卡有两地明确标注的读音，其中 `path` 保留方括号音值；3 张不显示音标。
 - **OI Wiki 和比赛官网只用于核实术语、条件和真实语境。** 例子、数字、辨析和双语句子由 BeCoder 自编，不复用题面、插图、源代码或词典例句。无可靠专业用法的卡只显示通用义。
-- **分发需另行批准。** 当前台账按实际保留字段核对，核对结论、署名、共享范围和证据限制见[许可说明](offline-dictionary-attribution.md)。本批只用于开发构建。产品不联网查词。
+- **分发需另行批准。** 当前台账按实际保留字段核对，核对结论、署名、共享范围和证据限制见[许可说明](offline-dictionary-attribution.md)。本地词库不包含 UApiPro 在线查询结果。
 
 ## 1. 来源、版本及适用范围
 
@@ -253,4 +253,4 @@ D1.3-r1 的第一次导出为空，另一次导出有 38 项。两版非空记�
 
 按负责人决定，移除 `consecutive` 和 `transition` 的英美音标及其来源 `W.consecutive.ipa`、`W.transition.ipa`。前者不再引用英文 Wiktionary，后者保留 `W.transition.forms`。不替换依据、不改中文释义、竞赛义、例句或词形。327 张词卡有两地音标，27 张仅一地，167 张不显示音标。
 
-[正式来源表](../../../extensions/becoder.beacon/dictionary-src/sources.json)保留 2348 条来源。现行[逐修订台账](offline-dictionary-revisions.json)覆盖 476 个修订、658 条 W 来源、1163 处引用，保留对英文 Wikipedia 贡献者的追加署名。四份许可原文未变，B 的修改说明补明选编与数据库权利范围。内容 SHA-256：`bb6daad1881269580162cee9d250ebe5bca0c7ae4f8e7276225beba3cf53b8b1`；许可映射 SHA-256：`67b5a8cac905f8566f7ccff3c16af7b6a9f46e03eb305efb42b779484fd0953d`。本批仍为 `development-only`。
+[正式来源表](../../../extensions/becoder.beacon/dictionary-src/sources.json)保留 2348 条来源。现行[逐修订台账](offline-dictionary-revisions.json)覆盖 476 个修订、658 条 W 来源、1163 处引用，保留对英文 Wikipedia 贡献者的追加署名。四份许可原文未变，B 的修改说明补明选编与数据库权利范围。内容 SHA-256：`bb6daad1881269580162cee9d250ebe5bca0c7ae4f8e7276225beba3cf53b8b1`；许可映射 SHA-256：`67b5a8cac905f8566f7ccff3c16af7b6a9f46e03eb305efb42b779484fd0953d`。本批最初仅批准入库。2026-12-27 负责人另行批准此快照同步至 main 并随 BeCoder 2.5.0 分发，不单独发布词库。见[批次记录](../../../extensions/becoder.beacon/dictionary-src/review.json)。

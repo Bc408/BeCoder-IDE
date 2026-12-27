@@ -122,13 +122,16 @@ async function batchNotices(inputDir, review, sources) {
 	return { notices, texts };
 }
 
-export async function compileDictionary(inputDir, outputDir, { development = false } = {}) {
+export async function compileDictionary(inputDir, outputDir, { development = false, releaseVersion } = {}) {
 	check(path.relative(await realpath(inputDir), inputDir) === '');
 	const [general, contest, sources, review] = await Promise.all(['general', 'contest', 'sources', 'review'].map(name => readSource(inputDir, name)));
 	check(review.decision === 'approved' && version(review.version) && review.version !== 'D1.1-test');
 	check(review.contentSha256 === digest(JSON.stringify([general, contest, sources])));
 	const internal = review.distribution === 'development-only';
-	if (internal && development !== true) { throw new Error('BeCoder Dictionary is not cleared for distribution.'); }
+	if (internal && (development !== true || releaseVersion)) { throw new Error('BeCoder Dictionary is not cleared for distribution.'); }
+	if (releaseVersion && review.distributionApproval?.productVersion !== releaseVersion) {
+		throw new Error('BeCoder Dictionary is not approved for this product version.');
+	}
 	check(internal || review.distribution === 'approved');
 	for (const source of sources) {
 		check([source.id, source.title, source.version, source.attribution, source.license, source.changes].every(text));

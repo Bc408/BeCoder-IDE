@@ -130,7 +130,7 @@ Pinned sources and modification records: extensions/becoder.beacon/UPSTREAM.md
 The extension build generates dist/ThirdPartyNotices.txt with bundled npm,
 grammar, font, and other dependency notices; component licenses remain separate.
 
-BeCoder Dictionary (development builds only; separate from the MIT code)
+BeCoder Dictionary (separate from the MIT code)
 BeCoder contributors: Chinese explanations, examples, usage notes and adaptations.
 CC BY-SA 4.0 covers these contributions, the selection and arrangement, and
 any database rights to the extent BeCoder can license them.
@@ -145,7 +145,9 @@ https://en.wikipedia.org/w/index.php?title=Constraint_(mathematics)&action=histo
 For the data version, source credits, revision and contributor history links,
 changes, full license texts and disclaimers, see the BeCoder Dictionary section
 in extensions/becoder.beacon/dist/ThirdPartyNotices.txt.
-This development batch is not approved for public distribution.
+UApiPro provides online word lookups. Its responses are not bundled with
+BeCoder or covered by the local dictionary license.
+https://uapis.cn/docs/getting-started/privacy-policy
 
 ---------------------------------------------------------
 

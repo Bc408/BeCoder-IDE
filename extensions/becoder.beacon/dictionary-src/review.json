@@ -3,7 +3,16 @@
 	"authorization": "project-owner",
 	"date": "2026-12-27",
 	"decision": "approved",
-	"distribution": "development-only",
+	"distribution": "approved",
+	"distributionApproval": {
+		"authorization": "project-owner",
+		"decision": "approved-for-distribution",
+		"date": "2026-12-27",
+		"productVersion": "2.5.0",
+		"version": "D9.2-r3",
+		"contentSha256": "bb6daad1881269580162cee9d250ebe5bca0c7ae4f8e7276225beba3cf53b8b1",
+		"licensesSha256": "67b5a8cac905f8566f7ccff3c16af7b6a9f46e03eb305efb42b779484fd0953d"
+	},
 	"contentSha256": "bb6daad1881269580162cee9d250ebe5bca0c7ae4f8e7276225beba3cf53b8b1",
 	"licensesSha256": "67b5a8cac905f8566f7ccff3c16af7b6a9f46e03eb305efb42b779484fd0953d"
 }

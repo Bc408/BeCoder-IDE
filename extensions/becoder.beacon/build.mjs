@@ -9,7 +9,9 @@ const root = import.meta.dirname;
 const dictionaryInput = path.join(root, 'dictionary-src');
 const dictionaryOutput = path.join(root, 'resources/dictionary');
 // The release workflow sets RELEASE_VERSION before the extension build.
-const dictionaryNotice = await compileDictionary(dictionaryInput, dictionaryOutput, { development: !process.env.RELEASE_VERSION });
+const dictionaryNotice = await compileDictionary(dictionaryInput, dictionaryOutput, {
+	development: !process.env.RELEASE_VERSION, releaseVersion: process.env.RELEASE_VERSION
+});
 const shared = { absWorkingDir: root, nodePaths: [path.join(root, 'node_modules')], alias: { 'becoder-content': path.join(root, '../becoder.shared/content/parser.ts'), katex: path.join(root, 'node_modules/katex') }, bundle: true, minify: true, metafile: true, logLevel: 'info', legalComments: 'linked' };
 const syntax = await createSyntaxAssets(root);
 const syntaxAssets = syntax.plugin();

@@ -96,3 +96,12 @@ test('product_info_stage_rejects_missing_empty_or_changed_topics', async () => {
 		await writeFile(path.join(info, 'cph.md'), 'different'); await assert.rejects(verifyProductInfo(root, source));
 	} finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('product knowledge describes the built-in dictionary and explicit translation', async () => {
+	const info = await readFile(path.join(__dirname, '../resources/product-info/beacon.md'), 'utf8');
+	assert.match(info, /offline lookup, not automatic translation/);
+	const { headwordCount, contestCount } = JSON.parse(await readFile(path.join(__dirname, '../resources/dictionary/manifest.json'), 'utf8'));
+	assert.ok(info.includes(`dictionary includes ${headwordCount} headwords, ${contestCount} with competitive programming meanings`));
+	assert.match(info, /only Use regular translation sends the original selection/);
+	assert.doesNotMatch(info, /contestFirst|preference only stores a display order/);
+});

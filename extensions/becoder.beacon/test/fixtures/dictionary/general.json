@@ -1,0 +1,1645 @@
+[
+	{
+		"id": "graph",
+		"word": "graph",
+		"ukIpa": "/ɡɹɑːf/",
+		"usIpa": "/ɡɹæf/",
+		"ipaSourceIds": [
+			"E.graph"
+		],
+		"senses": [
+			{
+				"pos": "n.",
+				"text": "图表。把数据或它们之间的关系画出来，让人看出变化趋势或差异。例如折线图可以表示气温如何随时间变化。",
+				"id": "graph.g1",
+				"sourceIds": [
+					"B",
+					"E.graph.07012462-n",
+					"E.graph.07012937-n"
+				]
+			},
+			{
+				"pos": "v.",
+				"text": "把数据或函数画成图；也可指按坐标把某些点标在图上。",
+				"id": "graph.g2",
+				"sourceIds": [
+					"B",
+					"E.graph.01758945-v",
+					"E.graph.01759135-v"
+				]
+			}
+		],
+		"forms": [
+			{
+				"word": "graphs",
+				"relations": [
+					"plural",
+					"thirdPerson"
+				],
+				"sourceIds": [
+					"K.graph"
+				]
+			},
+			{
+				"word": "graphed",
+				"relations": [
+					"past",
+					"pastParticiple"
+				],
+				"sourceIds": [
+					"K.graph"
+				]
+			},
+			{
+				"word": "graphing",
+				"relations": [
+					"presentParticiple"
+				],
+				"sourceIds": [
+					"K.graph"
+				]
+			}
+		],
+		"examples": [
+			{
+				"en": "Each station is a vertex in the graph.",
+				"zh": "每座车站在图中都用一个顶点表示。",
+				"sourceIds": [
+					"B"
+				]
+			},
+			{
+				"en": "We graphed the temperature over a week.",
+				"zh": "我们把一周内的气温变化画成了图。",
+				"sourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "edge",
+		"word": "edge",
+		"ukIpa": "/ɛd͡ʒ/",
+		"usIpa": "/ɛd͡ʒ/",
+		"ipaSourceIds": [
+			"K.edge"
+		],
+		"senses": [
+			{
+				"pos": "n.",
+				"text": "边缘，物体表面到此为止的地方；指刀具时，也可指用来切割的刃。",
+				"id": "edge.g1",
+				"sourceIds": [
+					"B",
+					"E.edge.03269453-n",
+					"E.edge.03269047-n"
+				]
+			},
+			{
+				"pos": "n.",
+				"text": "略占上风的优势。have an edge over 表示比某人或某物稍胜一筹。",
+				"id": "edge.g2",
+				"sourceIds": [
+					"B",
+					"E.edge.05166240-n"
+				]
+			},
+			{
+				"pos": "v.",
+				"text": "缓慢地、一点一点地移动，常与 toward、away 等方向词连用。",
+				"id": "edge.g3",
+				"sourceIds": [
+					"B",
+					"E.edge.02076429-v"
+				]
+			}
+		],
+		"forms": [
+			{
+				"word": "edges",
+				"relations": [
+					"plural",
+					"thirdPerson"
+				],
+				"sourceIds": [
+					"K.edge"
+				]
+			},
+			{
+				"word": "edged",
+				"relations": [
+					"past",
+					"pastParticiple"
+				],
+				"sourceIds": [
+					"K.edge"
+				]
+			},
+			{
+				"word": "edging",
+				"relations": [
+					"presentParticiple"
+				],
+				"sourceIds": [
+					"K.edge"
+				]
+			}
+		],
+		"examples": [
+			{
+				"en": "Add an edge from vertex 2 to vertex 5.",
+				"zh": "从顶点 2 向顶点 5 加一条有向边。",
+				"sourceIds": [
+					"B"
+				]
+			},
+			{
+				"en": "She moved the cup away from the edge of the desk.",
+				"zh": "她把杯子从桌沿往里挪了挪。",
+				"sourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "heap",
+		"word": "heap",
+		"senses": [
+			{
+				"pos": "n.",
+				"text": "一堆，许多东西堆叠在一起形成的整体，常指没有整齐码放的一堆东西。",
+				"id": "heap.g1",
+				"sourceIds": [
+					"B",
+					"E.heap.07978094-n"
+				]
+			},
+			{
+				"pos": "n.",
+				"text": "大量，很多。口语里 heaps of 可以形容有很多事物，未必真的堆在一起。",
+				"id": "heap.g2",
+				"sourceIds": [
+					"B",
+					"E.heap.13796604-n"
+				]
+			},
+			{
+				"pos": "v.",
+				"text": "把东西堆起或往某处堆放，常用 heap ... on ...。",
+				"id": "heap.g3",
+				"sourceIds": [
+					"B",
+					"E.heap.01506036-v"
+				]
+			}
+		],
+		"forms": [
+			{
+				"word": "heaps",
+				"relations": [
+					"plural",
+					"thirdPerson"
+				],
+				"sourceIds": [
+					"K.heap"
+				]
+			},
+			{
+				"word": "heaped",
+				"relations": [
+					"past",
+					"pastParticiple"
+				],
+				"sourceIds": [
+					"K.heap"
+				]
+			},
+			{
+				"word": "heaping",
+				"relations": [
+					"presentParticiple"
+				],
+				"sourceIds": [
+					"K.heap"
+				]
+			}
+		],
+		"examples": [
+			{
+				"en": "The smallest key is at the root of the min-heap.",
+				"zh": "小根堆中最小的键在根节点上。",
+				"sourceIds": [
+					"B"
+				]
+			},
+			{
+				"en": "A heap of wet clothes lay on the floor.",
+				"zh": "地板上有一堆湿衣服。",
+				"sourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "permutation",
+		"word": "permutation",
+		"ukIpa": "/ˌpɜː.mjʊˈteɪ.ʃən/",
+		"usIpa": "/ˌpɝ.mjʊˈteɪ.ʃ(ə)n/",
+		"ipaSourceIds": [
+			"K.permutation"
+		],
+		"senses": [
+			{
+				"pos": "n.",
+				"text": "排列方式，指同一批事物可能排出的某一种次序；也可以指把它们重新排列的过程。",
+				"id": "permutation.g1",
+				"sourceIds": [
+					"B",
+					"E.permutation.00340472-n",
+					"E.permutation.00871990-n",
+					"K.permutation.en-permutation-en-noun-xhLS8PY4"
+				]
+			}
+		],
+		"forms": [
+			{
+				"word": "permutations",
+				"relations": [
+					"plural"
+				],
+				"sourceIds": [
+					"K.permutation"
+				]
+			}
+		],
+		"examples": [
+			{
+				"en": "Is CAB a permutation of ABC?",
+				"zh": "CAB 是 ABC 的一种排列吗？",
+				"sourceIds": [
+					"B"
+				]
+			},
+			{
+				"en": "We tried several permutations of the seating order.",
+				"zh": "我们试了几种不同的座次排法。",
+				"sourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "constraint",
+		"word": "constraint",
+		"ukIpa": "/kənˈstɹeɪnt/",
+		"usIpa": "/kənˈstɹeɪnt/",
+		"ipaSourceIds": [
+			"K.constraint"
+		],
+		"senses": [
+			{
+				"pos": "n.",
+				"text": "限制，制约可选范围或行动自由的条件。常用 a constraint on ... 指某件事受到的限制。",
+				"id": "constraint.g1",
+				"sourceIds": [
+					"B",
+					"K.constraint.en-constraint-en-noun-LhdEDIjm"
+				]
+			},
+			{
+				"pos": "n.",
+				"text": "约束力，迫使人不能随意行动的力量；也可指限制身体或物体活动的装置。",
+				"id": "constraint.g2",
+				"sourceIds": [
+					"B",
+					"E.constraint.01152116-n",
+					"E.constraint.04088956-n"
+				]
+			}
+		],
+		"forms": [
+			{
+				"word": "constraints",
+				"relations": [
+					"plural"
+				],
+				"sourceIds": [
+					"K.constraint"
+				]
+			}
+		],
+		"examples": [
+			{
+				"en": "The constraints allow two tasks to start at the same time.",
+				"zh": "按照这些限制，两个任务可以同时开始。",
+				"sourceIds": [
+					"B"
+				]
+			},
+			{
+				"en": "Cost was the main constraint on our plans.",
+				"zh": "费用是我们制订计划时面临的主要限制。",
+				"sourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "algorithm",
+		"word": "algorithm",
+		"ukIpa": "/ˈælɡəɹɪðəm/",
+		"usIpa": "/ˈælɡəˌɹɪðəm/",
+		"ipaSourceIds": [
+			"E.algorithm"
+		],
+		"senses": [
+			{
+				"pos": "n.",
+				"text": "一套可以照着执行、用来完成计算或解决问题的规则。比如竖式除法规定了每一步怎样算，不必写成计算机程序才叫算法。",
+				"id": "algorithm.g1",
+				"sourceIds": [
+					"B",
+					"E.algorithm.05855965-n"
+				]
+			}
+		],
+		"forms": [
+			{
+				"word": "algorithms",
+				"relations": [
+					"plural"
+				],
+				"sourceIds": [
+					"K.algorithm"
+				]
+			}
+		],
+		"examples": [
+			{
+				"en": "Both programs use the same algorithm to sort the names.",
+				"zh": "两个程序用同一种算法给姓名排序。",
+				"sourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "array",
+		"word": "array",
+		"ukIpa": "/əˈɹeɪ/",
+		"usIpa": "/əˈɹeɪ/",
+		"ipaSourceIds": [
+			"K.array"
+		],
+		"senses": [
+			{
+				"pos": "n.",
+				"text": "一系列或一大批摆在眼前的事物。an array of ... 常强调种类丰富、可供选择。",
+				"id": "array.g1",
+				"sourceIds": [
+					"B",
+					"E.array.06901224-n"
+				]
+			},
+			{
+				"pos": "n.",
+				"text": "按一定次序或位置排布的一组东西，强调排列方式，如成排布置的设备。",
+				"id": "array.g2",
+				"sourceIds": [
+					"B",
+					"E.array.07955622-n"
+				]
+			},
+			{
+				"pos": "v.",
+				"text": "把人或物按一定方式布置、排列；常以 be arrayed 描述摆放的状态。",
+				"id": "array.g3",
+				"sourceIds": [
+					"B",
+					"E.array.01476839-v"
+				]
+			}
+		],
+		"forms": [
+			{
+				"word": "arrays",
+				"relations": [
+					"plural",
+					"thirdPerson"
+				],
+				"sourceIds": [
+					"K.array"
+				]
+			},
+			{
+				"word": "arrayed",
+				"relations": [
+					"past",
+					"pastParticiple"
+				],
+				"sourceIds": [
+					"K.array"
+				]
+			},
+			{
+				"word": "arraying",
+				"relations": [
+					"presentParticiple"
+				],
+				"sourceIds": [
+					"K.array"
+				]
+			}
+		],
+		"examples": [
+			{
+				"en": "Store the scores in an array.",
+				"zh": "把分数存入一个数组。",
+				"sourceIds": [
+					"B"
+				]
+			},
+			{
+				"en": "The tools were arrayed along the wall.",
+				"zh": "工具沿着墙整齐地排开。",
+				"sourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "queue",
+		"word": "queue",
+		"ukIpa": "/kjuː/",
+		"usIpa": "/kju/",
+		"ipaSourceIds": [
+			"E.queue"
+		],
+		"senses": [
+			{
+				"pos": "n.",
+				"text": "排着等候的人或车辆组成的队伍，通常按到达先后接受服务。",
+				"id": "queue.g1",
+				"sourceIds": [
+					"B",
+					"E.queue.08449355-n"
+				]
+			},
+			{
+				"pos": "n.",
+				"text": "等待处理的一系列任务，例如还没有打印的文件组成的打印队列。",
+				"id": "queue.g2",
+				"sourceIds": [
+					"B",
+					"E.queue.06506807-n"
+				]
+			},
+			{
+				"pos": "v.",
+				"text": "排队等候。queue up for ... 表示为取得某物或接受服务而排队。",
+				"id": "queue.g3",
+				"sourceIds": [
+					"B",
+					"E.queue.02040600-v"
+				]
+			}
+		],
+		"forms": [
+			{
+				"word": "queues",
+				"relations": [
+					"plural",
+					"thirdPerson"
+				],
+				"sourceIds": [
+					"K.queue"
+				]
+			},
+			{
+				"word": "queued",
+				"relations": [
+					"past",
+					"pastParticiple"
+				],
+				"sourceIds": [
+					"K.queue"
+				]
+			},
+			{
+				"word": "queuing",
+				"relations": [
+					"presentParticiple"
+				],
+				"sourceIds": [
+					"K.queue"
+				]
+			},
+			{
+				"word": "queueing",
+				"relations": [
+					"presentParticiple"
+				],
+				"sourceIds": [
+					"K.queue"
+				]
+			}
+		],
+		"examples": [
+			{
+				"en": "Remove the first element from the queue.",
+				"zh": "从队首取出第一个元素。",
+				"sourceIds": [
+					"B"
+				]
+			},
+			{
+				"en": "We queued for tickets before the doors opened.",
+				"zh": "开门前我们就排队等着买票了。",
+				"sourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "path",
+		"word": "path",
+		"ukIpa": "[pʰɑːθ]",
+		"usIpa": "[pʰæθ]",
+		"ipaSourceIds": [
+			"K.path"
+		],
+		"senses": [
+			{
+				"pos": "n.",
+				"text": "小路，供人步行或经常走出来的路。",
+				"id": "path.g1",
+				"sourceIds": [
+					"B",
+					"E.path.03905025-n"
+				]
+			},
+			{
+				"pos": "n.",
+				"text": "经过的路线或运动轨迹；也比喻为达成某种目标而选择的发展道路。",
+				"id": "path.g2",
+				"sourceIds": [
+					"B",
+					"E.path.08633886-n",
+					"E.path.09410115-n",
+					"E.path.00416689-n"
+				]
+			},
+			{
+				"pos": "n.",
+				"text": "文件路径。用一串目录名和文件名等指出文件系统中的位置，可以从根目录或某个给定目录算起。",
+				"id": "path.g3",
+				"sourceIds": [
+					"B",
+					"K.path.en-path-en-noun-en:computing"
+				]
+			}
+		],
+		"forms": [
+			{
+				"word": "paths",
+				"relations": [
+					"plural"
+				],
+				"sourceIds": [
+					"K.path"
+				]
+			}
+		],
+		"examples": [
+			{
+				"en": "There is no path from B back to A.",
+				"zh": "从 B 没有能回到 A 的路径。",
+				"sourceIds": [
+					"B"
+				]
+			},
+			{
+				"en": "Enter the path to the input file.",
+				"zh": "请输入输入文件的路径。",
+				"sourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "statement",
+		"word": "statement",
+		"ukIpa": "/ˈsteɪtm(ə)nt/",
+		"usIpa": "/ˈsteɪtmənt/",
+		"ipaSourceIds": [
+			"K.statement"
+		],
+		"senses": [
+			{
+				"pos": "n.",
+				"text": "陈述、声明。用口头或书面形式把事实、看法或立场说清楚，可以是正式公开的声明。",
+				"id": "statement.g1",
+				"sourceIds": [
+					"B",
+					"E.statement.06735202-n"
+				]
+			},
+			{
+				"pos": "n.",
+				"text": "说法、论断，可以讨论它是否成立。a true statement 是符合事实或逻辑的陈述。",
+				"id": "statement.g2",
+				"sourceIds": [
+					"B",
+					"E.statement.06661469-n"
+				]
+			},
+			{
+				"pos": "n.",
+				"text": "对账单，列出一段时间内的收支等账目，常见于 bank statement。",
+				"id": "statement.g3",
+				"sourceIds": [
+					"B",
+					"E.statement.06528586-n"
+				]
+			}
+		],
+		"forms": [
+			{
+				"word": "statements",
+				"relations": [
+					"plural"
+				],
+				"sourceIds": [
+					"K.statement"
+				]
+			}
+		],
+		"examples": [
+			{
+				"en": "The problem statement does not say that the numbers are sorted.",
+				"zh": "题面并没有说这些数已经排好序。",
+				"sourceIds": [
+					"B"
+				]
+			},
+			{
+				"en": "This if statement spans three lines.",
+				"zh": "这条 if 语句跨了三行。",
+				"sourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "distinct",
+		"word": "distinct",
+		"ukIpa": "/dɪˈstɪŋkt/",
+		"usIpa": "/dɪˈstɪŋkt/",
+		"ipaSourceIds": [
+			"K.distinct"
+		],
+		"senses": [
+			{
+				"pos": "adj.",
+				"text": "不同的，有区别的。A is distinct from B 强调 A 和 B 在性质或身份上可以区分。",
+				"id": "distinct.g1",
+				"sourceIds": [
+					"B",
+					"E.distinct.02074467-s",
+					"K.distinct.en-distinct-en-adj-op-1PwBV"
+				]
+			},
+			{
+				"pos": "adj.",
+				"text": "各自独立的。说一个过程有几个 distinct stages，是说各阶段可以分开来看。",
+				"id": "distinct.g2",
+				"sourceIds": [
+					"B",
+					"E.distinct.02118058-s"
+				]
+			},
+			{
+				"pos": "adj.",
+				"text": "清楚可辨的，指声音、轮廓等容易听清或看清。",
+				"id": "distinct.g3",
+				"sourceIds": [
+					"B",
+					"E.distinct.00782933-a"
+				]
+			}
+		],
+		"forms": [
+			{
+				"word": "more distinct",
+				"relations": [
+					"comparative"
+				],
+				"sourceIds": [
+					"K.distinct"
+				]
+			},
+			{
+				"word": "most distinct",
+				"relations": [
+					"superlative"
+				],
+				"sourceIds": [
+					"K.distinct"
+				]
+			}
+		],
+		"examples": [
+			{
+				"en": "Count the distinct values in the list.",
+				"zh": "统计列表中不同取值的个数。",
+				"sourceIds": [
+					"B"
+				]
+			},
+			{
+				"en": "I heard two distinct knocks.",
+				"zh": "我听到两声明显的敲门声。",
+				"sourceIds": [
+					"B"
+				]
+			}
+		],
+		"formsNote": {
+			"text": "表示「更清晰」时可比较，判断两个数相不相等时不分程度。",
+			"sourceIds": [
+				"B"
+			]
+		}
+	},
+	{
+		"id": "consecutive",
+		"word": "consecutive",
+		"ukIpa": "/kənˈsɛkjʊtɪv/",
+		"usIpa": "/kənˈsɛkjʊtɪv/",
+		"ipaSourceIds": [
+			"K.consecutive"
+		],
+		"senses": [
+			{
+				"pos": "adj.",
+				"text": "接连的，紧接着发生的。修饰日期、场次等时，强调按所说的顺序一个紧跟一个，中间没有跳过任何一天或一场。",
+				"id": "consecutive.g1",
+				"sourceIds": [
+					"B",
+					"E.consecutive.00128433-s",
+					"E.consecutive.00599155-s",
+					"E.consecutive.01671982-s"
+				]
+			}
+		],
+		"examples": [
+			{
+				"en": "Find two consecutive elements with the same value.",
+				"zh": "找出两个值相等的相邻元素。",
+				"sourceIds": [
+					"B"
+				]
+			},
+			{
+				"en": "It rained for five consecutive days.",
+				"zh": "雨一连下了五天。",
+				"sourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "relax",
+		"word": "relax",
+		"senses": [
+			{
+				"pos": "v.",
+				"text": "休息、放松，让身体或精神不再紧张。",
+				"id": "relax.g1",
+				"sourceIds": [
+					"B",
+					"E.relax.00026378-v"
+				]
+			},
+			{
+				"pos": "v.",
+				"text": "使绷紧的东西松弛下来，例如放松肌肉或松开握紧的手。",
+				"id": "relax.g2",
+				"sourceIds": [
+					"B",
+					"E.relax.00420638-v"
+				]
+			},
+			{
+				"pos": "v.",
+				"text": "放宽条件或规定，使原先的要求不那么严格。relax a constraint 是放宽约束，不一定与图论有关。",
+				"id": "relax.g3",
+				"sourceIds": [
+					"B",
+					"E.relax.02607993-v"
+				]
+			}
+		],
+		"forms": [
+			{
+				"word": "relaxes",
+				"relations": [
+					"thirdPerson"
+				],
+				"sourceIds": [
+					"K.relax"
+				]
+			},
+			{
+				"word": "relaxed",
+				"relations": [
+					"past",
+					"pastParticiple"
+				],
+				"sourceIds": [
+					"K.relax"
+				]
+			},
+			{
+				"word": "relaxing",
+				"relations": [
+					"presentParticiple"
+				],
+				"sourceIds": [
+					"K.relax"
+				]
+			}
+		],
+		"examples": [
+			{
+				"en": "Relax each outgoing edge of u.",
+				"zh": "对从 u 出发的每条边尝试松弛。",
+				"sourceIds": [
+					"B"
+				]
+			},
+			{
+				"en": "The school relaxed the rules on borrowing books.",
+				"zh": "学校放宽了借书规定。",
+				"sourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "umbrella",
+		"word": "umbrella",
+		"ukIpa": "/ʌmˈbɹɛl.ə/",
+		"usIpa": "/ʌmˈbɹɛl.ə/",
+		"ipaSourceIds": [
+			"K.umbrella"
+		],
+		"senses": [
+			{
+				"pos": "n.",
+				"text": "伞，撑开后用来挡雨或遮阳，通常有一根可握住的伞柄。",
+				"id": "umbrella.g1",
+				"sourceIds": [
+					"B",
+					"E.umbrella.04514450-n"
+				]
+			},
+			{
+				"pos": "n.",
+				"text": "把多个相关组织或活动联系在一起的共同框架。under the umbrella of ... 常表示在某一组织统筹之下。",
+				"id": "umbrella.g2",
+				"sourceIds": [
+					"B",
+					"E.umbrella.00383879-n"
+				]
+			},
+			{
+				"pos": "adj.",
+				"text": "统括性的，总括的。放在名词前，如 umbrella term 指能涵盖几个相关概念的总称。",
+				"id": "umbrella.g3",
+				"sourceIds": [
+					"B",
+					"E.umbrella.00531080-s"
+				]
+			}
+		],
+		"forms": [
+			{
+				"word": "umbrellas",
+				"relations": [
+					"plural"
+				],
+				"sourceIds": [
+					"K.umbrella"
+				]
+			}
+		],
+		"examples": [
+			{
+				"en": "We shared an umbrella on the way home.",
+				"zh": "回家路上，我们合撑了一把伞。",
+				"sourceIds": [
+					"B"
+				]
+			},
+			{
+				"en": "“Fruit” is an umbrella term that includes apples and pears.",
+				"zh": "「水果」是一个包括苹果和梨在内的总称。",
+				"sourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "vertex",
+		"word": "vertex",
+		"ukIpa": "/ˈvɜː.tɛks/",
+		"usIpa": "/ˈvɝˌtɛks/",
+		"ipaSourceIds": [
+			"E.vertex"
+		],
+		"senses": [
+			{
+				"pos": "n.",
+				"text": "几何中的顶点，如角的两边相交的点或多边形两条相邻边的交点，不一定在图形的最上方。",
+				"id": "vertex.g1",
+				"sourceIds": [
+					"B",
+					"E.vertex.05875905-n"
+				]
+			},
+			{
+				"pos": "n.",
+				"text": "顶端，某个物体或形状的最高点。",
+				"id": "vertex.g2",
+				"sourceIds": [
+					"B",
+					"E.vertex.08695539-n"
+				]
+			}
+		],
+		"forms": [
+			{
+				"word": "vertices",
+				"relations": [
+					"plural"
+				],
+				"sourceIds": [
+					"K.vertex",
+					"E.vertex"
+				]
+			},
+			{
+				"word": "vertexes",
+				"relations": [
+					"plural"
+				],
+				"sourceIds": [
+					"K.vertex"
+				]
+			}
+		],
+		"examples": [
+			{
+				"en": "Two of the six vertices are isolated.",
+				"zh": "六个顶点中有两个是孤立点。",
+				"sourceIds": [
+					"B"
+				]
+			},
+			{
+				"en": "Mark each vertex of the triangle.",
+				"zh": "标出三角形的每个顶点。",
+				"sourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "index",
+		"word": "index",
+		"ukIpa": "/ˈɪndɛks/",
+		"usIpa": "/ˈɪndɛks/",
+		"ipaSourceIds": [
+			"K.index"
+		],
+		"senses": [
+			{
+				"pos": "n.",
+				"text": "索引，按词条列出相关内容所在位置的检索表，比如书末的主题索引。",
+				"id": "index.g1",
+				"sourceIds": [
+					"B",
+					"E.index.06503777-n"
+				]
+			},
+			{
+				"pos": "n.",
+				"text": "指数，用一组数值反映某种水平或变化趋势，例如价格指数。",
+				"id": "index.g2",
+				"sourceIds": [
+					"B",
+					"E.index.06652323-n"
+				]
+			},
+			{
+				"pos": "n.",
+				"text": "数学中的指数，写在底数右上方表示幂次的数，例如 2³ 中的 3。",
+				"id": "index.g3",
+				"sourceIds": [
+					"B",
+					"E.index.06825275-n"
+				]
+			},
+			{
+				"pos": "v.",
+				"text": "给书籍或资料编制索引，使人能按条目找到内容。",
+				"id": "index.g4",
+				"sourceIds": [
+					"B",
+					"E.index.02359108-v"
+				]
+			}
+		],
+		"forms": [
+			{
+				"word": "indices",
+				"relations": [
+					"plural"
+				],
+				"sourceIds": [
+					"K.index",
+					"E.index"
+				]
+			},
+			{
+				"word": "indexes",
+				"relations": [
+					"plural",
+					"thirdPerson"
+				],
+				"sourceIds": [
+					"K.index"
+				]
+			},
+			{
+				"word": "indexed",
+				"relations": [
+					"past",
+					"pastParticiple"
+				],
+				"sourceIds": [
+					"K.index"
+				]
+			},
+			{
+				"word": "indexing",
+				"relations": [
+					"presentParticiple"
+				],
+				"sourceIds": [
+					"K.index"
+				]
+			}
+		],
+		"examples": [
+			{
+				"en": "Print the indices, not the values.",
+				"zh": "输出下标，不要输出对应的值。",
+				"sourceIds": [
+					"B"
+				]
+			},
+			{
+				"en": "Look up the author's name in the index.",
+				"zh": "在索引里查一下作者的名字。",
+				"sourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "query",
+		"word": "query",
+		"ukIpa": "/ˈkwɪə.ɹi/",
+		"usIpa": "/ˈkwɪ.ɹi/",
+		"ipaSourceIds": [
+			"E.query"
+		],
+		"senses": [
+			{
+				"pos": "n.",
+				"text": "疑问、询问，指为了得到解释或信息而提出的问题。",
+				"id": "query.g1",
+				"sourceIds": [
+					"B",
+					"E.query.07208256-n"
+				]
+			},
+			{
+				"pos": "v.",
+				"text": "询问，向某人或某个系统索取信息。以数据库为宾语时，常译作「查询」。",
+				"id": "query.g2",
+				"sourceIds": [
+					"B",
+					"E.query.00786670-v",
+					"K.query.en-query-en-verb-QYOi85Iv"
+				]
+			},
+			{
+				"pos": "v.",
+				"text": "对某事提出疑问，表示不确定某种说法或做法是否正确。",
+				"id": "query.g3",
+				"sourceIds": [
+					"B",
+					"K.query.en-query-en-verb-YIVy14L3"
+				]
+			}
+		],
+		"forms": [
+			{
+				"word": "queries",
+				"relations": [
+					"plural",
+					"thirdPerson"
+				],
+				"sourceIds": [
+					"K.query",
+					"K.queries.en-queries-en-noun-FRL2pYtF",
+					"K.queries.en-queries-en-verb-x8jv~DYZ"
+				]
+			},
+			{
+				"word": "queried",
+				"relations": [
+					"past",
+					"pastParticiple"
+				],
+				"sourceIds": [
+					"K.query"
+				]
+			},
+			{
+				"word": "querying",
+				"relations": [
+					"presentParticiple"
+				],
+				"sourceIds": [
+					"K.query"
+				]
+			}
+		],
+		"examples": [
+			{
+				"en": "Answer the queries in the order given.",
+				"zh": "按给出的顺序回答这些询问。",
+				"sourceIds": [
+					"B"
+				]
+			},
+			{
+				"en": "The program queries the database once a day.",
+				"zh": "程序每天查询一次数据库。",
+				"sourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "matrix",
+		"word": "matrix",
+		"ukIpa": "/ˈmeɪ.tɹɪks/",
+		"usIpa": "/ˈmeɪ.tɹɪks/",
+		"ipaSourceIds": [
+			"K.matrix"
+		],
+		"senses": [
+			{
+				"pos": "n.",
+				"text": "矩阵，把数、符号等排成长方形的数学对象。指出一个元素的位置时，要同时给出它所在的行和列。",
+				"id": "matrix.g1",
+				"sourceIds": [
+					"B",
+					"E.matrix.08284561-n"
+				]
+			},
+			{
+				"pos": "n.",
+				"text": "基质，包围、支撑细胞等结构的物质，常见于生物学语境。",
+				"id": "matrix.g2",
+				"sourceIds": [
+					"B",
+					"E.matrix.05589955-n"
+				]
+			},
+			{
+				"pos": "n.",
+				"text": "孕育某种事物的环境或基础，强调一种事物在其中逐渐形成。",
+				"id": "matrix.g3",
+				"sourceIds": [
+					"B",
+					"E.matrix.09371952-n"
+				]
+			}
+		],
+		"forms": [
+			{
+				"word": "matrices",
+				"relations": [
+					"plural"
+				],
+				"sourceIds": [
+					"K.matrix",
+					"E.matrix"
+				]
+			},
+			{
+				"word": "matrixes",
+				"relations": [
+					"plural"
+				],
+				"sourceIds": [
+					"K.matrix"
+				]
+			}
+		],
+		"examples": [
+			{
+				"en": "The two matrices have the same number of rows.",
+				"zh": "这两个矩阵的行数相同。",
+				"sourceIds": [
+					"B"
+				]
+			},
+			{
+				"en": "The cells are surrounded by a soft matrix.",
+				"zh": "这些细胞被柔软的基质包围着。",
+				"sourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "chosen",
+		"word": "chosen",
+		"ukIpa": "/ˈt͡ʃəʊ.zən/",
+		"usIpa": "/ˈt͡ʃoʊ.zən/",
+		"ipaSourceIds": [
+			"K.chosen"
+		],
+		"senses": [
+			{
+				"pos": "adj.",
+				"text": "选定的，从若干可能的对象中挑出来的。the chosen number 指已经选中的那个数，重点在选择的结果。",
+				"id": "chosen.g1",
+				"sourceIds": [
+					"B",
+					"K.chosen.en-chosen-en-adj-tCSIGeRf"
+				]
+			},
+			{
+				"pos": "adj.",
+				"text": "经选举产生的，当选的，指经过投票等方式选出来的人。",
+				"id": "chosen.g2",
+				"sourceIds": [
+					"B",
+					"K.chosen.en-chosen-en-adj-7RHLF8xC"
+				]
+			},
+			{
+				"pos": "n.",
+				"text": "被选中的人；the chosen 也可以合指经特别挑选的一群人。",
+				"id": "chosen.g3",
+				"sourceIds": [
+					"B",
+					"E.chosen.09940492-n",
+					"E.chosen.08403584-n"
+				]
+			}
+		],
+		"examples": [
+			{
+				"en": "Mark the chosen cells in blue.",
+				"zh": "把选中的格子标成蓝色。",
+				"sourceIds": [
+					"B"
+				]
+			},
+			{
+				"en": "Only the chosen few knew the plan.",
+				"zh": "只有少数获选的人知道这个计划。",
+				"sourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "choose",
+		"word": "choose",
+		"ukIpa": "/t͡ʃuːz/",
+		"usIpa": "/t͡ʃuz/",
+		"ipaSourceIds": [
+			"K.choose"
+		],
+		"senses": [
+			{
+				"pos": "v.",
+				"text": "选择，从若干人或事物中挑出想要的对象。choose A over B 表示在两者中更愿意选 A。",
+				"id": "choose.g1",
+				"sourceIds": [
+					"B",
+					"E.choose.00676526-v",
+					"E.choose.00681308-v"
+				]
+			},
+			{
+				"pos": "v.",
+				"text": "决定做某事。choose to do ... 强调出于自己的选择，而不是被迫做。",
+				"id": "choose.g2",
+				"sourceIds": [
+					"B",
+					"E.choose.00681856-v"
+				]
+			}
+		],
+		"forms": [
+			{
+				"word": "chooses",
+				"relations": [
+					"thirdPerson"
+				],
+				"sourceIds": [
+					"K.choose"
+				]
+			},
+			{
+				"word": "chose",
+				"relations": [
+					"past"
+				],
+				"sourceIds": [
+					"K.choose"
+				]
+			},
+			{
+				"word": "chosen",
+				"relations": [
+					"pastParticiple"
+				],
+				"sourceIds": [
+					"K.choose",
+					"E.choose",
+					"K.chosen.en-chosen-en-verb-6vb6oFsy"
+				]
+			},
+			{
+				"word": "choosing",
+				"relations": [
+					"presentParticiple"
+				],
+				"sourceIds": [
+					"K.choose"
+				]
+			}
+		],
+		"examples": [
+			{
+				"en": "Two different indices have been chosen.",
+				"zh": "已经选出了两个不同的下标。",
+				"sourceIds": [
+					"B"
+				]
+			},
+			{
+				"en": "We chose to walk home.",
+				"zh": "我们决定步行回家。",
+				"sourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "leaf",
+		"word": "leaf",
+		"ukIpa": "/liːf/",
+		"usIpa": "/lif/",
+		"ipaSourceIds": [
+			"K.leaf"
+		],
+		"senses": [
+			{
+				"pos": "n.",
+				"text": "叶子，植物上通常呈片状、从枝或茎上长出的部分。",
+				"id": "leaf.g1",
+				"sourceIds": [
+					"B",
+					"E.leaf.13173519-n"
+				]
+			},
+			{
+				"pos": "n.",
+				"text": "书里的一张纸，正反两面通常各是一页，因此一张 leaf 不一定只对应一页 page。",
+				"id": "leaf.g2",
+				"sourceIds": [
+					"B",
+					"E.leaf.06266806-n"
+				]
+			},
+			{
+				"pos": "v.",
+				"text": "翻阅。leaf through ... 表示一页页快速翻看，不一定细读。",
+				"id": "leaf.g3",
+				"sourceIds": [
+					"B",
+					"E.leaf.02094104-v",
+					"E.leaf.02157453-v"
+				]
+			}
+		],
+		"forms": [
+			{
+				"word": "leaves",
+				"relations": [
+					"plural"
+				],
+				"sourceIds": [
+					"K.leaf",
+					"E.leaf",
+					"E.leaves",
+					"K.leaves.en-leaves-en-noun-Gvup9yqN"
+				]
+			},
+			{
+				"word": "leafs",
+				"relations": [
+					"thirdPerson"
+				],
+				"sourceIds": [
+					"K.leaf"
+				]
+			},
+			{
+				"word": "leafed",
+				"relations": [
+					"past",
+					"pastParticiple"
+				],
+				"sourceIds": [
+					"K.leaf"
+				]
+			},
+			{
+				"word": "leafing",
+				"relations": [
+					"presentParticiple"
+				],
+				"sourceIds": [
+					"K.leaf"
+				]
+			}
+		],
+		"examples": [
+			{
+				"en": "Count the leaves in the rooted tree.",
+				"zh": "统计这棵有根树的叶子数。",
+				"sourceIds": [
+					"B"
+				]
+			},
+			{
+				"en": "She leafed through the book before buying it.",
+				"zh": "她买下这本书之前，先随手翻了翻。",
+				"sourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "leave",
+		"word": "leave",
+		"senses": [
+			{
+				"pos": "v.",
+				"text": "离开、出发，指人或交通工具从某处动身。leave for ... 后接目的地。",
+				"id": "leave.g1",
+				"sourceIds": [
+					"B",
+					"E.leave.02013448-v"
+				]
+			},
+			{
+				"pos": "v.",
+				"text": "使某人或某物保持某种状态，或产生某种结果。leave something unchanged 表示让某物保持原样。",
+				"id": "leave.g2",
+				"sourceIds": [
+					"B",
+					"E.leave.00136799-v",
+					"E.leave.02641740-v"
+				]
+			},
+			{
+				"pos": "v.",
+				"text": "把东西留下、忘在某处。leave my keys at home 指出门时把钥匙落在家里。",
+				"id": "leave.g3",
+				"sourceIds": [
+					"B",
+					"E.leave.00614532-v"
+				]
+			},
+			{
+				"pos": "n.",
+				"text": "获准离岗的一段时间，即休假。on leave 表示正在休假。leave 在这里可以作不可数名词，也有可数用法。",
+				"id": "leave.g4",
+				"sourceIds": [
+					"B",
+					"E.leave.15164090-n",
+					"K.leave.en-leave-en-noun-en:holiday"
+				]
+			},
+			{
+				"pos": "n.",
+				"text": "许可，准许（旧式或法律用语）。without leave 表示「未经许可」。",
+				"id": "leave.g5",
+				"sourceIds": [
+					"B",
+					"E.leave.06702859-n",
+					"K.leave.en-leave-en-noun-en:permission"
+				]
+			}
+		],
+		"forms": [
+			{
+				"word": "leaves",
+				"relations": [
+					"thirdPerson",
+					"plural"
+				],
+				"sourceIds": [
+					"K.leave",
+					"E.leave.15164090-n",
+					"K.leave.en-leave-en-noun-en:holiday",
+					"E.leaves",
+					"K.leaves.en-leaves-en-verb-j7Qp7m7S",
+					"K.leaves.en-leaves-en-noun-G74ZLXws",
+					"K.leaves.en-leaves-en-noun-PWGzuNjg"
+				],
+				"note": "名词复数限可数用法"
+			},
+			{
+				"word": "left",
+				"relations": [
+					"past",
+					"pastParticiple"
+				],
+				"sourceIds": [
+					"K.leave"
+				]
+			},
+			{
+				"word": "leaving",
+				"relations": [
+					"presentParticiple"
+				],
+				"sourceIds": [
+					"K.leave"
+				]
+			}
+		],
+		"examples": [
+			{
+				"en": "This operation leaves the first element unchanged.",
+				"zh": "这个操作使第一个元素保持不变。",
+				"sourceIds": [
+					"B"
+				]
+			},
+			{
+				"en": "The last train leaves at ten.",
+				"zh": "末班车十点发车。",
+				"sourceIds": [
+					"B"
+				]
+			}
+		]
+	}
+]

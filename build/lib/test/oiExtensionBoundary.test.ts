@@ -1558,6 +1558,178 @@ suite('OI extension boundary', () => {
 		assert.ok(ignored.includes('test/**') && ignored.includes('dist-test/**') && !ignored.includes('dist/**'));
 	});
 
+	test('Beacon Dictionary builds authorized data, not editorial inputs', () => {
+		const source = (file: string) => fs.readFileSync(path.join(extensionsRoot, 'becoder.beacon', file), 'utf8');
+		const ignored = source('.vscodeignore').split(/\r?\n/);
+		for (const pattern of ['dictionary-src/**', 'test/**', 'dist-test/**']) { assert.ok(ignored.includes(pattern), pattern); }
+		assert.ok(!ignored.includes('resources/dictionary/**'));
+		assert.match(source('build.mjs'), /compileDictionary\([\s\S]*notices\.push\(dictionaryNotice\)/);
+		const compiler = source('dictionary-src/compile.mjs');
+		assert.match(source('build.mjs'), /development: !process\.env\.RELEASE_VERSION/);
+		assert.match(compiler, /review\.decision === 'approved'/);
+		assert.match(compiler, /internal && development !== true/);
+		assert.match(compiler, /internal \|\| review\.distribution === 'approved'/);
+		assert.match(compiler, /BeCoder Dictionary: [\s\S]*Dictionary manifest SHA-256: .*manifest\.json[\s\S]*Dictionary source notices: \$\{JSON\.stringify\(/);
+		const auxiliary = fs.readFileSync(path.join(repositoryRoot, 'src/vs/workbench/contrib/becoder/electron-browser/beaconAuxiliaryWindow.ts'), 'utf8');
+		for (const host of [source('src/extension.ts'), auxiliary]) {
+			assert.match(host, /const dist = .*joinPath\([^\n]+, 'dist'\);/);
+			assert.deepStrictEqual(host.match(/localResourceRoots: [^\]]*\]/g), ['localResourceRoots: [dist]']);
+		}
+		const inventory = readJson<{ components: { id: string; thirdPartyNoticesPath: string; modificationStatus: string }[] }>(path.join(repositoryRoot, 'resources/oi-defaults/BUNDLED-COMPONENTS.json'));
+		const beacon = inventory.components.find(component => component.id === 'becoder.beacon')!;
+		assert.strictEqual(beacon.thirdPartyNoticesPath, 'extensions/becoder.beacon/dist/ThirdPartyNotices.txt');
+		assert.match(beacon.modificationStatus, /BeCoder Dictionary/);
+	});
+
+	test('Beacon Dictionary package verifier rejects undeclared, damaged or editorial payloads', { skip: process.platform !== 'win32' }, t => {
+		const verifier = path.join(repositoryRoot, 'build/azure-pipelines/win32/verify-becoder-package.ps1');
+		assert.ok(/^Assert-BeaconDictionary -PackagePath \$PackagePath$/m.test(fs.readFileSync(verifier, 'utf8')), 'Package verification must check the packaged Beacon dictionary.');
+		const parent = fs.realpathSync.native(os.tmpdir());
+		const root = fs.mkdtempSync(path.join(parent, 'beacon-package-'));
+		const identity = fs.lstatSync(root, { bigint: true });
+		t.after(() => {
+			assert.strictEqual(fs.realpathSync.native(root), root);
+			assert.strictEqual(fs.lstatSync(root, { bigint: true }).ino, identity.ino);
+			fs.rmSync(root, { recursive: true, force: true });
+		});
+		const sha = (data: string) => createHash('sha256').update(data).digest('hex');
+		const card = { word: 'demo', sources: [{ id: 'local', title: 'Fixture' }], senses: [{ id: 'demo.g1', pos: 'n.', text: '测试', sourceIds: ['local'] }] };
+		const files: Record<string, string> = Object.fromEntries(Array.from('abcdefghijklmnopqrstuvwxyz', letter => [`entries-${letter}.json`, '{}']));
+		files['entries-d.json'] = JSON.stringify({ demo: card });
+		files['index.json'] = JSON.stringify({ demo: [{ id: 'demo', relations: ['exact'] }] });
+		const source = { id: 'local', title: 'Fixture', version: '1', attribution: 'Test', license: 'Test only', licenseText: 'Mock license\n仅供测试', changes: 'None' };
+		const manifest = (data: Record<string, string>, headwordCount = 1, contestCount = 0, sources: unknown = [source]) => JSON.stringify({
+			formatVersion: 1, dataVersion: 'fixture', distribution: 'approved', noticesSha256: sha(JSON.stringify(sources)), headwordCount, contestCount,
+			files: Object.fromEntries(Object.entries(data).map(([file, text]) => [file, { size: Buffer.byteLength(text), sha256: sha(text) }]))
+		});
+		const notice = (json: string, sources: unknown = [source]) => `BeCoder Dictionary: ${JSON.parse(json).dataVersion}\r\nDictionary manifest SHA-256: ${sha(json)}\r\nDictionary source notices: ${JSON.stringify(sources)}`;
+		const fixture = (name: string, data?: Record<string, string>, json = data && manifest(data), notices = json ? notice(json) : 'Other notices') => {
+			const beacon = path.join(root, name, 'resources/app/extensions/becoder.beacon');
+			fs.mkdirSync(path.join(beacon, 'dist'), { recursive: true });
+			fs.writeFileSync(path.join(beacon, 'dist/ThirdPartyNotices.txt'), notices);
+			if (data) {
+				const dir = path.join(beacon, 'resources/dictionary');
+				fs.mkdirSync(dir, { recursive: true });
+				for (const [file, text] of Object.entries(data)) { fs.writeFileSync(path.join(dir, file), text); }
+				fs.writeFileSync(path.join(dir, 'manifest.json'), json!);
+			}
+			return beacon;
+		};
+		const json = manifest(files);
+		fixture('bad-empty');
+		const general = fixture('ok-general', files);
+		for (const name of ['package.json', 'package.nls.json', 'package.nls.zh-cn.json', 'tsconfig.json', 'l10n/bundle.l10n.zh-cn.json', 'dist/grammars/0adf123456789abc.json']) {
+			fs.mkdirSync(path.dirname(path.join(general, name)), { recursive: true });
+			fs.writeFileSync(path.join(general, name), '{}');
+		}
+		fixture('bad-missing-scope', files, json.replace('"distribution":"approved",', ''));
+		fixture('bad-unknown-scope', files, json.replace('approved', 'unverified'));
+		const shared = [{ ...source, licenseText: undefined, licenseFiles: ['mock.txt'] }];
+		const sharedManifest = { ...JSON.parse(manifest(files, 1, 0, shared)), licensesSha256: sha(JSON.stringify({ 'mock.txt': source.licenseText })) };
+		const sharedJson = JSON.stringify({ ...sharedManifest, distributionApprovedOn: '2026-01-01' });
+		const sharedNotice = notice(sharedJson, shared);
+		const block = `\nDictionary license: ${sha(source.licenseText)} mock.txt\n${source.licenseText}\nEnd dictionary license: mock.txt`;
+		fixture('ok-shared', files, sharedJson, sharedNotice + block);
+		const unapproved = JSON.stringify(sharedManifest);
+		fixture('bad-flipped-scope', files, unapproved, notice(unapproved, shared) + block);
+		const internal = JSON.stringify({ ...sharedManifest, distribution: 'development-only' });
+		fixture(process.env.RELEASE_VERSION ? 'bad-development' : 'ok-development', files, internal, notice(internal, shared) + block);
+		const pending = [{ ...shared[0], id: 'W.demo.ipa', license: 'CC BY-SA 4.0（逐页例外待复核）', version: 'oldid=1 · 2026-01-01',
+			url: 'https://en.wiktionary.org/w/index.php?title=demo&oldid=1#English', history: 'https://en.wiktionary.org/w/index.php?title=demo&action=history' }];
+		const { id, title, url } = pending[0];
+		const pendingCard = { ...card, sources: [{ id, title, url }], senses: [{ ...card.senses[0], sourceIds: [id] }] };
+		const pendingFiles = { ...files, 'entries-d.json': JSON.stringify({ demo: pendingCard }) };
+		const pendingJson = JSON.stringify({ ...JSON.parse(manifest(pendingFiles, 1, 0, pending)), distribution: 'development-only', licensesSha256: sharedManifest.licensesSha256 });
+		fixture('bad-pending', pendingFiles, pendingJson, notice(pendingJson, pending) + block);
+		fixture('bad-missing-license-texts', files, sharedJson, sharedNotice);
+		fixture('bad-damaged-license', files, sharedJson, sharedNotice + block.replace('Mock', 'Modified'));
+		fixture('bad-duplicate-license', files, sharedJson, sharedNotice + block + block);
+		const second = { id: 'contest', title: 'Contest', url: 'https://example.org/contest' };
+		const contest = ['demo.c1', 'demo.c2'].map(id => ({ id, text: '测试', sourceIds: [second.id] }));
+		const reviewed = { ...files, 'entries-d.json': JSON.stringify({ demo: { ...card, sources: [...card.sources, second], contest } }) };
+		const reviewedJson = manifest(reviewed, 1, 1, [source, { ...source, ...second }]);
+		const reviewedNotice = notice(reviewedJson, [source, { ...source, ...second }]).replaceAll('\r\n', '\n');
+		fixture('ok-reviewed', reviewed, reviewedJson, `Other notices\n${reviewedNotice}\nMock license`);
+		fixture('bad-absent-licenses', files, json, notice(json).split('\r\n').slice(0, 2).join('\r\n'));
+		fixture('bad-ipa', { ...files, 'entries-d.json': JSON.stringify({ demo: { ...card, ukIpa: 'test', ipaSourceIds: ['absent'] } }) });
+		fixture('bad-example', { ...files, 'entries-d.json': JSON.stringify({ demo: { ...card, examples: [{ en: 'demo', zh: '示例', sourceIds: ['absent'] }] } }) });
+		fixture('bad-form-missing-index', { ...files, 'entries-d.json': JSON.stringify({ demo: { ...card, forms: [{ word: 'demos', relations: ['plural'], sourceIds: ['local'] }] } }) });
+		fixture('bad-extra-mapping', { ...files, 'index.json': JSON.stringify({ ...JSON.parse(files['index.json']), demos: [{ id: 'demo', relations: ['plural'] }] }) });
+		fixture('bad-forms-note', { ...files, 'entries-d.json': JSON.stringify({ demo: { ...card, formsNote: { text: '限制', sourceIds: ['absent'] } } }) });
+		for (const [name, field] of Object.entries({ note: { note: '辨析', noteSourceIds: ['absent'] }, formula: { formula: { tex: 'x', text: 'x', sourceIds: ['absent'] } }, collocations: { collocations: ['demo'], collocationSourceIds: ['absent'] } })) {
+			const data = { ...files, 'entries-d.json': JSON.stringify({ demo: { ...card, contest: [{ id: 'demo.c1', text: '示例', sourceIds: ['local'], ...field }] } }) };
+			fixture(`bad-${name}`, data, manifest(data, 1, 1));
+		}
+		fixture('bad-orphan-notices', undefined, undefined, notice(json).split('\r\n')[2]);
+		fixture('bad-separated', files, json, notice(json).replace('Dictionary source', '\nDictionary source'));
+		fixture('bad-noncompact', files, json, notice(json).replace('[{', '[ {'));
+		// Recompute both digests to exercise source validation independently of integrity checks.
+		function invalidSources(name: string, sources: unknown, data = files, contestCount = 0) {
+			const updated = manifest(data, 1, contestCount, sources);
+			fixture(name, data, updated, notice(updated, sources));
+		}
+		fixture('bad-source-digest', files, json, notice(json, [{ ...source, changes: 'Altered' }]));
+		invalidSources('bad-not-array', source);
+		invalidSources('bad-empty-array', []);
+		invalidSources('bad-duplicate-source', [source, source]);
+		invalidSources('bad-extra-source', [source, { ...source, ...second }]);
+		invalidSources('bad-uncovered', [source], reviewed, 1);
+		invalidSources('bad-url', [source, { ...source, ...second, url: 'https://example.org/other' }], reviewed, 1);
+		invalidSources('bad-title', [{ ...source, title: 'Other' }]);
+		invalidSources('bad-review-metadata', [{ ...source, reviewer: 'test' }]);
+		invalidSources('bad-removed-license', [{ ...source, licenseText: undefined }]);
+		invalidSources('bad-pending', [{ ...source, license: '待复核' }]);
+		fixture('bad-sample', files, json.replace('fixture', 'D1.1-test'));
+		for (const field of Object.keys(source)) {
+			invalidSources(`bad-blank-${field}`, [{ ...source, [field]: '  ' }]);
+		}
+		fixture('bad-unapproved', files, json, 'Other notices');
+		fixture('bad-no-data', undefined, json);
+		fixture('bad-version', files, json, notice(json).replace('fixture', 'old'));
+		fixture('bad-hash', files, json, notice(json).replace(sha(json), '0'.repeat(64)));
+		fixture('bad-partial', files, json, 'BeCoder Dictionary: fixture');
+		fixture('bad-headwords', files, manifest(files, 2));
+		fixture('bad-contest', files, manifest(files, 1, 1));
+		fixture('bad-duplicate', files, json, notice(json) + '\n' + notice(json));
+		fixture('bad-size', files, json.replace('"size":2,', '"size":3,'));
+		fixture('bad-digest', files, json.replace(sha('{}'), '0'.repeat(64)));
+		fixture('bad-bytes', { ...files, 'entries-a.json': '[]' }, json);
+		fixture('bad-index', { ...files, 'index.json': JSON.stringify({ demo: [{ id: 'absent', relations: ['exact'] }] }) });
+		fixture('bad-source', { ...files, 'entries-d.json': JSON.stringify({ demo: { ...card, sources: [] } }) });
+		fs.unlinkSync(path.join(fixture('bad-missing', files), 'resources/dictionary/entries-z.json'));
+		for (const dir of ['test', 'dist-test', 'dictionary-src', 'review']) { fs.mkdirSync(path.join(fixture(`bad-${dir}`, files), dir)); }
+		fs.writeFileSync(path.join(fixture('bad-extra', files), 'resources/dictionary/review.json'), '{}');
+		fs.writeFileSync(path.join(fixture('bad-misplaced', files), 'dist/entries-a.json'), '{}');
+		fs.writeFileSync(path.join(fixture('bad-undeclared', files), 'dist/dictionary.json'), '{}');
+		const linked = fixture('bad-link');
+		fs.mkdirSync(path.join(linked, 'resources'));
+		fs.symlinkSync(path.join(linked, 'dist'), path.join(linked, 'resources/dictionary'), 'junction');
+
+		// Load just the production check. Never point the full package verifier at a fixture or a real stage.
+		const script = String.raw`
+$ErrorActionPreference = 'Stop'
+$tokens = $errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($env:BC_VERIFIER, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw ($errors | Out-String) }
+$fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Assert-BeaconDictionary' }, $true)
+. ([scriptblock]::Create($fn.Extent.Text))
+foreach ($case in Get-ChildItem -LiteralPath $env:BC_CASES -Directory) {
+	try { Assert-BeaconDictionary -PackagePath $case.FullName }
+	catch {
+		if ($case.Name -notlike 'bad-*' -or $_.Exception.Message -notlike 'Invalid Beacon dictionary*') { throw }
+		continue
+	}
+	if ($case.Name -like 'bad-*') { throw ('Unexpectedly accepted ' + $case.Name) }
+	Write-Output $case.Name
+}`;
+		const result = spawnSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
+			env: { ...process.env, BC_VERIFIER: verifier, BC_CASES: root }, encoding: 'utf8', timeout: 30_000, windowsHide: true
+		});
+		assert.ifError(result.error);
+		assert.strictEqual(result.status, 0, result.stdout + result.stderr.slice(-2000));
+		assert.deepStrictEqual(result.stdout.trim().split(/\r?\n/).sort(), [...(process.env.RELEASE_VERSION ? [] : ['ok-development']), 'ok-general', 'ok-reviewed', 'ok-shared']);
+	});
+
 	test('isolates the PDF webview, preserves read-only navigation and exposes only loaded text to Beacon', () => {
 		const source = (file: string) => fs.readFileSync(path.join(extensionsRoot, 'becoder.pdf', file), 'utf8');
 		const host = source('src/extension.ts');

@@ -172,6 +172,185 @@ foreach ($relativePath in @('conpty_console_list.node', 'conpty\conpty.dll', 'co
 	}
 }
 
+function Assert-BeaconDictionary {
+	param([string]$PackagePath)
+
+	# Use the generator's byte and JSON semantics, without running packaged code or reading source records.
+	@'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const beacon = path.join(process.argv[2], 'resources/app/extensions/becoder.beacon');
+assert.equal(path.relative(fs.realpathSync.native(beacon), beacon), '', 'Redirected Beacon extension');
+let bundled = false;
+function inspect(dir) {
+	for (const entry of fs.readdirSync(path.join(beacon, dir), { withFileTypes: true })) {
+		const name = path.posix.join(dir, entry.name);
+		assert(entry.isDirectory() || entry.isFile(), `Unexpected Beacon link: ${name}`);
+		if (name === 'resources/dictionary') {
+			assert(entry.isDirectory(), name);
+			bundled = true;
+			continue;
+		}
+		assert(!/^(dictionary(-src)?|dist-test|tests?|__tests__|fixtures?|samples?|reviews?|editorial|compile\.mjs|offline-dictionary-.*\.md)$|\.test\.[cm]?[jt]sx?$/i.test(entry.name), `Unexpected Beacon input: ${name}`);
+		// A renamed shard or source file must not slip into dist or another resource directory.
+		if (/\.json$/i.test(name)) {
+			assert(/^(?:package(?:\.nls(?:\.[\w-]+)?)?|tsconfig|l10n\/bundle\.l10n\.[\w-]+|dist\/grammars\/[a-f0-9]{16})\.json$/.test(name), `Unexpected Beacon data: ${name}`);
+		}
+		if (entry.isDirectory()) { inspect(name); }
+	}
+}
+inspect('');
+const lines = fs.readFileSync(path.join(beacon, 'dist/ThirdPartyNotices.txt'), 'utf8').split(/\r?\n/);
+const markers = lines.flatMap((line, i) => /^\s*(?:BeCoder Dictionary|Dictionary manifest SHA-256|Dictionary source notices)\s*:/i.test(line) ? [i] : []);
+assert(bundled && markers.length === 3 && markers[1] === markers[0] + 1 && markers[2] === markers[0] + 2, 'Dictionary payload and notices must occur together');
+
+const root = path.join(beacon, 'resources/dictionary');
+const shards = Array.from('abcdefghijklmnopqrstuvwxyz', letter => `entries-${letter}.json`);
+const files = ['index.json', ...shards];
+assert.deepEqual(fs.readdirSync(root).sort(), [...files, 'manifest.json'].sort(), 'Unexpected or missing dictionary files');
+function read(name, expected) {
+	const file = path.join(root, name);
+	const stat = fs.lstatSync(file);
+	assert(stat.isFile() && stat.nlink === 1 && stat.size <= (expected ? 32 * 1024 * 1024 : 16384), `Invalid file: ${name}`);
+	const bytes = fs.readFileSync(file);
+	if (expected) {
+		assert.equal(bytes.length, expected.size, `Wrong size: ${name}`);
+		assert.equal(sha(bytes), expected.sha256, `Wrong digest: ${name}`);
+	} else {
+		assert.equal(lines[markers[1]], `Dictionary manifest SHA-256: ${sha(bytes)}`, 'Wrong manifest digest');
+	}
+	const data = JSON.parse(bytes.toString('utf8'));
+	assert(data && typeof data === 'object' && !Array.isArray(data) && bytes.equals(Buffer.from(JSON.stringify(data))), `Invalid compact JSON: ${name}`);
+	return data;
+}
+const manifest = read('manifest.json');
+assert(manifest.formatVersion === 1 && typeof manifest.dataVersion === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(manifest.dataVersion) && manifest.dataVersion !== 'D1.1-test', 'Invalid dictionary version');
+assert.equal(lines[markers[0]], `BeCoder Dictionary: ${manifest.dataVersion}`, 'Wrong dictionary notice version');
+assert.deepEqual(Object.keys(manifest.files).sort(), [...files].sort(), 'Invalid dictionary file list');
+for (const name of files) { assert(manifest.files[name], `Missing metadata: ${name}`); }
+
+const text = value => typeof value === 'string' && value.trim().length > 0;
+const list = value => Array.isArray(value) && value.length > 0;
+const prefix = 'Dictionary source notices: ';
+const line = lines[markers[2]];
+const notices = JSON.parse(line.slice(prefix.length));
+assert(list(notices) && line === prefix + JSON.stringify(notices), 'Missing or noncompact dictionary source notices');
+const shared = manifest.licensesSha256 !== undefined;
+const internal = manifest.distribution === 'development-only';
+assert(manifest.distribution === 'approved' || (internal && shared && !process.env.RELEASE_VERSION), 'Dictionary not cleared for distribution');
+const approvedOn = manifest.distributionApprovedOn;
+if (shared && !internal) {
+	assert(typeof approvedOn === 'string' && /^\d{4}-\d\d-\d\d$/.test(approvedOn) && Number.isFinite(Date.parse(approvedOn)) && new Date(approvedOn).toISOString().startsWith(approvedOn), 'Missing or invalid distribution approval date');
+} else {
+	assert.equal(approvedOn, undefined, 'Unexpected distribution approval');
+}
+assert.equal(sha(JSON.stringify(notices)), manifest.noticesSha256, 'Damaged dictionary source notices');
+const fields = ['id', 'title', 'version', 'attribution', 'license', 'changes'];
+const pending = /\u5f85\u590d\u6838|\u5f85\u6838\u5b9e|\u5f85\u786e\u8ba4|\b(?:pending|unknown|tbd)\b/i;
+const licenses = Object.create(null);
+for (const [i, header] of lines.entries()) {
+	if (!header.startsWith('Dictionary license: ')) { continue; }
+	const [, hash, name] = /^Dictionary license: ([a-f0-9]{64}) ([\w./-]+)$/.exec(header) ?? [];
+	assert(shared && name && !Object.hasOwn(licenses, name), 'Invalid or duplicate dictionary license');
+	const end = lines.indexOf(`End dictionary license: ${name}`, i + 1);
+	assert(end > i + 1, `Missing license: ${name}`);
+	const body = lines.slice(i + 1, end).join('\n');
+	assert(text(body) && !pending.test(body) && sha(body) === hash, `Damaged license: ${name}`);
+	licenses[name] = body;
+}
+if (shared) {
+	assert.equal(sha(JSON.stringify(licenses)), manifest.licensesSha256, 'Incomplete dictionary licenses');
+}
+const declared = new Map();
+for (const source of notices) {
+	const allowed = shared ? ['url', 'history', 'licenseFiles'] : ['url', 'licenseText'];
+	assert(fields.every(key => text(source?.[key])) && Object.keys(source).every(key => fields.includes(key) || allowed.includes(key)), 'Invalid dictionary source notice');
+	const { id, title, url } = source;
+	assert(!declared.has(id) && !pending.test(source.license), `Duplicate or unlicensed source: ${id}`);
+	if (shared) {
+		assert(Array.isArray(source.licenseFiles) && source.licenseFiles.every(name => Object.hasOwn(licenses, name)), `Missing license reference: ${id}`);
+		assert(source.licenseFiles.length || /^(?:O|A)\./.test(id), `No license: ${id}`);
+		if (id.startsWith('W.')) {
+			const page = `https://en.wiktionary.org/w/index.php?title=${id.split('.')[1]}`;
+			const revision = /^oldid=(\d+) /.exec(source.version);
+			assert(revision && url === `${page}&oldid=${revision[1]}#English`, `Missing source revision: ${id}`);
+			assert.equal(source.history, `${page}&action=history`, `Missing author history: ${id}`);
+		}
+	} else {
+		assert(text(source.licenseText) && !pending.test(source.licenseText), `Missing license text: ${id}`);
+	}
+	if (url !== undefined) {
+		const parsed = new URL(url);
+		assert(text(url) && parsed.protocol === 'https:' && !parsed.username && !parsed.password, `Invalid source URL: ${id}`);
+	}
+	declared.set(id, url === undefined ? { id, title } : { id, title, url });
+}
+const used = new Set();
+const words = new Set();
+const mappings = new Map();
+const allowed = new Set(['plural', 'thirdPerson', 'past', 'pastParticiple', 'presentParticiple', 'comparative', 'superlative']);
+let contest = 0;
+for (const name of shards) {
+	for (const [id, card] of Object.entries(read(name, manifest.files[name]))) {
+		assert(/^[a-z]{1,128}$/.test(id) && name === `entries-${id[0]}.json` && card.word === id, `Invalid headword in ${name}`);
+		assert(list(card.sources), `Missing sources: ${id}`);
+		const sources = new Set();
+		for (const source of card.sources) {
+			assert.deepEqual(source, declared.get(source.id), `Unmatched dictionary source: ${id}`);
+			sources.add(source.id);
+			used.add(source.id);
+		}
+		assert(sources.size === card.sources.length && list(card.senses) && card.senses.every(s => text(s.pos)), `Invalid senses: ${id}`);
+		if (card.contest !== undefined) { assert(list(card.contest), `Invalid contest entry: ${id}`); contest++; }
+		const attributed = ids => list(ids) && ids.every(ref => sources.has(ref));
+		for (const sense of [...card.senses, ...card.contest ?? []]) {
+			assert(text(sense.text) && attributed(sense.sourceIds), `Unattributed sense: ${id}`);
+		}
+		for (const sense of card.contest ?? []) {
+			if (sense.note !== undefined) { assert(attributed(sense.noteSourceIds), `Unattributed note: ${id}`); }
+			if (sense.collocations !== undefined) { assert(attributed(sense.collocationSourceIds), `Unattributed collocations: ${id}`); }
+			if (sense.formula !== undefined) { assert(attributed(sense.formula.sourceIds), `Unattributed formula: ${id}`); }
+		}
+		if (card.formsNote !== undefined) { assert(attributed(card.formsNote.sourceIds), `Unattributed forms note: ${id}`); }
+		const hasIpa = card.ukIpa !== undefined || card.usIpa !== undefined;
+		assert(hasIpa ? attributed(card.ipaSourceIds) : card.ipaSourceIds === undefined, `Invalid IPA sources: ${id}`);
+		for (const items of [card.forms, card.examples]) {
+			assert(items === undefined || (list(items) && items.every(item => attributed(item.sourceIds))), `Unattributed form or example: ${id}`);
+		}
+		words.add(id);
+		mappings.set(`${id}:${id}`, new Set(['exact']));
+		for (const form of card.forms ?? []) {
+			assert(list(form.relations) && form.relations.every(kind => allowed.has(kind)), `Invalid form: ${id}`);
+			if (form.word === `more ${id}` || form.word === `most ${id}`) { continue; }
+			assert(/^[a-z]{1,128}$/.test(form.word), `Invalid spelling: ${id}`);
+			const key = `${form.word}:${id}`;
+			const kinds = mappings.get(key) ?? new Set();
+			for (const kind of form.relations) { kinds.add(kind); }
+			mappings.set(key, kinds);
+		}
+	}
+}
+assert.equal(used.size, declared.size, 'Unused dictionary source notice');
+assert(words.size && words.size === manifest.headwordCount && contest === manifest.contestCount, 'Wrong dictionary counts');
+const index = read('index.json', manifest.files['index.json']);
+for (const [key, choices] of Object.entries(index)) {
+	assert(/^[a-z]{1,128}$/.test(key) && list(choices), 'Invalid dictionary index key');
+	for (const { id, relations } of choices) {
+		const mapping = `${key}:${id}`;
+		assert(list(relations) && relations.length === new Set(relations).size, `Invalid dictionary reference: ${key}`);
+		assert.deepEqual(new Set(relations), mappings.get(mapping), `Inconsistent dictionary reference: ${key}`);
+		mappings.delete(mapping);
+	}
+}
+assert.equal(mappings.size, 0, 'Missing dictionary index entries');
+'@ | & node --input-type=commonjs - $PackagePath
+	if ($LASTEXITCODE -ne 0) { throw 'Invalid Beacon dictionary payload or notices.' }
+}
+Assert-BeaconDictionary -PackagePath $PackagePath
+
 $sevenZipVerifier = Join-Path $repositoryRoot 'build\lib\sevenZip.ts'
 $releasePayloadVerifier = Join-Path $PSScriptRoot 'verify-becoder-release-payload.ts'
 & node $releasePayloadVerifier $PackagePath

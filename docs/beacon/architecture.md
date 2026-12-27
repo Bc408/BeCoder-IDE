@@ -1,6 +1,6 @@
 # Beacon 总体架构
 
-更新：2026-12-25。本文定义模块职责和数据流；字段见[工具合同](tool-contract.md)，存储与执行边界见[底层设计](foundation-design.md)，实际交付见[实现状态](implementation-status.md)。
+更新：2026-12-27。本文定义模块职责和数据流；字段见[工具合同](tool-contract.md)，存储与执行边界见[底层设计](foundation-design.md)，实际交付见[实现状态](implementation-status.md)。
 
 ## 1. 产品与分工
 
@@ -32,9 +32,13 @@ Beacon跟随学生当前学习活动，取得必要代码、题意和真实结�
 
 [桌面工作台](../../src/vs/workbench/contrib/becoder/electron-browser/beaconAuxiliaryWindow.ts)管理激活动作、状态栏恢复和 Webview。每个主工作台只挂载一份[非模态悬浮面板](../../src/vs/workbench/contrib/becoder/electron-browser/beaconAuxiliaryPanel.ts)，在主窗口可用范围内移动、缩放和最大化。面板接入内置浏览器的遮挡管理，不创建独立系统窗口。最小化保持 Webview 挂载并暂停自动跟随，整窗关闭使实例失效并取消所有标签任务。
 
-来源模块负责材料身份：PDF 与 OJ 题面核对渲染版本，回答核对会话视图及回答版本，浏览器从原生菜单一次性领取选区，诊断由悬浮目标与 GCC 当前发布记录共同确认。异步返回时重新核对来源和焦点，不从网页脚本补取正文。
+来源模块负责材料身份：PDF 与 OJ 题面核对渲染版本，回答核对会话视图及回答版本，浏览器从原生菜单一次性领取选区，诊断由悬浮目标与 GCC 当前发布记录共同确认。异步返回时重新核对来源和窗口实例，不从网页脚本补取正文。工作台仅在活动标签的操作编号匹配焦点授权、用户未转移焦点时才激活输入框。
 
-[Beacon 控制器](../../extensions/becoder.beacon/src/auxiliaryController.ts)将普通询问交给主草稿，将其余操作交给[窗口内的临时运行时](../../extensions/becoder.beacon/src/auxiliaryRuntime.ts)。标签按实例、任务和请求代数隔离。使用模型前检查运行与采集保存状态；每窗口只有一个辅助模型请求名额，和主聊天、微软翻译分别管理。临时任务不绑定聊天历史，不使用聊天工具，不写活动记录。题面与回答共用[正文选区读取](../../extensions/becoder.shared/browser/content/selection.ts)，每个 KaTeX 公式只取一次语义内容。诊断的本地校验沿用原坐标，仅在模型请求中转换为编辑器行列号。短文本翻译复用服务选择与内容保护，不领取整题翻译票据、不发布题面缓存。词源和页面覆盖范围见[实现状态](implementation-status.md)。
+[Beacon 控制器](../../extensions/becoder.beacon/src/auxiliaryController.ts)将普通询问交给主草稿，将其余操作交给[窗口内的临时运行时](../../extensions/becoder.beacon/src/auxiliaryRuntime.ts)。标签按实例、任务和请求代数隔离。使用模型前检查运行与采集保存状态；每窗口只有一个辅助模型请求名额，和主聊天、微软翻译分别管理。临时任务不绑定聊天历史，不使用聊天工具，不写活动记录。题面与回答共用[正文选区读取](../../extensions/becoder.shared/browser/content/selection.ts)，每个 KaTeX 公式只取一次语义内容。诊断的本地校验沿用原坐标，仅在模型请求中转换为编辑器行列号。短文本翻译复用服务选择与内容保护，不领取整题翻译票据、不发布题面缓存。划词中的裸算式和连续不等式按整体保护；翻译完成前可编辑草稿，不发送译后追问。页面覆盖范围见[实现状态](implementation-status.md)。
+
+单个英文词由[离线读取器](../../extensions/becoder.beacon/src/offlineDictionary.ts)在扩展宿主内按需读取清单、词形索引和候选所在的字母分片。文件名固定，Webview 的本地资源根仍只有 `dist/`。未收录与资源不可用分别提示，只有用户点击才用原选词发起普通翻译。查词不等待密钥或请求名额。工作台校验动作形状；宿主按窗口、标签、候选列表版本与下标核对选择，只投影当前卡和候选名称、关系。连续切换时按选择序号确认，收到末次选择的回执后才可发送。追问在异步检查前固定本轮词卡，切换不改变旧轮次或重试。
+
+[编制器](../../extensions/becoder.beacon/dictionary-src/compile.mjs)从正式目录读取通用词条、竞赛义、来源、许可全文和[批次授权](../../extensions/becoder.beacon/dictionary-src/review.json)。先检查内容与许可摘要、引用和批次范围，再生成索引、分片和声明。开发构建也拒绝待核许可；分发需单独批准对应版本与两份摘要。测试数据不作回退。扩展构建不打包源记录，Windows 验包器核对生成清单、分片、来源及许可全文。普通开发构建可编制 `development-only` 批次；设置 `RELEASE_VERSION` 的正式发布流程拒绝此类批次。
 
 ## 3. 材料身份与生命周期
 

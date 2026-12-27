@@ -14,25 +14,31 @@ export interface AuxModels {
 }
 
 /** Deliberately a view projection: no credentials, source locations, history or tool envelopes. */
-export interface DictionaryView {
+export interface WordCard {
 	word: string;
 	ukIpa?: string;
 	usIpa?: string;
-	contest?: string;
-	collocations?: string[];
-	senses?: { pos: string; text: string }[];
-	forms?: string[];
-	examples?: { en: string; zh: string }[];
-	sources: { title: string; url: string }[];
-	contestFirst: boolean;
+	ipaSourceIds?: string[];
+	senses: { id: string; pos: string; text: string; sourceIds: string[] }[];
+	contest?: {
+		id: string; text: string; sourceIds: string[];
+		collocations?: string[]; collocationSourceIds?: string[];
+		note?: string; noteSourceIds?: string[];
+		formula?: { tex: string; text: string; sourceIds: string[] };
+	}[];
+	forms?: { word: string; relations: string[]; note?: string; sourceIds: string[] }[];
+	formsNote?: { text: string; sourceIds: string[] };
+	examples?: { en: string; zh: string; sourceIds: string[] }[];
+	sources: { id: string; title: string; url?: string }[];
 }
+export type DictionaryView = WordCard;
 export interface AuxTabView {
 	generation: number;
 	id: string;
 	title: string;
 	kind: 'diagnostic' | 'quote' | 'translation' | 'word';
 	source: string;
-	messages: { role: 'user' | 'assistant'; text: string }[];
+	messages: { role: 'user' | 'assistant'; text: string; headword?: string }[];
 	draft: string;
 	draftRevision: number;
 	unread: boolean;
@@ -43,6 +49,7 @@ export interface AuxTabView {
 	settings?: boolean;
 	plain?: boolean;
 	dictionary?: DictionaryView;
+	wordChoice?: { listRevision: number; selectionRevision: number; index: number; options: { word: string; relations: string[] }[] };
 }
 export interface AuxView {
 	type: 'auxiliaryView';

@@ -46,6 +46,10 @@ pnpm run gulp vscode-win32-x64-min
 
 不要用 `pnpm run compile` 代替类型检查。失败或超时的命令必须查明并记录，修复后重跑受影响检查；旧结果不能替代新源码的验证。生成目录（如 `out/`、`.build/`）由构建维护，不直接编辑或提交。
 
+### Beacon 离线词典
+
+维护词条、来源或声明时，参见[词典维护指南](beacon/offline-dictionary.md)。`compile-oi-extensions` 会编制词库并生成 Beacon 第三方声明，不需要在线下载词典。请勿手改 `resources/dictionary/` 或 `dist/ThirdPartyNotices.txt`。词典版本与产品版本分别维护。开发构建可包含仅获入库批准的数据，但同样拒绝待复核的来源；[正式发行](distribution.md)需要独立核实分发范围。
+
 ## 本地调试与打包
 
 Windows 开发入口为 `scripts/code.bat`。确需桌面验证时使用独立用户数据目录，避免影响日常实例；启动前确认所需编译输出已准备好。

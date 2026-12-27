@@ -947,17 +947,48 @@ suite('Beacon settings', () => {
 	});
 });
 
-test('word preferences preserve the existing translation service and never change provider state', async () => {
-	await fixture(async connections => {
-		const before = connections.settings;
-		await apply(connections, { type: 'setContestFirst', enabled: false });
-		assert.equal(connections.settings.contestFirst, false);
-		assert.equal(connections.settings.translationService, 'microsoft');
-		assert.deepEqual(connections.settings.providers, before.providers);
-		assert.equal(parseConfiguration(connections.settings).contestFirst, false);
-		await assert.rejects(apply(connections, { type: 'setDictionarySource' as SettingsCommand['type'], id: 'untrusted' }));
-	});
-});
+function watchSettingsWrites(t: TestContext, context: ReturnType<typeof mock.reset>) {
+	const update = t.mock.method(mock.values, 'set');
+	const store = t.mock.method(context.secrets, 'store');
+	const remove = t.mock.method(context.secrets, 'delete');
+	return () => assert.deepStrictEqual([update.mock.callCount(), store.mock.callCount(), remove.mock.callCount()], [0, 0, 0]);
+}
+
+for (const contestFirst of [true, false, 'false', null, undefined]) {
+	test(`ignores legacy word preference (${JSON.stringify(contestFirst) ?? 'absent'})`, async t => fixture(async (connections, context) => {
+		const clean = parseConfiguration(mock.values.get('modelConfiguration'));
+		clean.translationSelection = { provider: 'deepseek', model: 'deepseek-chat' };
+		clean.translationService = 'model';
+		clean.translationThinking = 'model-default';
+		const legacy = contestFirst === undefined ? clean : { ...clean, contestFirst };
+		mock.values.set('modelConfiguration', legacy);
+		const assertNoWrites = watchSettingsWrites(t, context);
+		assert.deepStrictEqual(parseConfiguration(legacy), parseConfiguration(clean));
+		await connections.refresh();
+		const settings = connections.settings;
+		assert.equal(settings.error, '');
+		assert.equal(Object.hasOwn(settings, 'contestFirst'), false);
+		assert.deepStrictEqual(settings.selection, clean.selection);
+		assert.deepStrictEqual(settings.translationSelection, clean.translationSelection);
+		assert.equal(settings.translationService, 'model');
+		assert.equal(settings.translationThinking, 'model-default');
+		assert.equal(connections.translationConnection().apiKey, 'mock-secret');
+		assertNoWrites();
+
+		await apply(connections, { type: 'setTranslationService', service: 'microsoft' });
+		assert.deepStrictEqual(mock.values.get('modelConfiguration'), { ...clean, translationService: 'microsoft' });
+	}));
+}
+
+test('rejects obsolete dictionary commands without writing or enabling the provider', async t => fixture(async (connections, context) => {
+	await apply(connections, { type: 'toggleProvider', enabled: false });
+	const before = connections.settings;
+	const assertNoWrites = watchSettingsWrites(t, context);
+	await assert.rejects(apply(connections, { type: 'setContestFirst' as SettingsCommand['type'], enabled: true }), /invalid-settings-command/);
+	await assert.rejects(apply(connections, { type: 'setDictionarySource' as SettingsCommand['type'], id: 'untrusted' }), /invalid-settings-command/);
+	assert.deepStrictEqual(connections.settings, before);
+	assertNoWrites();
+}));
 
 test('Microsoft selection is independent from unavailable model secrets, never an implicit model fallback', async () => {
 	await fixture(async (connections, context) => {

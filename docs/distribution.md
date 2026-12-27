@@ -6,7 +6,7 @@
 
 ## 源码版本与正式发行
 
-当前开发版本为 BeCoder `2.4.1`，基于 Code - OSS `1.150.0`，使用 Electron `43.10.1`。产品版本和运行时取自 [package.json](../package.json)，扩展 API 兼容号取自 [product.json](../product.json)。开发所需的 Node.js 和 pnpm 见[开发指南](development.md)，使用 Setup 无需另装这些工具。
+当前开发版本为 BeCoder `2.5.0`，基于 Code - OSS `1.150.0`，使用 Electron `43.10.1`。产品版本和运行时取自 [package.json](../package.json)，扩展 API 兼容号取自 [product.json](../product.json)。开发所需的 Node.js 和 pnpm 见[开发指南](development.md)，使用 Setup 无需另装这些工具。
 
 **版本号不是发布记录。** 推送开发分支、生成本地 Stage 或构建同版本 Setup 均不会发布正式版。已公开的安装包以 [GitHub Releases](https://github.com/Bc408/BeCoder-IDE/releases) 为准；各次构建和发布对应的提交见[维护记录](maintenance-history.md)。
 
@@ -16,6 +16,14 @@
 - **云端重建后发布**：另获干净 Windows 环境重建和验证授权后，手动运行 [Release BeCoder Setup](../.github/workflows/release.yml)，传入版本号（不含 `v`）和已验收的完整 `main` 提交 SHA。工作流从 `.github/releases/X.Y.Z.md` 读取发行说明，通过检查后才创建标签和 Release，并下载资产比对 SHA-256。
 
 [独立 Windows 构建测试](../.github/workflows/build-windows.yml)是单独的手动检查，不上传安装包、不创建标签或 Release。若要求先通过独立测试再发布，两步必须使用同一提交；提交变化后重新验证。两条发布路径都要核对远端标签、Release 和安装资产，具体授权规则见 [develop-becoder](../.agents/skills/develop-becoder/SKILL.md)。
+
+### 离线词典的分发限制
+
+当前 [Beacon 词典批次 D9.2-r3](../extensions/becoder.beacon/dictionary-src/review.json)为 `development-only`。**本地 Stage 可供开发验收，不能据此公开分发应用、安装包或独立词库。** 向公开仓库推送含词典数据的变更前，也需核实这些文件的公开范围。独立构建测试通过不代表获准发布。
+
+- 云端正式发布工作流设置 `RELEASE_VERSION`。[Beacon 构建入口](../extensions/becoder.beacon/build.mjs)会拒绝仅限开发的批次；[包验证器](../build/azure-pipelines/win32/verify-becoder-package.ps1)也会核对分发状态和批次批准日期。仅入库的批次不能写入分发批准日期；按批次分发时必须有[独立的批准记录](beacon/offline-dictionary.md)。不得通过清空变量、修改生成文件或只改批准字段绕过限制。
+- 本地构建不一定有该变量。走本地发布路径时，同样要在制作发布候选前核对[第三方条件](beacon/review/offline-dictionary-attribution.md)、对应版本与摘要的分发批准，确认没有待核实的来源。未满足时停止发布，不沿用开发产物。
+- 获准后，在同一提交上重新编制并按下文验证最终包和 Setup。核对 `resources/app/extensions/becoder.beacon/` 下的 `resources/dictionary/manifest.json` 与 `dist/ThirdPartyNotices.txt`，确保版本、来源、许可全文和实际载荷一致。根声明和安装器中的索引不能替代扩展声明。
 
 ## 安装模式与数据所有权
 

@@ -130,6 +130,23 @@ Pinned sources and modification records: extensions/becoder.beacon/UPSTREAM.md
 The extension build generates dist/ThirdPartyNotices.txt with bundled npm,
 grammar, font, and other dependency notices; component licenses remain separate.
 
+BeCoder Dictionary (development builds only; separate from the MIT code)
+BeCoder contributors: Chinese explanations, examples, usage notes and adaptations.
+CC BY-SA 4.0 covers these contributions, the selection and arrangement, and
+any database rights to the extent BeCoder can license them.
+https://creativecommons.org/licenses/by-sa/4.0/
+Open English Wordnet 2026, Open English Wordnet team (CC BY 4.0), with
+WordNet 3.1, Copyright 2011 by Princeton University (original terms retained).
+English Wiktionary contributors: selected senses, word forms and regional IPA;
+CC BY-SA 4.0 for covered contributions. Additional credit for the mathematical
+sense of constraint: English Wikipedia contributors, Constraint (mathematics).
+https://en.wikipedia.org/w/index.php?title=Constraint_(mathematics)&oldid=193740827
+https://en.wikipedia.org/w/index.php?title=Constraint_(mathematics)&action=history
+For the data version, source credits, revision and contributor history links,
+changes, full license texts and disclaimers, see the BeCoder Dictionary section
+in extensions/becoder.beacon/dist/ThirdPartyNotices.txt.
+This development batch is not approved for public distribution.
+
 ---------------------------------------------------------
 
 BeCoder NoteBook 0.1.0

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
+import offlineDictionary from '../dist-test/offlineDictionary.cjs';
 
 // The workbench owns panel geometry and focus grants. Exercise only the actual Webview bundle here.
 const root = path.resolve(import.meta.dirname, '..');
@@ -129,12 +130,7 @@ const translation = {
 	...quote, id: 't', kind: 'translation', title: '划词翻译', source: 'Each item can be chosen at most once.',
 	messages: [{ role: 'assistant', text: '每件物品最多只能选择一次。' }]
 };
-const dictionary = {
-	word: 'graph', ukIpa: '/ɡrɑːf/', usIpa: '/ɡræf/', contest: '图，由顶点和连接它们的边组成。', collocations: ['directed graph 有向图', 'weighted graph 带权图'],
-	senses: [{ pos: 'n.', text: '图表；曲线图' }, { pos: 'v.', text: '用图表表示' }], forms: ['graphs', 'graphed'],
-	examples: [{ en: 'Draw a graph.', zh: '画一张图表。' }], sources: [{ title: '竞赛术语', url: 'https://example.org/graph' }, { title: '词典', url: 'command:invalid' }], contestFirst: true
-};
-const word = { ...quote, id: 'w', kind: 'word', title: 'graph', source: '“graph”', dictionary };
+const word = { ...quote, id: 'w', kind: 'word', title: 'graph', source: '“graph”' };
 
 const models = {
 	type: 'auxiliaryModels', instance, revision: 1,
@@ -175,6 +171,37 @@ async function checkModelPicker() {
 	await trigger.click();
 	assert.ok(await menu.isHidden());
 	assert.deepEqual(await actions(), Array(2).fill({ type: 'settings', instance, tabId: 'q' }));
+	await page.close();
+}
+
+async function checkComposerFocus() {
+	const { page, show, input } = await fixture();
+	await show([quote], {}, models);
+	const border = () => page.locator('.aux-composer').evaluate(el => {
+		const read = () => {
+			// Reduced motion still gives transitions a nonzero duration.
+			el.getAnimations().forEach(animation => animation.finish());
+			const style = getComputedStyle(el);
+			return [style.borderColor, style.boxShadow];
+		};
+		const auxiliary = read();
+		// Compare the same focus state against the chat composer's shared CSS.
+		el.classList.remove('aux-composer');
+		const chat = read();
+		el.classList.add('aux-composer');
+		return { auxiliary, chat };
+	});
+	for (const foreground of ['#d9dde4', '#242424']) {
+		await page.evaluate(value => document.documentElement.style.setProperty('--vscode-foreground', value), foreground);
+		const idle = await border();
+		await input.click();
+		const focused = await border();
+		assert.deepEqual(focused.auxiliary, focused.chat, 'Follow-up focus matches chat, not the theme focus ring');
+		assert.deepEqual(idle.auxiliary, idle.chat);
+		assert.notDeepEqual(focused.auxiliary, idle.auxiliary);
+		await input.blur();
+		assert.deepEqual(await border(), idle);
+	}
 	await page.close();
 }
 
@@ -235,32 +262,269 @@ async function checkContent() {
 	await screenshot('translation');
 	await show(tabs, { activeId: 'q' });
 	await screenshot('quote');
-	await show([...tabs, word], { activeId: 'w' });
-	const full = await text();
-	for (const item of ['graph', '英', '/ɡrɑːf/', '美', '/ɡræf/', '有向图', 'n.', 'v.', 'graphed', 'Draw a graph.', '画一张图表。', '竞赛术语']) { assert.ok(full.includes(item), item); }
-	assert.ok(full.indexOf('顶点') < full.indexOf('图表'));
-	assert.ok(full.includes('https://example.org/graph'), 'Keep the source URL readable without a native link opener');
-	assert.doesNotMatch(full, /command:invalid/);
-	assert.equal(await read.getByRole('link').count(), 0);
-	assert.equal(await read.locator('audio, video, iframe').count(), 0);
-	await screenshot('word');
-	await show([{ ...word, dictionary: { ...dictionary, contestFirst: false } }]);
-	const reordered = await text();
-	assert.ok(reordered.includes('图表') && reordered.indexOf('顶点') > reordered.indexOf('图表'));
-	await show([{ ...word, dictionary: { word: 'graph', usIpa: '/ɡræf/', contestFirst: true, sources: [] }, notice: '通用词典暂不可用', plain: true, retry: true, settings: true }]);
-	assert.doesNotMatch(await text(), /英|顶点|图表|例句|来源|undefined/);
-	assert.match(await text(), /美.*ɡræf/s);
-	assert.match(await text(), /通用词典暂不可用/);
+	await show([{ ...word, busy: true, generation: 1 }]);
+	assert.ok((await text()).includes(word.source));
+	assert.equal(await read.getByRole('button').count(), 0, 'A lookup in progress is not a miss');
+	for (const notice of ['未找到可靠词条', '词典暂不可用']) {
+		await show([{ ...word, notice, plain: true, retry: true, settings: true }]);
+		assert.ok((await text()).includes(notice));
+		assert.equal(await read.locator('.aux-dictionary').count(), 0);
+		assert.equal(await read.getByRole('button', { name: '使用普通翻译' }).count(), 1);
+	}
+	const missing = { ...word, plain: true, retry: true, settings: true };
+	await show([missing], {}, { ...models, connection: { ...models.connection, loading: true } });
+	assert.ok(await read.getByRole('button', { name: '使用普通翻译' }).isDisabled());
+	await show([missing], {}, { ...models, revision: 2 });
 	assert.deepEqual(await actions(), [], 'No automatic fallback');
 	for (const [name, type] of [['使用普通翻译', 'translatePlain'], ['重试', 'retry'], ['设置', 'settings']]) {
 		await read.getByRole('button', { name }).click();
 		assert.deepEqual(await actions(), [{ type, instance, tabId: 'w' }]);
 	}
+	await show([{ ...word, kind: 'translation', retry: true }]);
+	await page.getByRole('textbox').fill('继续');
+	await page.getByRole('textbox').press('Enter');
+	assert.deepEqual((await actions()).map(action => action.type), ['draft'], 'Follow-ups require a translation');
 	await show([{ ...word, kind: 'translation', messages: [{ role: 'assistant', text: '图形' }] }]);
-	assert.match(await text(), /译文.*图形/s);
+	assert.match(await text(), /原文.*“graph”.*译文.*图形/s);
+	assert.equal(await read.getByRole('button', { name: '使用普通翻译' }).count(), 0);
+	await page.getByRole('textbox').press('Enter');
+	assert.deepEqual(await actions(), [
+		{ type: 'send', instance, tabId: 'w', text: '继续', draftRevision: 1 }
+	]);
 	await show([{ ...quote, source: '<img src="https://example.org/untrusted">', messages: [{ role: 'assistant', text: '[unsafe](command:invalid) ![image](https://example.org/image)' }] }]);
 	assert.equal(await read.locator('img, a[href^="command:"]').count(), 0);
 	assert.ok((await text()).includes('<img'));
+	await page.close();
+}
+
+// Only the active projection from the built-in dictionary crosses the Webview boundary.
+function projectWord(source, candidates, index, listRevision) {
+	const options = candidates.map(({ card, relations }) => ({ word: card.word, relations }));
+	return { ...word, source, title: source, dictionary: candidates[index].card, wordChoice: { index, listRevision, selectionRevision: 0, options } };
+}
+
+async function checkDictionarySamples(root) {
+	const { page, show, actions } = await fixture();
+	const card = page.locator('.aux-dictionary');
+	const queries = ['graph', 'edge', 'heap', 'permutation', 'constraint', 'algorithm', 'array', 'queue', 'path', 'Statement',
+		'distinct', 'consecutive', 'relax', 'umbrella', 'vertices', 'indices', 'queries', 'matrices', 'chosen', 'leaves'];
+	const lookupIndex = JSON.parse(fs.readFileSync(path.join(root, 'index.json'), 'utf8'));
+	const headwords = new Set(Object.keys(lookupIndex).filter(key => lookupIndex[key].some(entry => entry.id === key)));
+	const covered = new Set(queries.flatMap(raw => lookupIndex[raw.toLowerCase()].map(entry => entry.id)));
+	queries.push(...[...headwords].filter(key => !covered.has(key)));
+	const seen = new Set();
+	for (const [revision, raw] of queries.entries()) {
+		const result = await offlineDictionary.lookupWord(root, raw.toLowerCase(), new AbortController().signal);
+		assert.equal(result.kind, 'hit', raw);
+		const { candidates } = result;
+		const options = candidates.map(({ card }) => card.word);
+		if (headwords.has(raw)) { assert.equal(options[0], raw); }
+		if (raw === 'given') { assert.deepEqual(options, ['given', 'give']); }
+		if (raw === 'queries') { assert.deepEqual(options, ['query']); }
+		if (raw === 'increasing') { assert.deepEqual(options, ['increasing', 'increase']); }
+		if (raw === 'decreasing') { assert.deepEqual(options, ['decreasing', 'decrease']); }
+		if (raw === 'chosen') { assert.deepEqual(options, ['chosen', 'choose']); }
+		if (raw === 'leaves') { assert.deepEqual(options, ['leaf', 'leave']); }
+		for (const [index, { card: entry }] of candidates.entries()) {
+			seen.add(entry.word);
+			await show([projectWord(raw, candidates, index, revision + 1)]);
+			assert.equal(await card.locator('h2').innerText(), entry.word);
+			const text = await card.textContent();
+			if (raw !== entry.word) { assert.equal(await card.locator('.aux-word-raw').innerText(), raw); }
+			if (raw === 'Statement') { assert.match(await card.locator('.aux-relation').innerText(), /精确匹配/); }
+			const group = card.getByRole('group', { name: '切换词头' });
+			assert.equal(await group.count(), Number(options.length > 1));
+			assert.deepEqual(await group.getByRole('button').allTextContents(), options.length > 1 ? options : []);
+			if (options.length > 1) { assert.equal(await group.getByRole('button', { pressed: true }).innerText(), entry.word); }
+			assert.equal(await card.locator('.aux-ipa').count(), Number(!!(entry.ukIpa || entry.usIpa)), entry.word);
+			assert.deepEqual(await card.locator('.aux-ipa [lang]').allTextContents(), [entry.ukIpa, entry.usIpa].filter(Boolean));
+			assert.deepEqual(await card.locator('h3').allTextContents(), [
+				entry.contest?.length && '算法竞赛释义', '通用释义', entry.forms?.length && '词形变化',
+				entry.examples?.length && '双语例句', '来源'
+			].filter(Boolean), entry.word);
+			assert.deepEqual(await card.locator('i').allTextContents(), [...new Set(entry.senses.map(sense => sense.pos))]);
+			for (const sense of entry.contest ?? []) {
+				for (const value of [sense.text, ...(sense.collocations ?? []), sense.note].filter(Boolean)) { assert.ok(text.includes(value), value); }
+			}
+			for (const { text: meaning } of entry.senses) { assert.ok(text.includes(meaning), meaning); }
+			for (const form of entry.forms ?? []) { assert.ok(text.includes(form.word), form.word); }
+			for (const { en, zh } of entry.examples ?? []) { assert.ok(text.includes(en) && text.includes(zh), en); }
+			assert.deepEqual(await card.locator('.aux-sources p').allTextContents(), entry.sources.map(({ title, url }, i) =>
+				`[${i + 1}] ${title}${url ? ' · ' + new URL(url).href : ''}`));
+			assert.equal(await card.locator('audio, video, iframe, a, img').count(), 0);
+			if (['graph', 'leaves', 'relax', 'given', 'formula', 'stack', 'interactive'].includes(raw)) {
+				const name = raw === 'graph' ? 'word' : entry.word;
+				await page.screenshot({ path: path.join(output, `auxiliary-${name}.png`) });
+			}
+			const refs = async selector => (await card.locator(selector + ' .aux-references').first().innerText()).slice(1, -1).split(', ').map(n => entry.sources[Number(n) - 1].id);
+			if (raw === 'heap') {
+				assert.deepEqual(await refs('.aux-contest p:first-child'), ['B', 'O.heap']);
+				assert.deepEqual(await refs('.aux-contest p:nth-child(2)'), ['B', 'W.heap.memory']);
+			}
+			if (raw === 'distinct') {
+				assert.doesNotMatch(await card.locator('.aux-contest').innerText(), /更清晰/);
+				assert.match(await card.locator('section').filter({ hasText: '词形变化' }).innerText(), /表示「更清晰」时可比较/);
+			}
+			if (raw === 'umbrella') { assert.equal(await card.getByRole('heading', { name: '算法竞赛释义' }).count(), 0); }
+			if (raw === 'queries') {
+				const relation = await card.locator('.aux-relation').innerText();
+				assert.match(relation, /复数/);
+				assert.match(relation, /第三人称单数/);
+			}
+			if (entry.formsNote) { assert.ok(text.includes(entry.formsNote.text), entry.word); }
+			if (raw === 'read') { assert.match(await card.locator('.aux-relation').innerText(), /精确匹配、过去式、过去分词/); }
+			if (raw === 'relax') {
+				assert.match(text, /把较小的值赋值给 d\[v\]/);
+				assert.deepEqual(await refs('.aux-formula'), ['O.shortest']);
+				assert.deepEqual(await refs('.aux-contest p:nth-child(3)'), ['B']);
+			}
+			const formulas = (entry.contest ?? []).map(sense => sense.formula).filter(Boolean);
+			assert.deepEqual(await card.locator('.katex annotation').allTextContents(), formulas.map(f => f.tex));
+			assert.deepEqual(await card.locator('[role="math"]').evaluateAll(nodes => nodes.map(n => n.getAttribute('aria-label'))), formulas.map(f => f.text));
+		}
+		if (raw === 'leaves') { await checkWordConversation(candidates); }
+	}
+	assert.deepEqual(seen, headwords);
+	assert.deepEqual(await actions(), [], 'Rendering any lookup or changing a projection never sends an action');
+	await page.close();
+}
+
+async function checkDictionaryEdges() {
+	const { page, show, actions, input } = await fixture('en', 318, 350);
+	await page.evaluate(() => {
+		document.body.className = 'vscode-light';
+		for (const [name, value] of Object.entries({ foreground: '#202020', descriptionForeground: '#545454', 'sideBar-background': '#f5f5f5', 'editor-background': '#fff', 'textLink-foreground': '#1460a8' })) {
+			document.documentElement.style.setProperty(`--vscode-${name}`, value);
+		}
+	});
+	const literal = '1. <img src="https://example.org/untrusted">\n2. [click](command:invalid)';
+	const url = `https://example.org/${'long'.repeat(90)}`;
+	const entry = {
+		word: 'small', usIpa: '/test/', ipaSourceIds: ['a'],
+		contest: [{ id: 'c', text: literal, formula: { tex: '\\broken{', text: 'readable fallback', sourceIds: ['b'] }, sourceIds: ['b'] }],
+		senses: [{ id: 'g', pos: 'adj.', text: '<script>throw 1</script>', sourceIds: ['a', 'b'] }],
+		forms: [{ word: 'smallest', relations: ['superlative'], sourceIds: ['a'] }],
+		sources: [{ id: 'a', title: 'Plain text', url }, { id: 'b', title: 'No link', url: 'command:unsafe' }, { id: 'c', title: 'Offline only' }]
+	};
+	const tab = projectWord('“Smaller”', [{ card: entry, relations: ['comparative'] }], 0, 81);
+	await show([tab]);
+	const read = page.getByRole('article');
+	const text = await read.innerText();
+	assert.ok(text.includes(literal) && text.includes('<script>throw 1</script>'));
+	assert.match(text, /“Smaller”.*comparative/is);
+	assert.match(text, /smallest.*superlative/is);
+	assert.match(text, /US.*\/test\//s);
+	assert.ok(text.includes(url) && text.includes('Offline only'));
+	assert.match(text, /readable fallback/);
+	assert.doesNotMatch(text, /UK|Examples|command:unsafe|broken|undefined/);
+	assert.deepEqual(await read.locator('.aux-references').allTextContents(), ['[1]', '[2]', '[2]', '[1, 2]', '[1]']);
+	assert.equal(await read.locator('a, audio, video, iframe, img, script, ol, .markdown, button').count(), 0);
+	assert.ok(await read.evaluate(el => el.scrollHeight > el.clientHeight && el.scrollWidth <= el.clientWidth));
+	const footer = await input.boundingBox();
+	await read.evaluate(el => { el.scrollTop = el.scrollHeight; });
+	assert.deepEqual(await input.boundingBox(), footer);
+	await show([{ ...tab, dictionary: { ...entry, usIpa: undefined, ukIpa: '/only/', contest: [], examples: [], forms: [] } }]);
+	assert.deepEqual(await read.locator('h3').allTextContents(), ['General meanings', 'Sources']);
+	assert.match(await read.innerText(), /UK.*\/only\//s);
+	assert.doesNotMatch(await read.innerText(), /US|fallback/);
+	assert.deepEqual(await actions(), []);
+	await page.close();
+}
+
+async function checkWordConversation(candidates) {
+	const { page, show, input, actions, focusCalls } = await fixture('en', 354, 400);
+	const leaf = projectWord('leaves', candidates, 0, 37);
+	const leave = projectWord('leaves', candidates, 1, 37);
+	const card = page.locator('.aux-dictionary');
+	const group = card.getByRole('group', { name: 'Choose headword' });
+	const first = group.getByRole('button', { name: 'leaf', exact: true });
+	const second = group.getByRole('button', { name: 'leave', exact: true });
+	const send = page.getByRole('button', { name: 'Send', exact: true });
+	const select = index => ({ type: 'selectWord', instance, tabId: 'w', listRevision: 37, index });
+	await show([leaf, quote], {}, models);
+	assert.match(await card.innerText(), /leaves.*plural/is);
+	assert.equal(await group.getByRole('button').count(), 2);
+	assert.ok(await group.evaluate(el => el.getAnimations({ subtree: true }).length === 0), 'Respect reduced motion');
+	await input.fill('Why?');
+	await input.press('Enter');
+	const [draft, before, ...extra] = await actions();
+	assert.deepEqual(extra, []);
+	assert.deepEqual(draft, { type: 'draft', instance, tabId: 'w', text: 'Why?', draftRevision: 1 });
+	assert.deepEqual(before, { ...draft, type: 'send', wordIndex: 0, listRevision: 37 });
+	await input.dispatchEvent('compositionstart');
+	await input.fill('保留');
+	const next = { ...draft, text: '保留', draftRevision: 2 };
+	await second.click(); await first.click(); await second.click();
+	assert.deepEqual(await actions(), [next, select(1), select(0), select(1)]);
+	assert.ok(await input.evaluate(el => document.activeElement === el));
+	await show([{ ...leaf, draft: draft.text, draftRevision: 1 }, quote]);
+	assert.ok(await send.isDisabled(), 'A draft echo is not a headword acknowledgement');
+	assert.equal(await first.getAttribute('aria-pressed'), 'true');
+	const acknowledged = (tab, selectionRevision) => ({ ...tab, wordChoice: { ...tab.wordChoice, selectionRevision } });
+	await show([acknowledged(leave, 1), quote]);
+	assert.ok(await send.isDisabled(), 'An earlier choice of the same word is not the latest acknowledgement');
+	await show([acknowledged(leaf, 2), quote]);
+	assert.ok(await send.isDisabled());
+	await show([acknowledged(leave, 3), quote]);
+	assert.equal(await second.getAttribute('aria-pressed'), 'true');
+	assert.match(await card.innerText(), /leaves.*third.person singular.*plural.*名词复数限可数用法/is);
+	assert.equal(await input.inputValue(), next.text);
+	await input.dispatchEvent('keydown', { key: 'Enter', bubbles: true });
+	assert.deepEqual(await actions(), [], 'Composition survives a same-tab switch');
+	await input.dispatchEvent('compositionend');
+	const content = await card.textContent();
+	for (const value of [leaf.dictionary.ukIpa, leaf.dictionary.usIpa, leaf.dictionary.contest[0].text, leaf.dictionary.examples[0].en]) {
+		assert.ok(!content.includes(value), `Previous entry leaked: ${value}`);
+	}
+	const messages = [{ role: 'user', text: before.text, headword: 'leaf' }, { role: 'assistant', text: 'Old answer', headword: 'leaf' }];
+	const running = { ...acknowledged(leave, 3), generation: 2, busy: true, draftRevision: 1, messages };
+	await show([running, quote]);
+	assert.deepEqual(await page.locator('.aux-headword [lang="en"]').allTextContents(), ['leaf', 'leaf']);
+	assert.equal(await page.locator('.user-content').innerText(), before.text);
+	assert.equal(await page.locator('.markdown').innerText(), 'Old answer');
+	await first.press('Space');
+	await second.press('Enter');
+	assert.deepEqual(await actions(), [select(0), select(1)], 'Allow rapid reversal during a streaming response');
+	await show([{ ...running, ...acknowledged(leaf, 4), busy: true, messages }, quote]);
+	assert.ok(await second.evaluate(el => el === document.activeElement));
+	await show([{ ...acknowledged(leave, 5), messages, retry: true }, quote]);
+	assert.equal(await input.inputValue(), next.text);
+	await page.getByRole('button', { name: 'Retry', exact: true }).click();
+	assert.deepEqual(await actions(), [{ type: 'retry', instance, tabId: 'w' }]);
+	await send.click();
+	const sent = await actions();
+	assert.equal(sent.length, 1);
+	const [after] = sent;
+	assert.equal(after.tabId, before.tabId);
+	assert.deepEqual(after, { ...next, type: 'send', wordIndex: 1, listRevision: 37 });
+	await first.click();
+	assert.deepEqual(await actions(), [select(0)]);
+	await input.press('Enter');
+	assert.deepEqual(await actions(), [], 'Enter cannot send an unconfirmed word');
+	await show([leave, quote], { activeId: quote.id });
+	await input.fill('Other tab');
+	const focusCount = await focusCalls();
+	await show([{ ...acknowledged(leaf, 6), messages }, quote], { activeId: quote.id });
+	assert.equal(await input.inputValue(), 'Other tab');
+	assert.equal(await card.count(), 0);
+	assert.equal(await focusCalls(), focusCount);
+	await show([leaf, quote]);
+	assert.ok(await send.isEnabled());
+	assert.equal(await input.inputValue(), next.text);
+	await second.click();
+	await show([projectWord('leaves', candidates, 0, 38)]);
+	assert.ok(await send.isEnabled(), 'A replacement list retires the previous pending choice');
+	assert.deepEqual(await actions(), [{ type: 'draft', instance, tabId: quote.id, draftRevision: 1, text: 'Other tab' }, select(1)]);
+	await send.hover();
+	await page.mouse.down();
+	await show([projectWord('leaves', candidates, 1, 39)]);
+	await page.mouse.up();
+	assert.deepEqual(await actions(), [], 'A held send button must not dispatch against a replacement word');
+	await show([quote]);
+	await show([{ ...leaf, id: 'reopened' }]);
+	assert.equal(await input.inputValue(), '');
+	assert.equal(await page.locator('.aux-headword').count(), 0);
+	assert.deepEqual(await actions(), []);
 	await page.close();
 }
 
@@ -496,15 +760,18 @@ try {
 	await checkFocus();
 	await checkActivation();
 	await checkStream();
+	await checkComposerFocus();
 	await checkCompactPanel();
 	await checkModelPicker();
 	await checkContent();
+	await checkDictionaryEdges();
+	await checkDictionarySamples(path.join(root, 'resources/dictionary'));
 	await checkReading();
 	await checkTabs();
 	await checkStopGeneration();
 	await checkDrafts();
 	assert.deepEqual(errors, []);
-	console.log('Auxiliary Webview: instance routing, one-shot focus, IME, content, reading position, 30 tabs, window controls, generation-bound stop and draft acceptance passed.');
+	console.log('Auxiliary Webview: instance routing, one-shot focus, IME, content, built-in word cards and choices, reading position, 30 tabs, window controls, generation-bound stop and draft acceptance passed.');
 } finally {
 	await browser.close();
 }

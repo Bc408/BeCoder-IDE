@@ -51,7 +51,8 @@ Ollama 本地同步和测试无需密钥，代理服务可选填。回环地址�
 - **询问 Beacon** 把选区加入主聊天草稿，不直接发送。可用于代码、Notebook、PDF 文字和部分内置浏览器页面。浏览器目前只支持标题与地址相符、无子框架的英文 cppreference 部分算法与容器条目，不能用于一般网页或在线评测页面。
 - **引用追问** 只出现在已完成的回答正文。打开时不请求模型；发送时使用同一轮原问题、完整回答、引用文字和本标签的对话，不带原附件、工具记录或其他轮次。
 - **Beacon 报错分析** 位于可唯一确认的 BeCoder GCC 错误悬浮框。点击即尝试将当前文件整稿（含未保存修改）、错误和关联位置说明交给聊天模型。分析说明跟随 BeCoder 界面语言，使用编辑器行号，保留原始诊断和代码。不会打开关联文件、改写或运行代码。文件过大时拒绝发送，不改发局部代码。
-- **划词翻译** 用于 OJ Connect 独立题面正文、PDF 已加载文字、已完成的回答正文及上述受支持网页。中文译为英文，英文和其他语言译为简体中文。只处理选区，不切换题面语种，不写入整题缓存。单个英文单词目前显示“通用词典暂不可用”，点击“使用普通翻译”才发起翻译。暂无已接入的英汉词源或审校术语库；“优先显示算法竞赛释义”只保存排序偏好，不提供发音。
+- **划词翻译** 用于 OJ Connect 独立题面正文、PDF 已加载文字、已完成的回答正文及上述受支持网页。中文译为英文，英文和其他语言译为简体中文。只处理选区，不切换题面语种，不写入整题缓存。单个英文单词优先离线查词，不自动请求翻译或模型。开发构建内置 521 个词头，其中 518 个含竞赛释义。选中 `increasing` 时先显示形容词，也可以切换到动词 `increase`。未收录与词典不可用会分别提示；只有点击“使用普通翻译”才会按翻译设置发送原选词。普通翻译未完成时可以先写草稿，拿到译文后才能发送追问。
+- **离线词卡** 支持按已收录的词形切换词头。每个词头都有按词性分组的通用释义；有算法竞赛释义时固定排在前面。只展示有依据的地区音标，缺少音标时不留占位；词形、例句和来源按词条展示，不提供音频。切换保留草稿；追问和重试使用发送时的词卡。
 
 引用、分析和翻译共用工作台内的悬浮面板，每次新建一个标签。拖动顶栏空白处或标签可以移动面板，拖动边缘或四角可以调整大小。最大化只占用当前工作台，不会打开第二个系统窗口。
 
@@ -151,7 +152,9 @@ Open it from the upper-right editor button or **Beacon: Toggle Beacon Sidebar**;
 
 **Ask Beacon** adds a removable attachment to the main draft without sending it. **Ask about Quote** prepares a follow-up on a completed answer; only sending the question shares that turn and the selected text. **Analyze Error with Beacon** immediately requests analysis of the identified BeCoder GCC error and the full current file, including unsaved edits. It never reads related files or edits or runs code.
 
-**Translate Selection** handles OJ Connect statement text, loaded PDF text, completed answers and a limited set of English cppreference algorithm and container articles. Browser actions require a matching title and address and no subframes; general web pages are not supported yet. Chinese translates into English; other languages translate into Simplified Chinese. A single English word requires an explicit **Use regular translation** while dictionary data is unavailable. The competitive programming preference only stores a display order. No pronunciation audio is included.
+**Translate Selection** handles OJ Connect statement text, loaded PDF text, completed answers and a limited set of English cppreference algorithm and container articles. Browser actions require a matching title and address and no subframes; general web pages are not supported yet. Chinese translates into English; other languages translate into Simplified Chinese. For a single English word, Beacon checks for an offline entry without contacting a translation service or model. Development builds include 521 headwords, 518 with competitive programming meanings. Selecting `increasing` shows the adjective first, with the option to switch to the verb `increase`. Beacon distinguishes a missing entry from an unavailable dictionary. Only **Use regular translation** sends the original selection to the configured translation service.
+
+**Offline word cards** support switching between recorded headwords. Every entry has general meanings grouped by part of speech, preceded by competitive programming meanings when available. Cards show documented UK and US IPA, forms, examples and sources, without audio. Switching preserves the draft. Follow-ups and retries use the card selected when the question was sent.
 
 Translation, analysis and follow-ups open separate tabs in one temporary window per workbench. Restore it from the icon left of notifications. Its tabs are not saved or added to chat history. Only one auxiliary model request can run at once; additional requests are refused, not queued. Microsoft Translator runs independently.
 

@@ -26,8 +26,10 @@ export type BeaconAuxiliaryAction =
 	| { type: 'ready' | 'dispose'; instance: string }
 	| { type: typeof actions[number]; instance: string; tabId: string }
 	| { type: 'selectModel'; instance: string; tabId: string; index: number; modelRevision: number }
+	| { type: 'selectWord'; instance: string; tabId: string; index: number; listRevision: number }
 	| { type: 'stop'; instance: string; tabId: string; generation: number }
-	| { type: 'draft' | 'send'; instance: string; tabId: string; text: string; draftRevision: number };
+	| { type: 'draft' | 'send'; instance: string; tabId: string; text: string; draftRevision: number; wordIndex?: never; listRevision?: never }
+	| { type: 'send'; instance: string; tabId: string; text: string; draftRevision: number; wordIndex: number; listRevision: number };
 
 type WebviewMessage =
 	| { type: 'windowState'; instance: string; maximized: boolean }
@@ -51,7 +53,7 @@ class Binding extends Disposable {
 	readonly resources = this._register(new DisposableStore());
 	panel?: BeaconAuxiliaryPanel;
 	focusGrant = 0;
-	projected = false;
+	projectedIntent = 0;
 	webview?: IWebviewElement;
 	revision = -1;
 	modelsRevision = -1;
@@ -139,7 +141,12 @@ export class BeaconAuxiliaryWindow extends Disposable {
 			}
 			return 0;
 		}
-		if (type === 'current') { return intent === this.currentIntent ? this.currentIntent : 0; }
+		if (type === 'current') {
+			// A diagnostic can still be in workbench access checks when close revokes its ticket.
+			// Reject it before the extension chooses a runtime. Loss of focus alone keeps the ticket.
+			if (natural(intent) && intent > 0 && !this.issued.has(intent)) { throw new Error('beacon-auxiliary-intent'); }
+			return intent === this.currentIntent ? this.currentIntent : 0;
+		}
 		if (!identifier(instance)) { throw new Error('beacon-auxiliary-instance'); }
 		switch (type) {
 			case 'open':
@@ -170,13 +177,15 @@ export class BeaconAuxiliaryWindow extends Disposable {
 					ids.add(tab.id);
 				}
 				if (!ids.has(activeId)) { return; }
+				const { activeIntent } = input;
 				await binding.ready.p;
 				if (this.binding !== binding || revision <= binding.revision) { return; }
 				binding.revision = revision;
 				binding.tabs = ids;
 				// Window state and input focus belong to the workbench, not to a snapshot.
 				await this.post(binding, { type, instance, revision, activeId, tabs, ...(blocked === undefined ? {} : { blocked }) });
-				binding.projected = true;
+				// A delayed older tab (even its first projection) cannot spend a newer focus grant.
+				if (binding.revision === revision) { binding.projectedIntent = natural(activeIntent) ? activeIntent : 0; }
 				return this.focusIfGranted(binding);
 			}
 		}
@@ -279,12 +288,14 @@ export class BeaconAuxiliaryWindow extends Disposable {
 			return;
 		}
 		// Snapshots can advance while a keystroke or a click is in flight. Only the
-		// live instance and tab route the action; draftRevision belongs to Beacon.
+		// live instance and tab route the action; Beacon checks draft and word list revisions.
 		if (!identifier(tabId) || !binding.tabs.has(tabId)) { return; }
 		const editing = type === 'draft' || type === 'send';
 		for (const key of Object.keys(message)) {
 			if (key === 'type' || key === 'instance' || key === 'tabId' || key === 'revision') { continue; }
 			if (editing && (key === 'text' || key === 'draftRevision')) { continue; }
+			if (type === 'send' && (key === 'wordIndex' || key === 'listRevision')) { continue; }
+			if (type === 'selectWord' && (key === 'index' || key === 'listRevision')) { continue; }
 			if (type === 'selectModel' && (key === 'index' || key === 'modelRevision')) { continue; }
 			if (type === 'stop' && key === 'generation') { continue; }
 			return;
@@ -292,7 +303,17 @@ export class BeaconAuxiliaryWindow extends Disposable {
 		let event: BeaconAuxiliaryAction;
 		if (editing) {
 			if (typeof text !== 'string' || !natural(draftRevision)) { return; }
-			event = { type, instance, tabId, text, draftRevision };
+			if (type === 'send' && (Object.hasOwn(message, 'wordIndex') || Object.hasOwn(message, 'listRevision'))) {
+				const { wordIndex, listRevision } = message;
+				if (!natural(wordIndex) || !natural(listRevision)) { return; }
+				event = { type, instance, tabId, text, draftRevision, wordIndex, listRevision };
+			} else {
+				event = { type, instance, tabId, text, draftRevision };
+			}
+		} else if (type === 'selectWord') {
+			const { index, listRevision } = message;
+			if (!natural(index) || !natural(listRevision)) { return; }
+			event = { type, instance, tabId, index, listRevision };
 		} else if (type === 'selectModel') {
 			const { index, modelRevision } = message;
 			if (!natural(index) || !natural(modelRevision)) { return; }
@@ -312,7 +333,7 @@ export class BeaconAuxiliaryWindow extends Disposable {
 	}
 
 	private async focusIfGranted(binding: Binding): Promise<void> {
-		if (!binding.projected || !binding.focusGrant) { return; }
+		if (!binding.focusGrant || binding.projectedIntent !== binding.focusGrant) { return; }
 		const intent = binding.focusGrant;
 		binding.focusGrant = 0;
 		if (this.binding !== binding || this.currentIntent !== intent || binding.icon.value || !this.host.hasFocus()) { return; }

@@ -5,7 +5,12 @@
 
 import assert from 'node:assert/strict';
 import { suite, test, type TestContext } from 'node:test';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type * as vscode from 'vscode';
+import { AuxiliaryRuntime } from '../src/auxiliaryRuntime';
+import type { AuxTabView } from '../src/auxiliaryProtocol';
+import { lookupWord } from '../src/offlineDictionary';
 import { secretName } from '../src/connection';
 import { connectionError, Connections, settingsError } from '../src/connections';
 import { measureBeaconRequest } from '../src/contextBudget';
@@ -266,5 +271,55 @@ suite('Beacon auxiliary model', () => {
 		controller.abort('private');
 		await assert.rejects(iterator.next(), { name: 'AbortError' });
 		assert.equal(requests.length, 1);
+	});
+});
+
+test('offline word follow-ups reach the real adapter one chosen card per turn, without tools or source records', { timeout: 5000 }, async t => {
+	const { withSampleDictionary } = await import(pathToFileURL(path.join(__dirname, '../test/dictionary-fixture.mjs')).href);
+	await withSampleDictionary(async (root: string) => {
+		const { connections, body, requests } = await fixture(t);
+		let done = Promise.withResolvers<void>(), tab: AuxTabView, expected = 0;
+		const runtime = new AuxiliaryRuntime({
+			project: view => {
+				tab = view.tabs[0];
+				if (!tab.busy && (tab.notice || (tab.dictionary && tab.messages.length === expected))) { done.resolve(); }
+			},
+			close() {}, settings() {}, selectModel() {},
+			lookup: (word, signal) => lookupWord(root, word, signal),
+			readScope: async () => ({ runtimeBusy: false, collectionPending: false }),
+			model: () => connections.auxiliaryRequest(),
+			connection: () => assert.fail('unexpected translation'), translate: async () => assert.fail('unexpected translation')
+		});
+		t.after(() => runtime.dispose());
+		const tabId = runtime.open({ kind: 'word', raw: '“Leaves”', word: 'leaves' }, 1);
+		await done.promise;
+		assert.equal(requests.length, 0);
+		const { listRevision } = tab!.wordChoice!;
+		const act = (type: string, fields: object) => runtime.action({ type, tabId, instance: runtime.instance, ...fields });
+		for (const wordIndex of [0, 1]) {
+			act('selectWord', { index: wordIndex, listRevision });
+			const draft = { text: `question ${wordIndex} password="do-not-send"`, draftRevision: wordIndex + 1 };
+			act('draft', draft);
+			done = Promise.withResolvers<void>();
+			expected += 2;
+			const firstRevision = tab!.generation;
+			act('send', { ...draft, wordIndex, listRevision });
+			await done.promise;
+			assert.ok(tab!.generation > firstRevision);
+			assert.equal(tab!.notice, undefined);
+			assert.equal(requests.length, wordIndex + 1);
+			const wire = body(wordIndex);
+			assert.equal(wire.tools?.length ?? 0, 0);
+			assert.doesNotMatch(JSON.stringify(wire), /do-not-send|sourceIds|K\.leave|en-word\.net|listRevision|mock-secret|reviewer/);
+			const questions = wire.messages.filter((m: { role: string }) => m.role === 'user');
+			assert.equal(questions.length, wordIndex + 1);
+			assert.match(questions[0].content, /“Leaves”.*plural.*叶子节点/s);
+			assert.doesNotMatch(questions[0].content, /获准离岗/);
+			if (wordIndex) {
+				assert.match(questions[1].content, /thirdPerson.*获准离岗/s);
+				assert.doesNotMatch(questions[1].content, /叶子节点/);
+			}
+		}
+		assert.equal(mock.beaconConversations.size, 0);
 	});
 });

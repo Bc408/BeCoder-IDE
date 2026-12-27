@@ -109,7 +109,9 @@ Each code cell is an independent program; variables and declarations are not sha
 
 Click **Beacon** at the top right of the editor, configure a model service in its separate settings page and choose a chat model. Beacon requires an available model connection of your own. Local programming, sample testing and Notebook do not depend on an AI service.
 
-Select text in an OJ Connect statement, a PDF or a Beacon answer and choose **Translate Selection**. An answer also offers **Ask about Quote**. On a uniquely identified BeCoder GCC error, **Analyze Error with Beacon** sends the diagnostic and the full current editor contents to the chat model. These actions use a separate temporary window, not your main chat history.
+Select text in an OJ Connect statement, a loaded PDF page or a completed Beacon answer and choose **Translate Selection**. In development builds, a single English word opens the [offline dictionary](docs/beacon/offline-dictionary.md). Competitive programming meanings appear first when available, followed by general meanings grouped by part of speech. If the word is missing or the dictionary is unavailable, the selection is sent only if you choose regular translation.
+
+A completed answer also offers **Ask about Quote**. On a uniquely identified BeCoder GCC error, **Analyze Error with Beacon** sends the diagnostic and the full current editor contents to the chat model. Translation, follow-ups and error analysis share a floating panel inside the workbench, separate from your main chat history. Minimizing keeps tasks running. Closing the panel closes all tabs and cancels their requests.
 
 Ask about your current problem, visible source or notes. You can also add a selection to the draft, inspect it and then send. For example:
 

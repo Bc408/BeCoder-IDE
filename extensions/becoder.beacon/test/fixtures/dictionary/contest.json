@@ -1,0 +1,469 @@
+[
+	{
+		"id": "graph",
+		"contest": [
+			{
+				"id": "graph.c1",
+				"text": "图：用顶点表示对象，用边表示对象之间的关系。边有方向时，能从甲到乙不代表能从乙到甲。只给出顶点和边的列表，也可以描述一张图，不必画出图形。",
+				"collocations": [
+					"directed graph 有向图",
+					"undirected graph 无向图",
+					"weighted graph 带权图"
+				],
+				"sourceIds": [
+					"B",
+					"O.graph"
+				],
+				"collocationSourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "edge",
+		"contest": [
+			{
+				"id": "edge.c1",
+				"text": "边：图中表示两个端点之间关系的对象。有向边要分起点和终点；边权可以表示路程、费用等。两个端点之间是否允许多条边，要读题目对图的限定。",
+				"collocations": [
+					"add an edge 加一条边",
+					"edge weight 边权",
+					"outgoing edge 出边"
+				],
+				"sourceIds": [
+					"B",
+					"O.graph"
+				],
+				"collocationSourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "heap",
+		"contest": [
+			{
+				"id": "heap.c1",
+				"text": "堆：一种便于取出极值的数据结构。常见的二叉堆是一棵完全二叉树。小根堆中每个父节点的值都不大于其孩子的值，所以根最小；大根堆则相反。兄弟节点之间不要求有序。",
+				"collocations": [
+					"min-heap 小根堆",
+					"max-heap 大根堆",
+					"binary heap 二叉堆"
+				],
+				"note": "heap memory 指动态分配内存所用的堆区，不是这里维护极值的堆。",
+				"sourceIds": [
+					"B",
+					"O.heap"
+				],
+				"collocationSourceIds": [
+					"B"
+				],
+				"noteSourceIds": [
+					"B",
+					"K.heap.en-heap-en-noun-JIGJtNPf"
+				]
+			}
+		]
+	},
+	{
+		"id": "permutation",
+		"contest": [
+			{
+				"id": "permutation.c1",
+				"text": "排列：把给定元素按某种顺序排成一列。A、B、C 的全排列中，ABC 和 BAC 是两种不同的排列。重排数组时，每个值的出现次数不变，例如 [1, 1, 2] 可以排成 [1, 2, 1]。若题目指定数组是 1 到 n 的排列，则数组长度为 n，且 1 到 n 中的每个整数都恰好出现一次。",
+				"collocations": [
+					"a permutation of the array 原数组的一种重排"
+				],
+				"sourceIds": [
+					"B",
+					"O.count"
+				],
+				"collocationSourceIds": [
+					"B"
+				]
+			},
+			{
+				"id": "permutation.c2",
+				"text": "置换：把集合中的每个元素一一对应到这个集合本身。若约定第 i 项是 i 的去向，[2, 3, 1] 就表示 1 → 2、2 → 3、3 → 1。",
+				"collocations": [
+					"apply a permutation 施加一次置换"
+				],
+				"sourceIds": [
+					"B",
+					"O.perm"
+				],
+				"collocationSourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "constraint",
+		"contest": [
+			{
+				"id": "constraint.c1",
+				"text": "约束条件：题面 Constraints 一节常给出输入限制，如 1 ≤ n ≤ 1000。若题目保证元素两两不同，就可以直接利用这一点。若题目要你判断元素是否两两不同，就不能先假定它成立。若要求构造一个元素两两不同的数组，这个条件约束的是你的答案。",
+				"collocations": [
+					"input constraints 输入限制",
+					"satisfy a constraint 满足一项约束",
+					"time constraint 时间限制"
+				],
+				"sourceIds": [
+					"B",
+					"A.154C",
+					"K.constraint.en-constraint-en-noun-puByoYhc"
+				],
+				"collocationSourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "algorithm",
+		"contest": [
+			{
+				"id": "algorithm.c1",
+				"text": "算法：解决一类问题的明确步骤。读题时不仅要看这些步骤能否得出正确答案，还要看在最大输入规模下能否按时完成。同一种算法可以分别用 C++ 和 Python 实现。",
+				"collocations": [
+					"design an algorithm 设计算法",
+					"sorting algorithm 排序算法",
+					"time complexity of an algorithm 算法的时间复杂度"
+				],
+				"sourceIds": [
+					"B",
+					"O.time",
+					"E.algorithm.05855965-n"
+				],
+				"collocationSourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "array",
+		"contest": [
+			{
+				"id": "array.c1",
+				"text": "数组：按位置保存的一组元素，可以用下标访问。a[i] 是下标为 i 的元素，不是下标本身。题面可能从 1 编号，C++ 原生数组的第一个下标则是 0。",
+				"collocations": [
+					"array element 数组元素",
+					"array length 数组长度",
+					"two-dimensional array 二维数组"
+				],
+				"sourceIds": [
+					"B",
+					"O.array"
+				],
+				"collocationSourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "queue",
+		"contest": [
+			{
+				"id": "queue.c1",
+				"text": "队列：普通队列从队尾加入元素，从队首取出元素，先进入的先离开。按 7、2、5 的顺序入队，先出队的是 7，而不是最小的 2。优先队列按优先级取出，规则不同。",
+				"collocations": [
+					"front of the queue 队首",
+					"back of the queue 队尾",
+					"empty queue 空队列"
+				],
+				"sourceIds": [
+					"B",
+					"O.queue"
+				],
+				"collocationSourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "path",
+		"contest": [
+			{
+				"id": "path.c1",
+				"text": "路径：按顺序列出经过的顶点，每相邻两个顶点都有边相连。有向图中要遵守边的方向。simple path 通常不重复顶点；有的资料直接把 path 定义为简单路径。能否重复经过某个点，要先看题目约定。",
+				"collocations": [
+					"shortest path 最短路径",
+					"simple path 简单路径",
+					"path length 路径长度"
+				],
+				"sourceIds": [
+					"B",
+					"O.graph",
+					"O.shortest"
+				],
+				"collocationSourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "statement",
+		"contest": [
+			{
+				"id": "statement.c1",
+				"text": "题面、题目描述：problem statement 指描述问题的正文，说明已知什么、需要求什么。Problem Statement 也常用作这部分的标题。",
+				"collocations": [
+					"problem statement 题目描述"
+				],
+				"sourceIds": [
+					"B",
+					"A.154C"
+				],
+				"collocationSourceIds": [
+					"B"
+				]
+			},
+			{
+				"id": "statement.c2",
+				"text": "语句：程序语法中表示某项操作或控制流程的单位。例如 if 语句可以横跨多行，一行也可能写下多条语句。",
+				"collocations": [
+					"if statement 条件语句",
+					"execute a statement 执行一条语句"
+				],
+				"sourceIds": [
+					"B",
+					"O.branch",
+					"E.statement.06597067-n"
+				],
+				"collocationSourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "distinct",
+		"contest": [
+			{
+				"id": "distinct.c1",
+				"text": "不同的、互不相同的：数不同取值时，相等的值只算一次。[1, 2, 2, 3] 有 4 个元素、3 个不同的值。若要求元素两两不同，这个数组就不合格，因为 2 出现了两次。",
+				"collocations": [
+					"distinct values 不同的取值",
+					"pairwise distinct 两两不同",
+					"distinct indices 互不相同的下标"
+				],
+				"note": "两个下标不同，不代表这两个位置上的值也不同。",
+				"sourceIds": [
+					"B",
+					"A.154C",
+					"O.array"
+				],
+				"collocationSourceIds": [
+					"B"
+				],
+				"noteSourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "consecutive",
+		"contest": [
+			{
+				"id": "consecutive.c1",
+				"text": "位置连续的：在原序列中挨在一起，中间不能跳过元素。[4, 9, 2] 的前两项 4 和 9 位置相邻，虽然它们的值相差 5。",
+				"collocations": [
+					"consecutive elements 连续的元素",
+					"three consecutive turns 连续三个回合"
+				],
+				"sourceIds": [
+					"B",
+					"A.175A",
+					"A.179B",
+					"E.consecutive.00128433-s"
+				],
+				"collocationSourceIds": [
+					"B"
+				]
+			},
+			{
+				"id": "consecutive.c2",
+				"text": "数值连续的：指一组不重复的整数，从最小到最大一个也不缺。例如 6、8、7 的取值是连续的。但按原顺序看，6 后面是 8，不是 7，所以它们并不连续递增。",
+				"collocations": [
+					"consecutive integers 连续整数"
+				],
+				"sourceIds": [
+					"B",
+					"E.consecutive.01671982-s"
+				],
+				"collocationSourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "relax",
+		"contest": [
+			{
+				"id": "relax.c1",
+				"text": "松弛：求最短路时，尝试用一条边改进距离估计。设边从 u 指向 v，权为 w，d 记录从起点出发的当前距离估计。若 d[u] 已有有限值，就比较 d[u] + w 和 d[v]，把较小的值记为 d[v]。",
+				"collocations": [
+					"relax an edge 松弛一条边",
+					"relax all edges 对所有边各尝试一次松弛"
+				],
+				"note": "例如 d[u] = 4、w = 3、d[v] = 9，这次松弛把 9 改为 7。若原来是 6，就仍为 6。若 d[u] 仍为无穷大，说明还没找到从起点到 u 的路径，此时跳过这条边，不用表示无穷大的整数参与加法。",
+				"formula": {
+					"tex": "d[v] \\leftarrow \\min(d[v], d[u] + w)",
+					"text": "d[v] ← min(d[v], d[u] + w)",
+					"sourceIds": [
+						"O.shortest"
+					]
+				},
+				"sourceIds": [
+					"B",
+					"O.shortest"
+				],
+				"collocationSourceIds": [
+					"B"
+				],
+				"noteSourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "vertex",
+		"contest": [
+			{
+				"id": "vertex.c1",
+				"text": "顶点：图中代表一个对象的点。若用图描述路网，路口可以作为顶点，连接路口的道路作为边。一个顶点即使没有与任何边相连，也仍算一个顶点。",
+				"collocations": [
+					"starting vertex 起点",
+					"adjacent vertices 相邻顶点",
+					"isolated vertex 孤立点"
+				],
+				"sourceIds": [
+					"B",
+					"O.graph"
+				],
+				"collocationSourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "index",
+		"contest": [
+			{
+				"id": "index.c1",
+				"text": "下标、索引：用来定位序列中某个元素的编号。a[i] 中 i 是下标，a[i] 才是该位置的值。若题面从 1 编号，而程序从 0 存放，第 k 个元素就写成 a[k - 1]。",
+				"collocations": [
+					"zero-based index 从 0 开始的下标",
+					"valid index 有效下标",
+					"out of bounds 超出下标范围"
+				],
+				"sourceIds": [
+					"B",
+					"O.array",
+					"A.225C"
+				],
+				"collocationSourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "query",
+		"contest": [
+			{
+				"id": "query.c1",
+				"text": "询问、查询操作：要求根据当前数据求某个结果，如求一段区间内的最大值。若题面把所有操作都称为 queries，其中也可能有修改操作；要按操作类型判断哪几种需要输出。",
+				"collocations": [
+					"range query 区间查询",
+					"answer a query 回答一次询问",
+					"process queries 处理询问"
+				],
+				"sourceIds": [
+					"B",
+					"O.seg",
+					"A.283B"
+				],
+				"collocationSourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "matrix",
+		"contest": [
+			{
+				"id": "matrix.c1",
+				"text": "矩阵：先看行数，再看列数。一个 2 × 3 矩阵有 2 行、3 列、共 6 个元素。按通常的矩阵乘法，左矩阵的列数要等于右矩阵的行数；2 × 3 乘 3 × 4 的结果是 2 × 4。",
+				"collocations": [
+					"matrix multiplication 矩阵乘法",
+					"square matrix 方阵",
+					"row of a matrix 矩阵的一行"
+				],
+				"sourceIds": [
+					"B",
+					"O.matrix",
+					"A.225C"
+				],
+				"collocationSourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "choose",
+		"contest": [
+			{
+				"id": "choose.c1",
+				"text": "选取：choose two indices 通常指选两个下标。distinct 明确要求下标不同。读题时要看是否允许重复选同一下标，还要看交换顺序后是否另算一种。若规定 i < j，两个下标就不同，且每对只按较小的下标在前的顺序表示。",
+				"collocations": [
+					"choose an element 选一个元素",
+					"choose a subset 选一个子集",
+					"chosen at random 随机选出的"
+				],
+				"sourceIds": [
+					"B",
+					"A.159A",
+					"O.count"
+				],
+				"collocationSourceIds": [
+					"B"
+				]
+			}
+		]
+	},
+	{
+		"id": "leaf",
+		"contest": [
+			{
+				"id": "leaf.c1",
+				"text": "叶子节点：在有根树里，没有孩子的节点就是叶子。比如根只有一个孩子时，根本身不是叶子。无根树通常按度数判断：在至少有两个点的树里，度为 1 的点是叶子；只有一个点时，注意题目是按度为 1 还是度不超过 1 来定义。",
+				"collocations": [
+					"leaf node 叶子节点",
+					"number of leaves 叶子数",
+					"root-to-leaf path 从根到叶子的路径"
+				],
+				"sourceIds": [
+					"B",
+					"O.tree"
+				],
+				"collocationSourceIds": [
+					"B"
+				]
+			}
+		]
+	}
+]

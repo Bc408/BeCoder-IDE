@@ -33,7 +33,7 @@
 			"id": "becoder.beacon",
 			"version": "0.1.0",
 			"source": "https://github.com/Bc408/BeCoder-IDE",
-			"modificationStatus": "Beacon built-in conversation and settings UI, with adapted Vercel AI Elements and Captain Who code/styles, LobeHub provider marks, Codicons OpenAI and Lucide icons. See UPSTREAM.md.",
+			"modificationStatus": "Beacon built-in conversation and settings UI, with adapted Vercel AI Elements and Captain Who code/styles, LobeHub provider marks, Codicons OpenAI and Lucide icons. See UPSTREAM.md. Development builds include BeCoder Dictionary D9.2-r3. Its data is licensed separately; see dist/ThirdPartyNotices.txt. This batch is not cleared for release.",
 			"license": "MIT AND Apache-2.0 AND ISC AND CC-BY-4.0",
 			"spdxIdentifier": "MIT AND Apache-2.0 AND ISC AND CC-BY-4.0",
 			"copyrightNotice": "BeCoder contributors, Vercel Inc., LobeHub, Microsoft Corporation, Lucide/Feather contributors, contributors to the attributed upstream projects and bundled dependency authors; see extension notices.",

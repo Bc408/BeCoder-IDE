@@ -31,7 +31,7 @@ const selectionAtoms = new RegExp([
 	declaration.source + /[ \t]*(?:[=,{[(][^;\r\n]*)?;/.source,
 	/\b(?:return\b|break\b|continue\b|[A-Za-z_]\w*(?:\[[^\]\r\n]+\])?[ \t]*(?:[+*/%&|^-]?=(?!=)))[^;\r\n]*;/.source,
 	/\b(?:std::)?(?:cin[ \t]*>>|cout[ \t]*<<)[^;\r\n]*;/.source,
-	`\\b[a-zA-Z](?:${operator.source}${operand})+\\b`,
+	`(?<!\\w)${operand}(?:${operator.source}${operand})+\\b`,
 	/\b[A-Za-z_]\w*[ \t]*%[ \t]*[A-Za-z_]\w*\b/.source,
 	/\b[A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)*(?:\([^()\r\n]*\)|\[[^\]\r\n]*\]|\+\+|--)+/.source,
 	/\b[A-Za-z_]\w*(?:::[A-Za-z_]\w*)+\b/.source,

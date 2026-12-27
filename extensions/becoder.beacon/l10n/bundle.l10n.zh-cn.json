@@ -1,7 +1,8 @@
 {
 	"The full material exceeds this model’s input budget. Reduce the material or adjust the model capacity.": "完整材料超出当前模型的输入容量。请减少材料或调整模型容量。",
 	"The model did not return a complete answer. Please retry.": "模型未返回完整回答，请重试。",
-	"The general dictionary is temporarily unavailable.": "通用词典暂不可用。",
+	"The general dictionary is temporarily unavailable.": "词典暂不可用。",
+	"No reliable dictionary entry was found.": "未找到可靠词条。",
 	"Error analysis": "报错分析",
 	"Another tab is using the model.": "另一个标签页正在使用模型。",
 	"Wait for the running program to finish.": "请等待程序运行结束。",

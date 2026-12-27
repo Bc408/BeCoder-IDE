@@ -8,8 +8,7 @@
 .aux-content { max-width: 740px; margin-inline: auto; }
 .aux-label { display: flex; align-items: center; gap: 8px; margin-bottom: 11px; color: var(--vscode-descriptionForeground); font-size: 13px; }
 .aux-quote { margin: 12px 0 21px; padding: 1px 0 1px 14px; border-left: 3px solid var(--aux-accent); white-space: pre-wrap; font-size: 15px; line-height: 1.86; }
-.aux-composer.composer { flex: none; width: calc(100% - 26px); max-width: 762px; min-height: 0; margin: 9px auto 13px; padding: 11px 12px 9px 14px; border-radius: 21px; border-color: var(--aux-line); }
-.aux-composer.composer:focus-within { border-color: var(--vscode-focusBorder); }
+.aux-composer.composer { flex: none; width: calc(100% - 26px); max-width: 762px; min-height: 0; margin: 9px auto 13px; padding: 11px 12px 9px 14px; border-radius: 21px; }
 .aux-composer.composer textarea { min-height: 36px; max-height: min(94px, 30vh); font-size: 14px; padding: 0 1px; scrollbar-gutter: stable; }
 .aux-composer textarea::placeholder { color: var(--vscode-input-placeholderForeground, var(--vscode-descriptionForeground)); }
 .aux-composer .composer-toolbar { margin-top: 2px; }
@@ -49,17 +48,30 @@
 .aux-label .aux-copy, .aux-diagnostic .aux-copy { margin-left: auto; flex: none; }
 .aux-diagnostic .aux-copy { align-self: start; margin-top: -4px; }
 .aux-response > .aux-copy { margin: 7px 0 5px -5px; }
-.aux-actions, .aux-ipa, .aux-sources { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
+.aux-actions, .aux-ipa { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
 .aux-actions { margin-block: 8px; }
 .aux-actions button { border-radius: 999px; padding: 4px 12px; border-color: var(--control-border); font-size: 13px; }
+.aux-headword { color: var(--vscode-descriptionForeground); font-size: 12px; margin: 16px 0 4px; }
+.aux-headword:has(+ .user-content) { text-align: right; }
+.aux-headword + .user-content { margin-top: 0; }
 .aux-dictionary { margin-bottom: 16px; }
 .aux-dictionary h2 { font-size: 24px; line-height: 1.4; font-weight: 600; margin: 0 0 4px; }
-.aux-dictionary h3 { font-weight: 600; font-size: 14px; margin: 0 0 4px; }
+.aux-word-raw { white-space: pre-wrap; }
+.aux-relation { font-size: 13px; margin-bottom: 4px; }
+.aux-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 8px; }
+.aux-choices button { min-width: 0; border-radius: 999px; padding: 2px 12px; border-color: var(--control-border); overflow-wrap: anywhere; }
+.aux-choices button[aria-pressed="true"] { background: var(--control-selected); color: var(--aux-accent); font-weight: 600; border-color: currentColor; }
+.aux-dictionary h3 { font-weight: 600; font-size: 14px; margin: 0 0 6px; }
 .aux-dictionary section { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--aux-line); }
-.aux-dictionary p { margin: 0 0 5px; }
-.aux-dictionary i { margin-right: 6px; }
-.aux-sources > span { min-width: 0; overflow-wrap: anywhere; }
-.aux-sources, .aux-sources h3 { font-size: 12px; }
+.aux-dictionary p { margin: 0 0 5px; white-space: pre-wrap; }
+.aux-contest + .aux-contest { margin-top: 12px; }
+.aux-formula { overflow-x: auto; overflow-y: hidden; text-align: center; display: flex; align-items: center; justify-content: safe center; }
+.aux-formula .katex-display { margin-block: 6px; }
+/* MathFormula emits .math-pending on parse failure. Prefer the card's readable equivalent to raw TeX. */
+.aux-formula .math-pending, .aux-formula .math-formula + .aux-formula-text { display: none; }
+.aux-senses { display: grid; grid-template-columns: 3em minmax(0, 1fr); column-gap: 6px; }
+.aux-references { margin-left: 4px; font-size: 11px; line-height: 0; color: var(--vscode-descriptionForeground); }
+.aux-dictionary .aux-sources, .aux-dictionary .aux-sources h3 { font-size: 12px; }
 
 /* Only the tab rail scrolls horizontally. */
 .aux-bar { --aux-window-button: 36px; height: 41px; min-height: 41px; gap: 0; padding: 0 0 0 6px; user-select: none; touch-action: none; border-bottom: 1px solid var(--aux-line); background: var(--surface); }

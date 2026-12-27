@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See LICENSE in this directory's extension root.
  *--------------------------------------------------------------------------------------------*/
 
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { AuxModels, AuxTabView, AuxView } from '../src/auxiliaryProtocol';
 import { DictionaryCard } from './DictionaryCard';
 import { MathFormula, MessageResponse } from './elements';
@@ -20,13 +20,23 @@ const prompts: Record<AuxTabView['kind'], string> = {
 	word: t('Ask about this word', '针对这个单词提问')
 };
 
-function mergeView(previous: AuxView | undefined, next: AuxView): AuxView {
+// Keep the last requested index local to its tab and list. Only the host can
+// change the selected option, the visible card and the context of a question.
+type LocalView = Omit<AuxView, 'tabs'> & { tabs: (AuxTabView & { pendingWord?: { index: number; revision: number } })[] };
+
+function mergeView(previous: LocalView | undefined, next: AuxView): LocalView {
 	if (!previous) { return next; }
 	// Streaming snapshots can overtake edits, including edits in a tab just left.
-	const drafts = new Map(previous.tabs.map(tab => [tab.id, tab]));
+	const tabs = new Map(previous.tabs.map(tab => [tab.id, tab]));
 	return { ...next, tabs: next.tabs.map(tab => {
-		const local = drafts.get(tab.id);
-		return local && local.draftRevision > tab.draftRevision ? { ...tab, draft: local.draft, draftRevision: local.draftRevision } : tab;
+		const local = tabs.get(tab.id);
+		if (!local) { return tab; }
+		const current = local.draftRevision > tab.draftRevision ? { ...tab, draft: local.draft, draftRevision: local.draftRevision } : tab;
+		const choice = tab.wordChoice;
+		if (local.pendingWord && choice && choice.listRevision === local.wordChoice?.listRevision && choice.selectionRevision < local.pendingWord.revision) {
+			return { ...current, pendingWord: local.pendingWord };
+		}
+		return current;
 	}) };
 }
 
@@ -176,7 +186,7 @@ function SelectionText({ text }: { text: string }) {
 	return <span className="aux-selection">{runs}{text.slice(offset)}</span>;
 }
 
-function Material({ tab }: { tab: AuxTabView }) {
+function Material({ tab, onChoose }: { tab: AuxTabView; onChoose(index: number): void }) {
 	switch (tab.kind) {
 		case 'quote': return <>
 			<div className="aux-label"><TaskIcon kind="quote" />{t('Quoted from Beacon', '引用自 Beacon')}</div>
@@ -186,7 +196,9 @@ function Material({ tab }: { tab: AuxTabView }) {
 			<TaskIcon kind="diagnostic" /><div>{tab.source}<div className="aux-muted">BeCoder GCC</div></div>
 			{tab.messages[0]?.role === 'assistant' && tab.messages[0].text && <CopyButton text={tab.messages[0].text} label={t('Copy response', '复制回复')} />}
 		</div>;
-		case 'word': return tab.dictionary ? <DictionaryCard entry={tab.dictionary} /> : <h2>{tab.source}</h2>;
+		case 'word': return tab.dictionary && tab.wordChoice
+			? <DictionaryCard entry={tab.dictionary} raw={tab.source} choice={tab.wordChoice} onChoose={onChoose} />
+			: <h2 className="aux-word-raw">{tab.source}</h2>;
 		case 'translation': return <div className="aux-original">
 			<div className="aux-label">{t('Original', '原文')}</div><SelectionText text={tab.source} />
 		</div>;
@@ -201,16 +213,25 @@ function onMotionChange(update: () => void) {
 	return () => reducedMotion.removeEventListener('change', update);
 }
 
-function Contents({ tab, act }: { tab: AuxTabView; act(type: TaskAction): void }) {
+interface ContentProps {
+	tab: AuxTabView;
+	loading: boolean;
+	act(type: TaskAction): void;
+	onChoose(index: number): void;
+}
+
+function Contents({ tab, act, onChoose, loading }: ContentProps) {
 	// This surface does not use the main conversation's scrolling/motion provider.
 	const reduced = useSyncExternalStore(onMotionChange, () => reducedMotion.matches);
 	return <div className="aux-content">
-		<Material tab={tab} />
-		{tab.messages.map(({ role, text }, index) => {
-			if (role === 'user') { return <div className="user-content" key={index}>{text}</div>; }
+		<Material tab={tab} onChoose={onChoose} />
+		{tab.messages.map(({ role, text, headword }, index) => {
+			const subject = headword && <div className="aux-headword">{t('Headword', '词头')} · <span lang="en">{headword}</span></div>;
+			if (role === 'user') { return <Fragment key={index}>{subject}<div className="user-content">{text}</div></Fragment>; }
 			const translation = tab.kind === 'translation' && index === 0;
 			const copy = text && <CopyButton text={text} label={translation ? t('Copy translation', '复制译文') : t('Copy response', '复制回复')} />;
 			return <div key={index} className={translation ? 'aux-translation' : 'aux-response'}>
+				{subject}
 				{translation && <div className="aux-label">{t('Translation', '译文')}{copy}</div>}
 				{translation ? <SelectionText text={text} /> : <MessageResponse streaming={!reduced && tab.busy && index === tab.messages.length - 1}>{text}</MessageResponse>}
 				{!translation && !(tab.kind === 'diagnostic' && index === 0) && copy}
@@ -219,14 +240,14 @@ function Contents({ tab, act }: { tab: AuxTabView; act(type: TaskAction): void }
 		{tab.busy && <div className="running-text" role="status">{t('Working…', '处理中…')}</div>}
 		{tab.notice && <div className="aux-muted" role="status">{tab.notice}</div>}
 		{(tab.plain || tab.retry || tab.settings) && <div className="aux-actions">
-			{tab.plain && <button disabled={tab.busy} onClick={() => act('translatePlain')}>{t('Use regular translation', '使用普通翻译')}</button>}
+			{tab.plain && <button disabled={tab.busy || loading} onClick={() => act('translatePlain')}>{t('Use regular translation', '使用普通翻译')}</button>}
 			{tab.retry && <button disabled={tab.busy} onClick={() => act('retry')}>{t('Retry', '重试')}</button>}
 			{tab.settings && <button onClick={() => act('settings')}>{t('Settings', '设置')}</button>}
 		</div>}
 	</div>;
 }
 
-function Reading({ tab, positions, minimized, act }: { tab: AuxTabView; minimized: { readonly current: boolean }; positions: Map<string, number>; act(type: TaskAction): void }) {
+function Reading({ tab, positions, minimized, act, onChoose, loading }: ContentProps & { minimized: { readonly current: boolean }; positions: Map<string, number> }) {
 	const viewport = useRef<HTMLElement>(null);
 	useLayoutEffect(() => {
 		const element = viewport.current!;
@@ -249,13 +270,13 @@ function Reading({ tab, positions, minimized, act }: { tab: AuxTabView; minimize
 		};
 	}, [positions, minimized, tab.id]);
 	return <article className="aux-reading" ref={viewport} aria-label={tab.title} tabIndex={0}>
-		<Contents tab={tab} act={act} />
+		<Contents tab={tab} act={act} onChoose={onChoose} loading={loading} />
 	</article>;
 }
 
 export function Auxiliary({ post }: { post(message: unknown): void }) {
 	const instance = document.body.dataset.instance;
-	const [view, setView] = useState<AuxView>();
+	const [view, setView] = useState<LocalView>();
 	const [models, setModels] = useState<AuxModels>();
 	const [maximized, setMaximized] = useState(false);
 	const [focus, setFocus] = useState<{ id: string }>();
@@ -317,18 +338,31 @@ export function Auxiliary({ post }: { post(message: unknown): void }) {
 		setView(previous => previous && { ...previous, tabs: previous.tabs.map(item => item.id === tab.id ? { ...item, draft: text, draftRevision } : item) });
 		post({ type: 'draft', instance, tabId: tab.id, text, draftRevision });
 	};
-	const unavailable = tab.busy || models?.connection.loading || !!tab.stale || !!view.blocked || !tab.draft.trim();
+	const choice = tab.kind === 'word' && tab.dictionary ? tab.wordChoice : undefined;
+	const choose = (index: number) => {
+		if (!choice || index === (tab.pendingWord?.index ?? choice.index)) { return; }
+		// Repeated selections of the same index can have older acknowledgements in flight.
+		const pendingWord = { index, revision: (tab.pendingWord?.revision ?? choice.selectionRevision) + 1 };
+		setView(previous => previous && { ...previous, tabs: previous.tabs.map(item =>
+			item.id === tab.id && item.wordChoice?.listRevision === choice.listRevision ? { ...item, pendingWord } : item) });
+		post({ type: 'selectWord', instance, tabId: tab.id, index, listRevision: choice.listRevision });
+	};
+	const waitingForWord = tab.pendingWord !== undefined || (tab.kind === 'word' && !choice);
+	const awaitingTranslation = tab.kind === 'translation' && !tab.messages.length;
+	const unavailable = waitingForWord || awaitingTranslation || tab.busy || models?.connection.loading || !!tab.stale || !!view.blocked || !tab.draft.trim();
 	const send = () => {
 		if (unavailable || composing.current) { return; }
-		post({ type: 'send', instance, tabId: tab.id, text: tab.draft, draftRevision: tab.draftRevision });
+		post({ type: 'send', instance, tabId: tab.id, text: tab.draft, draftRevision: tab.draftRevision,
+			...(choice && { wordIndex: choice.index, listRevision: choice.listRevision }) });
 	};
 	const label = tab.busy ? t('Stop', '停止') : t('Send', '发送');
 	const disabled = tab.busy ? !Number.isSafeInteger(tab.generation) || tab.generation <= 0 : unavailable;
-	// A press that spans a retry must not become a click on its successor.
-	const actionKey = tab.busy ? `${tab.id}:stop:${tab.generation}` : `${tab.id}:send`;
+	// A press that spans a retry or headword change must not act on its successor.
+	const actionKey = tab.busy ? `${tab.id}:stop:${tab.generation}`
+		: choice ? `${tab.id}:send:${choice.listRevision}:${choice.index}` : `${tab.id}:send`;
 	return <main className="auxiliary">
 		<TabBar post={post} view={view} act={act} maximized={maximized} control={control} />
-		<Reading key={tab.id} tab={tab} positions={positions} minimized={minimized} act={act} />
+		<Reading key={tab.id} tab={tab} positions={positions} minimized={minimized} act={act} onChoose={choose} loading={!models || !!models.connection.loading} />
 		<div className="composer aux-composer">
 			{view.blocked && !tab.busy && <div className="aux-blocked" role="status">{view.blocked}</div>}
 			<textarea key={tab.id} ref={input} rows={1} aria-label={t('Follow-up', '追问')} placeholder={prompts[tab.kind]} value={tab.draft}

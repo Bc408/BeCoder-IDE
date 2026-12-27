@@ -194,7 +194,7 @@ export class Connections implements vscode.Disposable {
 		try {
 			const data = structuredClone(this.data);
 			const profile = data.providers[value.provider];
-			if (!['setContestFirst', 'setTranslationThinking', 'setTranslationService'].includes(value.type) && profile.enabled === undefined && this.enabled(value.provider)) { profile.enabled = true; }
+			if (value.type !== 'setTranslationThinking' && value.type !== 'setTranslationService' && profile.enabled === undefined && this.enabled(value.provider)) { profile.enabled = true; }
 			switch (value.type) {
 				case 'saveKey': {
 					if ((value.clearKey !== undefined && typeof value.clearKey !== 'boolean') || (value.clearKey ? value.key !== undefined : typeof value.key !== 'string' || !value.key.trim() || value.key.length > 4096)) { throw new Error('invalid-connection'); }
@@ -284,11 +284,6 @@ export class Connections implements vscode.Disposable {
 					if (value.service !== 'microsoft' && value.service !== 'model') { throw new Error('invalid-translation-service'); }
 					if (value.service === 'model' && !data.translationSelection) { throw new Error('translation-model-unavailable'); }
 					data.translationService = value.service;
-					await this.persist(data); break;
-				}
-				case 'setContestFirst': {
-					if (typeof value.enabled !== 'boolean') { throw new Error('invalid-settings-command'); }
-					data.contestFirst = value.enabled;
 					await this.persist(data); break;
 				}
 				case 'setTranslationThinking': {

@@ -18,7 +18,7 @@ const span = { start: { line: 1, character: 4 }, end: { line: 1, character: 9 } 
 
 function fixture() {
 	mock.reset('.');
-	let reads = 0, confirmed = true, claimed = false;
+	let reads = 0, confirmed = true, claimed = false, epoch = 0;
 	const document = {
 		uri: mock.Uri.file('/private/source.cpp'), version: 7, languageId: 'cpp', isClosed: false, isDirty: true,
 		getText: (...args: unknown[]) => { assert.deepEqual(args, []); reads++; return draft; }
@@ -49,10 +49,10 @@ function fixture() {
 	});
 	mock.commandHandlers.set('_becoder.beacon.confirmDiagnostic', token => confirmed && claimed && token === id);
 	const opened: Parameters<Parameters<typeof registerDiagnosticAnalysis>[0]>[] = [];
-	const registration = registerDiagnosticAnalysis((...args) => opened.push(args));
+	const registration = registerDiagnosticAnalysis((...args) => opened.push(args), () => epoch);
 	return {
 		document, target, opened, reads: () => reads, registration, replace, invalidate: () => publications.invalidate(target.uri),
-		revoke: () => { confirmed = false; }, click: () => mock.commands.executeCommand(analyze, id),
+		retire: () => { epoch++; }, revoke: () => { confirmed = false; }, click: () => mock.commands.executeCommand(analyze, id),
 		newClick: () => { id = randomUUID(); claimed = false; return mock.commands.executeCommand(analyze, id); }
 	};
 }
@@ -113,6 +113,23 @@ suite('Beacon GCC hover analysis', () => {
 		subscription.dispose();
 		f.registration.dispose();
 	});
+
+	for (const command of ['_becoder.beacon.claimDiagnostic', '_becoder.beacon.context', '_becoder.beacon.confirmDiagnostic']) {
+		test('closing the auxiliary window during ' + command + ' retires only the old click', async () => {
+			const f = fixture();
+			const original = mock.commandHandlers.get(command)!;
+			mock.commandHandlers.set(command, (...args) => {
+				mock.commandHandlers.set(command, original);
+				f.retire();
+				return original(...args);
+			});
+			await f.click();
+			assert.deepEqual([f.reads(), f.opened.length], [0, 0]);
+			await f.newClick();
+			assert.deepEqual([f.reads(), f.opened.length], [1, 1]);
+			f.registration.dispose();
+		});
+	}
 
 	for (const change of ['replaced', 'closed and reopened', 'edited', 'permission denied', 'hover changed', 'disposed']) {
 		test(`${change} during access check prevents capture`, async () => {

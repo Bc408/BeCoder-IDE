@@ -169,12 +169,22 @@ suite('Beacon auxiliary window', () => {
 		await f.mounted.p;
 		f.ready();
 		await Promise.all([a, b]);
-		await f.host.handle(view);
+		await f.host.handle({ ...view, activeIntent: 2 });
 		assert.strictEqual(f.counts().focuses, 1);
 		f.blur();
 		await f.start();
 		assert.strictEqual(f.counts().focuses, 1);
 		await assert.rejects(f.host.handle({ type: 'open', instance: 'first', intent: 777 }));
+	});
+
+	test('a late first projection cannot use the next focus grant', async () => {
+		const f = fixture();
+		await f.open();
+		await f.start();
+		await f.host.handle({ ...view, activeIntent: 1 });
+		assert.strictEqual(f.counts().focuses, 0);
+		await f.host.handle({ ...view, revision: 4, activeId: 'b', activeIntent: 2, tabs: [...view.tabs, { id: 'b' }] });
+		assert.strictEqual(f.counts().focuses, 1);
 	});
 
 	test('closing during creation or before ready invalidates late work', async () => {
@@ -253,9 +263,9 @@ suite('Beacon auxiliary window', () => {
 		const panel = f.panel();
 		const bounds = () => [panel.style.left, panel.style.top, panel.style.width, panel.style.height].map(x => parseFloat(x));
 		const drag = (phase: string, dx: number, dy: number) => f.messages.fire({ message: { type: 'drag', instance: 'first', phase, dx, dy } });
-		assert.deepStrictEqual(bounds(), [300, 255, 600, 360]);
+		assert.deepStrictEqual(bounds(), [300, 183, 600, 504]);
 		drag('start', 5000, -5000); drag('move', NaN, 1);
-		assert.deepStrictEqual(bounds(), [600, 35, 600, 360]);
+		assert.deepStrictEqual(bounds(), [600, 35, 600, 504]);
 		drag('end', 0, 0);
 		const grips = panel.querySelectorAll<HTMLElement>('.beacon-resize');
 		assert.strictEqual(grips.length, 8);
@@ -265,7 +275,7 @@ suite('Beacon auxiliary window', () => {
 			grip.dispatchEvent(new PointerEvent('pointerdown', options));
 			assert.ok(capture.calledOnceWith(2));
 			grip.dispatchEvent(new PointerEvent('pointermove', { ...options, clientX: 10, clientY: 10 }));
-			assert.notDeepStrictEqual(bounds(), [300, 255, 600, 360]);
+			assert.notDeepStrictEqual(bounds(), [300, 183, 600, 504]);
 			grip.dispatchEvent(new PointerEvent('pointermove', options));
 			grip.dispatchEvent(new PointerEvent('lostpointercapture', options));
 			capture.restore();
@@ -275,7 +285,7 @@ suite('Beacon auxiliary window', () => {
 		assert.deepStrictEqual(f.posted.at(-1), { type: 'windowState', instance: 'first', maximized: true });
 		drag('start', 200, 200);
 		f.control('toggleMaximize');
-		assert.deepStrictEqual(bounds(), [300, 255, 600, 360]);
+		assert.deepStrictEqual(bounds(), [300, 183, 600, 504]);
 		Object.assign(f.area, { width: 260, height: 210 }); f.layout.fire();
 		assert.deepStrictEqual(bounds(), [0, 35, 260, 210]);
 	});
@@ -416,18 +426,52 @@ suite('Beacon auxiliary window', () => {
 		const f = fixture();
 		await f.open();
 		assert.deepStrictEqual(f.posted, []);
-		await f.host.handle({ ...view, focus: 88, maximized: true });
+		await f.host.handle({ ...view, activeIntent: 1, focus: 88, maximized: true });
 		const next = { ...view, revision: 3 };
 		await f.host.handle(next);
 		await f.host.handle(view);
 		assert.deepStrictEqual(f.posted, [view, { type: 'focus', instance: 'first' }, next]);
 	});
 
+	for (const order of ['open-first', 'view-first'] as const) {
+		test('a warm activation focuses only the newly projected active tab: ' + order, async () => {
+			const f = fixture();
+			await f.open();
+			await f.host.handle({ ...view, activeIntent: 1 });
+			assert.strictEqual(f.counts().focuses, 1);
+			f.posted.length = 0;
+			const intent = f.host.issueIntent();
+			const open = { type: 'open', instance: view.instance, intent };
+			const stream = { ...view, revision: 3 };
+			const next = { ...view, revision: 4, activeId: 'b', tabs: [...view.tabs, { id: 'b' }] };
+			if (order === 'open-first') { await f.host.handle(open); }
+			await f.host.handle({ ...stream, activeIntent: 1 });
+			assert.strictEqual(f.counts().focuses, 1);
+			await f.host.handle({ ...next, activeIntent: intent });
+			if (order === 'view-first') { await f.host.handle(open); }
+			await f.host.handle({ ...next, revision: 5 });
+			assert.deepStrictEqual(f.posted, [stream, next, { type: 'focus', instance: view.instance }, { ...next, revision: 5 }]);
+			assert.strictEqual(f.counts().focuses, 2);
+		});
+	}
+
+	test('opening from minimized waits for the new tab and later input revokes that focus', async () => {
+		const f = fixture();
+		await f.open();
+		await f.host.handle({ ...view, activeIntent: 1 });
+		f.control('minimize');
+		await f.start();
+		assert.strictEqual(f.entries.size, 0);
+		f.host.invalidateIntent();
+		await f.host.handle({ ...view, revision: 3, activeId: 'b', activeIntent: 2, tabs: [...view.tabs, { id: 'b' }] });
+		assert.strictEqual(f.counts().focuses, 1);
+	});
+
 	test('a user switching away before first projection cancels pending focus', async () => {
 		const f = fixture();
 		await f.open();
 		f.blur();
-		await f.host.handle(view);
+		await f.host.handle({ ...view, activeIntent: 1 });
 		assert.deepStrictEqual(f.posted, [view]);
 	});
 
@@ -445,6 +489,77 @@ suite('Beacon auxiliary window', () => {
 		assert.ok(f.panel());
 	});
 
+	test('routes only bounded word actions', async () => {
+		const f = fixture();
+		await f.open();
+		await f.host.handle(view);
+		const tab = { instance: 'first', tabId: 't' };
+		const selectWord = { type: 'selectWord', ...tab, index: 0, listRevision: 7 };
+		await f.host.handle({ ...view, revision: 9 });
+		f.messages.fire({ message: selectWord });
+		assert.deepStrictEqual(f.actions.at(-1), selectWord);
+		const last = { ...selectWord, index: Number.MAX_SAFE_INTEGER, listRevision: 0 };
+		f.messages.fire({ message: last });
+		for (const value of [undefined, null, '1', -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+			f.messages.fire({ message: { ...selectWord, index: value } });
+			f.messages.fire({ message: { ...selectWord, listRevision: value } });
+		}
+		for (const message of [{ type: 'selectWord', ...tab, index: 0, revision: 7 }, { ...selectWord, modelRevision: 7 },
+			{ ...selectWord, type: 'selectModel', modelRevision: 7 }, { ...selectWord, type: 'stop', generation: 1 }]) {
+			f.messages.fire({ message });
+		}
+		assert.deepStrictEqual(f.actions.slice(1), [selectWord, last]);
+	});
+
+	test('send carries both word fields or neither and draft never carries them', async () => {
+		const f = fixture();
+		await f.open();
+		await f.host.handle(view);
+		const draft = { type: 'draft', instance: 'first', tabId: 't', text: '追问', draftRevision: 3 };
+		const send = { ...draft, type: 'send' };
+		const wordSend = { ...send, wordIndex: 0, listRevision: Number.MAX_SAFE_INTEGER };
+		for (const message of [draft, send, wordSend]) { f.messages.fire({ message }); }
+		for (const value of [undefined, null, '1', -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+			f.messages.fire({ message: { ...wordSend, wordIndex: value } });
+			f.messages.fire({ message: { ...wordSend, listRevision: value } });
+		}
+		for (const message of [{ ...send, wordIndex: 0 }, { ...send, listRevision: 7 }, { ...send, wordIndex: undefined, listRevision: undefined },
+			{ ...wordSend, type: 'draft' }, { ...wordSend, index: 0 }, { ...wordSend, draftRevision: -1 }, { ...wordSend, text: null }]) {
+			f.messages.fire({ message });
+		}
+		assert.deepStrictEqual(f.actions.slice(1), [draft, send, wordSend]);
+	});
+
+	test('word actions reject extra payloads, closed tabs and old window instances', async () => {
+		const f = fixture();
+		await f.open();
+		await f.host.handle(view);
+		const tab = { instance: 'first', tabId: 't' };
+		const actions = [
+			{ type: 'selectWord', ...tab, index: 1, listRevision: 4 },
+			{ type: 'send', ...tab, text: '追问', draftRevision: 2, wordIndex: 1, listRevision: 4 }
+		];
+		for (const action of actions) {
+			for (const extra of [{ path: 'words.json' }, { entry: { word: 'leaf' } }, { command: 'open' }]) {
+				f.messages.fire({ message: { ...action, ...extra } });
+			}
+		}
+		const close = { type: 'closeTab', ...tab };
+		f.messages.fire({ message: close });
+		await f.host.handle({ ...view, revision: 3, activeId: 'u', tabs: [{ id: 'u' }] });
+		for (const message of actions) { f.messages.fire({ message }); }
+		assert.deepStrictEqual(f.actions.slice(1), [close]);
+		f.control('close');
+		const pending = f.start('second');
+		await f.remounted.p;
+		f.ready('second');
+		await pending;
+		await f.host.handle({ ...view, instance: 'second' });
+		const before = f.actions.length;
+		for (const message of actions) { f.messages.fire({ message }); }
+		assert.strictEqual(f.actions.length, before);
+	});
+
 	test('model choices are independent of stream focus and only route a live indexed selection', async () => {
 		const f = fixture();
 		await f.open();
@@ -454,7 +569,7 @@ suite('Beacon auxiliary window', () => {
 		await f.host.handle({ ...models, revision: 1 });
 		await f.host.handle({ ...models, instance: 'other', revision: 3 });
 		assert.deepStrictEqual(f.posted, [models]);
-		await f.host.handle(view);
+		await f.host.handle({ ...view, activeIntent: 1 });
 		assert.deepStrictEqual(f.posted, [models, view, { type: 'focus', instance: 'first' }]);
 		const select = { type: 'selectModel', instance: 'first', tabId: 't', index: 0, modelRevision: 7 };
 		for (const message of [{ ...select, index: -1 }, { ...select, index: 0.5 }, { ...select, modelRevision: '7' },
@@ -492,6 +607,20 @@ suite('Beacon auxiliary window', () => {
 		await f.host.handle({ ...view, revision: 3, activeId: 'b', tabs: [{ id: 'b' }] });
 		f.messages.fire({ message: edit });
 		assert.deepStrictEqual(f.actions, [{ type: 'ready', instance: 'first' }]);
+	});
+
+	test('a diagnostic ticket retired before the extension claims it fails before opening into the new instance', async () => {
+		const f = fixture();
+		await f.open();
+		const old = f.host.issueIntent();
+		f.control('close');
+		const pending = f.start('second');
+		await f.remounted.p;
+		f.ready('second');
+		await pending;
+		await assert.rejects(f.host.handle({ type: 'current', intent: old }), /beacon-auxiliary-intent/);
+		assert.strictEqual(f.counts().disposed, 1);
+		assert.strictEqual(f.panel().inert, false);
 	});
 
 	test('unexpected Webview disposal drops the binding and invalidates unused tickets', async () => {

@@ -10,6 +10,8 @@
 
 **Spec:** [已认可设计 §1–7](../specs/2026-12-25-beacon-auxiliary-window-design.md) · [仓库规则](../../../AGENTS.md) · [产品方向](../../../VISION.md) · [Beacon 合同入口](../../beacon/README.md) · [当前实现](../../beacon/implementation-status.md)
 
+> **2026-12-26 范围更新：** 本文保留 12 月 25 日计划和当时的实施记录。T7–T9 及相关审查、验收清单中的词典部分由[离线词典专项设计](../specs/2026-12-26-beacon-offline-dictionary-design.md)另行承接，不再执行联网查词、仅专业义降级或来源与排序设置。专项设计已获认可，后续按[词典专项实施计划](2026-12-26-beacon-offline-dictionary.md)另行审批，旧计划不授权导入词库；普通翻译和其他任务边界不变。
+
 ## 本轮实施记录
 
 - T1–T6、T8–T10、T12 已有源码和受控测试。T8、T9 的词条合并与来源选择仍依赖 T7，不把合成卡片视作真实数据。原型通过不等于桌面验收。

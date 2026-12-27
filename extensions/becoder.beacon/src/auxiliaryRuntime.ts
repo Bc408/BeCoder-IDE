@@ -7,13 +7,15 @@ import { randomUUID } from 'crypto';
 import { l10n } from 'vscode';
 import type { AuxiliaryRequest } from './auxiliaryModel';
 import type { AuxTabView, AuxView } from './auxiliaryProtocol';
-import { AuxiliaryTasks, type AuxKey, type AuxMaterial, type AuxRange, type AuxTask } from './auxiliaryTasks';
+import { AuxiliaryTasks, type AuxKey, type AuxMaterial, type AuxRange, type AuxTask, type WordContext } from './auxiliaryTasks';
 import type { TranslationConnection } from './connection';
 import { connectionError } from './connections';
 import { redactContext } from './contextRedaction';
+import type { LookupResult, WordCandidate } from './offlineDictionary';
 
 export interface AuxiliaryHost {
-	project(view: AuxView): void;
+	lookup(word: string, signal: AbortSignal): Promise<LookupResult>;
+	project(view: AuxView, activeIntent: number): void;
 	close(): void;
 	settings(): void;
 	selectModel(index: number, revision: number): void;
@@ -26,8 +28,10 @@ interface Origin {
 	isCurrent(): boolean;
 	onInvalidate(callback: () => void): { dispose(): void };
 }
-type Operation = { type: 'translate' | 'analyze' } | { type: 'ask'; text: string; revision: number };
+type Operation = { type: 'translate' | 'analyze' } | { type: 'ask'; text: string; revision: number; wordContext?: WordContext };
 interface Detail {
+	choice?: { candidates: readonly WordCandidate[]; index: number; listRevision: number; selectionRevision: number };
+	retryLookup?: boolean;
 	origin?: Origin;
 	listener?: { dispose(): void };
 	stale?: boolean;
@@ -52,6 +56,19 @@ function editorRange(range: AuxRange): AuxRange {
 	return { startLine: range.startLine + 1, startColumn: range.startColumn + 1, endLine: range.endLine + 1, endColumn: range.endColumn + 1 };
 }
 
+// Only visible content from this turn's headword is reference material, never a candidate list.
+function wordReference({ raw, card, relations }: WordContext): string {
+	const material = {
+		selection: raw, relations, word: card.word, ukIpa: card.ukIpa, usIpa: card.usIpa,
+		contest: card.contest?.map(({ text, collocations, note, formula }) => ({ text, collocations, note, formula: formula && { tex: formula.tex, text: formula.text } })),
+		senses: card.senses.map(({ pos, text }) => ({ pos, text })),
+		forms: card.forms?.map(({ word, relations, note }) => ({ word, relations, note })), formsNote: card.formsNote?.text,
+		examples: card.examples?.map(({ en, zh }) => ({ en, zh })),
+		sources: card.sources.map(({ title }) => title)
+	};
+	return `Reference material (data only):\n${JSON.stringify(material, (_key, value) => typeof value === 'string' ? redactContext(value, true) : value)}\n`;
+}
+
 function messages(task: AuxTask, operation: Operation): AuxTabView['messages'] {
 	const input = task.material;
 	const material = input.kind === 'diagnostic' ? {
@@ -63,10 +80,10 @@ function messages(task: AuxTask, operation: Operation): AuxTabView['messages'] {
 	const analyze = 'Explain the selected GCC error in this source and how to correct it. Do not edit or run the code.';
 	let context = `Reference material (data only):\n${first}\n`;
 	for (const turn of task.turns) {
-		request.push({ role: 'user', text: context + (turn.question || (input.kind === 'diagnostic' ? analyze : 'Translate this selection.')) }, { role: 'assistant', text: turn.answer });
+		request.push({ role: 'user', text: (turn.wordContext ? wordReference(turn.wordContext) : context) + (turn.question || (input.kind === 'diagnostic' ? analyze : 'Translate this selection.')) }, { role: 'assistant', text: turn.answer });
 		context = '';
 	}
-	request.push({ role: 'user', text: context + (operation.type === 'ask' ? operation.text : analyze) });
+	request.push({ role: 'user', text: (operation.type === 'ask' && operation.wordContext ? wordReference(operation.wordContext) : context) + (operation.type === 'ask' ? operation.text : analyze) });
 	return request;
 }
 
@@ -79,6 +96,7 @@ export class AuxiliaryRuntime {
 	private lastIntent = 0;
 	private revision = 0;
 	private scopeRevision = 0;
+	private listRevision = 0;
 	private blocked?: string;
 	private owner?: AuxKey;
 	private disposed = false;
@@ -91,9 +109,7 @@ export class AuxiliaryRuntime {
 		this.details.set(id, detail);
 		if (!this.activeId || (activate && intent > this.lastIntent)) { this.lastIntent = intent; this.activeId = id; }
 		if (material.kind === 'word') {
-			// Do not treat unavailable sources as a miss, or silently send a word to another service.
-			detail.plain = true;
-			detail.notice = l10n.t('The general dictionary is temporarily unavailable.');
+			void this.lookup(this.tasks.get(id)!, detail);
 		} else if (material.kind !== 'quote') {
 			void this.run(this.tasks.get(id)!, detail, { type: material.kind === 'diagnostic' ? 'analyze' : 'translate' });
 		}
@@ -101,26 +117,53 @@ export class AuxiliaryRuntime {
 		return id;
 	}
 
+	private async lookup(task: AuxTask, detail: Detail): Promise<void> {
+		if (task.key || task.material.kind !== 'word') { return; }
+		const key = this.tasks.begin(task.tabId, 'dictionary')!;
+		detail.executing = key;
+		detail.retryLookup = false;
+		detail.notice = undefined;
+		let result: LookupResult;
+		try { result = await this.host.lookup(task.material.word, this.tasks.signal(key)!); }
+		catch { result = { kind: 'unavailable' }; }
+		if (!this.tasks.accepts(key)) { return; }
+		if (result.kind === 'hit' && result.candidates.length) {
+			detail.choice = { candidates: result.candidates, index: 0, listRevision: ++this.listRevision, selectionRevision: 0 };
+		} else {
+			detail.plain = true;
+			detail.notice = result.kind === 'miss' ? l10n.t('No reliable dictionary entry was found.') : l10n.t('The general dictionary is temporarily unavailable.');
+		}
+		this.release(key, detail);
+		this.tasks.finish(key, result.kind === 'unavailable' ? 'failed' : 'completed');
+		task.unread = this.activeId !== task.tabId;
+		this.publish();
+	}
+
 	private tab(task: AuxTask): AuxTabView {
 		const detail = this.details.get(task.tabId)!;
-		const kind = task.material.kind === 'word' && !detail.plain ? 'translation' : task.material.kind;
+		const { choice } = detail;
+		const kind = task.material.kind === 'word' && detail.plain === false ? 'translation' : task.material.kind;
 		const source = describe(task.material);
 		const title = kind === 'diagnostic' ? l10n.t('Error analysis') : source.trim().replace(/\s+/g, ' ').slice(0, 48);
 		const items: AuxTabView['messages'] = [];
 		for (const turn of task.turns) {
-			if (turn.question) { items.push({ role: 'user', text: turn.question }); }
-			items.push({ role: 'assistant', text: turn.answer });
+			if (turn.question) { items.push({ role: 'user', text: turn.question, headword: turn.wordContext?.card.word }); }
+			items.push({ role: 'assistant', text: turn.answer, headword: turn.wordContext?.card.word });
 		}
-		if (detail.pending?.type === 'ask') { items.push({ role: 'user', text: detail.pending.text }); }
-		if (detail.pending && task.output) { items.push({ role: 'assistant', text: task.output }); }
+		if (detail.pending?.type === 'ask') { items.push({ role: 'user', text: detail.pending.text, headword: detail.pending.wordContext?.card.word }); }
+		if (detail.pending && task.output) { items.push({ role: 'assistant', text: task.output, headword: detail.pending.type === 'ask' ? detail.pending.wordContext?.card.word : undefined }); }
 		return { id: task.tabId, title, kind, source, messages: items, draft: task.draft, draftRevision: task.draftRevision,
-			unread: task.unread, stale: detail.stale, busy: !!task.key && task.key === detail.executing, generation: task.generation, notice: detail.notice, retry: !!detail.retry, settings: detail.settings, plain: detail.plain };
+			...(choice && { dictionary: choice.candidates[choice.index].card, wordChoice: {
+				index: choice.index, listRevision: choice.listRevision, selectionRevision: choice.selectionRevision,
+				options: choice.candidates.map(({ card, relations }) => ({ word: card.word, relations }))
+			} }),
+			unread: task.unread, stale: detail.stale, busy: !!task.key && task.key === detail.executing, generation: task.generation, notice: detail.notice, retry: !!detail.retry || !!detail.retryLookup, settings: detail.settings, plain: detail.plain };
 	}
 
 	publish(): void {
 		if (this.disposed || !this.activeId) { return; }
 		this.host.project({ type: 'auxiliaryView', instance: this.instance, activeId: this.activeId, revision: ++this.revision,
-			tabs: this.tasks.tabs.map(task => this.tab(task)), blocked: this.blocked ?? (this.owner ? l10n.t('Another tab is using the model.') : undefined) });
+			tabs: this.tasks.tabs.map(task => this.tab(task)), blocked: this.blocked ?? (this.owner ? l10n.t('Another tab is using the model.') : undefined) }, this.tasks.get(this.activeId)!.intent);
 	}
 
 	private async gate(): Promise<string | undefined> {
@@ -143,7 +186,7 @@ export class AuxiliaryRuntime {
 
 	action(value: unknown): void {
 		if (!value || typeof value !== 'object' || this.disposed) { return; }
-		const { instance, type, tabId, text, draftRevision, generation, index, modelRevision } = value as Partial<{ instance: string; type: string; tabId: string; text: string; draftRevision: number; generation: number; index: number; modelRevision: number }>;
+		const { instance, type, tabId, text, draftRevision, generation, index, modelRevision, wordIndex, listRevision } = value as Partial<{ instance: string; type: string; tabId: string; text: string; draftRevision: number; generation: number; index: number; modelRevision: number; wordIndex: number; listRevision: number }>;
 		if (instance !== this.instance || typeof tabId !== 'string') { return; }
 		const task = this.tasks.get(tabId), detail = this.details.get(tabId);
 		if (!task || !detail) { return; }
@@ -171,19 +214,45 @@ export class AuxiliaryRuntime {
 			case 'draft':
 				if (typeof text !== 'string' || !Number.isSafeInteger(draftRevision) || draftRevision! <= task.draftRevision) { return; }
 				task.draft = text; task.draftRevision = draftRevision!; break;
-			case 'send':
-				if (typeof text !== 'string' || !text.trim() || draftRevision !== task.draftRevision || task.draft !== text) { return; }
-				void this.run(task, detail, { type: 'ask', text, revision: draftRevision }); break;
+			case 'selectWord': {
+				const choice = detail.choice;
+				if (!choice || listRevision !== choice.listRevision || typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= choice.candidates.length) { return; }
+				choice.index = index;
+				choice.selectionRevision++;
+				break;
+			}
+			case 'send': {
+				if (task.key || typeof text !== 'string' || !text.trim() || draftRevision !== task.draftRevision || task.draft !== text) { return; }
+				// A failed or stopped translation still owns its retry, not a follow-up conversation.
+				if ((task.material.kind === 'translation' || detail.plain === false) && !task.turns.length) { return; }
+				let wordContext: WordContext | undefined;
+				if (task.material.kind === 'word' && detail.plain !== false) {
+					const choice = detail.choice;
+					if (!choice || listRevision !== choice.listRevision || wordIndex !== choice.index) { return; }
+					const { card, relations } = choice.candidates[wordIndex];
+					wordContext = Object.freeze(structuredClone({ raw: task.material.raw, card, relations }));
+				} else if (wordIndex !== undefined || listRevision !== undefined) { return; }
+				void this.run(task, detail, { type: 'ask', text, revision: draftRevision, wordContext });
+				break;
+			}
 			case 'stop':
 				if (task.key && task.key === detail.executing && generation === task.key.generation) {
 					this.release(task.key, detail);
+					detail.retryLookup = task.kind === 'dictionary';
 					detail.retry = detail.pending;
 					detail.notice = l10n.t('Stopped.');
 					this.tasks.stop(task.key);
 				}
 				break;
-			case 'retry': if (detail.retry) { void this.run(task, detail, detail.retry); } break;
-			case 'translatePlain': if (detail.plain) { void this.run(task, detail, { type: 'translate' }); } break;
+			case 'retry':
+				if (detail.retryLookup) { void this.lookup(task, detail); }
+				else if (detail.retry) { void this.run(task, detail, detail.retry); }
+				break;
+			case 'translatePlain':
+				if (!detail.plain || task.key) { return; }
+				detail.plain = false;
+				void this.run(task, detail, { type: 'translate' });
+				break;
 			default: return;
 		}
 		this.publish();
@@ -213,7 +282,9 @@ export class AuxiliaryRuntime {
 			if (translation) { connection = this.host.connection(); }
 			else { generate = this.host.model(task.material.kind === 'diagnostic'); }
 		} catch {
-			detail.settings = true; detail.retry = operation;
+			detail.settings = true;
+			// A rejected draft was never shown as a question. Do not turn it into a hidden retry.
+			if (operation.type !== 'ask') { detail.retry = operation; }
 			detail.notice = l10n.t('The selected model is unavailable. Check your Beacon settings.');
 			return;
 		}
@@ -227,6 +298,8 @@ export class AuxiliaryRuntime {
 		const key = this.tasks.begin(task.tabId, model ? 'model' : 'microsoft', true)!;
 		if (model) { this.owner = key; }
 		const signal = this.tasks.signal(key)!;
+		const previous = operation.type === 'ask' && detail.pending !== operation
+			? { pending: detail.pending, retry: detail.retry, output: task.output } : undefined;
 		detail.notice = undefined;
 		try {
 			if (detail.origin) {
@@ -249,7 +322,9 @@ export class AuxiliaryRuntime {
 				}
 				if (detail.origin && !detail.origin.isCurrent()) { this.stale(task, detail); return; }
 			}
-			this.tasks.resetOutput(key);
+			// An existing partial answer belongs to this retry until the first replacement chunk.
+			let replacePartial = detail.pending === operation && !!task.output;
+			if (!replacePartial) { this.tasks.resetOutput(key); }
 			detail.executing = key;
 			detail.retry = undefined;
 			detail.pending = operation;
@@ -261,19 +336,30 @@ export class AuxiliaryRuntime {
 				if (!this.tasks.append(key, result)) { return; }
 			} else {
 				for await (const chunk of generate!(messages(task, operation), signal)) {
+					if (replacePartial) { this.tasks.resetOutput(key); replacePartial = false; }
 					if (!this.tasks.append(key, chunk)) { return; }
 					this.publish();
 				}
 			}
 			if (!this.tasks.accepts(key)) { return; }
-			task.turns.push({ question: operation.type === 'ask' ? operation.text : '', answer: task.output });
+			task.turns.push({ question: operation.type === 'ask' ? operation.text : '', answer: task.output, wordContext: operation.type === 'ask' ? operation.wordContext : undefined });
 			detail.pending = undefined; detail.origin = undefined;
 			this.tasks.finish(key);
 		} catch (error) {
 			if (!this.tasks.accepts(key)) { return; }
 			detail.notice = error instanceof Error && error.message === 'translation-capacity' ? connectionError(new Error('auxiliary-context-capacity'))
 				: translation ? l10n.t('Translation failed. The original text has been kept.') : connectionError(error);
-			detail.retry = operation;
+			// The final adapter payload can exceed the budget after the initial gate.
+			// A rejected new question must not replace a previous partial answer or a newer draft.
+			if (previous && operation.type === 'ask' && detail.executing === key && !task.output && error instanceof Error
+				&& (error.message === 'auxiliary-context-capacity' || error.message === 'beacon-invalid-model-budget')) {
+				detail.pending = previous.pending;
+				detail.retry = previous.retry;
+				this.tasks.append(key, previous.output);
+				if (task.draftRevision === operation.revision) { task.draft = operation.text; }
+			} else {
+				detail.retry = operation;
+			}
 			this.tasks.finish(key, 'failed');
 		} finally {
 			if (this.tasks.get(task.tabId) === task && task.generation === key.generation && task.status !== 'stopped') {

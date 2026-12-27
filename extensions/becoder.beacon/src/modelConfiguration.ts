@@ -20,7 +20,6 @@ export interface ModelConfiguration {
 	selection?: { provider: ProviderId; model: string };
 	translationSelection?: { provider: ProviderId; model: string };
 	translationService?: 'microsoft' | 'model';
-	contestFirst?: boolean;
 	translationThinking?: 'disabled' | 'model-default';
 	providers: Record<ProviderId, ProviderConfiguration>;
 }
@@ -36,7 +35,7 @@ export interface SettingsSnapshot extends ModelConfiguration {
 	error: string;
 }
 export interface SettingsCommand {
-	type: 'saveKey' | 'saveConnection' | 'saveModel' | 'removeModel' | 'fetchModels' | 'selectModel' | 'selectTranslationModel' | 'setTranslationService' | 'setTranslationThinking' | 'setContestFirst' | 'toggleProvider' | 'confirmModels' | 'cancelDiscovery' | 'testProvider' | 'cancelProviderTest';
+	type: 'saveKey' | 'saveConnection' | 'saveModel' | 'removeModel' | 'fetchModels' | 'selectModel' | 'selectTranslationModel' | 'setTranslationService' | 'setTranslationThinking' | 'toggleProvider' | 'confirmModels' | 'cancelDiscovery' | 'testProvider' | 'cancelProviderTest';
 	requestId: number;
 	revision: number;
 	provider: ProviderId;
@@ -103,10 +102,6 @@ export function parseConfiguration(value: unknown): ModelConfiguration {
 	if (value.translationSelection !== undefined) {
 		if (!record(value.translationSelection) || !isProvider(value.translationSelection.provider) || typeof value.translationSelection.model !== 'string' || !value.translationSelection.model.trim()) { throw new Error('invalid-selection'); }
 		result.translationSelection = { provider: value.translationSelection.provider, model: value.translationSelection.model };
-	}
-	if (value.contestFirst !== undefined) {
-		if (typeof value.contestFirst !== 'boolean') { throw new Error('invalid-settings-command'); }
-		result.contestFirst = value.contestFirst;
 	}
 	if (value.translationThinking !== undefined) {
 		if (value.translationThinking !== 'disabled' && value.translationThinking !== 'model-default') { throw new Error('invalid-translation-thinking'); }

@@ -128,7 +128,9 @@ test('model cannot split a bare fractional bound or change a sign at either edge
 		['Check n <= 2.5', '检查 __BC0__ 或 __BC1__'], ['Check n + 1', '检查 -__BC0__'],
 		['Check n + 1', '检查 __BC0__+'], ['Check n + 1', '检查 − __BC0__'],
 		['Check n + 1', '检查 .__BC0__'], ['Check n + 1', '检查 __BC0__ %'],
-		['Check n <= 1.25e-4', '检查 __BC0__ 或 __BC1__']
+		['Check n <= 1.25e-4', '检查 __BC0__ 或 __BC1__'],
+		['Check 1 ≤ n ≤ 100', '检查 __BC0__ ≥ __BC1__'], ['Check 10^5', '检查 __BC0__ + __BC1__'],
+		['Check 2 * n + 1', '检查 __BC0__+'], ['Check 10^5', '检查 -__BC0__']
 	]) {
 		await assert.rejects(translateSelection(source, model, signal, async () => completion(JSON.stringify({ parts: [{ id: '1', text: reply }] }))), /translation-protected-content/, reply);
 	}
@@ -165,7 +167,7 @@ for (const connection of [microsoft, model]) {
 	});
 
 	test(`${connection.provider}: only prose is sent next to a complete code or arithmetic atom`, async () => {
-		for (const atom of ['int main() { return 0; }', 'n % m', 'n <= 2.5', 'n <= .5', 'n <= 2.5e-7', 'n >= -1.2E+8', 'n + 1']) {
+		for (const atom of ['int main() { return 0; }', 'n % m', 'n <= 2.5', 'n <= .5', 'n <= 2.5e-7', 'n >= -1.2E+8', 'n + 1', '1 ≤ n ≤ 100', '1 <= n <= 10^5', '10^5', '2 * n + 1', '-2 ≤ n ≤ 2']) {
 			let sent: unknown;
 			const translated = await translateSelection(`Print ${atom}.`, connection, signal, async (_url, init) => {
 				const body = JSON.parse(String(init?.body));

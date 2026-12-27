@@ -272,7 +272,8 @@ function groups(raw: string, html: boolean): Group[] {
 	return result.sort((left, right) => left.range.start - right.range.start);
 }
 function createTranslationContent(input: string, selectionAtoms?: RegExp, additional?: readonly Range[]) {
-	const atoms = selectionAtoms ? new RegExp(inlineAtomPattern.source + '|' + selectionAtoms.source, 'gu') : inlineAtomPattern;
+	// A selected expression such as 1 ≤ n ≤ 100 must win over its leading numeric literal.
+	const atoms = selectionAtoms ? new RegExp(selectionAtoms.source + '|' + inlineAtomPattern.source, 'gu') : inlineAtomPattern;
 	const occupiedPrefixes = new Set(Array.from(input.matchAll(protectedTokenPattern), match => match[0].replace(/\d+__$/, '')));
 	let prefix = '__BC', namespace = 0, nextToken = 0;
 	while (occupiedPrefixes.has(prefix)) { prefix = '__BC' + ++namespace + '_'; }
@@ -295,7 +296,8 @@ function createTranslationContent(input: string, selectionAtoms?: RegExp, additi
 			const key = prefix + nextToken++ + '__', pair = delimiter?.pair ? pairs.get(delimiter.pair) : undefined;
 			prepared.protected[key] = value; tokens.push(key);
 			if (kind === 'close' && (!pair || stack.pop() !== pair)) { throw new Error('translation-invalid-structure'); }
-			const expression = selectionAtoms && /^[a-zA-Z]\w*\s*(?:[+*/%^=<>≤≥≠−-]|!=)/.test(value);
+			const expression = selectionAtoms && (/^[a-zA-Z]\w*\s*(?:[+*/%^=<>≤≥≠−-]|!=)/.test(value)
+				|| (/^[+-]?\.?\p{Nd}/u.test(value) && !numericAtom.test(value)));
 			rules[key] = { kind, ...(expression && { expression: true }), parent: stack.at(-1) ?? '', zone, ...(pair ? { pair } : {}) };
 			if (kind === 'open') { pairs.set(delimiter!.pair!, key); stack.push(key); }
 			if (kind === 'fixed') { zone++; }

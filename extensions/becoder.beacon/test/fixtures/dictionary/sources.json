@@ -1,0 +1,1243 @@
+[
+	{
+		"id": "B",
+		"title": "BeCoder Dictionary · D1.2 候选稿",
+		"version": "becoder.d1.2",
+		"attribution": "BeCoder（AI 辅助起草）",
+		"license": "待复核",
+		"changes": "按所列依据编写中文释义和竞赛讲解；搭配、辨析、算例及双语例句自编。仅供测试，未经逐义人工审校和签名，禁止发行。"
+	},
+	{
+		"id": "E.graph",
+		"title": "Open English Wordnet · graph",
+		"url": "https://en-word.net/api/lemma/graph",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 7c8c065186941d7f",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "保留英美 IPA（GB、US）。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.graph.01758945-v",
+		"title": "Open English Wordnet · graph · 01758945-v",
+		"url": "https://en-word.net/api/lemma/graph",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 7c8c065186941d7f",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 graph.g2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.graph.01759135-v",
+		"title": "Open English Wordnet · graph · 01759135-v",
+		"url": "https://en-word.net/api/lemma/graph",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 7c8c065186941d7f",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 graph.g2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.graph.07012462-n",
+		"title": "Open English Wordnet · graph · 07012462-n",
+		"url": "https://en-word.net/api/lemma/graph",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 7c8c065186941d7f",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 graph.g1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.graph.07012937-n",
+		"title": "Open English Wordnet · graph · 07012937-n",
+		"url": "https://en-word.net/api/lemma/graph",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 7c8c065186941d7f",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 graph.g1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "K.graph",
+		"title": "英文 Wiktionary（Kaikki） · graph",
+		"url": "https://kaikki.org/dictionary/English/meaning/g/gr/graph.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 ef0e58f73515 · 英文原页对照 oldid=92927032",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "选取词形 graphs、graphed、graphing。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "E.edge.02076429-v",
+		"title": "Open English Wordnet · edge · 02076429-v",
+		"url": "https://en-word.net/api/lemma/edge",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 7e0f143d9b24823c",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 edge.g3。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.edge.03269047-n",
+		"title": "Open English Wordnet · edge · 03269047-n",
+		"url": "https://en-word.net/api/lemma/edge",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 7e0f143d9b24823c",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 edge.g1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.edge.03269453-n",
+		"title": "Open English Wordnet · edge · 03269453-n",
+		"url": "https://en-word.net/api/lemma/edge",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 7e0f143d9b24823c",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 edge.g1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.edge.05166240-n",
+		"title": "Open English Wordnet · edge · 05166240-n",
+		"url": "https://en-word.net/api/lemma/edge",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 7e0f143d9b24823c",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 edge.g2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "K.edge",
+		"title": "英文 Wiktionary（Kaikki） · edge",
+		"url": "https://kaikki.org/dictionary/English/meaning/e/ed/edge.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 b28b054331c9 · 英文原页对照 oldid=92954487",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "保留英美 IPA（两地共同标注）；选取词形 edges、edged、edging。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "E.heap.01506036-v",
+		"title": "Open English Wordnet · heap · 01506036-v",
+		"url": "https://en-word.net/api/lemma/heap",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 ca263d95934f2c66",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 heap.g3。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.heap.07978094-n",
+		"title": "Open English Wordnet · heap · 07978094-n",
+		"url": "https://en-word.net/api/lemma/heap",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 ca263d95934f2c66",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 heap.g1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.heap.13796604-n",
+		"title": "Open English Wordnet · heap · 13796604-n",
+		"url": "https://en-word.net/api/lemma/heap",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 ca263d95934f2c66",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 heap.g2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "K.heap",
+		"title": "英文 Wiktionary（Kaikki） · heap",
+		"url": "https://kaikki.org/dictionary/English/meaning/h/he/heap.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 8a106e11c65e · 英文原页对照 oldid=92984320",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "选取词形 heaps、heaped、heaping。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "K.heap.en-heap-en-noun-JIGJtNPf",
+		"title": "英文 Wiktionary（Kaikki） · heap · en-heap-en-noun-JIGJtNPf",
+		"url": "https://kaikki.org/dictionary/English/meaning/h/he/heap.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 8a106e11c65e · 英文原页对照 oldid=92984320",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 heap.c1 的堆内存辨析。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "E.permutation.00340472-n",
+		"title": "Open English Wordnet · permutation · 00340472-n",
+		"url": "https://en-word.net/api/lemma/permutation",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 c1948ed724e49262",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 permutation.g1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.permutation.00871990-n",
+		"title": "Open English Wordnet · permutation · 00871990-n",
+		"url": "https://en-word.net/api/lemma/permutation",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 c1948ed724e49262",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 permutation.g1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "K.permutation",
+		"title": "英文 Wiktionary（Kaikki） · permutation",
+		"url": "https://kaikki.org/dictionary/English/meaning/p/pe/permutation.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 0014a5ce7665 · 英文原页对照 oldid=90383872",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "保留英美 IPA（分别标注）；选取词形 permutations。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "K.permutation.en-permutation-en-noun-xhLS8PY4",
+		"title": "英文 Wiktionary（Kaikki） · permutation · en-permutation-en-noun-xhLS8PY4",
+		"url": "https://kaikki.org/dictionary/English/meaning/p/pe/permutation.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 0014a5ce7665 · 英文原页对照 oldid=90383872",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 permutation.g1。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "E.constraint.01152116-n",
+		"title": "Open English Wordnet · constraint · 01152116-n",
+		"url": "https://en-word.net/api/lemma/constraint",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 a96d622f37fd6127",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 constraint.g2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.constraint.04088956-n",
+		"title": "Open English Wordnet · constraint · 04088956-n",
+		"url": "https://en-word.net/api/lemma/constraint",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 a96d622f37fd6127",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 constraint.g2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "K.constraint",
+		"title": "英文 Wiktionary（Kaikki） · constraint",
+		"url": "https://kaikki.org/dictionary/English/meaning/c/co/constraint.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 cc345e8bbeaa · 英文原页对照 oldid=90939209",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "保留英美 IPA（两地共同标注）；选取词形 constraints。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "K.constraint.en-constraint-en-noun-LhdEDIjm",
+		"title": "英文 Wiktionary（Kaikki） · constraint · en-constraint-en-noun-LhdEDIjm",
+		"url": "https://kaikki.org/dictionary/English/meaning/c/co/constraint.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 cc345e8bbeaa · 英文原页对照 oldid=90939209",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 constraint.g1。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "K.constraint.en-constraint-en-noun-puByoYhc",
+		"title": "英文 Wiktionary（Kaikki） · constraint · en-constraint-en-noun-puByoYhc",
+		"url": "https://kaikki.org/dictionary/English/meaning/c/co/constraint.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 cc345e8bbeaa · 英文原页对照 oldid=90939209",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 constraint.c1。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "E.algorithm",
+		"title": "Open English Wordnet · algorithm",
+		"url": "https://en-word.net/api/lemma/algorithm",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 d756dfa04246e6cb",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "保留英美 IPA（GB、US）。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.algorithm.05855965-n",
+		"title": "Open English Wordnet · algorithm · 05855965-n",
+		"url": "https://en-word.net/api/lemma/algorithm",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 d756dfa04246e6cb",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 algorithm.g1、algorithm.c1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "K.algorithm",
+		"title": "英文 Wiktionary（Kaikki） · algorithm",
+		"url": "https://kaikki.org/dictionary/English/meaning/a/al/algorithm.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 19c9555796d2 · 英文原页对照 oldid=92747869",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "选取词形 algorithms。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "E.array.01476839-v",
+		"title": "Open English Wordnet · array · 01476839-v",
+		"url": "https://en-word.net/api/lemma/array",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 b1cad905f138875e",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 array.g3。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.array.06901224-n",
+		"title": "Open English Wordnet · array · 06901224-n",
+		"url": "https://en-word.net/api/lemma/array",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 b1cad905f138875e",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 array.g1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.array.07955622-n",
+		"title": "Open English Wordnet · array · 07955622-n",
+		"url": "https://en-word.net/api/lemma/array",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 b1cad905f138875e",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 array.g2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "K.array",
+		"title": "英文 Wiktionary（Kaikki） · array",
+		"url": "https://kaikki.org/dictionary/English/meaning/a/ar/array.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 18c2cd121e7c · 英文原页对照 oldid=92747803",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "保留英美 IPA（两地共同标注）；选取词形 arrays、arrayed、arraying。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "E.queue",
+		"title": "Open English Wordnet · queue",
+		"url": "https://en-word.net/api/lemma/queue",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 44f8564fea2d3ba7",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "保留英美 IPA（GB、US）。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.queue.02040600-v",
+		"title": "Open English Wordnet · queue · 02040600-v",
+		"url": "https://en-word.net/api/lemma/queue",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 44f8564fea2d3ba7",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 queue.g3。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.queue.06506807-n",
+		"title": "Open English Wordnet · queue · 06506807-n",
+		"url": "https://en-word.net/api/lemma/queue",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 44f8564fea2d3ba7",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 queue.g2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.queue.08449355-n",
+		"title": "Open English Wordnet · queue · 08449355-n",
+		"url": "https://en-word.net/api/lemma/queue",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 44f8564fea2d3ba7",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 queue.g1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "K.queue",
+		"title": "英文 Wiktionary（Kaikki） · queue",
+		"url": "https://kaikki.org/dictionary/English/meaning/q/qu/queue.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 3ef27d357ff7 · 英文原页对照 oldid=92307828",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "选取词形 queues、queued、queuing、queueing。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "E.path.00416689-n",
+		"title": "Open English Wordnet · path · 00416689-n",
+		"url": "https://en-word.net/api/lemma/path",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 2bdda1f845898356",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 path.g2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.path.03905025-n",
+		"title": "Open English Wordnet · path · 03905025-n",
+		"url": "https://en-word.net/api/lemma/path",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 2bdda1f845898356",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 path.g1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.path.08633886-n",
+		"title": "Open English Wordnet · path · 08633886-n",
+		"url": "https://en-word.net/api/lemma/path",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 2bdda1f845898356",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 path.g2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.path.09410115-n",
+		"title": "Open English Wordnet · path · 09410115-n",
+		"url": "https://en-word.net/api/lemma/path",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 2bdda1f845898356",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 path.g2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "K.path",
+		"title": "英文 Wiktionary（Kaikki） · path",
+		"url": "https://kaikki.org/dictionary/English/meaning/p/pa/path.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 21a867aefd96 · 英文原页对照 oldid=92749606",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "保留英美 IPA（[pʰɑːθ] 标 RP、[pʰæθ] 标 Canada / US；对应斜线音位无地域标签，不据此换成斜线）；选取词形 paths。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "K.path.en-path-en-noun-en:computing",
+		"title": "英文 Wiktionary（Kaikki） · path · en-path-en-noun-en:computing",
+		"url": "https://kaikki.org/dictionary/English/meaning/p/pa/path.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 21a867aefd96 · 英文原页对照 oldid=92749606",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 path.g3。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "E.statement.06528586-n",
+		"title": "Open English Wordnet · statement · 06528586-n",
+		"url": "https://en-word.net/api/lemma/statement",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 1de69f72c714202c",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 statement.g3。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.statement.06597067-n",
+		"title": "Open English Wordnet · statement · 06597067-n",
+		"url": "https://en-word.net/api/lemma/statement",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 1de69f72c714202c",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 statement.c2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.statement.06661469-n",
+		"title": "Open English Wordnet · statement · 06661469-n",
+		"url": "https://en-word.net/api/lemma/statement",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 1de69f72c714202c",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 statement.g2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.statement.06735202-n",
+		"title": "Open English Wordnet · statement · 06735202-n",
+		"url": "https://en-word.net/api/lemma/statement",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 1de69f72c714202c",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 statement.g1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "K.statement",
+		"title": "英文 Wiktionary（Kaikki） · statement",
+		"url": "https://kaikki.org/dictionary/English/meaning/s/st/statement.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 45a4112ac7c8 · 英文原页对照 oldid=91311261",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "保留英美 IPA（分别标注）；选取词形 statements。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "E.distinct.00782933-a",
+		"title": "Open English Wordnet · distinct · 00782933-a",
+		"url": "https://en-word.net/api/lemma/distinct",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 0f3370c8c9541d92",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 distinct.g3。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.distinct.02074467-s",
+		"title": "Open English Wordnet · distinct · 02074467-s",
+		"url": "https://en-word.net/api/lemma/distinct",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 0f3370c8c9541d92",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 distinct.g1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.distinct.02118058-s",
+		"title": "Open English Wordnet · distinct · 02118058-s",
+		"url": "https://en-word.net/api/lemma/distinct",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 0f3370c8c9541d92",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 distinct.g2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "K.distinct",
+		"title": "英文 Wiktionary（Kaikki） · distinct",
+		"url": "https://kaikki.org/dictionary/English/meaning/d/di/distinct.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 75c21dce55f4 · 英文原页对照 oldid=93131353",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "保留英美 IPA（两地共同标注）；选取词形 more distinct、most distinct。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "K.distinct.en-distinct-en-adj-op-1PwBV",
+		"title": "英文 Wiktionary（Kaikki） · distinct · en-distinct-en-adj-op-1PwBV",
+		"url": "https://kaikki.org/dictionary/English/meaning/d/di/distinct.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 75c21dce55f4 · 英文原页对照 oldid=93131353",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 distinct.g1。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "E.consecutive.00128433-s",
+		"title": "Open English Wordnet · consecutive · 00128433-s",
+		"url": "https://en-word.net/api/lemma/consecutive",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 8f190e69ff65d04a",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 consecutive.g1、consecutive.c1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.consecutive.00599155-s",
+		"title": "Open English Wordnet · consecutive · 00599155-s",
+		"url": "https://en-word.net/api/lemma/consecutive",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 8f190e69ff65d04a",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 consecutive.g1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.consecutive.01671982-s",
+		"title": "Open English Wordnet · consecutive · 01671982-s",
+		"url": "https://en-word.net/api/lemma/consecutive",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 8f190e69ff65d04a",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 consecutive.g1、consecutive.c2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "K.consecutive",
+		"title": "英文 Wiktionary（Kaikki） · consecutive",
+		"url": "https://kaikki.org/dictionary/English/meaning/c/co/consecutive.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 874bcca47f95 · 英文原页对照 oldid=92306846",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "保留英美 IPA（两地共同标注）。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "E.relax.00026378-v",
+		"title": "Open English Wordnet · relax · 00026378-v",
+		"url": "https://en-word.net/api/lemma/relax",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 da1cfb7edd11f7f0",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 relax.g1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.relax.00420638-v",
+		"title": "Open English Wordnet · relax · 00420638-v",
+		"url": "https://en-word.net/api/lemma/relax",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 da1cfb7edd11f7f0",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 relax.g2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.relax.02607993-v",
+		"title": "Open English Wordnet · relax · 02607993-v",
+		"url": "https://en-word.net/api/lemma/relax",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 da1cfb7edd11f7f0",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 relax.g3。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "K.relax",
+		"title": "英文 Wiktionary（Kaikki） · relax",
+		"url": "https://kaikki.org/dictionary/English/meaning/r/re/relax.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 c317fcb27821 · 英文原页对照 oldid=92958583",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "选取词形 relaxes、relaxed、relaxing。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "E.umbrella.00383879-n",
+		"title": "Open English Wordnet · umbrella · 00383879-n",
+		"url": "https://en-word.net/api/lemma/umbrella",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 4cac5917c9e6fc92",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 umbrella.g2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.umbrella.00531080-s",
+		"title": "Open English Wordnet · umbrella · 00531080-s",
+		"url": "https://en-word.net/api/lemma/umbrella",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 4cac5917c9e6fc92",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 umbrella.g3。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.umbrella.04514450-n",
+		"title": "Open English Wordnet · umbrella · 04514450-n",
+		"url": "https://en-word.net/api/lemma/umbrella",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 4cac5917c9e6fc92",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 umbrella.g1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "K.umbrella",
+		"title": "英文 Wiktionary（Kaikki） · umbrella",
+		"url": "https://kaikki.org/dictionary/English/meaning/u/um/umbrella.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 89361d4b91ed · 英文原页对照 oldid=92554758",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "保留英美 IPA（两地共同标注）；选取词形 umbrellas。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "E.vertex",
+		"title": "Open English Wordnet · vertex",
+		"url": "https://en-word.net/api/lemma/vertex",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 a16dad28e7d51e2d",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "保留英美 IPA（GB、US）；选取词形 vertices。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.vertex.05875905-n",
+		"title": "Open English Wordnet · vertex · 05875905-n",
+		"url": "https://en-word.net/api/lemma/vertex",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 a16dad28e7d51e2d",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 vertex.g1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.vertex.08695539-n",
+		"title": "Open English Wordnet · vertex · 08695539-n",
+		"url": "https://en-word.net/api/lemma/vertex",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 a16dad28e7d51e2d",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 vertex.g2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "K.vertex",
+		"title": "英文 Wiktionary（Kaikki） · vertex",
+		"url": "https://kaikki.org/dictionary/English/meaning/v/ve/vertex.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 d124b964140b · 英文原页对照 oldid=93132431",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "选取词形 vertices、vertexes。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "E.index",
+		"title": "Open English Wordnet · index",
+		"url": "https://en-word.net/api/lemma/index",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 fdaad92adbfbbd9a",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "选取词形 indices。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.index.02359108-v",
+		"title": "Open English Wordnet · index · 02359108-v",
+		"url": "https://en-word.net/api/lemma/index",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 fdaad92adbfbbd9a",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 index.g4。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.index.06503777-n",
+		"title": "Open English Wordnet · index · 06503777-n",
+		"url": "https://en-word.net/api/lemma/index",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 fdaad92adbfbbd9a",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 index.g1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.index.06652323-n",
+		"title": "Open English Wordnet · index · 06652323-n",
+		"url": "https://en-word.net/api/lemma/index",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 fdaad92adbfbbd9a",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 index.g2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.index.06825275-n",
+		"title": "Open English Wordnet · index · 06825275-n",
+		"url": "https://en-word.net/api/lemma/index",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 fdaad92adbfbbd9a",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 index.g3。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "K.index",
+		"title": "英文 Wiktionary（Kaikki） · index",
+		"url": "https://kaikki.org/dictionary/English/meaning/i/in/index.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 d6d8ad8162e0 · 英文原页对照 oldid=93137481",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "保留英美 IPA（两地共同标注）；选取词形 indices、indexes、indexed、indexing。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "E.query",
+		"title": "Open English Wordnet · query",
+		"url": "https://en-word.net/api/lemma/query",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 226405632caf0a74",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "保留英美 IPA（GB、US）。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.query.00786670-v",
+		"title": "Open English Wordnet · query · 00786670-v",
+		"url": "https://en-word.net/api/lemma/query",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 226405632caf0a74",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 query.g2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.query.07208256-n",
+		"title": "Open English Wordnet · query · 07208256-n",
+		"url": "https://en-word.net/api/lemma/query",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 226405632caf0a74",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 query.g1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "K.query",
+		"title": "英文 Wiktionary（Kaikki） · query",
+		"url": "https://kaikki.org/dictionary/English/meaning/q/qu/query.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 4de2af4ae916 · 英文原页对照 oldid=92548609",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "选取词形 queries、queried、querying。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "K.query.en-query-en-verb-QYOi85Iv",
+		"title": "英文 Wiktionary（Kaikki） · query · en-query-en-verb-QYOi85Iv",
+		"url": "https://kaikki.org/dictionary/English/meaning/q/qu/query.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 4de2af4ae916 · 英文原页对照 oldid=92548609",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 query.g2。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "K.query.en-query-en-verb-YIVy14L3",
+		"title": "英文 Wiktionary（Kaikki） · query · en-query-en-verb-YIVy14L3",
+		"url": "https://kaikki.org/dictionary/English/meaning/q/qu/query.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 4de2af4ae916 · 英文原页对照 oldid=92548609",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 query.g3。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "E.matrix",
+		"title": "Open English Wordnet · matrix",
+		"url": "https://en-word.net/api/lemma/matrix",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 a79418c276009f7f",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "选取词形 matrices。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.matrix.05589955-n",
+		"title": "Open English Wordnet · matrix · 05589955-n",
+		"url": "https://en-word.net/api/lemma/matrix",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 a79418c276009f7f",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 matrix.g2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.matrix.08284561-n",
+		"title": "Open English Wordnet · matrix · 08284561-n",
+		"url": "https://en-word.net/api/lemma/matrix",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 a79418c276009f7f",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 matrix.g1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.matrix.09371952-n",
+		"title": "Open English Wordnet · matrix · 09371952-n",
+		"url": "https://en-word.net/api/lemma/matrix",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 a79418c276009f7f",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 matrix.g3。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "K.matrix",
+		"title": "英文 Wiktionary（Kaikki） · matrix",
+		"url": "https://kaikki.org/dictionary/English/meaning/m/ma/matrix.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 688a20c90ff3 · 英文原页对照 oldid=93020297",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "保留英美 IPA（两地共同标注，选其中一组，不排斥其他变体）；选取词形 matrices、matrixes。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "E.chosen.08403584-n",
+		"title": "Open English Wordnet · chosen · 08403584-n",
+		"url": "https://en-word.net/api/lemma/chosen",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 213f4cd309986352",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 chosen.g3。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.chosen.09940492-n",
+		"title": "Open English Wordnet · chosen · 09940492-n",
+		"url": "https://en-word.net/api/lemma/chosen",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 213f4cd309986352",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 chosen.g3。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "K.chosen",
+		"title": "英文 Wiktionary（Kaikki） · chosen",
+		"url": "https://kaikki.org/dictionary/English/meaning/c/ch/chosen.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 428f0e6ea40a · 英文原页对照 oldid=91779887",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "保留英美 IPA（分别标注）。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "K.chosen.en-chosen-en-adj-7RHLF8xC",
+		"title": "英文 Wiktionary（Kaikki） · chosen · en-chosen-en-adj-7RHLF8xC",
+		"url": "https://kaikki.org/dictionary/English/meaning/c/ch/chosen.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 428f0e6ea40a · 英文原页对照 oldid=91779887",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 chosen.g2。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "K.chosen.en-chosen-en-adj-tCSIGeRf",
+		"title": "英文 Wiktionary（Kaikki） · chosen · en-chosen-en-adj-tCSIGeRf",
+		"url": "https://kaikki.org/dictionary/English/meaning/c/ch/chosen.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 428f0e6ea40a · 英文原页对照 oldid=91779887",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 chosen.g1。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "K.chosen.en-chosen-en-verb-6vb6oFsy",
+		"title": "英文 Wiktionary（Kaikki） · chosen · en-chosen-en-verb-6vb6oFsy",
+		"url": "https://kaikki.org/dictionary/English/meaning/c/ch/chosen.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 428f0e6ea40a · 英文原页对照 oldid=91779887",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "反查 chosen 为 choose 的过去分词。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "E.choose",
+		"title": "Open English Wordnet · choose",
+		"url": "https://en-word.net/api/lemma/choose",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 b914d82832caf63e",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "选取词形 chosen。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.choose.00676526-v",
+		"title": "Open English Wordnet · choose · 00676526-v",
+		"url": "https://en-word.net/api/lemma/choose",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 b914d82832caf63e",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 choose.g1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.choose.00681308-v",
+		"title": "Open English Wordnet · choose · 00681308-v",
+		"url": "https://en-word.net/api/lemma/choose",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 b914d82832caf63e",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 choose.g1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.choose.00681856-v",
+		"title": "Open English Wordnet · choose · 00681856-v",
+		"url": "https://en-word.net/api/lemma/choose",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 b914d82832caf63e",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 choose.g2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "K.choose",
+		"title": "英文 Wiktionary（Kaikki） · choose",
+		"url": "https://kaikki.org/dictionary/English/meaning/c/ch/choose.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 9c6c696db7b4 · 英文原页对照 oldid=92752261",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "保留英美 IPA（分别标注）；选取词形 chooses、chose、chosen、choosing。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "E.leaf",
+		"title": "Open English Wordnet · leaf",
+		"url": "https://en-word.net/api/lemma/leaf",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 42a3992677db82d2",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "选取词形 leaves。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.leaf.02094104-v",
+		"title": "Open English Wordnet · leaf · 02094104-v",
+		"url": "https://en-word.net/api/lemma/leaf",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 42a3992677db82d2",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 leaf.g3。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.leaf.02157453-v",
+		"title": "Open English Wordnet · leaf · 02157453-v",
+		"url": "https://en-word.net/api/lemma/leaf",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 42a3992677db82d2",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 leaf.g3。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.leaf.06266806-n",
+		"title": "Open English Wordnet · leaf · 06266806-n",
+		"url": "https://en-word.net/api/lemma/leaf",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 42a3992677db82d2",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 leaf.g2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.leaf.13173519-n",
+		"title": "Open English Wordnet · leaf · 13173519-n",
+		"url": "https://en-word.net/api/lemma/leaf",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 42a3992677db82d2",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 leaf.g1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "K.leaf",
+		"title": "英文 Wiktionary（Kaikki） · leaf",
+		"url": "https://kaikki.org/dictionary/English/meaning/l/le/leaf.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 d83290b009e9 · 英文原页对照 oldid=92941772",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "保留英美 IPA（分别标注）；选取词形 leaves、leafs、leafed、leafing。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "E.leave.00136799-v",
+		"title": "Open English Wordnet · leave · 00136799-v",
+		"url": "https://en-word.net/api/lemma/leave",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 7d6fdad4f475edde",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 leave.g2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.leave.00614532-v",
+		"title": "Open English Wordnet · leave · 00614532-v",
+		"url": "https://en-word.net/api/lemma/leave",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 7d6fdad4f475edde",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 leave.g3。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.leave.02013448-v",
+		"title": "Open English Wordnet · leave · 02013448-v",
+		"url": "https://en-word.net/api/lemma/leave",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 7d6fdad4f475edde",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 leave.g1。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.leave.02641740-v",
+		"title": "Open English Wordnet · leave · 02641740-v",
+		"url": "https://en-word.net/api/lemma/leave",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 7d6fdad4f475edde",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 leave.g2。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.leave.06702859-n",
+		"title": "Open English Wordnet · leave · 06702859-n",
+		"url": "https://en-word.net/api/lemma/leave",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 7d6fdad4f475edde",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 leave.g5。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "E.leave.15164090-n",
+		"title": "Open English Wordnet · leave · 15164090-n",
+		"url": "https://en-word.net/api/lemma/leave",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 7d6fdad4f475edde",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 leave.g4；选取词形 leaves。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "K.leave",
+		"title": "英文 Wiktionary（Kaikki） · leave",
+		"url": "https://kaikki.org/dictionary/English/meaning/l/le/leave.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 f4ea090ebf50 · 英文原页对照 oldid=92955413",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "选取词形 leaves、left、leaving。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "K.leave.en-leave-en-noun-en:holiday",
+		"title": "英文 Wiktionary（Kaikki） · leave · en-leave-en-noun-en:holiday",
+		"url": "https://kaikki.org/dictionary/English/meaning/l/le/leave.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 f4ea090ebf50 · 英文原页对照 oldid=92955413",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 leave.g4；核对可数用法的复数 leaves。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "K.leave.en-leave-en-noun-en:permission",
+		"title": "英文 Wiktionary（Kaikki） · leave · en-leave-en-noun-en:permission",
+		"url": "https://kaikki.org/dictionary/English/meaning/l/le/leave.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 f4ea090ebf50 · 英文原页对照 oldid=92955413",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "供 BeCoder 编写 leave.g5。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "K.queries.en-queries-en-noun-FRL2pYtF",
+		"title": "英文 Wiktionary（Kaikki） · queries · en-queries-en-noun-FRL2pYtF",
+		"url": "https://kaikki.org/dictionary/English/meaning/q/qu/queries.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 c6e9751f62d0 · 英文原页对照 oldid=75300648",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "反查 queries 为 query 的名词复数。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "K.queries.en-queries-en-verb-x8jv~DYZ",
+		"title": "英文 Wiktionary（Kaikki） · queries · en-queries-en-verb-x8jv~DYZ",
+		"url": "https://kaikki.org/dictionary/English/meaning/q/qu/queries.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 c6e9751f62d0 · 英文原页对照 oldid=75300648",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "反查 queries 为 query 的动词第三人称单数。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "E.leaves",
+		"title": "Open English Wordnet · leaves",
+		"url": "https://en-word.net/api/lemma/leaves",
+		"version": "oewn.api.20261226 · 响应 SHA-256 前缀 95737bcce32cebd5",
+		"attribution": "Open English Wordnet team、Princeton WordNet",
+		"license": "待复核",
+		"changes": "反查名词复数 leaves：leaf 的 03657552-n、06266806-n、13173519-n 和 leave 的 00053917-n、06702859-n、15164090-n。上游涉及 Princeton WordNet 许可及 CC BY 4.0，本批所用字段已对照 2026-edition 源码，未核验发布压缩包。"
+	},
+	{
+		"id": "K.leaves.en-leaves-en-noun-G74ZLXws",
+		"title": "英文 Wiktionary（Kaikki） · leaves · en-leaves-en-noun-G74ZLXws",
+		"url": "https://kaikki.org/dictionary/English/meaning/l/le/leaves.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 3ec92e69924f · 英文原页对照 oldid=92810453",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "反查 leaves 为 leave 的名词复数，不按反查序号推定义项。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "K.leaves.en-leaves-en-noun-Gvup9yqN",
+		"title": "英文 Wiktionary（Kaikki） · leaves · en-leaves-en-noun-Gvup9yqN",
+		"url": "https://kaikki.org/dictionary/English/meaning/l/le/leaves.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 3ec92e69924f · 英文原页对照 oldid=92810453",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "反查 leaves 为 leaf 的名词复数。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "K.leaves.en-leaves-en-noun-PWGzuNjg",
+		"title": "英文 Wiktionary（Kaikki） · leaves · en-leaves-en-noun-PWGzuNjg",
+		"url": "https://kaikki.org/dictionary/English/meaning/l/le/leaves.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 3ec92e69924f · 英文原页对照 oldid=92810453",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "反查 leaves 为 leave 的名词复数，不按反查序号推定义项。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "K.leaves.en-leaves-en-verb-j7Qp7m7S",
+		"title": "英文 Wiktionary（Kaikki） · leaves · en-leaves-en-verb-j7Qp7m7S",
+		"url": "https://kaikki.org/dictionary/English/meaning/l/le/leaves.html",
+		"version": "kaikki.en.20261030 · enwiktionary.20261001 · 响应 SHA-256 前缀 3ec92e69924f · 英文原页对照 oldid=92810453",
+		"attribution": "Wiktionary contributors；Tatu Ylönen / Kaikki.org 提取",
+		"license": "待复核",
+		"changes": "反查 leaves 为 leave 的动词第三人称单数。原条目涉及 CC BY-SA 4.0、GFDL 1.1+ 及导入例外，不适用提取器许可。"
+	},
+	{
+		"id": "O.graph",
+		"title": "OI Wiki · 图论相关概念",
+		"url": "https://oi-wiki.org/graph/concept/",
+		"version": "oiwiki.web.20261226 · 页面更新 2026-12-06",
+		"attribution": "OI Wiki 各页贡献者",
+		"license": "待复核",
+		"changes": "仅核对概念，不复制正文、图或代码（涉及 CC BY-SA 4.0 和 SATA）。点、边、有向与无向、简单图；该页的 path 约定不能强加给所有题目。"
+	},
+	{
+		"id": "O.tree",
+		"title": "OI Wiki · 树基础",
+		"url": "https://oi-wiki.org/graph/tree-basic/",
+		"version": "oiwiki.web.20261226 · 页面更新 2026-12-19",
+		"attribution": "OI Wiki 各页贡献者",
+		"license": "待复核",
+		"changes": "仅核对概念，不复制正文、图或代码（涉及 CC BY-SA 4.0 和 SATA）。有根树的孩子与无根树的度，尤其是单点树。"
+	},
+	{
+		"id": "O.heap",
+		"title": "OI Wiki · 二叉堆",
+		"url": "https://oi-wiki.org/ds/binary-heap/",
+		"version": "oiwiki.web.20261226 · 页面更新 2026-12-19",
+		"attribution": "OI Wiki 各页贡献者",
+		"license": "待复核",
+		"changes": "仅核对概念，不复制正文、图或代码（涉及 CC BY-SA 4.0 和 SATA）。完全二叉树、堆序和根的极值，不推广到所有堆。"
+	},
+	{
+		"id": "O.count",
+		"title": "OI Wiki · 排列组合",
+		"url": "https://oi-wiki.org/math/combinatorics/combination/",
+		"version": "oiwiki.web.20261226 · 页面更新 2026-12-06",
+		"attribution": "OI Wiki 各页贡献者",
+		"license": "待复核",
+		"changes": "仅核对概念，不复制正文、图或代码（涉及 CC BY-SA 4.0 和 SATA）。选取是否计顺序。"
+	},
+	{
+		"id": "O.perm",
+		"title": "OI Wiki · 置换和排列",
+		"url": "https://oi-wiki.org/math/permutation/",
+		"version": "oiwiki.web.20261226 · 页面更新 2026-12-19",
+		"attribution": "OI Wiki 各页贡献者",
+		"license": "待复核",
+		"changes": "仅核对概念，不复制正文、图或代码（涉及 CC BY-SA 4.0 和 SATA）。集合到自身的双射，与序列表达的对应。"
+	},
+	{
+		"id": "O.array",
+		"title": "OI Wiki · 数组",
+		"url": "https://oi-wiki.org/lang/array/",
+		"version": "oiwiki.web.20261226 · 页面更新 2026-12-06",
+		"attribution": "OI Wiki 各页贡献者",
+		"license": "待复核",
+		"changes": "仅核对概念，不复制正文、图或代码（涉及 CC BY-SA 4.0 和 SATA）。元素访问、C++ 数组下标。"
+	},
+	{
+		"id": "O.queue",
+		"title": "OI Wiki · 队列",
+		"url": "https://oi-wiki.org/ds/queue/",
+		"version": "oiwiki.web.20261226 · 页面更新 2026-12-19",
+		"attribution": "OI Wiki 各页贡献者",
+		"license": "待复核",
+		"changes": "仅核对概念，不复制正文、图或代码（涉及 CC BY-SA 4.0 和 SATA）。普通队列、队首队尾与先进先出。"
+	},
+	{
+		"id": "O.branch",
+		"title": "OI Wiki · 分支",
+		"url": "https://oi-wiki.org/lang/branch/",
+		"version": "oiwiki.web.20261226 · 页面更新 2026-12-06",
+		"attribution": "OI Wiki 各页贡献者",
+		"license": "待复核",
+		"changes": "仅核对概念，不复制正文、图或代码（涉及 CC BY-SA 4.0 和 SATA）。条件分支、if 语句。"
+	},
+	{
+		"id": "O.shortest",
+		"title": "OI Wiki · 最短路",
+		"url": "https://oi-wiki.org/graph/shortest-path/",
+		"version": "oiwiki.web.20261226 · 页面更新 2026-12-19",
+		"attribution": "OI Wiki 各页贡献者",
+		"license": "待复核",
+		"changes": "仅核对概念，不复制正文、图或代码（涉及 CC BY-SA 4.0 和 SATA）。Bellman–Ford 的边松弛与可达条件。"
+	},
+	{
+		"id": "O.matrix",
+		"title": "OI Wiki · 矩阵",
+		"url": "https://oi-wiki.org/math/linear-algebra/matrix/",
+		"version": "oiwiki.web.20261226 · 页面更新 2026-12-19",
+		"attribution": "OI Wiki 各页贡献者",
+		"license": "待复核",
+		"changes": "仅核对概念，不复制正文、图或代码（涉及 CC BY-SA 4.0 和 SATA）。行、列与乘法维数。"
+	},
+	{
+		"id": "O.seg",
+		"title": "OI Wiki · 线段树基础",
+		"url": "https://oi-wiki.org/ds/seg/",
+		"version": "oiwiki.web.20261226 · 页面更新 2026-12-19",
+		"attribution": "OI Wiki 各页贡献者",
+		"license": "待复核",
+		"changes": "仅核对概念，不复制正文、图或代码（涉及 CC BY-SA 4.0 和 SATA）。区间查询、修改及区别。"
+	},
+	{
+		"id": "O.time",
+		"title": "OI Wiki · 复杂度简介",
+		"url": "https://oi-wiki.org/basic/complexity/",
+		"version": "oiwiki.web.20261226 · 页面更新 2026-12-19",
+		"attribution": "OI Wiki 各页贡献者",
+		"license": "待复核",
+		"changes": "仅核对概念，不复制正文、图或代码（涉及 CC BY-SA 4.0 和 SATA）。输入规模与时间复杂度。"
+	},
+	{
+		"id": "A.154C",
+		"title": "AtCoder ABC154 C",
+		"url": "https://atcoder.jp/contests/abc154/tasks/abc154_c?lang=en",
+		"version": "atcoder.en.20261226",
+		"attribution": "AtCoder 及相应权利人",
+		"license": "待复核",
+		"changes": "仅参考英文语境，不复制或翻译题面、题解和原样例。题面标题、限制条件、两两不同。"
+	},
+	{
+		"id": "A.159A",
+		"title": "AtCoder ABC159 A",
+		"url": "https://atcoder.jp/contests/abc159/tasks/abc159_a?lang=en",
+		"version": "atcoder.en.20261226",
+		"attribution": "AtCoder 及相应权利人",
+		"license": "待复核",
+		"changes": "仅参考英文语境，不复制或翻译题面、题解和原样例。选两个对象及顺序是否计入结果，以题目附加条件为准。"
+	},
+	{
+		"id": "A.175A",
+		"title": "AtCoder ABC175 A",
+		"url": "https://atcoder.jp/contests/abc175/tasks/abc175_a?lang=en",
+		"version": "atcoder.en.20261226",
+		"attribution": "AtCoder 及相应权利人",
+		"license": "待复核",
+		"changes": "仅参考英文语境，不复制或翻译题面、题解和原样例。consecutive 修饰日期，记录中相邻的天数，不可跳过中间的一天。"
+	},
+	{
+		"id": "A.179B",
+		"title": "AtCoder ABC179 B · 语境参考（原文用 in a row）",
+		"url": "https://atcoder.jp/contests/abc179/tasks/abc179_b?lang=en",
+		"version": "atcoder.en.20261226",
+		"attribution": "AtCoder 及相应权利人",
+		"license": "待复核",
+		"changes": "仅参考英文语境，不复制或翻译题面、题解和原样例。连续三次的语境；原题用的是 in a row，不是 consecutive 的直接词例。"
+	},
+	{
+		"id": "A.225C",
+		"title": "AtCoder ABC225 C",
+		"url": "https://atcoder.jp/contests/abc225/tasks/abc225_c?lang=en",
+		"version": "atcoder.en.20261226",
+		"attribution": "AtCoder 及相应权利人",
+		"license": "待复核",
+		"changes": "仅参考英文语境，不复制或翻译题面、题解和原样例。矩阵维数、行列编号及元素位置。"
+	},
+	{
+		"id": "A.283B",
+		"title": "AtCoder ABC283 B",
+		"url": "https://atcoder.jp/contests/abc283/tasks/abc283_b?lang=en",
+		"version": "atcoder.en.20261226",
+		"attribution": "AtCoder 及相应权利人",
+		"license": "待复核",
+		"changes": "仅参考英文语境，不复制或翻译题面、题解和原样例。题目把修改和读取都称为 queries，输出要求只针对其中一类。"
+	}
+]

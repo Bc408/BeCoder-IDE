@@ -3,8 +3,13 @@ import { build } from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createSyntaxAssets } from '../becoder.shared/build/syntax.mts';
+import { compileDictionary } from './dictionary-src/compile.mjs';
 
 const root = import.meta.dirname;
+const dictionaryInput = path.join(root, 'dictionary-src');
+const dictionaryOutput = path.join(root, 'resources/dictionary');
+// The release workflow sets RELEASE_VERSION before the extension build.
+const dictionaryNotice = await compileDictionary(dictionaryInput, dictionaryOutput, { development: !process.env.RELEASE_VERSION });
 const shared = { absWorkingDir: root, nodePaths: [path.join(root, 'node_modules')], alias: { 'becoder-content': path.join(root, '../becoder.shared/content/parser.ts'), katex: path.join(root, 'node_modules/katex') }, bundle: true, minify: true, metafile: true, logLevel: 'info', legalComments: 'linked' };
 const syntax = await createSyntaxAssets(root);
 const syntaxAssets = syntax.plugin();
@@ -38,7 +43,8 @@ await build({ ...shared, entryPoints: ['test/startup.test.ts'], outfile: 'dist-t
 	}));
 } }] });
 await build({ ...shared, entryPoints: ['test/settings.test.ts'], outfile: 'dist-test/settings.test.cjs', platform: 'node', format: 'cjs', target: 'node22', minify: false, plugins: [{ name: 'test-vscode', setup(builder) { builder.onResolve({ filter: /^vscode$/ }, () => ({ path: path.join(root, 'test/vscodeMock.ts') })); } }] });
-for (const name of ['auxiliaryTasks', 'auxiliaryRuntime', 'diagnosticAnalysis', 'auxiliaryModel', 'selectionTranslation']) {
+await build({ ...shared, entryPoints: ['src/offlineDictionary.ts'], outfile: 'dist-test/offlineDictionary.cjs', platform: 'node', format: 'cjs', target: 'node22', minify: false });
+for (const name of ['offlineDictionary', 'auxiliaryTasks', 'auxiliaryRuntime', 'diagnosticAnalysis', 'auxiliaryModel', 'selectionTranslation']) {
 	await build({
 		...shared, entryPoints: [`test/${name}.test.ts`], outfile: `dist-test/${name}.test.cjs`, platform: 'node', format: 'cjs', target: 'node22', minify: false,
 		plugins: [{ name: 'test-vscode', setup(builder) { builder.onResolve({ filter: /^vscode$/ }, () => ({ path: path.join(root, 'test/vscodeMock.ts') })); } }]
@@ -69,6 +75,7 @@ for (const file of [...Object.keys(host.metafile.inputs), ...Object.keys(ui.meta
 	}
 }
 const notices = [fs.readFileSync(path.join(root, 'licenses/lobe-icons.txt'), 'utf8'), 'Beacon bundled dependency notices. AI Elements attribution is in ../UPSTREAM.md.'];
+notices.push(dictionaryNotice);
 notices.push('\nOpenAI mark: Microsoft Codicons 0.0.46-43 (CC-BY-4.0); see ../UPSTREAM.md.\n', fs.readFileSync(path.join(root, 'licenses/codicons.txt'), 'utf8'));
 notices.push('\nShared Markdown pipeline adapted from @luogu-saver-next/markdown-renderer 1.0.3; BeCoder changes remove HTML round trips, generate native callouts and keep code unhighlighted until display.\n', fs.readFileSync(path.join(root, '../becoder.shared/content/LICENSE.luogu-markdown.txt'), 'utf8'));
 notices.push('\nShared content heading icon: Lucide pin (ISC); retained with shared parser provenance.\n', fs.readFileSync(path.join(root, '../becoder.shared/content/LICENSE.lucide.txt'), 'utf8'));

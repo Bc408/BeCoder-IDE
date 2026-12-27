@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { randomUUID } from 'crypto';
+import type { DictionaryView } from './auxiliaryProtocol';
 
 export type AuxKey = Readonly<{ instance: string; tabId: string; taskId: string; generation: number }>;
 export type AuxKind = 'model' | 'microsoft' | 'dictionary';
@@ -12,9 +13,11 @@ export type AuxRelated = Readonly<{ message: string; range: AuxRange; documentId
 export type AuxMaterial = Readonly<
 	| { kind: 'quote'; question: string; answer: string; selection: string }
 	| { kind: 'translation'; raw: string; source?: string; page?: number }
-	| { kind: 'word'; raw: string; word: string; dictionary: string; contestFirst: boolean }
+	| { kind: 'word'; raw: string; word: string }
 	| { kind: 'diagnostic'; documentId: string; version: number; language: string; code: string; message: string; range: AuxRange; related?: readonly AuxRelated[] }
 >;
+
+export type WordContext = Readonly<{ raw: string; card: DictionaryView; relations: readonly string[] }>;
 
 export interface AuxTask {
 	readonly tabId: string;
@@ -30,7 +33,7 @@ export interface AuxTask {
 	draftRevision: number;
 	anchor: number;
 	unread: boolean;
-	turns: { question: string; answer: string }[];
+	turns: { question: string; answer: string; wordContext?: WordContext }[];
 }
 
 function requireMaterial(valid: boolean): void {
@@ -59,11 +62,8 @@ function snapshot(material: AuxMaterial): AuxMaterial {
 			requireMaterial(page === undefined || (Number.isSafeInteger(page) && page > 0));
 			return Object.freeze({ kind, raw: text(raw), ...(source !== undefined && { source: text(source) }), ...(page !== undefined && { page }) });
 		}
-		case 'word': {
-			const { raw, word, dictionary, contestFirst } = material;
-			requireMaterial(typeof contestFirst === 'boolean');
-			return Object.freeze({ kind, raw: text(raw), word: text(word), dictionary: text(dictionary), contestFirst });
-		}
+		case 'word':
+			return Object.freeze({ kind, raw: text(material.raw), word: text(material.word) });
 		case 'diagnostic': {
 			const { documentId, version, language, code, message, range, related } = material;
 			requireMaterial(Number.isSafeInteger(version) && version >= 0 && typeof code === 'string');

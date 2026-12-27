@@ -16,6 +16,7 @@ import { TranslationSettings } from './TranslationSettings';
 
 const zh = document.documentElement.lang.startsWith('zh');
 const t = (en: string, cn: string) => zh ? cn : en;
+const translationCommands = ['selectTranslationModel', 'setTranslationService', 'setTranslationThinking'];
 const supportName = (value: boolean) => value ? t('Supported', '支持') : t('Unsupported', '不支持');
 export function capabilitySummary(capabilities: ModelCapabilities): string {
 	return [t('Vision', '视觉') + ': ' + supportName(capabilities.vision), t('Reasoning', '推理') + ': ' + supportName(capabilities.reasoning), t('Tools', '工具') + ': ' + supportName(capabilities.tools)].join(', ');
@@ -146,7 +147,7 @@ export function Settings({ post }: { post(message: unknown): void }) {
 	const [discovering, setDiscovering] = useState(false);
 	const [connectionDirty, setConnectionDirty] = useState(false);
 	const [operationResult, setResult] = useState<{ ok: boolean; text: string; type?: string }>();
-	const translationResult = operationResult && ['selectTranslationModel', 'setTranslationService', 'setTranslationThinking', 'setContestFirst'].includes(operationResult.type ?? '');
+	const translationResult = operationResult && translationCommands.includes(operationResult.type ?? '');
 	const result = (category === 'translation') === !!translationResult ? operationResult : undefined;
 	const [notices, setNotices] = useState<Notification[]>([]);
 	const [latestNotice, setLatestNotice] = useState<Notification>();
@@ -185,7 +186,7 @@ export function Settings({ post }: { post(message: unknown): void }) {
 				const failures = models.filter(model => model.status === 'failure');
 				const cancelled = models.filter(model => model.status === 'cancelled').length;
 				notify(t(`Connection tests: ${success} connected, ${failures.length} failed, ${cancelled} cancelled.`, `连接测试：${success} 个成功，${failures.length} 个失败，${cancelled} 个取消。`) + failures.map(model => `\n${model.id}: ${model.error ?? t('Connection failed', '连接失败')}`).join(''));
-			} else if (request.type !== 'fetchModels') { notify(['selectTranslationModel', 'setTranslationService', 'setTranslationThinking', 'setContestFirst'].includes(request.type) ? t('Translation settings saved.', '翻译设置已保存。') : t('Model settings saved.', '模型设置已保存。')); }
+			} else if (request.type !== 'fetchModels') { notify(translationCommands.includes(request.type) ? t('Translation settings saved.', '翻译设置已保存。') : t('Model settings saved.', '模型设置已保存。')); }
 			request.done(value.ok);
 		};
 		window.addEventListener('message', listener); post({ type: 'ready' });

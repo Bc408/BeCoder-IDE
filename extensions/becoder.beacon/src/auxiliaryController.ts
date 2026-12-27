@@ -13,6 +13,7 @@ import type { BeaconContextClient } from './context';
 import { registerDiagnosticAnalysis } from './diagnosticAnalysis';
 
 interface Host {
+	extensionUri: vscode.Uri;
 	connections: Connections;
 	native: BeaconContextClient;
 	chat(): ChatRuntime | undefined;
@@ -65,7 +66,7 @@ export function registerAuxiliary(host: Host) {
 	}
 	function create(): AuxiliaryRuntime {
 		const owner: AuxiliaryRuntime = new AuxiliaryRuntime({
-			project: view => { void invoke(view).then(undefined, () => failed(view.instance)); },
+			project: (view, activeIntent) => { void invoke({ ...view, activeIntent }).then(undefined, () => failed(view.instance)); },
 			close: () => close(owner.instance), settings: () => { void host.settings(); },
 			selectModel: (index, revision) => {
 				// Resolve the index against exactly the list shown, never a provider supplied by the Webview.
@@ -77,6 +78,10 @@ export function registerAuxiliary(host: Host) {
 				});
 			},
 			readScope: () => host.native.readScope(), model: diagnostic => host.connections.auxiliaryRequest(diagnostic),
+			lookup: async (word, signal) => {
+				const root = vscode.Uri.joinPath(host.extensionUri, 'resources', 'dictionary');
+				return (await import('./offlineDictionary')).lookupWord(root.fsPath, word, signal);
+			},
 			connection: () => host.connections.translationConnection('selection'),
 			translate: async (...args) => (await import('./selectionTranslation')).translateSelection(...args)
 		});
@@ -85,39 +90,46 @@ export function registerAuxiliary(host: Host) {
 	async function open(material: AuxMaterial, intent: number, isCurrent: () => boolean, diagnostic?: Parameters<AuxiliaryRuntime['open']>[2]): Promise<void> {
 		if (!alive || !Number.isSafeInteger(intent) || intent <= 0 || !isCurrent()) { return; }
 		const version = epoch;
-		await host.connections.ensureLoaded();
+		if (material.kind !== 'word') { await host.connections.ensureLoaded(); }
+		if (!alive || version !== epoch) { return; }
 		const current = await invoke<number>({ type: 'current', intent });
 		if (!alive || version !== epoch || !isCurrent()) { return; }
 		const owner = runtime ??= create();
 		// Start mounting the workbench panel before publishing. Neither an admission nor a competing
 		// rejection waits on its ready promise. Failed creation retires all siblings.
 		void invoke({ type: 'open', instance: owner.instance, intent }).then(undefined, () => failed(owner.instance));
-		owner.open(material.kind === 'word' ? { ...material, contestFirst: host.connections.settings.contestFirst ?? true } : material, intent, diagnostic, current === intent);
+		owner.open(material, intent, diagnostic, current === intent);
+		// The picker can refresh independently. A blocked credential store must not block local reading.
+		if (material.kind === 'word') { void host.connections.ensureLoaded().catch(() => {}); }
 	}
-	async function translate(selection: Selection, intent: number, page?: number): Promise<void> {
+	async function translate(selection: Selection, intent: number, version: number, page?: number): Promise<void> {
 		const { classifySelection } = await import('./selectionTranslation');
-		if (!alive || !selection.isCurrent() || !selection.contents.trim()) { return; }
+		if (!alive || version !== epoch || !selection.isCurrent() || !selection.contents.trim()) { return; }
 		const { raw, word } = classifySelection(selection.contents);
-		const input: AuxMaterial = word ? { kind: 'word', raw, word, dictionary: 'unavailable', contestFirst: true }
+		const input: AuxMaterial = word ? { kind: 'word', raw, word }
 			: { kind: 'translation', raw, page };
 		await open(input, intent, () => selection.isCurrent());
 	}
 	async function fromMenu(context: unknown, kind: 'pdf' | 'problem' | 'quote' | 'answer'): Promise<void> {
 		const id = captureId(context);
 		if (!alive || !id) { return; }
+		const version = epoch;
 		const intent = await invoke<number>({ type: 'intent', captureId: id });
-		if (!alive || !intent) { return; }
+		if (!alive || version !== epoch || !intent) { return; }
 		if (kind === 'pdf') {
 			const selection = await pdfSelection(id);
-			if (!selection) { return; }
+			if (!alive || version !== epoch || !selection) { return; }
 			try { await vscode.commands.executeCommand('_becoder.beacon.context', 'checkPageAccess', { source: vscode.Uri.parse(selection.uri).fsPath }); }
-			catch { void vscode.window.showInformationMessage(vscode.l10n.t('This page is excluded from Beacon access.')); return; }
-			return translate(selection, intent, selection.firstPage);
+			catch {
+				if (alive && version === epoch) { void vscode.window.showInformationMessage(vscode.l10n.t('This page is excluded from Beacon access.')); }
+				return;
+			}
+			return translate(selection, intent, version, selection.firstPage);
 		}
 		if (kind === 'problem') {
 			const extension = vscode.extensions.getExtension<{ captureProblemSelection(id: string): Promise<Selection | undefined> }>('becoder.oj-connect');
 			const selection = extension && await (await extension.activate()).captureProblemSelection(id);
-			if (selection) { await translate(selection, intent); }
+			if (selection) { await translate(selection, intent, version); }
 			return;
 		}
 		const frozen = answer;
@@ -125,12 +137,13 @@ export function registerAuxiliary(host: Host) {
 		answer = undefined;
 		const current = () => host.visible() && !!host.chat()?.hasAnswer(frozen.viewKey, frozen.id, frozen.revision);
 		if (!current()) { return; }
-		if (kind === 'answer') { return translate({ contents: frozen.text, isCurrent: current }, intent); }
+		if (kind === 'answer') { return translate({ contents: frozen.text, isCurrent: current }, intent, version); }
 		const pair = host.chat()?.quote(frozen.viewKey, frozen.id, frozen.revision);
 		if (pair) { await open({ kind: 'quote', ...pair, selection: frozen.text }, intent, current); }
 	}
 	async function browser(id: unknown): Promise<void> {
 		if (!alive || typeof id !== 'string' || id.length !== 36 || browsers.has(id)) { return; }
+		const version = epoch;
 		browsers.add(id);
 		const currentDraft = host.captureDraft();
 		try {
@@ -138,7 +151,7 @@ export function registerAuxiliary(host: Host) {
 			const isCurrent = () => alive && browsers.has(id);
 			if (!selection || !isCurrent() || !selection.text.trim()) { return; }
 			const source = { contents: selection.text, isCurrent };
-			if (selection.action === 'translate') { await translate(source, selection.intent); }
+			if (selection.action === 'translate') { await translate(source, selection.intent, version); }
 			if (selection.action === 'ask' && currentDraft()) {
 				const canFocus = async () => {
 					try { return await invoke<number>({ type: 'current', intent: selection.intent }) === selection.intent; }
@@ -153,7 +166,7 @@ export function registerAuxiliary(host: Host) {
 	}
 	const command = vscode.commands.registerCommand;
 	const registrations = [
-		registerDiagnosticAnalysis((input, intent) => { void open(input.material, intent, input.isCurrent, input).catch(() => {}); }),
+		registerDiagnosticAnalysis((input, intent) => { void open(input.material, intent, input.isCurrent, input).catch(() => {}); }, () => epoch),
 		command('_becoder.beacon.browserSelection', browser),
 		command('_becoder.beacon.invalidateBrowserSelection', (id: string) => { browsers.delete(id); }),
 		command('_becoder.beacon.auxiliaryAction', (message: { instance: string; type: string }) => {

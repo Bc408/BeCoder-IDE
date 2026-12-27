@@ -41,7 +41,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	let failed = false;
 	let readyView: vscode.WebviewView | undefined;
 	let closing: Promise<void> | undefined;
-	const auxiliary = registerAuxiliary({ connections, native, chat: () => chat, visible: () => !!readyView?.visible, settings: openSettings, addSelection, captureDraft });
+	const auxiliary = registerAuxiliary({ extensionUri: context.extensionUri, connections, native, chat: () => chat, visible: () => !!readyView?.visible, settings: openSettings, addSelection, captureDraft });
 	context.subscriptions.push(auxiliary);
 
 	async function ensureConnections(): Promise<void> {

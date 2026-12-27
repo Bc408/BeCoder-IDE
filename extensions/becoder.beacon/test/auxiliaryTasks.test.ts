@@ -9,7 +9,7 @@ import { AuxiliaryTasks, type AuxKey, type AuxMaterial } from '../src/auxiliaryT
 
 const quote = { kind: 'quote', question: 'why?', answer: 'the full answer', selection: 'answer' } as const;
 const translation = { kind: 'translation', raw: 'a graph', source: 'pdf', page: 2 } as const;
-const word = { kind: 'word', raw: '“Graph”', word: 'graph', dictionary: 'example', contestFirst: true } as const;
+const word = { kind: 'word', raw: '“Graph”', word: 'graph' } as const;
 
 suite('Beacon temporary auxiliary tasks', () => {
 	test('same material twice opens independent idle tabs and does not request anything', () => {
@@ -58,7 +58,7 @@ suite('Beacon temporary auxiliary tasks', () => {
 	test('unknown or malformed material is refused before a tab is registered', () => {
 		const tasks = new AuxiliaryTasks('window');
 		for (const invalid of [null, { kind: 'command' }, { ...quote, selection: '   ' }, { ...translation, page: -1 },
-			{ ...word, contestFirst: 'false' }, { ...quote, answer: { key: 'not text' } }, { kind: 'diagnostic', code: 'partial' }]) {
+			{ ...word, word: '' }, { ...quote, answer: { key: 'not text' } }, { kind: 'diagnostic', code: 'partial' }]) {
 			assert.throws(() => tasks.openTask(invalid as AuxMaterial, 1), TypeError);
 		}
 		assert.deepEqual(tasks.tabs, []);

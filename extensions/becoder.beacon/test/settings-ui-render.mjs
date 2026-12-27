@@ -48,16 +48,14 @@ try {
 		assert.match(await service.textContent(), new RegExp(t('Microsoft Translator', '微软翻译')));
 		assert.equal(await page.getByRole('combobox', { name: t('Translation thinking', '翻译思考'), exact: true }).count(), 0, 'Microsoft does not expose model thinking');
 		assert.equal(await page.getByText(t('Translation uses a dedicated prompt without chat history. Select a missing language on the problem page to translate.', '翻译使用专用提示词，不携带聊天历史。在题面页选择缺失的语种即可翻译。'), { exact: true }).count(), 0, 'Microsoft is not described as using an LLM prompt');
-		const contest = page.getByRole('switch', { name: t('Show competitive programming meanings first', '优先显示算法竞赛释义') });
-		assert.equal(await contest.getAttribute('aria-checked'), 'true');
-		assert.equal(await page.locator('audio, [aria-label*="pronunciation" i], [aria-label*="发音"]').count(), 0);
-		assert.equal(await page.getByRole('combobox').count(), 1, 'No unavailable dictionary provider can be selected');
-		await contest.click();
-		const preference = await page.evaluate(() => window.messages.at(-1));
-		assert.equal(preference.type, 'setContestFirst'); assert.equal(preference.enabled, false);
-		await page.evaluate(request => { window.publish({ contestFirst: false }); window.postMessage({ type: 'settingsResult', requestId: request.requestId, ok: true }, '*'); }, preference);
-		await page.waitForFunction(() => document.querySelector('[role="switch"]')?.getAttribute('aria-checked') === 'false');
-		assert.match(await service.textContent(), new RegExp(t('Microsoft Translator', '微软翻译')));
+		const assertTranslationControls = async expectedSelectors => {
+			const translation = page.locator('.translation-settings');
+			assert.doesNotMatch(await translation.innerText(), /English words|英文单词|dictionary|词典|competitive programming meanings|竞赛释义/i);
+			assert.equal(await translation.getByRole('switch').count(), 0, 'No word ordering switch');
+			assert.equal(await translation.getByRole('combobox').count(), expectedSelectors, 'Only the service and optional thinking selectors remain');
+			assert.equal(await page.locator('audio, [aria-label*="pronunciation" i], [aria-label*="发音"]').count(), 0);
+		};
+		await assertTranslationControls(1);
 		await service.click();
 		const microsoft = page.getByRole('option', { name: t('Microsoft Translator (default)', '微软翻译（默认）'), exact: true });
 		assert.equal(await microsoft.getAttribute('aria-selected'), 'true');
@@ -70,6 +68,7 @@ try {
 		await page.evaluate(request => { window.publish({ revision: 2, translationService: 'model', translationSelection: { provider: request.provider, model: request.id } }); window.postMessage({ type: 'settingsResult', requestId: request.requestId, ok: true }, '*'); }, selection);
 		const thinking = page.getByRole('combobox', { name: t('Translation thinking', '翻译思考'), exact: true });
 		await thinking.waitFor();
+		await assertTranslationControls(2);
 		await thinking.click(); await thinking.press('End'); await thinking.press('Enter');
 		const thinkingRequest = await page.evaluate(() => window.messages.at(-1));
 		assert.equal(thinkingRequest.type, 'setTranslationThinking'); assert.equal(thinkingRequest.thinking, 'model-default');
@@ -80,6 +79,7 @@ try {
 		await page.evaluate(request => { window.publish({ revision: 4, translationService: 'microsoft' }); window.postMessage({ type: 'settingsResult', requestId: request.requestId, ok: true }, '*'); }, switchRequest);
 		await thinking.waitFor({ state: 'detached' });
 		assert.equal(await thinking.count(), 0);
+		await assertTranslationControls(1);
 		assert.deepStrictEqual(await page.evaluate(() => window.settings.selection), { provider: 'deepseek', model: 'chat' });
 		assert.deepStrictEqual(await page.evaluate(() => window.settings.translationSelection), { provider: 'deepseek', model: 'translate' }, 'Switching to Microsoft preserves the previous model');
 		await page.evaluate(() => window.publish({ translationService: undefined }));

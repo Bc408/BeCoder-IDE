@@ -180,7 +180,7 @@ test('the approved snapshot builds identically for development and the authorize
 	const input = path.join(import.meta.dirname, '../dictionary-src');
 	const { output } = await fixture(t);
 	// D9.2-r3 is approved for a specific release, independently of the development branch.
-	const releaseVersion = '2.5.1';
+	const releaseVersion = '2.5.2';
 	const { version: developmentVersion } = JSON.parse(await readFile(path.join(import.meta.dirname, '../../../package.json'), 'utf8'));
 	if (developmentVersion !== releaseVersion) {
 		await assert.rejects(compileDictionary(input, output, { releaseVersion: developmentVersion }), /not approved for this product version/);

@@ -19,7 +19,7 @@
 
 ### 离线词典的分发限制
 
-负责人于 2026-12-27 批准[本地词库 D9.2-r3](../extensions/becoder.beacon/dictionary-src/review.json)同步至 main 并随 BeCoder 2.5.0 安装包分发。2026-12-28，负责人另行批准同一快照随 BeCoder 2.5.1 安装包分发。两次均不发布独立词库。批准只针对记录中的内容和许可摘要，不延伸至新批次、其他产品版本或 [UApiPro 在线响应](beacon/review/2026-12-27-uapipro-dictionary-authorization.md)。
+负责人于 2026-12-27 批准[本地词库 D9.2-r3](../extensions/becoder.beacon/dictionary-src/review.json)同步至 main 并随 BeCoder 2.5.0 安装包分发。2026-12-28，负责人另行批准同一快照随 BeCoder 2.5.1 安装包分发。2026-12-29，负责人单独批准该快照随 BeCoder 2.5.2 安装包分发。三次均不发布独立词库。批准只针对记录中的内容和许可摘要，不延伸至新批次、其他产品版本或 [UApiPro 在线响应](beacon/review/2026-12-27-uapipro-dictionary-authorization.md)。
 
 - 云端正式发布工作流设置 `RELEASE_VERSION`。[Beacon 构建入口](../extensions/becoder.beacon/build.mjs)会拒绝仅限开发的批次及批准的产品版本与发行版本不一致的快照；[包验证器](../build/azure-pipelines/win32/verify-becoder-package.ps1)也会核对分发状态和批次批准日期。仅入库的批次不能写入分发批准日期；按批次分发时必须有[独立的批准记录](beacon/offline-dictionary.md)。不得通过清空变量、修改生成文件或只改批准字段绕过限制。
 - 本地构建不一定有该变量。走本地发布路径时，同样要在制作发布候选前核对[第三方条件](beacon/review/offline-dictionary-attribution.md)、对应版本与摘要的分发批准，确认没有待核实的来源。未满足时停止发布，不沿用开发产物。

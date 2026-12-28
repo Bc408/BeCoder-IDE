@@ -257,6 +257,12 @@ export class WebContentsViewHost extends Disposable {
 		if (!model) {
 			return;
 		}
+		// A page may update its URL while scrolling. The previous capture is now stale,
+		// and the hidden view has no periodic screenshot to replace it.
+		if (restartScreenshot && !model.loading && this._canScrollBehindPanel()) {
+			this._wheel = { x: 0, y: 0, dx: 0, dy: 0 };
+			void this._scrollBehindPanel();
+		}
 		if (show) {
 			const wasHiding = !!this._hideFrame.value;
 			this._hideFrame.clear();

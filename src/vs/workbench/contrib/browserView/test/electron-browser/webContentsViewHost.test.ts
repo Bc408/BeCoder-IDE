@@ -20,7 +20,7 @@ import { TestDialogService } from '../../../../../platform/dialogs/test/common/t
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { MockKeybindingService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
-import { IBrowserViewCaptureScreenshotOptions, IBrowserViewDialog, IBrowserViewDialogResponse } from '../../../../../platform/browserView/common/browserView.js';
+import { IBrowserViewCaptureScreenshotOptions, IBrowserViewDialog, IBrowserViewDialogResponse, IBrowserViewNavigationEvent } from '../../../../../platform/browserView/common/browserView.js';
 import { IBrowserViewModel } from '../../common/browserView.js';
 import { WebContentsViewHost } from '../../electron-browser/webContentsViewHost.js';
 
@@ -251,6 +251,7 @@ suite('WebContentsViewHost', () => {
 			const scrolls: number[] = [];
 			const frame = new DeferredPromise<VSBuffer>();
 			const nextFrame = new DeferredPromise<VSBuffer>();
+			const navigation = store.add(new Emitter<IBrowserViewNavigationEvent>());
 			let visible = false;
 			const model = upcastPartial<IBrowserViewModel>({
 				url: 'https://example.test',
@@ -261,14 +262,18 @@ suite('WebContentsViewHost', () => {
 				onDidChangeVisibility: Event.None,
 				onDidKeyCommand: Event.None,
 				onDidChangeDialog: Event.None,
-				onDidNavigate: Event.None,
+				onDidNavigate: navigation.event,
 				onDidChangeLoadingState: Event.None,
 				onWillDispose: Event.None,
 				setVisible: async (value: boolean) => {
 					calls.push(value);
 					visible = value;
 				},
-				scrollBehindPanel: (_x, _y, _dx, dy) => { scrolls.push(dy); return scrolls.length === 1 ? frame.p : nextFrame.p; },
+				scrollBehindPanel: async (_x, _y, _dx, dy) => {
+					scrolls.push(dy);
+					if (dy === 0) { return VSBuffer.fromString('anchor'); }
+					return scrolls.length === 1 ? frame.p : nextFrame.p;
+				},
 				captureScreenshot: () => new Promise<VSBuffer>(() => { }),
 			});
 			const host = createHost();
@@ -309,10 +314,16 @@ suite('WebContentsViewHost', () => {
 				await frame.complete(VSBuffer.fromString('current'));
 				await new Promise(resolve => mainWindow.requestAnimationFrame(resolve));
 				assert.deepStrictEqual(scrolls, [90, 180]);
-				const current = host.screenshotElement.style.backgroundImage;
-				assert.ok(current);
-				overlays[0].remove(); host.layout();
+				const first = host.screenshotElement.style.backgroundImage;
+				assert.ok(first);
+				navigation.fire(upcastPartial<IBrowserViewNavigationEvent>({ url: 'https://example.test/#section' }));
 				await nextFrame.complete(VSBuffer.fromString('stale'));
+				await new Promise(resolve => mainWindow.requestAnimationFrame(resolve));
+				assert.deepStrictEqual(scrolls, [90, 180, 0]);
+				const current = host.screenshotElement.style.backgroundImage;
+				assert.ok(current && current !== first);
+				wheel();
+				overlays[0].remove(); host.layout();
 				await new Promise(resolve => mainWindow.requestAnimationFrame(resolve));
 				assert.strictEqual(host.screenshotElement.style.backgroundImage, current);
 			}

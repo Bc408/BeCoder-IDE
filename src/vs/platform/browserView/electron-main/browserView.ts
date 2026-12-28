@@ -910,7 +910,9 @@ export class BrowserView extends Disposable {
 		const throttled = contents.getBackgroundThrottling();
 		try {
 			if (throttled) { contents.setBackgroundThrottling(false); }
-			const code = `window.browserViewAPI?.scrollAt?.(${args}) && new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`;
+			// Zero deltas request a fresh frame after a URL change, without replaying a wheel event.
+			const move = dx || dy ? `window.browserViewAPI?.scrollAt?.(${args})` : 'true';
+			const code = `${move} && new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`;
 			const moved = await raceTimeout(contents.executeJavaScriptInIsolatedWorld(browserViewIsolatedWorldId, [{ code }]), 500);
 			if (!moved || !current()) { return; }
 			const image = await contents.capturePage(undefined, { stayHidden: true });

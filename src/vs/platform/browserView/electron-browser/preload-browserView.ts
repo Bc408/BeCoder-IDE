@@ -177,6 +177,9 @@ function init() {
 			if (!(node instanceof Element) || node.matches('script, style, template, input, textarea, select, [contenteditable], [hidden]')) { return true; }
 			const style = getComputedStyle(node);
 			if (style.display === 'none' || style.visibility !== 'visible' || style.userSelect === 'none') { return true; }
+			// Chromium supplies cell tabs and block line breaks that are absent from text nodes.
+			// Preserve the native selection rather than joining values or changing code.
+			if (style.display === 'table-cell' || (code && style.display !== 'inline' && style.display !== 'contents')) { return false; }
 			if (!code && node.matches(formula)) {
 				const math = node.querySelector<HTMLElement>(':scope > mjx-math');
 				const tex = (math?.getAttribute('data-latex') ?? node.querySelector('.katex-mathml annotation[encoding="application/x-tex"]')?.textContent)?.trim();

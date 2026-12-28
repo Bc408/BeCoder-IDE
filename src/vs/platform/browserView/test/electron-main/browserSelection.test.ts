@@ -90,6 +90,12 @@ suite('Browser selection native menu', () => {
 				assert.ok(back && nativeImage.createFromBuffer(Buffer.from(back.buffer)).toBitmap()[2] > 200, 'scroll back to red');
 			}
 			assert.strictEqual(await scroll(-220), undefined);
+			await contents.executeJavaScript(`addEventListener('scroll', () => history.replaceState(null, '', '#section'), { once: true })`);
+			await scroll(220);
+			assert.ok(contents.getURL().endsWith('#section'));
+			const refreshed = await scroll(0);
+			assert.ok(refreshed && nativeImage.createFromBuffer(Buffer.from(refreshed.buffer)).toBitmap()[0] > 200, 'refresh the new anchor without moving');
+			await scroll(-220);
 			await contents.executeJavaScript(`document.body.innerHTML = '<div id="box" style="height:100vh;overflow:auto"><div style="height:300vh"></div></div><div style="height:150vh"></div>'`);
 			await scroll(80);
 			assert.deepStrictEqual(await contents.executeJavaScript('[document.getElementById("box").scrollTop, scrollY]'), [80, 0]);
@@ -108,13 +114,15 @@ suite('Browser selection native menu', () => {
 		try {
 			const html = String.raw`<p>outside</p><article><h2>Proof</h2><p>For <mjx-container><mjx-math aria-hidden="true" data-latex="a_i">ai</mjx-math><mjx-assistive-mml style="user-select:none">duplicate</mjx-assistive-mml></mjx-container> and <span class="katex"><span class="katex-mathml" style="display:none"><annotation encoding="application/x-tex">b_j</annotation></span><span class="katex-html">bj</span></span>.</p><mjx-container display="true"><mjx-math data-latex="\sum_{i=1}^k a_i">sum</mjx-math></mjx-container><pre>  a\(x\)
   b
-</pre><p>After</p><span hidden>secret</span></article><p>outside</p>`;
+</pre><p>After</p><span hidden>secret</span></article><p>outside</p><section><h2>Example</h2><table><tr><td>1</td><td>23</td></tr></table></section><pre id="lines"><div>// test</div><div>foo();</div></pre>`;
 			await window.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
 			const read = (selector: string) => window.webContents.executeJavaScriptInIsolatedWorld(999, [{ code: `(() => {
 				getSelection().selectAllChildren(document.querySelector('${selector}'));
 				return window.browserViewAPI.getQuote?.() ?? { text: getSelection().toString() };
 			})()` }]);
 			const quote = await read('article');
+			assert.match((await read('section')).text, /1\t23/);
+			assert.match((await read('#lines')).text, /\/\/ test\nfoo\(\);/);
 			assert.strictEqual(quote.text, 'Proof\n\nFor \\(a_i\\) and \\(b_j\\).\n\n\\[\\sum_{i=1}^k a_i\\]\n\n  a\\(x\\)\n  b\n\nAfter');
 			assert.deepStrictEqual(quote.blocks.map((b: { kind: string; start: number; end: number }) => [b.kind, quote.text.slice(b.start, b.end)]), [['heading', 'Proof'], ['code', '  a\\(x\\)\n  b\n']]);
 			assert.strictEqual((await read('article p')).text, 'For \\(a_i\\) and \\(b_j\\).');

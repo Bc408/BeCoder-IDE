@@ -31,7 +31,7 @@ suite('AtCoder native submission progress', () => {
 			onProgress: phase => progress.push(phase), onAttempt: attempt => attempts.push(!!attempt), trace: (...trace) => traces.push(trace)
 		};
 		return {
-			ports, progress, attempts, traces, dialogs,
+			ports, progress, attempts, traces, dialogs, contents,
 			run: () => runAtCoderTransaction(ports, 'view', 1, taskURL, payload),
 			assertReleased() {
 				dialogs.dispose();
@@ -52,17 +52,90 @@ suite('AtCoder native submission progress', () => {
 			} finally { f.assertReleased(); }
 		}
 	});
-	test('verification times out after 20 seconds without a send or duplicate waiting events', async () => {
+	test('an unreadable baseline is identified before sending and never exposes the response', async () => {
+		const f = fixture(() => true);
+		f.contents.session.fetch = async () => new Response(payload.source, { status: 403 });
+		try {
+			assert.strictEqual((await f.run()).status, 'atcoder-history-unavailable');
+			assert.ok(f.traces.some(([phase]) => phase === 'atcoder-history-unavailable'));
+			assert.deepStrictEqual(f.attempts, []);
+		} finally { f.assertReleased(); }
+	});
+	test('a temporary tunnel failure while reading history recovers before a single submission', async () => {
+		const replies = [true, { kind: 'not-sent', status: 'stopped' }];
+		const f = fixture(() => replies.shift()), read = f.contents.session.fetch;
+		let reads = 0;
+		f.contents.session.fetch = async () => {
+			if (!reads++) { throw new Error('net::ERR_TUNNEL_CONNECTION_FAILED'); }
+			return read();
+		};
+		try {
+			await f.run();
+			assert.strictEqual(reads, 2);
+			assert.deepStrictEqual(f.attempts, [true, false]);
+		} finally { f.assertReleased(); }
+	});
+	test('verification may finish just before the 15 second deadline without preparing a second submission', async () => {
+		const clock = sinon.useFakeTimers();
+		try {
+			const replies = [true, { kind: 'unknown' }];
+			const f = fixture(() => Date.now() < 14900 ? false : replies.shift());
+			const pending = f.run();
+			await clock.tickAsync(14900);
+			await pending;
+			assert.deepStrictEqual(f.progress, ['verifying', 'sending', 'confirming']);
+			assert.deepStrictEqual(f.attempts, [true]);
+			f.assertReleased();
+		} finally { clock.restore(); }
+	});
+	test('only an explicit reveal of this task can resume a timed out verification once', async () => {
+		const clock = sinon.useFakeTimers();
+		try {
+			let resume!: (shown: boolean) => void, prompts = 0, ready = false;
+			const f = fixture(() => ready ? true : false);
+			f.ports.requestVerification = () => { prompts++; return new Promise(resolve => { resume = resolve; }); };
+			const pending = f.run();
+			await clock.tickAsync(14999);
+			assert.strictEqual(prompts, 0);
+			await clock.tickAsync(1);
+			assert.strictEqual(prompts, 1);
+			ready = true;
+			await clock.tickAsync(300);
+			assert.deepStrictEqual(f.attempts, []);
+			resume(true);
+			await clock.tickAsync(200);
+			await pending;
+			assert.deepStrictEqual(f.attempts, [true]);
+			assert.strictEqual(clock.countTimers(), 0);
+			f.assertReleased();
+		} finally { clock.restore(); }
+	});
+	test('cancelling while the verification prompt is open ignores a late reveal', async () => {
+		const clock = sinon.useFakeTimers();
+		try {
+			const f = fixture(() => false);
+			let resume!: (shown: boolean) => void;
+			f.ports.requestVerification = () => new Promise(resolve => { resume = resolve; });
+			const pending = f.run();
+			await clock.tickAsync(15000);
+			f.ports.requests.get('view')!.abort(new Error('cancelled'));
+			resume(true);
+			assert.strictEqual((await pending).status, 'cancelled');
+			assert.deepStrictEqual(f.attempts, []);
+			f.assertReleased();
+		} finally { clock.restore(); }
+	});
+	test('verification times out after 15 seconds without a send or duplicate waiting events', async () => {
 		const clock = sinon.useFakeTimers();
 		try {
 			const f = fixture(() => false), pending = f.run();
-			await clock.tickAsync(19999);
+			await clock.tickAsync(14999);
 			assert.deepStrictEqual(f.progress, ['verifying']);
 			assert.strictEqual(f.ports.requests.size, 1);
 			await clock.tickAsync(1);
 			assert.deepStrictEqual(await pending, { status: 'atcoder-browser-verification-required', verified: false, stopped: true });
 			assert.deepStrictEqual(f.attempts, []);
-			assert.deepStrictEqual(f.traces.find(([phase]) => phase === 'verification-timeout'), ['verification-timeout', 20000, 20000]);
+			assert.deepStrictEqual(f.traces.find(([phase]) => phase === 'verification-timeout'), ['verification-timeout', 15000, 15000]);
 			assert.strictEqual(clock.countTimers(), 0);
 			f.assertReleased();
 		} finally { clock.restore(); }
@@ -72,7 +145,7 @@ suite('AtCoder native submission progress', () => {
 		try {
 			const replies = [false, true, { kind: 'pending' }];
 			const f = fixture(() => replies.shift() ?? false), pending = f.run();
-			await clock.tickAsync(20000);
+			await clock.tickAsync(15000);
 			assert.strictEqual(f.ports.requests.size, 0);
 			assert.deepStrictEqual(await pending, { status: 'atcoder-browser-verification-required', verified: false, stopped: true });
 			assert.deepStrictEqual(f.progress, ['verifying', 'sending', 'verifying']);

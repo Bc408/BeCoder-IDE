@@ -30,13 +30,15 @@ app.whenReady().then(async () => {
 			const url = new URL(request.url);
 			assert.equal(url.origin, 'https://www.luogu.com.cn');
 			if (url.pathname === '/_lfe/config') { return Response.json({ CodeLanguage: { 27: { id: 27, name: 'C++20', fileExt: ['cpp'], canO2: true } } }); }
-			if (url.pathname === '/api/verify/captcha') { imageReads++; return new Response(Buffer.from(image, 'base64'), { headers: { 'Content-Type': 'image/png' } }); }
-			if (url.pathname === '/fe/api/problem/submit/P1001') {
+			if (url.pathname === '/lg4/captcha') { imageReads++; return new Response(Buffer.from(image, 'base64'), { headers: { 'Content-Type': 'image/png' } }); }
+			if (url.pathname === '/v4.api/judge/submit/P1001') {
 				assert.equal(request.method, 'POST');
 				const body = await request.json(); posts.push(body);
-				if (mode === 'captcha' && body.captcha !== 'correct') { return Response.json({ errorMessage: '\u9a8c\u8bc1\u7801\u9519\u8bef' }, { status: 400 }); }
+				if (mode === 'captcha' && body.captcha !== 'correct') { return Response.json({ errorType: 'Fixture\\CaptchaChallengeException', errorData: { type: 'IMAGE' } }, { status: 400 }); }
 				return Response.json({ rid: 22 });
 			}
+			if (url.pathname === '/record/22' && mode === 'delayed') { return Response.json({}, { status: 404 }); }
+			if (url.pathname === '/record/22') { return Response.json({ data: { record: { id: 22, submitTime: Math.floor(Date.now() / 1000), user: { uid }, problem: { pid: 'P1001' }, sourceCode: payload.source } } }); }
 			if (url.pathname === '/ranking' || url.pathname === '/problem/P1001') {
 				return url.searchParams.has('_contentOnly')
 					? Response.json({ user: { uid, name: 'fixture-user' }, data: { problem: { pid: 'P1001', acceptLanguages: [27] } } })
@@ -56,12 +58,12 @@ app.whenReady().then(async () => {
 			environmentMainService: {}, applicationStorageMainService: {}, _ensureWindowCloseSubscription() {},
 			_getBrowserView: () => { throw new Error('Luogu must not access a BrowserView'); },
 			createBrowserView: () => { throw new Error('Luogu must not create a BrowserView'); },
-			luoguClients: new Map(), luoguRequests: new Map(), luoguCaptchas: new Map(), luoguAttempts: new Map(), ojReads: new Map(),
+			browserViews: new Map(), luoguClients: new Map(), luoguRequests: new Map(), luoguCaptchas: new Map(), luoguAttempts: new Map(), ojReads: new Map(),
 			_onDidChangeOjSession: { fire: value => accounts.push(value) },
 			_onDidRequireLuoguCaptcha: { fire: value => { captchaEvents.push(value); const done = captchaWaiter; captchaWaiter = undefined; done?.(value); } },
 			_onDidCancelLuoguCaptcha: { fire: value => cancellations.push(value) }
 		};
-		for (const name of ['ojSession', 'openLuoguSession', 'luoguClient', 'readOjLogin', 'prepareLuoguTask', 'submitLuoguTask', 'cancelLuoguTask', 'getLuoguCaptcha', 'answerLuoguCaptcha']) { host[name] = BrowserViewMainService.prototype[name]; }
+		for (const name of ['ojSession', 'openLuoguSession', 'luoguClient', 'readOjLogin', 'prepareLuoguTask', 'submitLuoguTask', 'reconcileLuoguAttempt', 'cancelLuoguTask', 'getLuoguCaptcha', 'answerLuoguCaptcha']) { host[name] = BrowserViewMainService.prototype[name]; }
 		const setUid = value => privateSession.cookies.set({ url: 'https://www.luogu.com.cn/', name: '_uid', value: String(value), path: '/' });
 		await setUid(uid);
 		const id = await host.openLuoguSession(1, 'global');
@@ -84,6 +86,16 @@ app.whenReady().then(async () => {
 		assert.equal(rejected.kind, 'not-sent'); assert.match(rejected.reason, /session-changed/); assert.equal(posts.length, 1);
 		assert.deepEqual(accounts, [{ windowId: 1, site: 'luogu' }]);
 		for (const listener of cookieListeners) { privateSession.cookies.on('changed', listener); }
+		mode = 'delayed'; posts.length = 0;
+		await host.prepareLuoguTask(id, 1, problem);
+		const delayed = await host.submitLuoguTask(id, 1, problem, payload, '456', 'delayed');
+		assert.equal(delayed.kind, 'unconfirmed');
+		await assert.rejects(host.reconcileLuoguAttempt(delayed.attemptId, 2), /unavailable/);
+		assert.equal((await host.reconcileLuoguAttempt(delayed.attemptId, 1)).kind, 'unconfirmed');
+		mode = 'ordinary';
+		const recovered = await host.reconcileLuoguAttempt(delayed.attemptId, 1);
+		assert.equal(recovered.kind, 'record'); assert.equal(recovered.record.id, '22');
+		assert.equal(host.luoguAttempts.size, 0); assert.equal(posts.length, 1);
 		mode = 'captcha'; posts.length = 0;
 		await host.prepareLuoguTask(id, 1, problem);
 		const firstPrompt = new Promise(resolve => { captchaWaiter = resolve; });

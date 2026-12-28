@@ -5,6 +5,7 @@
 
 // eslint-disable-next-line local/code-import-patterns -- Internal bundled extension DTOs.
 import type { ProblemRef, INowcoderSourcePayload, SubmissionOutcome, RecordRef, LoginSummary } from 'becoder-oj-connect';
+import { fetchSubmissionPage } from './ojSubmissionRead.js';
 import { assertNowcoderProblem, nowcoderRecord } from '../common/nowcoderBridge.js';
 import { nowcoderObject, nowcoderLanguages, parseNowcoderPage, parseNowcoderStatus, type NowcoderPage } from './nowcoderProtocol.js';
 
@@ -31,7 +32,7 @@ function cancellable<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
 	});
 }
 
-/** Fixed ACM requests in the browser's Session; no page, remote execution, retries or fallback route. */
+/** Fixed ACM requests in the browser's Session; no page, remote execution, POST retries or fallback route. */
 export class NowcoderSessionClient {
 	private generation = 0;
 	private disposed = false;
@@ -47,7 +48,7 @@ export class NowcoderSessionClient {
 	constructor(private readonly ports: NowcoderSessionPorts) { this.listener = ports.onSessionChange(() => { void this.refreshIdentity().catch(() => undefined); }); }
 	invalidate(): void { this.generation++; this.owner = undefined; this.accountRead = undefined; this.prepared.clear(); this.records.clear(); for (const controller of this.requests) { controller.abort(new Error('nowcoder-session-changed')); } }
 	dispose(): void { this.disposed = true; this.invalidate(); this.listener.dispose(); }
-	private async text(url: string, init: RequestInit, dispatch?: () => void): Promise<string> {
+	private async text(url: string, init: RequestInit, operation?: 'submission-read' | (() => void)): Promise<string> {
 		if (this.disposed) { throw new Error('nowcoder-session-stopped'); }
 		const controller = new AbortController(), outer = init.signal;
 		const abort = () => controller.abort(outer?.reason);
@@ -55,8 +56,10 @@ export class NowcoderSessionClient {
 		this.requests.add(controller);
 		const timer = setTimeout(() => controller.abort(new Error('nowcoder-request-timeout')), 10000);
 		try {
-			controller.signal.throwIfAborted(); dispatch?.();
-			const response = await this.ports.fetch(url, { ...init, credentials: 'include', redirect: 'manual', signal: controller.signal, headers: { Referer: origin + '/', ...init.headers } });
+			controller.signal.throwIfAborted();
+			const options = { ...init, credentials: 'include', redirect: 'manual', signal: controller.signal, headers: { Referer: origin + '/', ...init.headers } } satisfies RequestInit;
+			if (typeof operation === 'function') { operation(); }
+			const response = operation === 'submission-read' ? await fetchSubmissionPage(this.ports, url, options) : await this.ports.fetch(url, options);
 			if (!response.ok || response.url && response.url !== url) { throw new Error('nowcoder-http-' + response.status); }
 			if (!response.body) { throw new Error('nowcoder-empty-response'); }
 			const reader = response.body.getReader(), chunks: Uint8Array[] = [];
@@ -109,8 +112,8 @@ export class NowcoderSessionClient {
 		const { owner, label } = await this.account(signal);
 		return owner ? { site: 'nowcoder', state: 'signed-in', ...(label ? { label } : {}), profileUrl: 'https://ac.nowcoder.com/acm/contest/profile/' + owner } : { site: 'nowcoder', state: 'signed-out' };
 	}
-	private async page(problem: ProblemRef, signal: AbortSignal): Promise<NowcoderPage> {
-		assertNowcoderProblem(problem); return parseNowcoderPage(problem, await this.text(problem.url, { signal }));
+	private async page(problem: ProblemRef, signal: AbortSignal, operation?: 'submission-read'): Promise<NowcoderPage> {
+		assertNowcoderProblem(problem); return parseNowcoderPage(problem, await this.text(problem.url, { signal }, operation));
 	}
 	async readProblem(problem: ProblemRef, signal: AbortSignal) {
 		const epoch = this.generation, page = await this.page(problem, signal);
@@ -128,10 +131,10 @@ export class NowcoderSessionClient {
 	}
 	async prepare(problem: ProblemRef, signal: AbortSignal) {
 		assertNowcoderProblem(problem); const epoch = this.generation;
-		const [page, { owner: ownerKey }] = await Promise.all([this.page(problem, signal), this.account(signal)]);
+		const [page, { owner: ownerKey }] = await Promise.all([this.page(problem, signal, 'submission-read'), this.account(signal)]);
 		if (!ownerKey) { throw new Error('nowcoder-login-required'); }
 		if (!page.languageURL) { throw new Error('nowcoder-language-config-missing'); }
-		const languages = await nowcoderLanguages(await this.text(page.languageURL, { signal }));
+		const languages = await nowcoderLanguages(await this.text(page.languageURL, { signal }, 'submission-read'));
 		signal.throwIfAborted(); if (epoch !== this.generation || this.disposed) { throw new Error('nowcoder-session-changed'); }
 		this.prepared.set(problem.url, { page, ownerKey, generation: epoch, languages });
 		return { ownerKey, languages, hasDraft: false };
@@ -183,7 +186,7 @@ export class NowcoderSessionClient {
 			const { owner } = await this.account(controller.signal);
 			if (epoch !== this.generation || owner !== accepted.owner) { throw new Error('nowcoder-session-changed'); }
 			const subTagId = record.problem.nativeId.startsWith('contest/') ? '1' : '0';
-			const raw = JSON.parse(await this.text(origin + '/nccommon/status?' + new URLSearchParams({ submissionId: record.id, tagId: '4', subTagId }), { signal: controller.signal }));
+			const raw = JSON.parse(await this.text(origin + '/nccommon/status?' + new URLSearchParams({ submissionId: record.id, tagId: '4', subTagId }), { signal: controller.signal }, 'submission-read'));
 			if (epoch !== this.generation) { throw new Error('nowcoder-session-changed'); }
 			return { ...parseNowcoderStatus(record, raw), language: accepted.language, owner: accepted.owner, source: accepted.source, problemTitle: accepted.problemTitle };
 		} finally { signal.removeEventListener('abort', abort); reads.delete(controller); if (!reads.size) { this.reads.delete(record.url); } }

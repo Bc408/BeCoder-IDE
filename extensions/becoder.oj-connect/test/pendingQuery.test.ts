@@ -149,6 +149,7 @@ async function fixture(t: TestContext, lanqiao = false, options: { scope?: IBeac
 					const value = args[0] as { statementOnLeft?: boolean };
 					return { sourceColumn: value.statementOnLeft ? 2 : 1, readingColumn: value.statementOnLeft ? 1 : 2 };
 				}
+				if (id === 'workbench.action.browser.open') { browsers.push(args[0]); return; }
 				if (id === '_becoder.ojConnect.openBrowserForSource' || id === '_becoder.ojConnect.openSubmissionPage') { browsers.push(args[0]); return; }
 				if (id === 'workbench.action.browser.open') { browsers.push(args[0]); return undefined; }
 				if (id === '_becoder.ojConnect.statementCache') {
@@ -1085,12 +1086,24 @@ test('an old receipt query cannot clear a newer pending attempt', async t => {
 	assert.deepStrictEqual(f.opened.map(value => value.record.id), ['11', '22']);
 });
 
+test('a lost Nowcoder receipt directs the user to the original problem without a blind lookup or resend', async t => {
+	const f = await fixture(t, false, { sourcePath: 'C:/practice/nowcoder/18204.cpp' });
+	await f.submit(); await f.settle();
+	assert.deepStrictEqual(f.notices[0].actions, ['Open in Integrated Browser']);
+	assert.match(f.notices[0].message, /submission history/i);
+	f.notices[0].resolve('Open in Integrated Browser'); await f.settle();
+	assert.deepStrictEqual(f.browsers, [{ url: 'https://ac.nowcoder.com/acm/problem/18204', openToSide: true }]);
+	assert.strictEqual(f.queries.length, 0);
+	assert.strictEqual(f.sentInputs.length, 1);
+});
+
 test('each receipt notification queries its own attempt', async t => {
 	const f = await fixture(t);
 	const first = f.submit(); await f.settle();
 	const second = f.submit(); await f.settle();
 	assert.notStrictEqual(f.notices[0].message, f.notices[1].message, 'the host merges identical notifications even when callbacks differ');
 	assert.match(f.notices[0].message, /P1001/);
+	assert.match(f.notices[0].message, /open.*new.*record.*integrated browser/i);
 	assert.doesNotMatch(f.notices[0].message, /attempt-1|C:/);
 	f.notices[0].resolve('Continue Querying'); await f.settle();
 	assert.strictEqual(f.queries[0].attemptId, 'attempt-1');

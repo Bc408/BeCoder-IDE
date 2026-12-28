@@ -6,6 +6,7 @@
 // eslint-disable-next-line local/code-import-patterns -- Internal bundled extension DTOs.
 import type { ProblemRef, ICodeforcesSourcePayload, SubmissionOutcome, RecordRef, RecordSnapshot, LoginSummary } from 'becoder-oj-connect';
 import { codeforcesAccount, codeforcesOrigin, codeforcesProblemParts, codeforcesRecord, codeforcesObject, codeforcesResources, parseCodeforcesForm, parseCodeforcesLanguages, parseCodeforcesList, parseCodeforcesRecord, isCodeforcesDuplicateRejection, sameCodeforcesCompiler, type CodeforcesForm, type CodeforcesList } from './codeforcesProtocol.js';
+import { fetchSubmissionPage } from './ojSubmissionRead.js';
 import type { CodeforcesPost } from './codeforcesTransport.js';
 import { randomBytes } from 'crypto';
 
@@ -20,8 +21,14 @@ export interface CodeforcesSessionPorts {
 }
 interface Prepared { form: CodeforcesForm; before: CodeforcesList; generation: number; created: number }
 interface Attempt { problem: ProblemRef; owner: string; source: string; language: string; boundary: bigint; generation: number; created: number }
-interface Accepted { ref: RecordRef; attempt: Attempt; csrf: string; initial?: RecordSnapshot; metadata: Pick<RecordSnapshot, 'language' | 'problemTitle' | 'submittedAt'>; released: boolean }
+interface Accepted { ref: RecordRef; attempt: Attempt; csrf: string; initial?: RecordSnapshot; pending?: { snapshot: RecordSnapshot; unchanged: number }; metadata: Pick<RecordSnapshot, 'language' | 'problemTitle' | 'submittedAt'>; released: boolean }
 type RequestPhase = 'account' | 'submit-form' | 'submission-list' | 'submission-source' | 'source-post';
+function accessFailure(status: number, challenge: boolean): string | undefined {
+	if (challenge) { return 'codeforces-browser-verification-required'; }
+	if (status === 403) { return 'codeforces-access-denied'; }
+	if (status === 429) { return 'codeforces-rate-limited'; }
+	return undefined;
+}
 function normalize(source: string): string { return source.replace(/\r\n/g, '\n'); }
 function nativeFailureClass(error: unknown, fallback = 'request-failed'): string {
 	for (let depth = 0; error instanceof Error && depth < 2; depth++, error = error.cause) {
@@ -95,23 +102,28 @@ export class CodeforcesSessionClient {
 			this.trace('operation-complete', { phase, requestId, elapsedMs: Date.now() - started }); return value;
 		} catch (error) {
 			const failure = controller.signal.aborted ? controller.signal.reason : error;
-			const reason = failure instanceof Error && /^codeforces-[a-z-]+$/.test(failure.message) ? failure.message : 'codeforces-request-failed';
-			this.trace('operation-failed', { phase, requestId, elapsedMs: Date.now() - started, reason, failureClass: nativeFailureClass(failure) }); throw failure;
+			const failureClass = nativeFailureClass(failure);
+			const reason = failureClass === 'redirect-cancelled' ? 'codeforces-redirect' : failure instanceof Error && /^codeforces-[a-z-]+$/.test(failure.message) ? failure.message : 'codeforces-request-failed';
+			this.trace('operation-failed', { phase, requestId, elapsedMs: Date.now() - started, reason, failureClass });
+			if (failureClass === 'redirect-cancelled') { throw new Error(reason); }
+			throw failure;
 		}
 		finally { clearTimeout(timer); signal.removeEventListener('abort', abort); this.requests.delete(controller); }
 	}
 	private async text(phase: RequestPhase, path: string, signal: AbortSignal, init: RequestInit = {}): Promise<string> {
 		return this.operation(phase, signal, async inner => {
 			const url = codeforcesOrigin + path;
-			const response = await this.ports.fetch(url, { ...init, signal: inner, cache: 'no-store', credentials: 'include', redirect: 'manual', headers: { Referer: codeforcesOrigin + '/', ...init.headers } });
+			const options = { ...init, signal: inner, cache: 'no-store', credentials: 'include', redirect: 'manual', headers: { Referer: codeforcesOrigin + '/', ...init.headers } } satisfies RequestInit;
+			const response = phase === 'submit-form' || phase === 'submission-list'
+				? await fetchSubmissionPage(this.ports, url, options)
+				: await this.ports.fetch(url, options);
 			const unexpectedUrl = !!response.url && response.url !== url;
-			const challenge = phase === 'account' && !unexpectedUrl && response.headers.get('cf-mitigated') === 'challenge';
-			if (!response.ok || unexpectedUrl || challenge) {
-				if (phase === 'account') {
-					this.trace('account-response-rejected', { status: response.status, unexpectedUrl, redirect: response.redirected || (response.status >= 300 && response.status < 400), challenge });
-				}
+			const challenge = !unexpectedUrl && response.headers.get('cf-mitigated') === 'challenge';
+			const redirect = response.redirected || (response.status >= 300 && response.status < 400);
+			if (!response.ok || unexpectedUrl || challenge || redirect) {
+				this.trace(phase === 'account' ? 'account-response-rejected' : 'response-rejected', { phase, status: response.status, unexpectedUrl, redirect, challenge });
 				void response.body?.cancel().catch(() => undefined);
-				throw new Error(challenge ? 'codeforces-browser-verification-required' : 'codeforces-response-unavailable');
+				throw new Error(unexpectedUrl || redirect ? 'codeforces-redirect' : accessFailure(response.status, challenge) ?? 'codeforces-response-unavailable');
 			}
 			if (!response.body) { throw new Error('codeforces-empty-response'); }
 			const reader = response.body.getReader(), chunks: Uint8Array[] = []; let size = 0;
@@ -181,7 +193,9 @@ export class CodeforcesSessionClient {
 			const failures = [formResult, beforeResult].flatMap(result => result.status === 'rejected' ? [result.reason as unknown] : []);
 			const loginRequired = failures.find(error => error instanceof Error && error.message === 'codeforces-login-required');
 			if (loginRequired) { this.observe(undefined); }
-			throw loginRequired ?? failures[0];
+			const restricted = failures.find(error => error instanceof Error && ['codeforces-rate-limited', 'codeforces-access-denied', 'codeforces-browser-verification-required'].includes(error.message));
+			const redirected = failures.find(error => error instanceof Error && error.message === 'codeforces-redirect');
+			throw loginRequired ?? restricted ?? redirected ?? failures[0];
 		}
 		const form = formResult.value, before = beforeResult.value;
 		if (form.ownerKey !== before.ownerKey) { throw new Error('codeforces-session-changed'); }
@@ -191,7 +205,10 @@ export class CodeforcesSessionClient {
 		return { ownerKey: form.ownerKey, languages: form.languages, hasDraft: false };
 	}
 	private prune(): void { for (const [id, attempt] of this.attempts) { if (Date.now() - attempt.created > 15 * 60 * 1000) { this.attempts.delete(id); } } }
-	private unconfirmed(attemptId: string, attempt: Attempt): SubmissionOutcome { return { kind: 'unconfirmed', problem: attempt.problem, attemptId, message: 'codeforces-receipt-unconfirmed' }; }
+	private unconfirmed(attemptId: string, attempt: Attempt, error?: unknown): SubmissionOutcome {
+		const message = error instanceof Error && ['codeforces-rate-limited', 'codeforces-access-denied', 'codeforces-browser-verification-required', 'codeforces-redirect'].includes(error.message) ? error.message : 'codeforces-receipt-unconfirmed';
+		return { kind: 'unconfirmed', problem: attempt.problem, attemptId, message };
+	}
 	async submit(problem: ProblemRef, payload: ICodeforcesSourcePayload, ownerKey: string, requestId: string, signal: AbortSignal): Promise<SubmissionOutcome> {
 		let dispatched = false, attempt: Attempt | undefined;
 		try {
@@ -219,12 +236,17 @@ export class CodeforcesSessionClient {
 				const duplicate = response.status === 200 && isCodeforcesDuplicateRejection(problem, ownerKey, response.body);
 				this.trace('submit-response', { status: response.status, category: duplicate ? 'duplicate-source' : 'receipt-check' });
 				if (duplicate) { this.attempts.delete(requestId); return { kind: 'rejected', reason: 'codeforces-duplicate-source' }; }
+				const denied = accessFailure(response.status, response.challenge === true);
+				if (denied) { return this.unconfirmed(requestId, attempt, new Error(denied)); }
 				const expected = codeforcesOrigin + '/contest/' + codeforcesProblemParts(problem).contest + '/my';
-				if (response.status !== 302 && response.status !== 303 || !response.location || new URL(response.location, action.href).href !== expected) { return this.unconfirmed(requestId, attempt); }
-				return await this.confirm(requestId, attempt, signal);
+				if ((response.status === 302 || response.status === 303) && response.location && URL.parse(response.location, action.href)?.href === expected) {
+					return await this.confirm(requestId, attempt, signal);
+				}
+				const redirect = response.status >= 300 && response.status < 400;
+				return this.unconfirmed(requestId, attempt, redirect ? new Error('codeforces-redirect') : undefined);
 			} finally { this.busy = false; }
 		} catch (error) {
-			if (dispatched && attempt) { return this.unconfirmed(requestId, attempt); }
+			if (dispatched && attempt) { return this.unconfirmed(requestId, attempt, error); }
 			const message = error instanceof Error && /^codeforces-[a-z-]+$/.test(error.message) ? error.message : 'codeforces-preparation-failed';
 			return { kind: 'not-sent', reason: message };
 		}
@@ -266,7 +288,7 @@ export class CodeforcesSessionClient {
 	}
 	async reconcile(attemptId: string, signal: AbortSignal): Promise<SubmissionOutcome> {
 		this.prune(); const attempt = this.attempts.get(attemptId); if (!attempt || this.disposed) { throw new Error('codeforces-attempt-unowned'); }
-		try { return await this.confirm(attemptId, attempt, signal); } catch { signal.throwIfAborted(); return this.unconfirmed(attemptId, attempt); }
+		try { return await this.confirm(attemptId, attempt, signal); } catch (error) { signal.throwIfAborted(); return this.unconfirmed(attemptId, attempt, error); }
 	}
 	async readRecord(record: RecordRef, signal: AbortSignal): Promise<RecordSnapshot> {
 		const accepted = this.records.get(record.url);
@@ -278,8 +300,21 @@ export class CodeforcesSessionClient {
 			const list = await this.list(record.problem, controller.signal); this.observe(list.ownerKey); this.valid(accepted.attempt.generation, controller.signal);
 			if (list.ownerKey !== accepted.attempt.owner) { throw new Error('codeforces-session-changed'); }
 			accepted.released = false; accepted.csrf = list.csrf;
-			const row = list.rows.find(value => value.id === record.id), snapshot = accepted.initial ?? await this.source(record, accepted.csrf, controller.signal, row); this.valid(accepted.attempt.generation, controller.signal);
+			const row = list.rows.find(value => value.id === record.id), previous = accepted.pending;
+			// Always check the current owner's list. Sample details every third stable poll in case the list lags.
+			const reuse = previous && row?.waiting && row.rawStatus === previous.snapshot.rawStatus && previous.unchanged % 3 !== 0;
+			const snapshot = accepted.initial ?? (reuse ? previous.snapshot : await this.source(record, accepted.csrf, controller.signal, row));
+			this.valid(accepted.attempt.generation, controller.signal);
 			accepted.initial = undefined;
+			accepted.pending = undefined;
+			const sourceVerification = typeof snapshot.source === 'string' ? normalize(snapshot.source) === normalize(accepted.attempt.source) ? 'matched' : 'mismatch' : 'unavailable';
+			let pollAfterMs = snapshot.pollAfterMs;
+			if (sourceVerification === 'matched' && (snapshot.phase === 'queued' || snapshot.phase === 'judging')) {
+				const last = previous?.snapshot;
+				const unchanged = previous && last?.phase === snapshot.phase && last.rawStatus === snapshot.rawStatus && last.groups?.[0]?.rows.length === snapshot.groups?.[0]?.rows.length ? previous.unchanged + 1 : 0;
+				accepted.pending = { snapshot, unchanged };
+				pollAfterMs = unchanged >= 4 ? 6000 : unchanged >= 2 ? 4000 : 2000;
+			}
 			let resources = codeforcesResources(snapshot, row);
 			if (snapshot.phase === 'finished' && !/^Compilation error$/i.test(snapshot.rawStatus) && (resources.time === undefined || resources.memory === undefined)) {
 				// The source can finish after the preceding list read. Refresh resources once without resending.
@@ -293,8 +328,11 @@ export class CodeforcesSessionClient {
 					if (error instanceof Error && error.message === 'codeforces-login-required') { this.observe(undefined); throw error; }
 				}
 			}
-			return { ...accepted.metadata, ...snapshot, time: undefined, memory: undefined, ...resources, sourceVerification: typeof snapshot.source === 'string' ? normalize(snapshot.source) === normalize(accepted.attempt.source) ? 'matched' : 'mismatch' : 'unavailable' };
+			return { ...accepted.metadata, ...snapshot, time: undefined, memory: undefined, ...resources, sourceVerification, ...(pollAfterMs === undefined ? {} : { pollAfterMs }) };
+		} catch (error) {
+			accepted.pending = undefined;
+			throw error;
 		} finally { signal.removeEventListener('abort', abort); reads.delete(controller); if (!reads.size) { this.reads.delete(record.url); } }
 	}
-	releaseRecord(record: RecordRef): void { for (const controller of this.reads.get(record.url) ?? []) { controller.abort(); } const accepted = this.records.get(record.url); if (accepted) { accepted.initial = undefined; accepted.released = true; } }
+	releaseRecord(record: RecordRef): void { for (const controller of this.reads.get(record.url) ?? []) { controller.abort(); } const accepted = this.records.get(record.url); if (accepted) { accepted.initial = undefined; accepted.pending = undefined; accepted.released = true; } }
 }

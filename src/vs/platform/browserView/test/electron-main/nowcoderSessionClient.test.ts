@@ -30,16 +30,40 @@ suite('Nowcoder native session', () => {
 				if (url.includes('/submit_cd')) {
 					posts++; assert.strictEqual(init.redirect, 'manual');
 					const body = new URLSearchParams(String(init.body)); assert.strictEqual(body.get('content'), payload.source); assert.strictEqual(body.get('doneQuestionId'), '18204');
+					if (mode === 'proxy') { throw new Error('net::ERR_PROXY_CONNECTION_FAILED'); }
 					if (mode === 'network') { throw new Error('connection lost'); }
 					if (mode === 'redirect') { return new Response('', { status: 307, headers: { Location: problem.url } }); }
 					if (mode === 'captcha') { return Response.json({ code: 1125, msg: 'verification' }); }
 					return Response.json({ code: 0, data: { submissionId: 12345 } });
 				}
+				if (mode === 'gateway') { mode = 'ok'; return new Response(null, { status: 503 }); }
 				return Response.json({ code: 0, id: 12345, status: 5 });
 			}
 		}); clients.push(client);
 		return { client, reads, posts: () => posts, accountReads: () => accountReads, identityChanges: () => identityChanges, account: (value: string | undefined, name?: unknown) => { account = value; nickname = name; }, accountReply: (response: typeof accountResponse) => { accountResponse = response; }, changed: () => changed(), mode: (value: string) => { mode = value; }, languages: (response: typeof languageResponse) => { languageResponse = response; }, page: (content: string) => { pageContent = content; } };
 	}
+	test('submission preparation and result reads recover once without replaying a send', async () => {
+		const f = fixture(), signal = new AbortController().signal;
+		let calls = 0;
+		f.languages(async () => {
+			if (++calls === 1) { throw new Error('net::ERR_CONNECTION_RESET'); }
+			return new Response(env);
+		});
+		const form = await f.client.prepare(problem, signal);
+		assert.strictEqual(calls, 2);
+		const sent = await f.client.submit(problem, payload, form.ownerKey, 'accepted', signal);
+		assert(sent.kind === 'record');
+		f.mode('gateway');
+		await f.client.readRecord(sent.record, signal);
+		assert.strictEqual(f.reads.filter(url => url.includes('/nccommon/status')).length, 2);
+		assert.strictEqual(f.posts(), 1);
+	});
+	test('proxy failure after dispatch stays unconfirmed and is never retried', async () => {
+		const f = fixture(), signal = new AbortController().signal, form = await f.client.prepare(problem, signal);
+		f.mode('proxy');
+		assert.strictEqual((await f.client.submit(problem, payload, form.ownerKey, 'uncertain', signal)).kind, 'unconfirmed');
+		assert.strictEqual(f.posts(), 1);
+	});
 	test('login displays the official nickname while profile and submission identity retain the numeric ID', async () => {
 		const f = fixture(), signal = new AbortController().signal;
 		f.account('123', '竞赛选手');

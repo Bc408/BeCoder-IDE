@@ -100,6 +100,33 @@ suite('Codeforces Session ownership and confirmation', () => {
 		if (result.kind === 'record') { await assert.rejects(fresh.client.readRecord(result.record, signal())); }
 		assert.strictEqual(fresh.posts(), 0);
 	});
+	test('cancelling during form recovery cannot start a second request', async () => {
+		const f = fixture(), controller = new AbortController();
+		let reads = 0;
+		f.hold(async url => {
+			if (url.includes('/submit?')) {
+				reads++;
+				setImmediate(() => controller.abort());
+				throw new Error('net::ERR_CONNECTION_RESET');
+			}
+		});
+		await assert.rejects(f.client.prepare(cfProblem, controller.signal), /codeforces-operation-cancelled/);
+		assert.strictEqual(reads, 1); assert.strictEqual(f.posts(), 0);
+	});
+	test('only transient form GETs recover once and a stable failure stops before posting', async () => {
+		for (const persistent of [false, true]) {
+			const f = fixture();
+			let reads = 0;
+			f.hold(async url => {
+				if (url.includes('/submit?') && (++reads === 1 || persistent)) { throw new Error('net::ERR_PROXY_CONNECTION_FAILED'); }
+			});
+			const prepared = f.client.prepare(cfProblem, signal());
+			if (persistent) { await assert.rejects(prepared, /ERR_PROXY_CONNECTION_FAILED/); }
+			else { assert.strictEqual((await prepared).ownerKey, 'fixture'); }
+			assert.strictEqual(reads, 2);
+			assert.strictEqual(f.posts(), 0);
+		}
+	});
 	test('a successful form GET is followed by a separate safe parse failure and no source POST', async () => {
 		const f = fixture();
 		f.form(cfForm + '<script>window._ftaa=secretTokenFromCookie("SECRET")</script>');
@@ -224,6 +251,52 @@ suite('Codeforces Session ownership and confirmation', () => {
 	});
 	const pendingRow = cfRow('21').replace('<td>Accepted</td>', '<td waiting="true">Running on test 1</td>').replace('15 ms', '0 ms').replace('256 KB', '0 KB');
 	const terminalRow = cfRow('21').replace('15 ms', '937 ms').replace('256 KB', '16 KB');
+	test('unchanged verified waiting rows reduce detail reads and back off until progress or release', async () => {
+		const f = fixture(); f.list(pendingRow); f.result({ waiting: 'true', verdict: 'Running on test 1' });
+		const form = await f.client.prepare(cfProblem, signal()), receipt = await f.client.submit(cfProblem, payload, form.ownerKey, 'slow', signal());
+		if (receipt.kind !== 'record') { assert.fail('expected record'); }
+		const read = () => f.client.readRecord(receipt.record, signal());
+		const delays = [];
+		for (let i = 0; i < 6; i++) { delays.push((await read()).pollAfterMs); }
+		assert.deepStrictEqual(delays, [2000, 2000, 4000, 4000, 6000, 6000]);
+		assert.strictEqual(f.reads(), 3, 'refresh detail periodically even with a stale list');
+		f.list(pendingRow.replace('test 1', 'test 2')); f.result({ waiting: 'true', verdict: 'Running on test 2', 'verdict#1': 'OK' });
+		const next = await read(); assert.strictEqual(next.rawStatus, 'Running on test 2'); assert.strictEqual(next.pollAfterMs, 2000);
+		assert.strictEqual(next.groups?.[0].rows[0][1], 'OK'); assert.strictEqual(f.reads(), 4);
+		await read(); f.client.releaseRecord(receipt.record);
+		assert.strictEqual((await read()).pollAfterMs, 2000); assert.strictEqual(f.reads(), 6);
+		await read(); f.list(terminalRow); f.result({ verdict: 'Accepted' });
+		assert.strictEqual((await read()).phase, 'finished'); assert.strictEqual(f.posts(), 1);
+	});
+	test('form and list distinguish access failures, verification and redirects without leaking responses', async () => {
+		for (const [status, challenge, message] of [[403, false, 'codeforces-access-denied'], [429, false, 'codeforces-rate-limited'], [403, true, 'codeforces-browser-verification-required'], [302, false, 'codeforces-redirect']] as const) {
+			const traces: Record<string, unknown>[] = [];
+			let calls = 0;
+			const client = new CodeforcesSessionClient({
+				onSessionChange: () => ({ dispose() { } }), getSigningCookie: async () => undefined,
+				trace: (event, details) => traces.push({ event, ...details }), post: async () => assert.fail('no submission'),
+				fetch: async () => { calls++; return new Response('private body', { status, headers: challenge ? { 'cf-mitigated': 'challenge' } : {} }); }
+			}); clients.push(client);
+			await assert.rejects(client.prepare(cfProblem, signal()), { message });
+			assert.strictEqual(calls, 2);
+			assert.deepStrictEqual(traces.filter(t => t.status === status).map(t => t.phase).sort(), ['submission-list', 'submit-form']);
+			assert.doesNotMatch(JSON.stringify(traces), /private|https:|fixture/);
+		}
+		const f = fixture(); f.hold(async () => { throw new Error('Redirect was cancelled for https://private.invalid'); });
+		await assert.rejects(f.client.prepare(cfProblem, signal()), { message: 'codeforces-redirect' });
+	});
+	test('a list redirect is not hidden by a concurrent form transport failure', async () => {
+		const f = fixture();
+		f.hold(async url => { throw new Error(url.includes('/my') ? 'Redirect was cancelled' : 'offline'); });
+		await assert.rejects(f.client.prepare(cfProblem, signal()), { message: 'codeforces-redirect' });
+		assert.strictEqual(f.posts(), 0);
+	});
+	test('an access refusal after dispatch remains unconfirmed and never posts again', async () => {
+		const f = fixture(); f.receipt(429);
+		const form = await f.client.prepare(cfProblem, signal()), result = await f.client.submit(cfProblem, payload, form.ownerKey, 'limited', signal());
+		if (result.kind !== 'unconfirmed') { assert.fail('cannot assume rejection'); }
+		assert.strictEqual(result.message, 'codeforces-rate-limited'); assert.strictEqual(f.reads(), 0); assert.strictEqual(f.posts(), 1);
+	});
 	test('retains testcase peak memory through cached and fresh record reads without resending', async () => {
 		const f = fixture(); f.list(terminalRow.replace('16 KB', '0 KB'));
 		f.result({ 'verdict#1': 'OK', 'memoryConsumed#1': 20480, 'verdict#2': 'OK', 'memoryConsumed#2': 4096 });
@@ -456,7 +529,11 @@ suite('Codeforces Session ownership and confirmation', () => {
 	test('source mismatch and unknown redirect cannot report record or trigger resend', async () => {
 		for (const mode of ['source', '307', '308', 'foreign']) {
 			const f = fixture(); if (mode === 'source') { f.source('int main() {}\n'); } else { f.receipt(mode === 'foreign' ? 302 : Number(mode), mode === 'foreign' ? 'https://evil.invalid/' : undefined); }
-			const form = await f.client.prepare(cfProblem, signal()); assert.strictEqual((await f.client.submit(cfProblem, payload, form.ownerKey, mode, signal())).kind, 'unconfirmed'); assert.strictEqual(f.posts(), 1);
+			const form = await f.client.prepare(cfProblem, signal());
+			const result = await f.client.submit(cfProblem, payload, form.ownerKey, mode, signal());
+			if (result.kind !== 'unconfirmed') { assert.fail('cannot confirm this receipt'); }
+			assert.strictEqual(result.message, mode === 'source' ? 'codeforces-receipt-unconfirmed' : 'codeforces-redirect');
+			assert.strictEqual(f.posts(), 1);
 		}
 	});
 	test('account change, cancellation and late preparation never dispatch', async () => {

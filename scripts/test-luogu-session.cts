@@ -37,31 +37,48 @@ app.whenReady().then(async () => {
 			requests.push(url.pathname);
 			if (url.pathname === '/_lfe/config') { return Response.json(config); }
 			if (url.pathname === '/_lfe/tags/zh-CN') { return Response.json({ tags: [{ id: 1, name: '\u6a21\u62df', type: 2 }], types: [{ id: 2, color: 'orange-3' }] }); }
-			if (url.pathname === '/api/verify/captcha') { return new Response(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6EGQAAAAASUVORK5CYII=', 'base64'), { headers: { 'Content-Type': 'image/png' } }); }
-			if (url.pathname === '/fe/api/problem/submit/P1001') {
+			if (url.pathname === '/lg4/captcha') { return new Response(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6EGQAAAAASUVORK5CYII=', 'base64'), { headers: { 'Content-Type': 'image/png' } }); }
+			if (url.pathname === '/v4.api/judge/submit/P1001') {
 				assert.equal(request.method, 'POST');
 				assert.equal(request.headers.get('X-CSRF-Token'), '9999999999:fixture');
 				const body = await request.json(); posts.push(body);
-				if (mode === 'captcha' && body.captcha !== 'correct') { return Response.json({ errorMessage: '\u9a8c\u8bc1\u7801\u9519\u8bef' }, { status: 400 }); }
+				if (mode === 'interactive') { return Response.json({ errorType: 'Fixture\\CaptchaChallengeException', errorData: { type: 'INTERACTIVE' } }, { status: 403 }); }
+				if (mode === 'gateway') { return Response.json({ errorMessage: '\u9a8c\u8bc1\u7801\u9519\u8bef' }, { status: 502 }); }
+				if (mode === 'captcha' && body.captcha !== 'correct') { return Response.json({ errorType: 'Fixture\\CaptchaChallengeException', errorData: { type: 'IMAGE' } }, { status: 400 }); }
 				if (mode === 'rejected') { return Response.json({ errorMessage: '\u63d0\u4ea4\u8fc7\u4e8e\u9891\u7e41' }, { status: 429 }); }
 				if (mode === 'lost') { return Response.json({}); }
 				if (mode === 'redirect') { return new Response(null, { status: 307, headers: { Location: '/unexpected-replay' } }); }
 				return Response.json({ rid: 22 });
 			}
 			if (url.pathname === '/record/22') {
+				if (mode === 'missing') { return Response.json({}, { status: 404 }); }
+				if (mode === 'foreign') { return Response.json({ data: { record: { id: 22, submitTime: Math.floor(Date.now() / 1000), sourceCode: payload.source, problem: { pid: 'P1001' }, user: { uid: 456 } } } }); }
 				if (blockedRecord) { const gate = blockedRecord; blockedRecord = undefined; gate.entered(); await gate.promise; }
-				return Response.json({ user: context.user, data: { canViewCode: true, canViewStatus: recordVisible, testcaseGroup: { 0: [0, 1] }, record: { id: 22, status: recordStatus, score: 100, language: 27, user: context.user, problem: { pid: 'P1001', type: 'P' }, sourceCode: payload.source, detail: {} } } });
+				return Response.json({ user: context.user, data: { canViewCode: true, canViewStatus: recordVisible, testcaseGroup: { 0: [0, 1] }, record: { id: 22, submitTime: Math.floor(Date.now() / 1000) - (mode === 'stale' ? 60 : 0), status: recordStatus, score: 100, language: 27, user: context.user, problem: { pid: 'P1001', type: 'P' }, sourceCode: mode === 'mismatch' ? 'different' : payload.source, detail: {} } } });
 			}
 			if (['/', '/ranking', '/problem/P1001'].includes(url.pathname)) { return url.searchParams.has('_contentOnly') ? Response.json(context) : new Response(html(context), { headers: { 'Content-Type': 'text/html' } }); }
 			throw new Error('Unexpected fixture route: ' + url.pathname);
 		});
 		client = new LuoguSessionClient({
-			fetch: (url, init) => browserSession.fetch(url, { ...init, bypassCustomProtocolHandlers: false }),
+			fetch: async (url, init) => {
+				if (mode === 'change-session' && url.startsWith(problem.url)) {
+					mode = 'stale'; sessionChanged(); return new Response(null, { status: 503 });
+				}
+				if (mode === 'stale' && url.startsWith(problem.url)) { throw new Error('unexpected stale read'); }
+				if (mode === 'reset' && url.startsWith(problem.url)) {
+					mode = 'ordinary'; throw Object.assign(new Error('reset'), { code: 'ECONNRESET' });
+				}
+				if (mode === 'record-gateway' && url.includes('/record/')) { mode = 'ordinary'; return new Response(null, { status: 502 }); }
+				return browserSession.fetch(url, { ...init, bypassCustomProtocolHandlers: false });
+			},
 			createSocket: async () => {
 				const socket = { closed: false, sent: false,
-					send(value) { assert.deepEqual(JSON.parse(value), { type: 'join_channel', channel: 'record.track', channel_param: '22' }); this.sent = true; },
+					send(value) { assert.deepEqual(Buffer.from(value), Buffer.concat([Buffer.from([9]), Buffer.from('Record:22'), Buffer.from([192])])); this.sent = true; },
 					close() { this.closed = true; },
-					push(record, welcome = false) { this.onmessage?.({ data: JSON.stringify(welcome ? { _ws_type: 'join_result', welcome_message: { record } } : { _ws_type: 'server_broadcast', type: 'status_push', record }) }); }
+					push(record, welcome = false, channel = 'Record:22') {
+						const body = Buffer.from(JSON.stringify({ record }));
+						this.onmessage?.({ data: Buffer.concat([Buffer.from([channel.length]), Buffer.from(channel), Buffer.from([welcome ? 1 : 16]), welcome ? body : require('node:zlib').gzipSync(body)]) });
+					}
 				};
 				sockets.push(socket); setImmediate(() => socket.onopen?.()); return socket;
 			},
@@ -73,13 +90,14 @@ app.whenReady().then(async () => {
 			onSessionChange: listener => { sessionChanged = listener; return { dispose() { sessionChanged = undefined; } }; }
 		});
 		const signal = () => new AbortController().signal;
+		mode = 'reset';
 		const prepared = await client.prepare(problem, signal());
 		assert.equal(prepared.ownerKey, '123');
 		assert.ok(prepared.languages.some(language => language.id === '27:o2'));
 		const ordinary = await client.submit(problem, payload, '123', 'ordinary', signal());
 		assert.equal(ordinary.kind, 'record'); assert.equal(ordinary.record.id, '22');
 		assert.equal(posts.length, 1);
-		assert.deepEqual(posts[0], { code: payload.source, lang: 27, enableO2: 1 });
+		assert.deepEqual(posts[0], { code: payload.source, lang: 27, opt2: true });
 		assert.equal((await client.readProblem(problem, signal())).samples[0].input, '20 30\n');
 		assert.equal(requests.filter(route => route === '/_lfe/tags/zh-CN').length, 0, 'no tags require no tag request');
 		Object.assign(context.data.problem, { difficulty: 1, tags: [1] });
@@ -92,6 +110,8 @@ app.whenReady().then(async () => {
 		assert.equal((await client.login(signal())).state, 'signed-in');
 		const first = await client.readRecord(ordinary.record, signal());
 		assert.equal(first.phase, 'finished'); assert.equal(first.rawStatus, 'AC');
+		assert.equal(requests.filter(route => route === '/record/22').length, 1, 'reuse the verified first snapshot');
+		mode = 'record-gateway';
 		assert.equal((await client.readRecord(ordinary.record, signal())).ref.id, '22', 'record can be read again without a page or subscription route');
 		mode = 'captcha'; answers = ['wrong', 'correct'];
 		const beforeCaptcha = posts.length, beforeProblemReads = requests.filter(route => route === '/problem/P1001').length;
@@ -99,7 +119,7 @@ app.whenReady().then(async () => {
 		assert.equal(verified.kind, 'record');
 		assert.equal(posts.length - beforeCaptcha, 3, 'one explicit captcha rejection permits one continuation per answer');
 		assert.deepEqual(prompts, ['captcha', 'captcha']);
-		for (const body of posts.slice(beforeCaptcha)) { assert.equal(body.code, payload.source); assert.equal(body.lang, 27); assert.equal(body.enableO2, 1); }
+		for (const body of posts.slice(beforeCaptcha)) { assert.equal(body.code, payload.source); assert.equal(body.lang, 27); assert.equal(body.opt2, true); }
 		assert.ok(requests.filter(route => route === '/problem/P1001').length - beforeProblemReads <= 1, 'captcha continuation must not repeat full problem preparation');
 		answers = ['wrong-1', 'wrong-2', 'wrong-3', 'correct'];
 		const beforeLimit = posts.length, beforePrompts = prompts.length;
@@ -112,6 +132,21 @@ app.whenReady().then(async () => {
 		mode = 'rejected';
 		const rejection = await client.submit(problem, payload, '123', 'rejected', signal()).catch(error => error);
 		assert.ok(rejection instanceof Error || rejection.kind === 'not-sent', 'a definite server rejection must not become an uncertain receipt');
+		mode = 'interactive';
+		const beforeInteractive = posts.length, beforeImage = prompts.length;
+		assert.deepEqual(await client.submit(problem, payload, '123', mode, signal()), { kind: 'not-sent', reason: 'luogu-browser-verification-required' });
+		assert.equal(posts.length, beforeInteractive + 1);
+		assert.equal(prompts.length, beforeImage);
+		mode = 'gateway'; const beforeGateway = posts.length, promptCount = prompts.length;
+		assert.equal((await client.submit(problem, payload, '123', 'gateway', signal())).kind, 'unconfirmed');
+		assert.equal(posts.length - beforeGateway, 1);
+		assert.equal(prompts.length, promptCount, 'a gateway error cannot authorize captcha continuation');
+		for (const invalid of ['missing', 'foreign', 'mismatch', 'stale']) {
+			mode = invalid;
+			const count = posts.length;
+			assert.equal((await client.submit(problem, payload, '123', mode, signal())).kind, 'unconfirmed');
+			assert.equal(posts.length, count + 1, 'an unverified receipt must never trigger a second POST');
+		}
 		mode = 'lost'; const beforeLost = posts.length;
 		assert.equal((await client.submit(problem, payload, '123', 'lost', signal())).kind, 'unconfirmed');
 		assert.equal(posts.length - beforeLost, 1, 'lost receipt must never auto-resend');
@@ -128,10 +163,12 @@ app.whenReady().then(async () => {
 		assert.ok(stopped instanceof Error || stopped.kind === 'not-sent');
 		assert.equal(posts.length - beforeCancel, 1, 'cancelling captcha must never send again');
 		waiting = undefined; mode = 'ordinary';
+		client.releaseRecord(ordinary.record);
 		recordStatus = 0;
 		assert.equal((await client.readRecord(ordinary.record, signal())).phase, 'queued');
 		const socket = sockets.at(-1);
 		await new Promise(resolve => setImmediate(resolve)); assert.equal(socket.sent, true);
+		socket.push({ id: 22, status: 12 }, true, 'Record:23');
 		socket.push({ id: 22, status: 1 }, true);
 		const judging = await client.readRecord(ordinary.record, signal());
 		assert.equal(judging.phase, 'judging');
@@ -195,7 +232,9 @@ app.whenReady().then(async () => {
 		await gateEntered; client.releaseRecord(ordinary.record); releaseGate();
 		await assert.rejects(initialRead, /released|cancel/i);
 		assert.equal(sockets.length, socketCount, 'closing during initial HTTP read must not create a late socket');
-		if (sessionChanged) { sessionChanged(); }
+		mode = 'change-session';
+		await assert.rejects(client.prepare(problem, signal()), /luogu-session-changed/);
+		mode = 'ordinary';
 		assert.equal((await client.prepare(problem, signal())).ownerKey, '123');
 		assert.equal(BrowserWindow.getAllWindows().length, 0, 'all operations worked with no browser tab');
 		console.log(JSON.stringify({ ok: true, electron: process.versions.electron, noBrowserWindow: true, ordinarySubmit: true, captcha400AndWrongAnswerRetry: true, definiteRejection: true, lostReceiptNoResend: true, redirectNoReplay: true, cancellationNoResend: true, pushLifecycle: true, pushFailureManualContinue: true, staleClosePreservesReplacement: true, queuedTerminalSurvivesClose: true, unknownManualContinue: true, hiddenManualContinue: true, reopenRecord: true, noLateSocket: true }));

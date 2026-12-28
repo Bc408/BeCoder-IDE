@@ -33,9 +33,9 @@
 
 其余固定操作：主站basic GET `/api/v2/user/basic/`；题面GET `/api/v2/problems/{id}/new/`；本人列表GET `/api/v2/problems/{id}/submissions/`；正式详情GET `/api/v2/problems/{id}/submissions/{sid}/`。source POST `/api/v2/problems/{id}/submit/`仅含`language,submit_content,judge_client:2,is_submit:true`；report POST `/api/v2/problems/{id}/submit-report/`仅含`submission_id,is_submit:true,problem_type:6,judge_client:2`。两项POST各一次，未决/取消后只GET，报告缺失不补发。执行`data.execute_status>=2`仅停止执行查询，不代表AC；初始3秒后有界退避，总跟踪约120秒，单请求15秒/4MiB。账号用basic主站id；不同SSO字段不互换，403/网络错误为unknown。
 
-## 当前可靠性候选（2026-12-02）
+## 提交读取与恢复
 
-沿上述已冻结端点，提交执行及正式记录核对中的 account／execute／record／records GET 每个逻辑阶段首读加最多两次恢复，仅暂时网络故障、单请求超时及 HTTP 5xx 可恢复，等待 1／2 秒。同阶段的凭据重读与网络恢复共享至多三次物理 GET，耗尽直接退出，不在外层重新获得预算。401／403／429、非法目标、JSON／字段结构失败和身份／源码／语言不匹配不作网络恢复；详情 404／本人列表未出现沿原有 pending 规则。登录、目录及题面不新增这项恢复策略。
+沿上述已冻结端点，提交准备中的账号及本人列表读取各自限制在 15 秒内。准备、提交执行及正式记录核对中的 account／execute／record／records GET 每个逻辑阶段首读加最多两次恢复，仅暂时网络故障、单请求超时及 不带 `Retry-After` 和网站验证标记的 HTTP 5xx 可恢复，等待 1／2 秒。若首读明确报告代理或隧道连接失败，只允许一次代理故障恢复，仍使用原会话。执行轮询把上一次请求耗时计入间隔，每次响应后至少等待 1 秒，到期停止。同阶段的凭据重读与网络恢复共享至多三次物理 GET，耗尽直接退出，不在外层重新获得预算。401／403／429、非法目标、JSON／字段结构失败和身份／源码／语言不匹配不作网络恢复；详情 404／本人列表未出现沿原有 pending 规则。登录、目录及题面不新增这项恢复策略。
 
 非 200 响应在收到状态时立即分类，正文中断不能把 401／403／429 转成暂时网络故障；200 响应正文失败仍保留已收到状态的诊断事实。本人列表缺少数组或超过 100 项属于结构错误，立即结束当前轮；只有形状合法但没有同 ID／语言记录时才沿原间隔等待。
 

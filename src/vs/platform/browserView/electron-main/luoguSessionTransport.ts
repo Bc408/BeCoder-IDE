@@ -12,8 +12,8 @@ export type LuoguHttpsRequest = (url: URL, options: RequestOptions, callback: (r
 /** Fixed Luogu HTTP operations using browser-owned credentials over Node HTTPS. */
 export async function fetchLuoguDirect(session: Pick<Electron.Session, 'cookies' | 'getUserAgent'>, url: string, init: RequestInit, requestPort?: LuoguHttpsRequest): Promise<Response> {
 	const target = new URL(url), method = init.method?.toUpperCase() ?? 'GET';
-	const submit = /^\/fe\/api\/problem\/submit\/[a-zA-Z0-9_]+$/.test(target.pathname);
-	const read = ['/ranking', '/_lfe/config', '/_lfe/tags/zh-CN', '/api/verify/captcha'].includes(target.pathname) || /^\/problem\/[a-zA-Z0-9_]+$/.test(target.pathname) || /^\/record\/[1-9]\d*$/.test(target.pathname);
+	const submit = /^\/v4\.api\/judge\/submit\/[a-zA-Z0-9_]+$/.test(target.pathname);
+	const read = ['/ranking', '/_lfe/config', '/_lfe/tags/zh-CN', '/lg4/captcha'].includes(target.pathname) || /^\/problem\/[a-zA-Z0-9_]+$/.test(target.pathname) || /^\/record\/[1-9]\d*$/.test(target.pathname);
 	if (target.origin !== 'https://www.luogu.com.cn' || target.username || target.password || target.hash || !(method === 'GET' && read || method === 'POST' && submit) || [...target.searchParams].some(([key, value]) => key === '_contentOnly' ? value !== '1' : key !== 'contestId' || !/^[1-9]\d*$/.test(value))) { throw new Error('luogu-invalid-route'); }
 	if (init.body !== undefined && init.body !== null && typeof init.body !== 'string') { throw new Error('luogu-invalid-body'); }
 	const signal = init.signal;

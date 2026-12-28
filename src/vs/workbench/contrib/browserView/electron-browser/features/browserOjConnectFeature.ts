@@ -38,6 +38,11 @@ function submissionPageURL(target: ProblemRef | RecordRef): string {
 		assertLanqiaoProblem(target);
 		return target.url;
 	}
+	if (target.site === 'codeforces' && typeof target.nativeId === 'string') {
+		assertCodeforcesProblem(target);
+		const [contest, index] = target.nativeId.split('/');
+		return `https://codeforces.com/contest/${contest}/submit?problemIndex=${index}`;
+	}
 	if (target.site === 'atcoder' && typeof target.url === 'string' && target.url.length <= 2048) {
 		const task = atCoderTask(target.url);
 		if (task && target.nativeId === `${task.contestId}/${task.taskId}` && target.url === `https://atcoder.jp/contests/${task.contestId}/tasks/${task.taskId}`) {
@@ -288,10 +293,28 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 			if (!active()) { throw new Error('oj-connect-extension-unavailable'); }
 			return service.openLanqiaoSession(owner, await browsers.resolveStorageScope());
 		};
+		const closeVerification = async (input: BrowserEditorInput) => {
+			const opened = editors.findEditors(input.resource).filter(item => item.editor === input);
+			if (opened.length) { await editors.closeEditors(opened); }
+		};
+		const requestVerification = async (id: string, handle: string) => {
+			const input = findTask(id);
+			const current = () => !!input && active() && findTask(id) === input && this.bridge.progressHandle(id) === handle;
+			let shown = false;
+			try {
+				if (!input || !current() || await _commands.executeCommand('_becoder.ojConnect.atcoder.verify') !== true || !current()) { return; }
+				if (await browsers.resolveStorageScope() !== input.model?.storageScope || !current()) { return; }
+				await reveal(input);
+				shown = current() && editors.editors.includes(input);
+				if (!shown) { await closeVerification(input); }
+			} finally { await service.answerAtCoderVerification(id, owner, shown); }
+		};
 		this._register(service.onDidChangeAtCoderSubmission(event => {
 			if (event.windowId !== owner || !active()) { return; }
 			const handle = this.bridge.progressHandle(event.viewId);
-			if (handle) { void _commands.executeCommand('_becoder.ojConnect.atcoder.progress', handle, event.phase).catch(() => undefined); }
+			if (!handle) { return; }
+			if (event.phase === 'verification-request') { void requestVerification(event.viewId, handle).catch(() => undefined); }
+			else { void _commands.executeCommand('_becoder.ojConnect.atcoder.progress', handle, event.phase).catch(() => undefined); }
 		}));
 		this._register(service.onDidRequireLuoguCaptcha(event => {
 			if (event.windowId !== owner || !active()) { return; }
@@ -455,12 +478,14 @@ export class BrowserOjConnectContribution extends Disposable implements IWorkben
 			inspectTask: page => service.prepareAtCoderTask(page.viewId, owner, page.url),
 			sendAndConfirm: async (page, payload) => {
 				const epoch = lifecycleEpoch, scope = await browsers.resolveStorageScope();
-				const model = findTask(page.viewId)?.model;
-				if (submissionScope(page, epoch) !== scope || scope === BrowserViewStorageScope.Ephemeral || model?.storageScope !== scope) {
+				const input = findTask(page.viewId), model = input?.model;
+				if (!input || submissionScope(page, epoch) !== scope || scope === BrowserViewStorageScope.Ephemeral || model?.storageScope !== scope) {
 					return { kind: 'not-sent', reason: 'oj-connect-session-scope-changed' };
 				}
 				if (!generations.isCurrent(page) || canonical(model.url) !== atCoderSubmitURL(page.url)) { return { kind: 'not-sent', reason: 'oj-connect-page-changed' }; }
-				const outcome = await service.sendAndConfirmAtCoderTask(page.viewId, owner, page.url, payload);
+				const outcome = await service.sendAndConfirmAtCoderTask(page.viewId, owner, page.url, payload).finally(async () => {
+					if (!input.isDisposed() && editors.editors.includes(input)) { await closeVerification(input).catch(() => undefined); }
+				});
 				assertLifecycle(epoch);
 				remember(outcome, scope);
 				return outcome;

@@ -148,6 +148,36 @@ suite('Lanqiao one-source one-report transaction', () => {
 		}); clients.push(client);
 		return { client, operations, delays, traces, intercept: (value: typeof intercept) => { intercept = value; }, onPause: (value: typeof onPause) => { onPause = value; }, advance: (ms: number) => { clock += ms; }, now: () => clock, rotate: () => changed(), mode: (value: string) => { mode = value; }, sourcePosts: () => sourcePosts, reportPosts: () => reportPosts, account: (value: number) => { account = value; changed(); }, afterExecution: (value: () => void) => { afterExecution = value; } };
 	}
+	test('identified proxy failures recover once on preparation and polling GETs only', async () => {
+		for (const persistent of [false, true]) {
+			const f = fixture(), signal = new AbortController().signal;
+			let lists = 0, polls = 0;
+			f.intercept(operation => {
+				if (operation.kind === 'records' && !lists++) { throw new LanqiaoRequestError('records', 'proxy', true, undefined, 'ERR_PROXY_CONNECTION_FAILED'); }
+				if (operation.kind === 'execute' && (++polls === 1 || persistent)) { throw new LanqiaoRequestError('execute', 'proxy', true, undefined, 'ERR_TUNNEL_CONNECTION_FAILED'); }
+				return undefined;
+			});
+			const prepared = await f.client.prepare(problem, signal);
+			assert.strictEqual(lists, 2);
+			assert.strictEqual((await f.client.send(problem, payload, prepared.ownerKey, 'proxy', signal)).kind, persistent ? 'unconfirmed' : 'record');
+			assert.strictEqual(polls, 2); assert.strictEqual(f.sourcePosts(), 1); assert.strictEqual(f.reportPosts(), persistent ? 0 : 1);
+		}
+	});
+	test('slow responses count towards the poll interval and never trigger a burst', async () => {
+		const f = fixture(), signal = new AbortController().signal, prepared = await f.client.prepare(problem, signal);
+		let polls = 0;
+		f.intercept(operation => {
+			if (operation.kind === 'source') { f.advance(750); }
+			if (operation.kind === 'execute' && !polls++) {
+				f.advance(4000);
+				return { status: 200, body: JSON.stringify({ data: { execute_status: 1 } }) };
+			}
+			return undefined;
+		});
+		assert.strictEqual((await f.client.send(problem, payload, prepared.ownerKey, 'slow', signal)).kind, 'record');
+		assert.deepStrictEqual(f.delays, [2250, 1000]);
+		assert.strictEqual(f.sourcePosts(), 1); assert.strictEqual(f.reportPosts(), 1);
+	});
 	test('safe diagnostics omit request content and a failing sink cannot affect dispatch or cleanup', async () => {
 		for (const throws of [false, true]) {
 			const f = fixture(false, throws), signal = new AbortController().signal;

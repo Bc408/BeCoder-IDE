@@ -45,7 +45,7 @@ export class RecordController {
 				const snapshot = validateRecordForRef(ref, value);
 				onUpdate(snapshot);
 				if (RecordController.isTerminal(snapshot)) { return; }
-				await (this.options.sleep ?? pause)(this.options.intervalMs ?? (ref.problem.site === 'atcoder' ? snapshot.pollAfterMs : undefined) ?? 2000, combined);
+				await (this.options.sleep ?? pause)(this.options.intervalMs ?? (ref.problem.site === 'atcoder' || ref.problem.site === 'codeforces' ? snapshot.pollAfterMs : undefined) ?? 2000, combined);
 			}
 			combined.throwIfAborted();
 		} catch (error) {

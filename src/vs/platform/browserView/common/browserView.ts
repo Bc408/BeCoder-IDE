@@ -413,7 +413,7 @@ export interface IBrowserViewService {
 	 * Fires when a new browser view is created from an internal source (e.g. CDP or window.open).
 	 */
 	onDidCreateBrowserView: Event<IBrowserViewCreatedEvent>;
-	readonly onDidChangeAtCoderSubmission: Event<{ windowId: number; viewId: string; phase: AtCoderSubmissionPhase }>;
+	readonly onDidChangeAtCoderSubmission: Event<{ windowId: number; viewId: string; phase: AtCoderSubmissionPhase | 'verification-request' }>;
 	readonly onDidRequireLuoguCaptcha: Event<{ windowId: number; requestId: string; image: string }>;
 	readonly onDidCancelLuoguCaptcha: Event<{ windowId: number; requestId: string }>;
 	openNowcoderSession(windowId: number, scope: BrowserViewStorageScope): Promise<string>;
@@ -639,6 +639,7 @@ export interface IBrowserViewService {
 	readAtCoderRecord(scope: BrowserViewStorageScope, windowId: number, record: RecordRef): Promise<RecordSnapshot>;
 	releaseAtCoderRecord(scope: BrowserViewStorageScope, windowId: number, record: RecordRef): Promise<void>;
 	reconcileAtCoderAttempt(attemptId: string, windowId: number): Promise<SubmissionOutcome>;
+	answerAtCoderVerification(id: string, windowId: number, shown: boolean): Promise<void>;
 	cancelAtCoderTask(id: string, windowId: number): Promise<void>;
 
 	/**

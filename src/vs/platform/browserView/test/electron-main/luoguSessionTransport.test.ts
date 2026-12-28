@@ -48,7 +48,7 @@ function fixture() {
 suite('Luogu direct HTTP transport', () => {
 	test('uses fresh browser credentials and unchanged UA with direct routing and exact JSON', async () => {
 		const f = fixture(), source = JSON.stringify({ code: '你好', captcha: 'aB12' });
-		const response = await fetchLuoguDirect(f.session, 'https://www.luogu.com.cn/fe/api/problem/submit/P1001', { method: 'POST', body: source, headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': 'token' }, redirect: 'manual' }, f.request);
+		const response = await fetchLuoguDirect(f.session, 'https://www.luogu.com.cn/v4.api/judge/submit/P1001', { method: 'POST', body: source, headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': 'token' }, redirect: 'manual' }, f.request);
 		assert.deepStrictEqual(await response.json(), { rid: 22 });
 		assert.strictEqual(f.options!.agent, false);
 		assert.strictEqual(f.sent, source);
@@ -62,8 +62,9 @@ suite('Luogu direct HTTP transport', () => {
 	});
 	test('returns redirects without following them and rejects foreign routes before cookies', async () => {
 		const f = fixture(); f.respond(307, Buffer.alloc(0), { location: 'https://example.org/replay' });
-		assert.strictEqual((await fetchLuoguDirect(f.session, 'https://www.luogu.com.cn/fe/api/problem/submit/P1001', { method: 'POST', body: '{}' }, f.request)).status, 307);
+		assert.strictEqual((await fetchLuoguDirect(f.session, 'https://www.luogu.com.cn/v4.api/judge/submit/P1001', { method: 'POST', body: '{}' }, f.request)).status, 307);
 		assert.strictEqual(f.calls, 1);
+		await assert.rejects(fetchLuoguDirect(f.session, 'https://www.luogu.com.cn/fe/api/problem/submit/P1001', { method: 'POST' }, f.request), /route/);
 		await assert.rejects(fetchLuoguDirect(f.session, 'https://example.org/ranking', {}, f.request), /route/);
 		await assert.rejects(fetchLuoguDirect(f.session, 'https://www.luogu.com.cn/unrelated', {}, f.request), /route/);
 		await assert.rejects(fetchLuoguDirect(f.session, 'https://www.luogu.com.cn/auth/logout', { method: 'POST' }, f.request), /route/);

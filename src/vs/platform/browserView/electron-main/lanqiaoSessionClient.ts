@@ -7,6 +7,7 @@
 import type { ProblemRef, ProblemDocument, ProblemReadOptions, LoginSummary, LanguageOption, ILanqiaoSourcePayload, ILanqiaoProgress, SubmissionOutcome, RecordRef, RecordSnapshot } from 'becoder-oj-connect';
 import { LanqiaoRequestError, type LanqiaoTransport, type LanqiaoOperation } from './lanqiaoTransport.js';
 import { assertLanqiaoProblem, lanqiaoObject, lanqiaoAssets, lanqiaoCatalogueAsset, parseLanqiaoLanguages, parseLanqiaoProblem, lanqiaoQuestion, lanqiaoExecution, lanqiaoRecord, parseLanqiaoRecord, projectLanqiaoReport, type LanqiaoReportProjection } from './lanqiaoProtocol.js';
+import { networkErrors, waitForOjRead } from './ojSubmissionRead.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 
 export interface LanqiaoSessionPorts {
@@ -111,6 +112,7 @@ export class LanqiaoSessionClient {
 					const remaining = this.remaining(signal, stage.deadline);
 					const recoverable = error instanceof LanqiaoRequestError
 						? error.failure === 'transient-network' || error.failure === 'timeout'
+							|| (error.failure === 'proxy' && stage.recoveries === 0 && error.networkCode && networkErrors[error.networkCode] === 'proxy')
 						: error instanceof Error && /^lanqiao-http-5\d\d$/.test(error.message);
 					if (!recoverable) { throw error; }
 					recovering = true;
@@ -178,26 +180,22 @@ export class LanqiaoSessionClient {
 	private async pause(ms: number, signal: AbortSignal, deadline?: number): Promise<void> {
 		this.current(signal);
 		if (deadline !== undefined) { ms = Math.min(ms, this.remaining(signal, deadline)); }
-		if (this.ports.pause) { await withCancellation(this.ports.pause(ms, signal), signal); this.current(signal); if (deadline !== undefined) { this.remaining(signal, deadline); } return; }
-		await new Promise<void>((resolve, reject) => {
-			const abort = () => { clearTimeout(timer); reject(signal.reason); };
-			const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, ms);
-			signal.addEventListener('abort', abort, { once: true });
-		});
+		if (this.ports.pause) { await withCancellation(this.ports.pause(ms, signal), signal); }
+		else { await waitForOjRead(ms, signal); }
 		this.current(signal);
 		if (deadline !== undefined) { this.remaining(signal, deadline); }
 	}
 	async prepare(problem: ProblemRef, signal: AbortSignal): Promise<{ ownerKey: string; hasDraft: boolean; languages: readonly LanguageOption[] }> {
 		assertLanqiaoProblem(problem); this.current(signal);
-		const owner = await this.account(signal);
+		const owner = await this.account(signal, this.stage(this.now() + 15000));
 		if (!owner.id) { throw new Error('lanqiao-login-required'); }
 		const generation = this.generation, revision = this.credentialRevision;
 		const data = await this.problemData(problem, signal), questionId = lanqiaoQuestion(problem, data);
 		const languages = await this.readLanguages(problem, signal);
-		const previous = await this.json({ kind: 'records', problem }, signal);
+		const previous = await this.readJson({ kind: 'records', problem }, signal, this.stage(this.now() + 15000));
 		if (!Array.isArray(previous.results) || previous.results.length > 100) { throw new Error('lanqiao-invalid-record-list'); }
 		const knownIds = new Set(previous.results.map(raw => lanqiaoObject(raw).submission_id).filter((id): id is string => typeof id === 'string' && /^[0-9a-f]{24}$/.test(id)));
-		const after = await this.account(signal);
+		const after = await this.account(signal, this.stage(this.now() + 15000));
 		this.current(signal, generation);
 		if (after.id !== owner.id || revision !== this.credentialRevision) { throw new Error('lanqiao-session-changed'); }
 		for (const [key, entry] of this.prepared) { if (entry.problem.url === problem.url || entry.expires < this.now()) { this.prepared.delete(key); } }
@@ -260,6 +258,7 @@ export class LanqiaoSessionClient {
 			this.progress = { attempt, revision, signal };
 			const dispatch = () => { this.current(signal, preparation.generation); if (this.owner !== preparation.owner || revision !== this.credentialRevision) { throw new Error('lanqiao-session-changed'); } };
 			// The right is consumed synchronously above, before transport can dispatch or throw.
+			let pollStarted = this.now();
 			const source = await this.json({ kind: 'source', problem, source: payload.source, language: language.family }, signal, dispatch, deadline);
 			const execution = lanqiaoExecution(source.submission_url, preparation.questionId);
 			if (preparation.knownIds.has(execution.id)) { throw new Error('lanqiao-receipt-not-new'); }
@@ -267,7 +266,10 @@ export class LanqiaoSessionClient {
 			let poll = 0;
 			for (; ;) {
 				if (this.now() >= deadline) { throw new Error('lanqiao-execution-timeout'); }
-				await this.pause(poll < 3 ? 3000 : Math.min(1000 * 2 ** Math.min(poll - 2, 4), 10000), signal, deadline); poll++;
+				// Count network time towards the cadence, with a minimum pause even after a slow read.
+				const interval = poll < 3 ? 3000 : Math.min(1000 * 2 ** Math.min(poll - 2, 4), 10000);
+				await this.pause(Math.max(1000, interval - Math.max(0, this.now() - pollStarted)), signal, deadline);
+				pollStarted = this.now(); poll++;
 				this.current(signal, preparation.generation);
 				if (this.now() >= deadline) { throw new Error('lanqiao-execution-timeout'); }
 				const response = await this.readJson({ kind: 'execute', url: execution.url, questionId: preparation.questionId }, signal, this.stage(deadline));

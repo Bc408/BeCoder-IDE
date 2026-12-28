@@ -31,7 +31,7 @@ import { LuoguCaptcha } from './views/luoguCaptcha';
 import { cphSamples } from './cphHost';
 import { companionContestTitle, problemImportTarget } from './importTarget';
 import { OperationError } from './operationError';
-import { lanqiaoRecovery, notifyError, siteNames, userError } from './messages';
+import { isCodeforcesAccessError, lanqiaoRecovery, notifyError, siteNames, userError } from './messages';
 import { OjPreferences } from './preferences';
 import { readPresentation, type ImportPresentation, type RecordPresentation, type SourceLayout } from './presentation';
 import { validateLanguageCatalogue, validateProblemRef, validateOutcome, type LanguageCatalogue, type ProblemRef, type ProblemDocument, type RecordRef, type RecordSnapshot, type SubmissionOutcome, type ISourceSnapshot } from './domain';
@@ -182,6 +182,10 @@ export async function activate(context: vscode.ExtensionContext) {
 		vscode.commands.registerCommand('_becoder.ojConnect.luogu.askCaptcha', (image: string, requestId: string) => captcha.ask(image, requestId)),
 		vscode.commands.registerCommand('_becoder.ojConnect.luogu.cancelCaptcha', (requestId: string) => captcha.cancel(requestId))
 	);
+	context.subscriptions.push(vscode.commands.registerCommand('_becoder.ojConnect.atcoder.verify', async () => {
+		const show = vscode.l10n.t('Complete Site Verification');
+		return await vscode.window.showWarningMessage(vscode.l10n.t('AtCoder needs verification. Show the current page to verify and continue this submission automatically. Do not submit manually.'), show, vscode.l10n.t('Cancel')) === show;
+	}));
 	const atCoder = new AtCoderAdapter(new CommandBrowserHost(execute));
 	context.subscriptions.push(vscode.commands.registerCommand('_becoder.ojConnect.atcoder.progress', (handle: string, phase: unknown) => atCoder.updateProgress(handle, phase)));
 	const adapters = [new LuoguAdapter(new CommandLuoguHost(execute)), atCoder, new NowcoderAdapter(new CommandNowcoderHost(execute)), new CodeforcesAdapter(new CommandCodeforcesHost(execute)), new LanqiaoAdapter(new CommandLanqiaoHost(execute))];
@@ -355,10 +359,17 @@ export async function activate(context: vscode.ExtensionContext) {
 	const queryNotice = (value: Pending, error: unknown = 'oj-connect-receipt-unconfirmed') => {
 		const generation = value.queries;
 		const current = () => !value.resolved && value.queries === generation;
-		if (value.outcome.problem.site === 'lanqiao') {
+		const problem = value.outcome.problem;
+		if (problem.site === 'nowcoder' && !value.record) {
+			// Without a submission ID the site provides no unique read-only lookup.
+			void notifyError('nowcoder-receipt-unconfirmed', { level: 'warning', queryLabel: value.label, openBrowser: () => openInBrowser(problem.url), current });
+		} else if (problem.site === 'codeforces' && !value.record && isCodeforcesAccessError(error)) {
+			void notifyError(error, { level: 'warning', unconfirmed: true, queryLabel: value.label, openBrowser: () => openInBrowser(problem.url), query: () => continueQuery(value), current });
+		} else if (problem.site === 'lanqiao') {
 			void notifyError(lanqiaoRecovery(error, !!value.record), { queryLabel: value.label, submissionPage: value.record ?? value.outcome.problem, current });
 		} else {
-			void notifyError(error, { level: 'warning', queryLabel: value.label, query: () => continueQuery(value), current });
+			const reason = problem.site === 'luogu' && !value.record && error === 'oj-connect-receipt-unconfirmed' ? 'luogu-receipt-unconfirmed' : error;
+			void notifyError(reason, { level: 'warning', queryLabel: value.label, query: () => continueQuery(value), current });
 		}
 	};
 	const continueQuery = async (value = pending, presentationOwned = false): Promise<void> => {
@@ -387,7 +398,7 @@ export async function activate(context: vscode.ExtensionContext) {
 					if (onRecord) { onRecord(outcome.record, value.initial); }
 					else { await openRecord(outcome.record, value.sourceUri, value.scope, value.outcome.attemptId, display, value.initial); }
 					finishQuery(value);
-				} else { queryNotice(value); }
+				} else { queryNotice(value, outcome.kind === 'unconfirmed' && isCodeforcesAccessError(outcome.message) ? outcome.message : undefined); }
 			} catch (error) {
 				const site = value.outcome.problem.site;
 				if (!value.record && error instanceof Error && [site + '-attempt-unavailable', site + '-attempt-unowned', site + '-invalid-attempt'].includes(error.message)) {
@@ -437,22 +448,30 @@ export async function activate(context: vscode.ExtensionContext) {
 				assertWorkspace();
 			});
 		} finally { preparingSubmission = false; }
+		const manualPage = (reason: string) => {
+			if (problem?.site === 'codeforces' && (reason === 'codeforces-nonliteral-token' || isCodeforcesAccessError(reason))) { return problem; }
+			if (problem?.site === 'atcoder' && ['atcoder-browser-verification-required', 'atcoder-form-timeout', 'atcoder-history-unavailable'].includes(reason)) { return problem; }
+			return undefined;
+		};
 		let outcome: Awaited<ReturnType<SubmissionController['submit']>>;
 		try { outcome = await submission; }
-		finally { if (site) { void login.refresh({ sites: [site] }); } }
+		catch (error) {
+			if (!(error instanceof OperationError) || error.delivery !== 'not-sent' || !manualPage(error.message)) { throw error; }
+			outcome = { kind: 'not-sent', reason: error.message };
+		} finally {
+			const failure = outcome?.kind === 'not-sent' ? outcome.reason : outcome?.kind === 'unconfirmed' ? outcome.message : undefined;
+			if (site && !(site === 'codeforces' && failure && isCodeforcesAccessError(failure))) { void login.refresh({ sites: [site] }); }
+		}
 		if (outcome?.kind === 'not-sent') {
-			if (problem?.site === 'atcoder' && outcome.reason === 'atcoder-browser-verification-required') {
-				void notifyError(outcome.reason, { notSent: true, queryLabel: problem.nativeId, submissionPage: problem });
-			} else {
-				void notifyError(outcome.reason, { level: 'information', notSent: true });
-			}
+			const page = manualPage(outcome.reason);
+			void notifyError(outcome.reason, { level: 'information', notSent: true, queryLabel: page?.nativeId, submissionPage: page });
 		}
 		else if (outcome?.kind === 'rejected') { void notifyError(outcome.reason, { level: 'warning' }); }
 		else if (outcome?.kind === 'unconfirmed') {
 			const value = previewAttempts.get(outcome) ?? newPending(outcome, input.uri, scope);
 			if (value.queries) { return; }
 			pending = value;
-			queryNotice(value);
+			queryNotice(value, isCodeforcesAccessError(outcome.message) ? outcome.message : undefined);
 		}
 	};
 	const problems = new ProblemPanel(context, {

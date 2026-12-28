@@ -9,6 +9,7 @@ import { combinedDisposable } from '../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { createHash } from 'crypto';
 import type { BrowserView } from './browserView.js';
+import { fetchSubmissionPage } from './ojSubmissionRead.js';
 import { atCoderTask, atCoderSubmitURL, type IAtCoderSourcePayload } from '../common/atcoderWorkflow.js';
 import { atCoderReadinessScript, atCoderSendScript, atCoderHistoryOwner, parseAtCoderRecords, newAtCoderCandidates, type AtCoderSendResult, type IAtCoderShortcutResult } from '../common/atcoderShortcut.js';
 import { checkAtCoderSourceResponse, decodeAtCoderHTML, extractAtCoderSourceHTML } from '../common/atcoderSubmission.js';
@@ -20,6 +21,7 @@ export interface AtCoderTransactionPorts {
 	prepare(payload: IAtCoderSourcePayload): Promise<unknown>;
 	onAttempt?(attempt: AtCoderAttempt | undefined): void;
 	onConfirmedDetail?(url: string, html: string, source: string): void;
+	requestVerification?(signal: AbortSignal): Promise<boolean>;
 	onProgress?(phase: AtCoderSubmissionPhase): void;
 	trace?(phase: string, elapsedMs: number, verificationMs?: number): void;
 }
@@ -38,7 +40,7 @@ export async function readAtCoderHTML(session: Electron.Session, url: string, si
 	const target = new URL(url);
 	if (target.origin !== 'https://atcoder.jp' || target.username || target.password || !/^\/contests\/[a-zA-Z0-9_-]+\/submissions\/(?:me|[1-9][0-9]*)$/.test(target.pathname)) { throw new Error('atcoder-read-route'); }
 	signal.throwIfAborted();
-	const response = await session.fetch(url, { redirect: 'error', signal, cache: 'no-store', headers: { Accept: 'text/html' } });
+	const response = await fetchSubmissionPage(session, url, { redirect: 'error', signal, cache: 'no-store', headers: { Accept: 'text/html' } });
 	checkAtCoderSourceResponse(response);
 	const reader = response.body!.getReader(), chunks: Uint8Array[] = [];
 	let size = 0;
@@ -115,14 +117,22 @@ export async function runAtCoderTransaction(ports: AtCoderTransactionPorts, id: 
 	let timedOut = false, attempted = false;
 	const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 120000);
 	let verificationTimer: ReturnType<typeof setTimeout> | undefined;
+	let interaction: Promise<boolean> | undefined;
+	let interactive = false;
+	const verificationExpired = () => {
+		if (!ports.requestVerification) { timedOut = true; controller.abort(); return; }
+		trace('verification-interaction-required');
+		interaction = ports.requestVerification(controller.signal).catch(() => false);
+	};
 	const waitForVerification = async () => {
-		if (verificationStarted === undefined) {
-			// Losing readiness in the final form check cannot grant another 20 seconds.
-			verificationDeadline ??= Date.now() + 20000;
-			verificationStarted = verificationDeadline - 20000;
+		if (!interactive && verificationStarted === undefined) {
+			// Losing readiness in the final form check cannot grant a fresh wait budget.
+			const budget = 15000;
+			verificationDeadline ??= Date.now() + budget;
+			verificationStarted = verificationDeadline - budget;
 			const remaining = verificationDeadline - Date.now();
-			if (remaining <= 0) { timedOut = true; controller.abort(); controller.signal.throwIfAborted(); }
-			verificationTimer = setTimeout(() => { timedOut = true; controller.abort(); }, remaining);
+			if (remaining <= 0) { verificationExpired(); controller.signal.throwIfAborted(); return; }
+			verificationTimer = setTimeout(verificationExpired, remaining);
 			trace('waiting-verification');
 			progress('verifying');
 		}
@@ -138,15 +148,28 @@ export async function runAtCoderTransaction(ports: AtCoderTransactionPorts, id: 
 		contents.setBackgroundThrottling(false);
 		if (view.dialogs.pendingDialog) { throw new Error('atcoder-browser-verification-required'); }
 		trace('preparing');
-		const [history] = await Promise.all([readAtCoderHTML(contents.session, 'https://atcoder.jp/contests/' + task.contestId + '/submissions/me', controller.signal), interrupted(ports.prepare(payload), controller.signal)]);
+		const baseline = readAtCoderHTML(contents.session, 'https://atcoder.jp/contests/' + task.contestId + '/submissions/me', controller.signal).catch(() => {
+			controller.signal.throwIfAborted();
+			throw new Error('atcoder-history-unavailable');
+		});
+		const [history] = await Promise.all([baseline, interrupted(ports.prepare(payload), controller.signal)]);
 		const before = parseAtCoderRecords(history, task.contestId);
 		const owner = atCoderHistoryOwner(history, before);
 		const attempt: AtCoderAttempt = { id: generateUuid(), taskURL: expectedURL, baseline: before.reduce((value, row) => BigInt(row.id) > BigInt(value) ? row.id : value, '0'), owner, languageId: payload.languageId, sourceHash: createHash('sha256').update(payload.source.replace(/\r\n/g, '\n')).digest('hex') };
 		trace('prepared');
 		while (true) {
 			available();
+			if (interaction) {
+				const revealed = await interrupted(interaction, controller.signal);
+				available();
+				if (!revealed) { return { status: 'atcoder-verification-cancelled', verified: false, stopped: true }; }
+				interaction = undefined;
+				interactive = true;
+				trace('verification-shown');
+			}
 			const ready: unknown = await interrupted(contents.executeJavaScriptInIsolatedWorld(1005, [{ code: atCoderReadinessScript(expectedURL, payload.languageId) }]), controller.signal);
 			available();
+			if (interaction) { continue; }
 			if (ready === false) { await waitForVerification(); continue; }
 			if (ready !== true) { return { status: typeof ready === 'string' ? ready : 'atcoder-invalid-readiness', verified: false, stopped: true }; }
 			if (verificationTimer) { clearTimeout(verificationTimer); verificationTimer = undefined; }
@@ -185,7 +208,7 @@ export async function runAtCoderTransaction(ports: AtCoderTransactionPorts, id: 
 		else if (!attempted) {
 			// Log only known categories, never native errors, account data or source.
 			const reason = error instanceof Error ? error.message : '';
-			trace(['atcoder-page-changed', 'atcoder-login-required', 'atcoder-form-timeout', 'atcoder-form-invalid', 'atcoder-browser-verification-required'].includes(reason) ? reason : 'pre-dispatch-failed');
+			trace(['atcoder-page-changed', 'atcoder-login-required', 'atcoder-form-timeout', 'atcoder-form-invalid', 'atcoder-history-unavailable', 'atcoder-history-incomplete', 'atcoder-account-ambiguous', 'atcoder-browser-verification-required'].includes(reason) ? reason : 'pre-dispatch-failed');
 		}
 		return { status: attempted ? 'unknown' : verificationTimeout ? 'atcoder-browser-verification-required' : error instanceof Error ? error.message : 'not-sent', verified: false, stopped: true };
 	} finally {

@@ -9,6 +9,14 @@ import { RecordController } from '../src/recordController';
 import type { RecordRef, RecordSnapshot } from '../src/domain';
 
 const ref: RecordRef = { problem: { site: 'luogu', nativeId: 'P1001', url: 'https://www.luogu.com.cn/problem/P1001' }, id: '11', url: 'https://www.luogu.com.cn/record/11' };
+test('CF tracking follows bounded waits, resumes on progress and keeps the original deadline', async () => {
+	const record: RecordRef = { problem: { site: 'codeforces', nativeId: '4/A', url: 'https://codeforces.com/contest/4/problem/A' }, id: '55', url: 'https://codeforces.com/contest/4/submission/55' };
+	const delays: number[] = [];
+	let elapsed = 0;
+	const controller = new RecordController(async () => ({ ref: record, phase: 'judging', rawStatus: 'Running', sourceVerification: 'matched', pollAfterMs: [2000, 4000, 6000, 2000][delays.length] }), { now: () => elapsed, timeoutMs: 14000, sleep: async ms => { delays.push(ms); elapsed += ms; } });
+	await assert.rejects(controller.track(record, () => {}, new AbortController().signal), /timed out/);
+	assert.deepStrictEqual(delays, [2000, 4000, 6000, 2000]);
+});
 test('all three sites stop a pending read at the local deadline and explicitly resume the same ID', async () => {
 	const records: RecordRef[] = [ref, { problem: { site: 'atcoder', nativeId: 'abc086/abc086_a', url: 'https://atcoder.jp/contests/abc086/tasks/abc086_a' }, id: '55', url: 'https://atcoder.jp/contests/abc086/submissions/55' }, { problem: { site: 'nowcoder', nativeId: 'problem/18204', url: 'https://ac.nowcoder.com/acm/problem/18204' }, id: '123', url: 'https://ac.nowcoder.com/acm/contest/view-submission?submissionId=123' }];
 	for (const record of records) {

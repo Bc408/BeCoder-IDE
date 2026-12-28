@@ -449,6 +449,27 @@ test('shortcut sends with noncancelable status and preserves the manual verifica
 		assert.match(notices.at(-1)!.message, /abc086_a.*No code was submitted: AtCoder verification timed out/);
 		assert.deepStrictEqual(submissionPages, [{ site: 'atcoder', nativeId: 'abc086/abc086_a', url: selectedProblem }]);
 		assert.strictEqual(atCoderSends, 1, 'the manual handoff never resubmits code');
+		prepareFailure = 'atcoder-form-timeout'; chooseAction = 'Open Official Submission Page';
+		await commands.get('becoder.ojConnect.submit')!();
+		assert.match(notices.at(-1)!.message, /No code was submitted.*AtCoder.*form/i);
+		assert.strictEqual(submissionPages.length, 2);
+		assert.strictEqual(atCoderSends, 1);
+		selectedProblem = 'https://codeforces.com/contest/4/problem/A';
+		prepareFailure = 'codeforces-nonliteral-token'; chooseAction = 'Open Official Submission Page';
+		const before = notices.length;
+		await commands.get('becoder.ojConnect.submit')!();
+		assert.strictEqual(notices.length, before + 1);
+		assert.deepStrictEqual(notices.at(-1)!.actions, ['Open Official Submission Page']);
+		assert.match(notices.at(-1)!.message, /4\/A.*no source was sent/i);
+		assert.doesNotMatch(notices.at(-1)!.message, /No code was submitted:/);
+		for (const [reason, pattern] of [['codeforces-rate-limited', /429/], ['codeforces-access-denied', /403/], ['codeforces-redirect', /redirect/i], ['codeforces-browser-verification-required', /verification/]] as const) {
+			resets.length = 0; prepareFailure = reason; chooseAction = 'Open Official Submission Page';
+			await commands.get('becoder.ojConnect.submit')!();
+			assert.match(notices.at(-1)!.message, pattern);
+			assert.deepStrictEqual(notices.at(-1)!.actions, ['Open Official Submission Page']);
+			assert.deepStrictEqual(resets, [], 'do not follow a refusal with an automatic account probe');
+		}
+		assert.deepStrictEqual(submissionPages.at(-1), { site: 'codeforces', nativeId: '4/A', url: selectedProblem });
 		assert.deepStrictEqual(openedRecords, [record]);
 		await extension.deactivate();
 	} finally { Module._load = original; }

@@ -348,7 +348,7 @@ export default defineConfig(
 			'src/vs/platform/browserView/test/electron-main/codeforces*.ts',
 			'src/vs/platform/browserView/electron-main/browserSessionNetwork.ts',
 			'src/vs/platform/browserView/test/electron-main/{browserSessionNetwork,atcoderTransaction}.test.ts',
-			'src/vs/platform/browserView/electron-main/ojLanguageTransport.ts',
+			'src/vs/platform/browserView/electron-main/{ojLanguageTransport,ojSubmissionRead}.ts',
 			'src/vs/platform/browserView/test/electron-main/ojLanguageTransport.test.ts',
 			'src/vs/platform/browserView/electron-main/nowcoder{Protocol,SessionClient}.ts',
 			'src/vs/platform/browserView/test/electron-main/nowcoder{Protocol,SessionClient}.test.ts',

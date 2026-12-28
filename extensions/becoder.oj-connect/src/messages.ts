@@ -24,6 +24,9 @@ function errorCode(error: unknown): string {
 	const message = error instanceof Error ? error.message : String(error);
 	return message === 'Sign in to Luogu in the browser.' ? 'luogu-login-required' : message;
 }
+export function isCodeforcesAccessError(error: unknown): boolean {
+	return ['codeforces-access-denied', 'codeforces-rate-limited', 'codeforces-browser-verification-required', 'codeforces-redirect'].includes(errorCode(error));
+}
 export function userError(error: unknown): string {
 	const message = errorCode(error);
 	if (message === 'oj-connect-session-scope-changed') { return vscode.l10n.t('Browser storage has changed. Check the current account before continuing.'); }
@@ -83,7 +86,8 @@ export function userError(error: unknown): string {
 	if (message === 'oj-connect-receipt-unconfirmed') { return vscode.l10n.t('The submission receipt is still unconfirmed. Continue querying this attempt; no code will be resent.'); }
 	if (message === 'lanqiao-login-required') { return vscode.l10n.t('Sign in to Lanqiao from the OJ Connect sidebar.'); }
 	if (message === 'lanqiao-unsupported-problem') { return vscode.l10n.t('Only accessible public Lanqiao C/C++ standard input/output practice problems are supported.'); }
-	if (message === 'lanqiao-receipt-unconfirmed') { return vscode.l10n.t('Could not confirm this submission. Check your submission history on the official site before submitting manually.'); }
+	if (message === 'luogu-receipt-unconfirmed') { return vscode.l10n.t('Choose Continue Querying to recheck the Luogu receipt. If no ID was returned, first open your new record in the integrated browser. No code will be resent.'); }
+	if (message === 'nowcoder-receipt-unconfirmed' || message === 'lanqiao-receipt-unconfirmed') { return vscode.l10n.t('Could not confirm this submission. Check your submission history on the official site before submitting manually.'); }
 	if (message === 'lanqiao-record-update-failed') { return vscode.l10n.t('Could not update this record. View the official record for the latest result.'); }
 	if (message === 'lanqiao-language-config-changed') { return vscode.l10n.t('The current Lanqiao compiler catalogue could not be verified. Refresh the problem and choose an available compiler before submitting.'); }
 	if (message === 'atcoder-login-required') { return vscode.l10n.t('Sign in to AtCoder from the OJ Connect sidebar.'); }
@@ -91,6 +95,10 @@ export function userError(error: unknown): string {
 	if (message === 'codeforces-browser-verification-required') { return vscode.l10n.t('Open Codeforces in the built-in browser and complete verification manually, then retry the appropriate action.'); }
 	if (message === 'codeforces-practice-unavailable') { return vscode.l10n.t('Only ordinary ended public Codeforces contest problems in practice mode are supported.'); }
 	if (message === 'codeforces-nonliteral-token') { return vscode.l10n.t('Codeforces submission preparation failed; no source was sent. The current submission form could not be safely verified.'); }
+	if (message === 'codeforces-access-denied') { return vscode.l10n.t('Codeforces denied access (HTTP 403). Check the official site before trying again.'); }
+	if (message === 'codeforces-rate-limited') { return vscode.l10n.t('Too many requests to Codeforces (HTTP 429). Wait before trying again.'); }
+	if (message === 'codeforces-redirect') { return vscode.l10n.t('Codeforces redirected the request. Check your sign-in status on the official site.'); }
+	if (message === 'codeforces-request-failed') { return vscode.l10n.t('Could not connect to Codeforces. Check the network and try again later.'); }
 	if (message === 'codeforces-request-timeout') { return vscode.l10n.t('The Codeforces request timed out. Check the connection and try the action again.'); }
 	if (message === 'codeforces-response-unavailable' || message === 'codeforces-empty-response') { return vscode.l10n.t('Codeforces did not return the expected page. Check the connection or open the official page, then retry the appropriate action.'); }
 	if (message === 'codeforces-session-changed') { return vscode.l10n.t('The Codeforces login session changed. Refresh its account status, then try the action again.'); }
@@ -101,8 +109,13 @@ export function userError(error: unknown): string {
 	if (message === 'nowcoder-browser-verification-required') { return vscode.l10n.t('Nowcoder requires manual verification. Open it in the built-in browser and complete verification manually.'); }
 	if (message === 'nowcoder-language-config-missing') { return vscode.l10n.t('The Nowcoder compiler list is unavailable. Refresh the problem and choose an available compiler before submitting.'); }
 	if (/^nowcoder-unsupported-(?:problem|contest)$/.test(message)) { return vscode.l10n.t('Only public Nowcoder ACM standard input/output problems and ended public individual contests are supported.'); }
+	if (message === 'atcoder-form-timeout') { return vscode.l10n.t('The AtCoder submission form did not load in time. You can submit manually in the built-in browser.'); }
+	if (message === 'atcoder-history-unavailable') { return vscode.l10n.t('Could not verify your AtCoder submission history. Check it on the official site before submitting manually.'); }
 	if (message === 'atcoder-browser-verification-required') { return vscode.l10n.t('AtCoder verification timed out. Complete verification and submit manually in the built-in browser.'); }
 	if (message === 'luogu-browser-verification-required') { return vscode.l10n.t('Luogu requires manual verification. Open it in the built-in browser and complete verification manually.'); }
+	if (message === 'atcoder-verification-cancelled') { return vscode.l10n.t('AtCoder verification was cancelled.'); }
+	if (message === 'luogu-read-http-404') { return vscode.l10n.t('Luogu could not find this record. Check your submission history before trying again.'); }
+	if (message === 'luogu-push-failed' || message === 'luogu-push-timeout' || message === 'luogu-push-closed' || message === 'luogu-push-invalid-response') { return vscode.l10n.t('Luogu live updates stopped. Continue querying this record.'); }
 	if (message === 'luogu-session-changed') { return vscode.l10n.t('The Luogu login session changed. Refresh its account status, then try the action again.'); }
 	// Only locally defined, already localized guidance may pass through unchanged.
 	const guidance = [
@@ -128,7 +141,7 @@ export function lanqiaoRecovery(error: unknown, hasRecord: boolean): string {
 	return hasRecord ? 'lanqiao-record-update-failed' : 'lanqiao-receipt-unconfirmed';
 }
 
-export async function notifyError(error: unknown, options: { level?: 'error' | 'warning' | 'information'; notSent?: boolean; queryLabel?: string; query?: () => Promise<void>; openBrowser?: () => Promise<void>; submissionPage?: ProblemRef | RecordRef; current?: () => boolean } = {}): Promise<void> {
+export async function notifyError(error: unknown, options: { level?: 'error' | 'warning' | 'information'; notSent?: boolean; queryLabel?: string; query?: () => Promise<void>; unconfirmed?: boolean; openBrowser?: () => Promise<void>; submissionPage?: ProblemRef | RecordRef; current?: () => boolean } = {}): Promise<void> {
 	const code = errorCode(error);
 	const login = /^(luogu|atcoder|codeforces|nowcoder|lanqiao)-login-required$/.exec(code)?.[1];
 	const verification = /^(luogu|codeforces|nowcoder)-browser-verification-required$/.exec(code)?.[1];
@@ -136,10 +149,10 @@ export async function notifyError(error: unknown, options: { level?: 'error' | '
 	const signIn = vscode.l10n.t('Sign In'), query = vscode.l10n.t('Continue Querying');
 	const browser = !page ? vscode.l10n.t('Open in Integrated Browser') : Object.hasOwn(page, 'problem') ? vscode.l10n.t('View Official Record') : vscode.l10n.t('Open Official Submission Page');
 	const actions = [...(login ? [signIn] : verification || options.openBrowser || page ? [browser] : []), ...(options.query ? [query] : [])];
-	const notSent = code !== verificationCancelled && (options.notSent || error instanceof OperationError && error.delivery === 'not-sent');
+	const notSent = code !== verificationCancelled && code !== 'codeforces-nonliteral-token' && (options.notSent || error instanceof OperationError && error.delivery === 'not-sent');
 	// The workbench merges notifications with identical text and actions, even for different attempts.
 	const describe = (text: string) => vscode.l10n.t('OJ Connect: {0}', options.queryLabel ? options.queryLabel + ' · ' + text : text);
-	const text = notSent ? vscode.l10n.t('No code was submitted: {0}', userError(error)) : userError(error);
+	const text = options.unconfirmed ? vscode.l10n.t('Receipt unconfirmed. {0} Continue querying later. No code will be resent.', userError(error)) : notSent ? vscode.l10n.t('No code was submitted: {0}', userError(error)) : userError(error);
 	const message = notSent && !options.queryLabel ? text : describe(text);
 	const level = login || verification || page ? 'warning' : options.level ?? 'error';
 	const choice = await (level === 'warning' ? vscode.window.showWarningMessage(message, ...actions) : level === 'information' ? vscode.window.showInformationMessage(message, ...actions) : vscode.window.showErrorMessage(message, ...actions));
@@ -155,7 +168,7 @@ export async function notifyError(error: unknown, options: { level?: 'error' | '
 		else { return; }
 		// Opening the login or verification page consumes the original notification, not the attempt.
 		if (options.query && (!options.current || options.current())) {
-			const reminder = describe(vscode.l10n.t('After signing in or completing verification, continue querying here. No code will be resent.'));
+			const reminder = describe(isCodeforcesAccessError(error) ? vscode.l10n.t('When access is restored, continue querying here. No code will be resent.') : vscode.l10n.t('After signing in or completing verification, continue querying here. No code will be resent.'));
 			if (await vscode.window.showWarningMessage(reminder, query) === query && (!options.current || options.current())) { await options.query(); }
 		}
 	} catch (next) { if (!options.current || options.current()) { await notifyError(next, { ...options, level: 'error', notSent: false }); } }

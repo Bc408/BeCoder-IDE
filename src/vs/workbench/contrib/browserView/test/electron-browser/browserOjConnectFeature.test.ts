@@ -33,6 +33,8 @@ function atCoderFixture(loading = false) {
 	const interaction = new Emitter<{ windowId: number; id: string }>();
 	const progress = new Emitter<{ windowId: number; viewId: string; phase: string }>();
 	const updates: unknown[][] = [], leases: string[] = [];
+	let allowVerification = false;
+	const verification = new DeferredPromise<unknown[]>();
 	let reconnecting = false;
 	let scope = BrowserViewStorageScope.Global, creations = 0, recordReads = 0;
 	let readRecord = async () => snapshot();
@@ -83,6 +85,7 @@ function atCoderFixture(loading = false) {
 					leases.push('begin'); return 'fixture-lease';
 				}
 				if (name === 'endOjSubmission') { assert.deepStrictEqual(args, [mainWindow.vscodeWindowId, 'fixture-lease']); leases.push('end'); }
+				if (name === 'answerAtCoderVerification') { await verification.complete(args); return; }
 				if (name === 'sendAndConfirmAtCoderTask') { return send(); }
 				if (name === 'reconcileAtCoderAttempt') { return { kind: 'record', record }; }
 				if (name === 'readAtCoderRecord') { assert.strictEqual(args[0], scope); recordReads++; return readRecord(); }
@@ -97,7 +100,7 @@ function atCoderFixture(loading = false) {
 		})
 	};
 	const extensions = { getExtensionsStatus: () => ({ 'becoder.oj-connect': { activationStarted: true } }), onWillStop: stop.event, onDidChangeExtensions: Event.None, onDidChangeExtensionsStatus: Event.None };
-	const contribution = new BrowserOjConnectContribution(editors as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[0], browsers as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[1], { executeCommand: async (...args: unknown[]) => { updates.push(args); } } as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[2], main as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[3], extensions as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[4]);
+	const contribution = new BrowserOjConnectContribution(editors as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[0], browsers as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[1], { executeCommand: async (...args: unknown[]) => { updates.push(args); return args[0] === '_becoder.ojConnect.atcoder.verify' && allowVerification; } } as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[2], main as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[3], extensions as unknown as ConstructorParameters<typeof BrowserOjConnectContribution>[4]);
 	const execute = (suffix: string, ...args: unknown[]): unknown => CommandsRegistry.getCommand('_becoder.ojConnect.atcoder.' + suffix)!.handler(undefined!, ...args);
 	return {
 		record, snapshot, known, editors, tabs: browsers.getKnownBrowserViews, execute, problemReads, problemWaits, statementReads, leases, progress, updates,
@@ -105,6 +108,7 @@ function atCoderFixture(loading = false) {
 		setCfLogin: (value: typeof cfLogin) => { cfLogin = value; },
 		setCfPage: (value: typeof cfPage) => { cfPage = value; },
 		changeScope: () => { scope = BrowserViewStorageScope.Workspace; scopeChanged.fire(); },
+		verification, allowVerification: () => { allowVerification = true; },
 		setReconnecting: () => { reconnecting = true; },
 		openPage: async (target: unknown) => CommandsRegistry.getCommand('_becoder.ojConnect.openSubmissionPage')!.handler(undefined!, target),
 		get creations() { return creations; }, get recordReads() { return recordReads; },
@@ -433,8 +437,9 @@ suite('OJ Connect source shortcut', () => {
 			await f.openPage(f.record.problem);
 			await f.openPage(problem);
 			await f.openPage(record);
-			assert.deepStrictEqual(f.editors.editors.map(input => input.url), [url, url, problem.url, record.url]);
-			assert.strictEqual(f.creations, 3);
+			await f.openPage({ site: 'codeforces', nativeId: '4/A', url: 'https://codeforces.com/contest/4/problem/A' });
+			assert.deepStrictEqual(f.editors.editors.map(input => input.url), [url, url, problem.url, record.url, 'https://codeforces.com/contest/4/submit?problemIndex=A']);
+			assert.strictEqual(f.creations, 4);
 			assert.deepStrictEqual(f.leases, []);
 			f.reset();
 			assert.ok(f.editors.editors.every(input => !input.isDisposed()));
@@ -444,6 +449,7 @@ suite('OJ Connect source shortcut', () => {
 		const f = atCoderFixture(), task = f.record.problem;
 		try {
 			for (const value of [null, { ...task, nativeId: 'abc086/abc086_b' }, { ...task, url: task.url + '?redirect=1' }, { ...task, site: 'luogu' }, f.record,
+				{ site: 'codeforces', nativeId: '4/A', url: 'https://codeforces.com/contest/4/problem/B' },
 				{ site: 'lanqiao', nativeId: '254', url: 'https://www.lanqiao.cn/problems/255/learning/' },
 				{ problem: { site: 'lanqiao', nativeId: '254', url: 'https://www.lanqiao.cn/problems/254/learning/' }, id: '6aff1ff717e87398a15a4abf', url: 'https://example.org/' }]) {
 				await assert.rejects(f.openPage(value));
@@ -551,6 +557,27 @@ suite('OJ Connect source shortcut', () => {
 			assert.strictEqual(sends, 0);
 			assert.deepStrictEqual(f.leases, ['begin', 'end', 'begin', 'end']);
 		} finally { f.dispose(); }
+	});
+	test('AtCoder opens only the existing verification task after consent and closes it without touching drafts', async () => {
+		for (const consent of [false, true]) {
+			const f = atCoderFixture();
+			try {
+				const draft = f.addCarrier('draft', BrowserViewStorageScope.Global, 'https://atcoder.jp/contests/abc086/submit?taskScreenName=abc086_a');
+				f.editors.editors.push(draft);
+				if (consent) { f.allowVerification(); }
+				f.setSend(async () => {
+					const task = [...f.known.values()].find(input => input.isTaskOnly)!;
+					f.progress.fire({ windowId: mainWindow.vscodeWindowId, viewId: task.model.id, phase: 'verification-request' });
+					assert.deepStrictEqual(await f.verification.p, [task.model.id, mainWindow.vscodeWindowId, consent]);
+					assert.deepStrictEqual(f.editors.editors, consent ? [draft, task] : [draft]);
+					return consent ? { kind: 'record', record: f.record } : { kind: 'not-sent', reason: 'atcoder-verification-cancelled' };
+				});
+				await f.accept();
+				assert.deepStrictEqual(f.editors.editors, [draft]);
+				assert.strictEqual(f.creations, 1);
+				assert.strictEqual(draft.isDisposed(), false);
+			} finally { f.dispose(); }
+		}
 	});
 	test('AtCoder progress follows the live transaction and its network lease ends before record tracking', async () => {
 		const f = atCoderFixture();

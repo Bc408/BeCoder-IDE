@@ -4,9 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { session } from 'electron';
+import type { AddressInfo } from 'net';
 import { DeferredPromise } from '../../../../base/common/async.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { BrowserSessionNetwork } from '../../electron-main/browserSessionNetwork.js';
+import { fetchSubmissionPage } from '../../electron-main/ojSubmissionRead.js';
 
 const cancelled = { kind: 'not-sent', reason: 'cancelled' } as const;
 
@@ -29,6 +33,44 @@ function recordingNetwork(onStep?: (step: string) => Promise<void>) {
 
 suite('BrowserSessionNetwork', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('submission read recovery rejects writes before dispatch and never retries certificate failures', async () => {
+		let calls = 0;
+		const session = { fetch: async () => { calls++; throw new Error('net::ERR_CERT_AUTHORITY_INVALID'); } };
+		const signal = new AbortController().signal;
+		await assert.rejects(fetchSubmissionPage(session, 'https://oj.invalid/', { method: 'POST', signal }), /invalid-submission-read/);
+		await assert.rejects(fetchSubmissionPage(session, 'https://oj.invalid/', { body: 'data', signal }), /invalid-submission-read/);
+		assert.strictEqual(calls, 0);
+		await assert.rejects(fetchSubmissionPage(session, 'https://oj.invalid/', { signal }), /ERR_CERT_AUTHORITY_INVALID/);
+		assert.strictEqual(calls, 1);
+	});
+
+	test('submission reads keep their isolated proxy on a gateway retry and respect refusals', async () => {
+		const { createServer } = await import('http');
+		const requests: string[] = [];
+		const proxy = createServer((request, response) => {
+			requests.push(`${request.method} ${request.url}`);
+			if (request.url?.endsWith('/wait')) { response.writeHead(503, { 'Retry-After': '60' }); }
+			else if (request.url?.endsWith('/denied')) { response.writeHead(403); }
+			else { response.writeHead(requests.length === 1 ? 502 : 200); }
+			response.end('fixture');
+		});
+		const isolated = session.fromPartition(generateUuid());
+		try {
+			await new Promise<void>((resolve, reject) => proxy.once('error', reject).listen(0, '127.0.0.1', resolve));
+			await isolated.setProxy({ mode: 'fixed_servers', proxyRules: `127.0.0.1:${(proxy.address() as AddressInfo).port}` });
+			const base = 'http://oj.invalid/';
+			for (const [path, status] of [['form', 200], ['wait', 503], ['denied', 403]] as const) {
+				const response = await fetchSubmissionPage(isolated, base + path, { signal: AbortSignal.timeout(4000), cache: 'no-store', redirect: 'error' });
+				assert.strictEqual(response.status, status);
+				await response.text();
+			}
+			assert.deepStrictEqual(requests, ['form', 'form', 'wait', 'denied'].map(path => `GET ${base}${path}`));
+		} finally {
+			await isolated.closeAllConnections();
+			proxy.close();
+		}
+	});
 
 	test('only the owning window can end a preparation and closing a window releases only its own preparations', async () => {
 		const owner = new BrowserSessionNetwork();

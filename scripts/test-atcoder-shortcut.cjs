@@ -69,9 +69,10 @@ app.whenReady().then(async () => {
 		const createWindow = () => { window = new BrowserWindow({ show: false, webPreferences: { partition: 'shortcut-fetch-fixture', sandbox: true, contextIsolation: true } }); return window.webContents.executeJavaScriptInIsolatedWorld.bind(window.webContents); };
 		let execute = createWindow();
 		const load = async url => { await window.loadURL(url); if (window.webContents.isLoading()) { await new Promise(resolve => window.webContents.once('did-stop-loading', resolve)); } };
-		const view = { owner: { mainWindowId: 1 }, session: browserSession, getWebContentsView: () => ({ webContents: window.webContents }), onDidClose: listener => { const current = window; current.on('closed', listener); return { dispose: () => current.removeListener('closed', listener) }; }, onDidNavigate: listener => { const contents = window.webContents, fn = (_event, url) => listener({ url }); contents.on('did-navigate', fn); return { dispose: () => contents.removeListener('did-navigate', fn) }; } };
-		const service = { logService: { info() {} }, _getBrowserView: () => view, ojSession: (owner, inputScope) => { assert.equal(owner, 1); assert.equal(inputScope, scope); return browserSession; }, atCoderRequests: new Map(), atCoderAttempts: attempts, atCoderRecords: new Map(), atCoderRecordRequests: new Map(), ojReads: new Map() };
-		for (const name of ['prepareAtCoderTask', 'readAtCoderRecord', 'releaseAtCoderRecord', 'atCoderRecordKey', 'sendAndConfirmAtCoderTask', 'cancelAtCoderTask', 'reconcileAtCoderAttempt']) { service[name] = BrowserViewMainService.prototype[name]; }
+		const view = { get webContents() { return window.webContents; }, dialogs: { onDidChangeDialog: () => ({ dispose() {} }) }, owner: { mainWindowId: 1 }, session: browserSession, getWebContentsView: () => ({ webContents: window.webContents }), onDidClose: listener => { const current = window; current.on('closed', listener); return { dispose: () => current.removeListener('closed', listener) }; }, onDidNavigate: listener => { const contents = window.webContents, fn = (_event, url) => listener({ url }); contents.on('did-navigate', fn); return { dispose: () => contents.removeListener('did-navigate', fn) }; } };
+		let onVerification;
+		const service = { atCoderVerifications: new Map(), _onDidChangeAtCoderSubmission: { fire: event => { if (event.phase === 'verification-request') { onVerification?.(event); } } }, logService: { info() {} }, _getBrowserView: () => view, ojSession: (owner, inputScope) => { assert.equal(owner, 1); assert.equal(inputScope, scope); return browserSession; }, atCoderRequests: new Map(), atCoderAttempts: attempts, atCoderRecords: new Map(), atCoderRecordRequests: new Map(), ojReads: new Map() };
+		for (const name of ['networkSession', 'submitAtCoderTask', 'answerAtCoderVerification', 'prepareAtCoderTask', 'readAtCoderRecord', 'releaseAtCoderRecord', 'atCoderRecordKey', 'sendAndConfirmAtCoderTask', 'cancelAtCoderTask', 'reconcileAtCoderAttempt']) { service[name] = BrowserViewMainService.prototype[name]; }
 		const payload = { source, fileName: 'abc086_a.cpp', languageId: '6017', replaceDraft: false };
 		const send = () => service.sendAndConfirmAtCoderTask('fixture', 1, task, payload);
 		const reset = async (needsCaptcha = false) => { emptyHistory = false; posts = 0; detailReads = 0; historyReads = 0; ambiguous = false; mismatch = false; wrongResponse = false; rawVerdict = 'AC'; japanese = false; sourceVisible = true; captcha = needsCaptcha; service.atCoderRecords.clear(); await load(submit); };
@@ -85,6 +86,22 @@ app.whenReady().then(async () => {
 		});
 		await check('first submission uses authenticated template identity with an empty own-list baseline', async () => { await reset(); emptyHistory = true; const receipt = await send(); assert.equal(receipt.kind, 'record'); assert.equal(receipt.record.id, '11'); assert.equal(posts, 1); });
 		await check('verification completion sends once without revealing browser', async () => { await reset(true); const ready = arm(), pending = send(); await ready; assert.equal(posts, 0); await approve(); const receipt = await pending; assert.equal(receipt.kind, 'record'); assert.equal(posts, 1); assert.equal(window.isVisible(), false); });
+		await check('background timeout waits for the owner to reveal the guarded task and sends only once', async () => {
+			await reset(true);
+			const prompt = new Promise(resolve => { onVerification = resolve; });
+			const started = Date.now(), pending = send();
+			const event = await Promise.race([prompt, pending]);
+			assert.deepEqual(event, { windowId: 1, viewId: 'fixture', phase: 'verification-request' });
+			assert.ok(Date.now() - started >= 14950);
+			await assert.rejects(service.answerAtCoderVerification('fixture', 2, true), /atcoder-owner/);
+			await window.webContents.executeJavaScript(`document.querySelector('#submit').click(); document.querySelector('form').requestSubmit();`);
+			await approve(); await new Promise(resolve => setTimeout(resolve, 250));
+			assert.equal(posts, 0);
+			await service.answerAtCoderVerification('fixture', 1, true);
+			assert.equal((await pending).kind, 'record');
+			assert.equal(posts, 1); assert.equal(service.atCoderVerifications.size, 0);
+			onVerification = undefined;
+		});
 		await check('cancel before verification sends nothing after a late approval', async () => { await reset(true); const ready = arm(), pending = send(); await ready; await service.cancelAtCoderTask('fixture', 1); assert.equal((await pending).kind, 'not-sent'); await approve(); await new Promise(resolve => setTimeout(resolve, 400)); assert.equal(posts, 0); });
 		await check('verification container without a response field waits for normal field creation', async () => {
 			await reset(true);

@@ -419,7 +419,7 @@ export class BrowserEditorInput extends EditorInput {
 
 export class BrowserEditorSerializer implements IEditorSerializer {
 	canSerialize(editorInput: EditorInput): editorInput is BrowserEditorInput {
-		return editorInput instanceof BrowserEditorInput;
+		return editorInput instanceof BrowserEditorInput && !editorInput.isTaskOnly;
 	}
 
 	serialize(editorInput: EditorInput): string | undefined {

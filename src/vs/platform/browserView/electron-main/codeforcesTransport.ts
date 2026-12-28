@@ -6,7 +6,7 @@
 import type { Session } from 'electron';
 
 export interface CodeforcesPostInit { body: string; headers: Record<string, string>; signal: AbortSignal }
-export interface CodeforcesPostResponse { status: number; location?: string; body: string }
+export interface CodeforcesPostResponse { status: number; location?: string; body: string; challenge?: boolean }
 export type CodeforcesPost = (url: string, init: CodeforcesPostInit) => Promise<CodeforcesPostResponse>;
 
 /** One native dispatch. Redirect events are receipts, never permission to replay a POST. */
@@ -32,7 +32,7 @@ export function createCodeforcesPost(session: Session, requestFactory?: typeof i
 			req.on('response', response => {
 				const chunks: Buffer[] = []; let size = 0;
 				response.on('data', (chunk: Buffer) => { size += chunk.length; if (size > 4 * 1024 * 1024) { finish(undefined, new Error('codeforces-response-too-large')); } else { chunks.push(chunk); } });
-				response.on('end', () => finish({ status: response.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+				response.on('end', () => finish({ status: response.statusCode, challenge: response.headers['cf-mitigated']?.includes('challenge'), body: Buffer.concat(chunks).toString('utf8') }));
 				response.on('error', () => finish(undefined, new Error('codeforces-response-failed')));
 			});
 			req.on('error', () => finish(undefined, new Error('codeforces-request-failed')));

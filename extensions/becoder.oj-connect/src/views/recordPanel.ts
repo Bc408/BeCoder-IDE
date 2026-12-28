@@ -10,7 +10,7 @@ import { type RecordRef, type RecordSnapshot, type SubmissionEvaluation, type Su
 import type { IBeaconCollectionScope } from 'becoder-beacon';
 import { RecordController } from '../recordController';
 import { Panel, labels } from './webview';
-import { lanqiaoRecovery, notifyError, siteNames, userError } from '../messages';
+import { isCodeforcesAccessError, lanqiaoRecovery, notifyError, siteNames, userError } from '../messages';
 import type { PanelState } from './model';
 import { readPresentation, type ImportPresentation, type RecordPresentation, type SourceLayout } from '../presentation';
 
@@ -92,7 +92,11 @@ export class RecordPanel implements vscode.Disposable {
 					view.retry = this.queryPending?.(outcome, sourceUri, adopt, () => !view.closed, scope, layout => {
 						if (!view.closed) { view.presentationVersion++; view.present(layout); }
 					}, message => { view.retry = undefined; view.update({ tracking: false, message }); });
-					view.update({ tracking: false, message: outcome.problem.site === 'lanqiao' ? userError('lanqiao-receipt-unconfirmed') : vscode.l10n.t('The submission receipt is still unconfirmed. Use the notification to continue querying; no code will be resent.') });
+					const site = outcome.problem.site;
+					const message = site === 'lanqiao' || site === 'nowcoder' || site === 'luogu'
+						? userError(site + '-receipt-unconfirmed')
+						: vscode.l10n.t('The submission receipt is still unconfirmed. Use the notification to continue querying; no code will be resent.');
+					view.update({ tracking: false, message });
 				} else {
 					view.update({ tracking: false, message: outcome ? userError(outcome.reason) : vscode.l10n.t('No confirmed submission result is available.') });
 				}
@@ -132,7 +136,8 @@ export class RecordPanel implements vscode.Disposable {
 						void notifyError(reason, { ...options, submissionPage: ref });
 					} else {
 						update({ tracking: false, message: vscode.l10n.t('Could not update this record: {0} Use the notification to continue querying; no code will be resent.', userError(error)) });
-						void notifyError(error, { ...options, level: 'warning', query });
+						const openBrowser = ref.problem.site === 'codeforces' && isCodeforcesAccessError(error) ? () => this.openLink(ref.url) : undefined;
+						void notifyError(error, { ...options, level: 'warning', query, openBrowser });
 					}
 				}
 			}

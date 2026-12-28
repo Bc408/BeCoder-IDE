@@ -62,6 +62,23 @@ suite('Lanqiao fixed native operations', () => {
 			});
 		}
 	});
+	test('a 503 with a cooldown or verification header stops without a retryable status', async () => {
+		for (const header of ['retry-after', 'cf-mitigated']) {
+			const factory = (() => {
+				const req = Object.assign(new EventEmitter(), { abort() { }, setHeader() { }, end() {
+					req.emit('response', Object.assign(new EventEmitter(), { statusCode: 503, headers: { [header]: ['SECRET'] } }));
+				} });
+				return req as unknown as Electron.ClientRequest;
+			}) as typeof import('electron').net.request;
+			await assert.rejects(createLanqiaoTransport({} as Electron.Session, factory).request({ kind: 'account' }, new AbortController().signal), error => {
+				assert.ok(error instanceof LanqiaoRequestError);
+				assert.strictEqual(error.failure, 'blocked');
+				assert.strictEqual(error.responseStatus, 503);
+				assert.doesNotMatch(JSON.stringify(error), /SECRET/);
+				return true;
+			});
+		}
+	});
 	test('one source dispatch uses bound Session, manual redirects and original body', async () => {
 		let calls = 0, sent = '', target: Electron.ClientRequestConstructorOptions | undefined;
 		const session = {} as Electron.Session;

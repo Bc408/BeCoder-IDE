@@ -131,9 +131,9 @@ With model translation, intact formulas, code and numeric values may follow tran
 
 准备与用户确认通过后，在评测页显示提交进度。正式记录在同页更新；确认未发送时关闭临时页，受理不明时保留本次尝试。关闭题面或评测页后，迟到的结果不会重新打开它。五站题面显示 C／C++ 编译器，按绑定源码语言族筛选，快捷键沿用相同选择。AtCoder、CF 未登录时也可从内置列表预选；来源在悬停说明中标明，登录后自动刷新，提交前以当前官方目录为准。
 
-**洛谷**使用内置浏览器同一持久会话直接请求，常规操作无需保留网页；验证码按上游图片面板输入，留空刷新。
+**洛谷**使用内置浏览器同一持久会话直接请求，提交后核对官网记录的题目、比赛、账号、时间和源码，再显示正式记录。图片验证码可在面板中输入，留空刷新。其他交互验证需要到官网处理。
 
-**AtCoder** 在用户主动提交时建立本次后台官网提交页，正常验证后将源码直接放入完整表单请求发送一次，共用持久登录，不覆盖用户已有网页草稿；取得正式回执即释放任务页，结果查询独立进行；快捷键提交、受理核对和结果跟踪全程不自动显示网页。未登录时提示从侧栏主动登录；准备阶段未发送的请求可在登录后重新发起；等待网站验证时，评测页会单独显示这一阶段。验证就绪后继续本次任务，超时且确认未发送时则提示手动提交。
+**AtCoder** 在用户主动提交时建立本次后台官网提交页，正常验证后将源码直接放入完整表单请求发送一次，共用持久登录，不覆盖用户已有网页草稿；取得正式回执即释放任务页，结果查询独立进行；快捷键提交、受理核对和结果跟踪全程不自动显示网页。未登录时提示从侧栏主动登录；准备阶段未发送的请求可在登录后重新发起；等待网站验证时，评测页会单独显示这一阶段。后台等待 15 秒后，可点击“完成官网验证”显示本次任务页。验证通过后自动继续本次提交，请勿手动交题。取消或关闭该页会停止尚未发送的任务。
 
 **牛客**仅接入公开 ACM 标准输入输出题及已结束、公开、个人可提交的比赛题。常规题面、编译器、单次发送和结果使用同一原生 Session，不创建网页；验证码拒绝提示主动到内置浏览器手动提交。题霸函数模板题、PAT、进行中／私有／团队／付费比赛及未核准题型不支持，不切换到另一判题通道。缺少正式分数、代码长度或测试点时省略，不将通过率当分数；“本次提交源码”指本地实际发送的快照，不表示已回读官网源码。牛客评测状态和悬停说明沿用洛谷风格英文术语。
 
@@ -179,20 +179,27 @@ AtCoder／CF 快捷键看题使用当前存储范围的真实 Session，对固�
 
 主动登录只复用当前存储范围的同一登录地址，保留其他官网页与草稿。共享同一持久会话的窗口同步 AtCoder／CF 的账号变化。普通 Cookie 轮换、网络错误或无法识别的网页不等于退出登录。
 
-每窗口一项提交；洛谷明确验证码拒绝后人工输入可继续，同一次提交中已输入答案连续被拒绝三次即停止，并在右下角说明洛谷需要人工验证，提供内置浏览器入口。首次挑战、留空刷新和取消不计入次数，不实现新的认证形式。受理不明只查询，不能自动重交。评测页不显示“继续查询”，可用操作见右下角通知。发送后不提供取消提交；关闭记录只停止本地跟踪，线上评测继续。五站正式记录的每轮本地自动跟踪约 120 秒，到期或查询失败保留正式记录和最后状态，按下方提示核对同一记录；洛谷推送、AtCoder 官网 Interval、牛客与 CF 2 秒查询分别保留。五站的整体评测状态及测试点悬停统一使用洛谷风格的英文术语；保留官网英文 checker 描述、Score、Received signal 和 Exit with code，缺少详情时仅显示英文状态，不编造分数或退出码。未知状态与官网诊断保留原文，CE 显示实际可读的编译诊断；评测页标题、按钮和应用通知跟随软件语言；题面内固定文案跟随当前正文语言，语言栏状态标签按选项自身语种固定。AtCoder 返回评测进度总数时，沿用洛谷蓝色测试点卡片与白色转圈；尚无数量时只显示整体等待，不虚构点数。扩展重启不恢复任务或最近记录；五站的各自编译器偏好与 AtCoder 题面语言通过用户设置保留。
+每窗口一项提交；洛谷明确验证码拒绝后人工输入可继续，同一次提交中已输入答案连续被拒绝三次即停止，并在右下角说明洛谷需要人工验证，提供内置浏览器入口。首次挑战、留空刷新和取消不计入次数，不实现新的认证形式。受理不明只查询，不能自动重交。评测页不显示“继续查询”，可用操作见右下角通知。发送后不提供取消提交；关闭记录只停止本地跟踪，线上评测继续。五站正式记录的每轮本地自动跟踪约 120 秒，到期或查询失败保留正式记录和最后状态，按下方提示核对同一记录；洛谷使用推送，AtCoder 使用官网返回的间隔，牛客每 2 秒查询。Codeforces 从 2 秒开始，进度持续不变时逐步延长到 4 秒、6 秒，检测到进度变化后恢复到 2 秒。五站的整体评测状态及测试点悬停统一使用洛谷风格的英文术语；保留官网英文 checker 描述、Score、Received signal 和 Exit with code，缺少详情时仅显示英文状态，不编造分数或退出码。未知状态与官网诊断保留原文，CE 显示实际可读的编译诊断；评测页标题、按钮和应用通知跟随软件语言；题面内固定文案跟随当前正文语言，语言栏状态标签按选项自身语种固定。AtCoder 返回评测进度总数时，沿用洛谷蓝色测试点卡片与白色转圈；尚无数量时只显示整体等待，不虚构点数。扩展重启不恢复任务或最近记录；五站的各自编译器偏好与 AtCoder 题面语言通过用户设置保留。
 
 **提交遇到问题时**，先看右下角通知中本次提交的状态：
 
 - **蓝桥还没有确认回执**：点击“打开官网提交页”，在原题的官网练习页先核对提交历史，再决定是否手动交题。未确认回执不代表提交失败。
 - **蓝桥已有正式记录，但暂时读不到最新结果**：点击“查看官网记录”直接打开这一条记录。已显示的评测结果会保留。蓝桥这两类通知均不再显示“继续查询”。
-- **AtCoder 等待网站验证超时且代码未发送**：点击“打开官网提交页”进入本次比赛对应题目的提交页，自行完成验证和提交。已经发出但回执未确认时，仍只查询原尝试。
-- **其他站点回执不明或查询失败**：通知中的“继续查询”只核对原尝试或原记录。明确未登录时，按“登录”进入对应网站；普通网络失败不代表已退出登录。
+- **AtCoder 还没有发送代码**：后台验证等待 15 秒后可选择“完成官网验证”。若整个任务超时、表单加载超时或提交历史无法核对，可点击“打开官网提交页”，自行核对并提交本题。已经发出但回执未确认时，仍只查询原尝试。
+- **Codeforces 提示拒绝访问（403）、请求过多（429）、需要验证或重定向**：先按提示检查官网或等待限制解除。明确未发送或表单无法安全核验时，可点击“打开官网提交页”。回执未确认时可在内置浏览器打开原题，已有记录时可打开该记录。恢复访问后点击“继续查询”，避免重复提交。
+- **洛谷回执不明**时，点击“继续查询”复查原记录号。若未取得记录号，请先在本窗口的内置浏览器中打开本人本次提交的新记录。网关错误不会触发验证码重交。
+- **牛客未返回可核对的记录号**时，点击“在内置浏览器打开”回到原题，先核对官网提交历史。已有正式记录时仍可继续查询该记录。
+- **其他回执不明或查询失败的情况**：通知中的“继续查询”只核对原尝试或原记录。明确未登录时，按“登录”进入对应网站；普通网络失败不代表已退出登录。
 
-上述蓝桥和 AtCoder 官网操作由用户点击后在新标签打开，保留已有网页和草稿，不自动填入代码、改动剪贴板或重新交题。
+“打开官网提交页”和“查看官网记录”由用户点击后在新标签打开，保留已有网页和草稿，不自动填入代码、改动剪贴板或重新交题。
+
+五站均沿用各自的网络路径。洛谷的固定请求使用 Node HTTPS，其余四站使用内置浏览器会话。遇到短暂的网络故障，BeCoder 会在原有期限内对部分只读请求做有限重试，不切换代理或重发源码。
 
 **网页一直转圈时**，选择内置浏览器的 **… → 重新建立浏览器网络连接**，确认影响范围后点击“重新连接”。此操作会中断同一浏览器会话中的网络请求，可能影响其他标签或窗口。登录状态、站点数据、标签和草稿都会保留，页面不会自动刷新或重新提交。共享该会话的 OJ Connect 正在交题时无法重连；重连期间也无法发起交题，两者都不会排队。完成后请按需自行刷新或重新打开页面。
 
-**If a submission stalls:** For an unconfirmed Lanqiao submission, choose **Open Official Submission Page** to check your submission history before submitting manually. If a confirmed record stops updating, choose **View Official Record**. If AtCoder verification times out before any code is sent, choose **Open Official Submission Page** to verify and submit the selected task yourself. These actions open a new tab without filling in code or replacing drafts.
+**Codeforces access restrictions:** If access is denied (403), requests are limited (429), or the site requests verification or redirects you, follow the notification. Wait for access to return. If code may already have been sent, check the official site and choose **Continue Querying**. While progress stays unchanged, polling slows from 2 to 4 and then 6 seconds. It returns to 2 seconds when progress changes.
+
+**If a submission stalls:** For an unconfirmed Lanqiao submission, choose **Open Official Submission Page** to check your submission history before submitting manually. If a confirmed record stops updating, choose **View Official Record**. After 15 seconds of background verification, choose **Complete Site Verification** to reveal the current AtCoder task. Verification resumes the original submission automatically. Do not submit manually. Close the task tab to cancel before dispatch. If the overall task or form loading times out, submission history is unavailable, or Codeforces cannot verify the form, choose **Open Official Submission Page** to check and submit the selected task yourself. These actions open a new tab without filling in code or replacing drafts. Luogu checks the problem, contest, account, time and source against the official record. Choose **Continue Querying** to recheck the same receipt. If no ID was returned, first open your new official record in the integrated browser. Without a Nowcoder submission ID, open the original problem and check your official submission history first. Selected reads can recover within the existing deadline and network route. Luogu uses Node HTTPS for fixed requests. The other four sites use the browser session. BeCoder never changes your proxy or resends code automatically.
 
 **If a page keeps loading**, choose **… → Reconnect Browser Network** in the integrated browser and confirm with **Reconnect**. This interrupts network requests in all tabs and windows sharing that session. Site storage, tabs and drafts are retained. No page is reloaded and no submission is repeated automatically. Reconnection and OJ Connect submission block each other in the same session; neither is queued.
 

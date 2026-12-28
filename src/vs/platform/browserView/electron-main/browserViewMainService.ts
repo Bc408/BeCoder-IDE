@@ -84,6 +84,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 
 	private readonly browserViews = this._register(new DisposableMap<string, BrowserView>());
 	private readonly selections = this._register(new BrowserSelections(id => this.browserViews.get(id), windowId => this.windowsMainService.getWindowById(windowId)?.win));
+	private readonly atCoderVerifications = new Map<string, (shown: boolean) => void>();
 	private readonly atCoderRequests = new Map<string, AbortController>();
 	private readonly cancelledOjLanguageReads = new Set<string>();
 	private readonly atCoderAccountReads = new Map<string, { windowId: number; controller: AbortController; result: Promise<LoginSummary> }>();
@@ -103,7 +104,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 	private readonly codeforcesRequests = new Map<string, { windowId: number; requestId: string; controller: AbortController }>();
 	private readonly luoguClients = new Map<string, { windowId: number; session: BrowserSession; client: LuoguSessionClient }>();
 	private readonly luoguCaptchas = new Map<string, { windowId: number; client: LuoguSessionClient; signal: AbortSignal; resolve(answer: string | undefined): void }>();
-	private readonly _onDidChangeAtCoderSubmission = this._register(new Emitter<{ windowId: number; viewId: string; phase: AtCoderSubmissionPhase }>());
+	private readonly _onDidChangeAtCoderSubmission = this._register(new Emitter<{ windowId: number; viewId: string; phase: AtCoderSubmissionPhase | 'verification-request' }>());
 	readonly onDidChangeAtCoderSubmission = this._onDidChangeAtCoderSubmission.event;
 	private readonly _onDidRequireLuoguCaptcha = this._register(new Emitter<{ windowId: number; requestId: string; image: string }>());
 	readonly onDidRequireLuoguCaptcha = this._onDidRequireLuoguCaptcha.event;
@@ -114,7 +115,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 	readonly onDidChangeOjSession = this._onDidChangeOjSession.event;
 	private readonly _onDidInvalidateBrowserOjProblem = this._register(new Emitter<{ windowId: number; requestId: string }>());
 	readonly onDidInvalidateBrowserOjProblem = this._onDidInvalidateBrowserOjProblem.event;
-	private readonly luoguAttempts = new Map<string, { problem: ProblemRef; viewId: string; windowId: number; ownerKey: string; sourceHash: string; startedAt: number; timer: ReturnType<typeof setTimeout> }>();
+	private readonly luoguAttempts = new Map<string, { problem: ProblemRef; viewId: string; windowId: number; candidate?: string; ownerKey: string; sourceHash: string; startedAt: number; timer: ReturnType<typeof setTimeout> }>();
 
 	/**
 	 * Per-window configuration applied to the browser views that window owns.
@@ -1011,12 +1012,12 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 					if (next !== cookieState) { cookieState = next; client.invalidate(); this._onDidChangeOjSession.fire({ windowId, site: 'luogu' }); }
 				},
 				createSocket: async () => {
-					// Upstream websocket.ts uses _uid/__client_id on the fixed record channel.
+					// The official record service uses a binary channel on ws2.
 					// Credentials remain in main; the extension receives semantic records only.
 					const cookies = await session.electronSession.cookies.get({ url: 'https://www.luogu.com.cn/' });
 					const cookie = cookies.filter(value => ['_uid', '__client_id'].includes(value.name)).map(value => value.name + '=' + value.value).join('; ');
 					const { default: WebSocket } = await import('ws');
-					const socket = new WebSocket('wss://ws.luogu.com.cn/ws', { headers: { cookie }, handshakeTimeout: 6000 });
+					const socket = new WebSocket('wss://ws2.luogu.com.cn/ws', { headers: { cookie }, origin: 'https://www.luogu.com.cn', handshakeTimeout: 6000, maxPayload: 8 * 1024 * 1024 });
 					socket.on('error', () => undefined); // Closing a connecting ws must never crash main.
 					return socket as unknown as globalThis.WebSocket;
 				},
@@ -1166,10 +1167,11 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		const controller = new AbortController(), startedAt = Date.now();
 		this.luoguRequests.set(key, { windowId, requestId, controller, cancel: async () => controller.abort(new Error('luogu-submission-cancelled')) });
 		try {
-			const outcome = await browserNetwork.send(id, () => client.submit(problem, { ...payload }, ownerKey, requestId, controller.signal));
+			let candidate: string | undefined;
+			const outcome = await browserNetwork.send(id, () => client.submit(problem, { ...payload }, ownerKey, requestId, controller.signal, url => { candidate = url; }));
 			if (outcome.kind === 'unconfirmed') {
 				const timer = setTimeout(() => this.luoguAttempts.delete(requestId), 600000);
-				this.luoguAttempts.set(requestId, { problem, viewId: id, windowId, ownerKey, startedAt, timer, sourceHash: createHash('sha256').update(payload.source.replace(/\r\n/g, '\n')).digest('hex') });
+				this.luoguAttempts.set(requestId, { problem, viewId: id, windowId, candidate, ownerKey, startedAt, timer, sourceHash: createHash('sha256').update(payload.source.replace(/\r\n/g, '\n')).digest('hex') });
 			}
 			return outcome;
 		} finally { this.luoguRequests.delete(key); }
@@ -1186,12 +1188,24 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 	async reconcileLuoguAttempt(attemptId: string, windowId: number): Promise<SubmissionOutcome> {
 		const entry = this.luoguAttempts.get(attemptId);
 		if (!entry || entry.windowId !== windowId) { throw new Error('luogu-attempt-unavailable'); }
-		for (const view of this.browserViews.values()) {
-			if (view.owner.mainWindowId !== windowId || view.session.id !== entry.viewId || !/^https:\/\/www\.luogu\.com\.cn\/record\/[1-9]\d*$/.test(view.getURL())) { continue; }
-			const checked = await this.luoguClient(entry.viewId, windowId).inspectReceipt(entry.problem, view.getURL(), new AbortController().signal);
-			if (checked.ownerKey === entry.ownerKey && checked.sourceHash === entry.sourceHash && checked.submitTime * 1000 >= entry.startedAt - 5000) { clearTimeout(entry.timer); this.luoguAttempts.delete(attemptId); return { kind: 'record', record: checked.record }; }
+		// A known receipt is bound to its exact URL. Only a lost response needs the user's open record.
+		const urls = entry.candidate ? [entry.candidate] : Array.from(this.browserViews.values())
+			.filter(view => view.owner.mainWindowId === windowId && view.session.id === entry.viewId)
+			.map(view => view.getURL()).filter(url => /^https:\/\/www\.luogu\.com\.cn\/record\/[1-9]\d*$/.test(url));
+		const client = this.luoguClient(entry.viewId, windowId);
+		for (const url of new Set(urls)) {
+			let record: RecordRef;
+			try { record = await client.inspectReceipt(entry.problem, url, new AbortController().signal, entry); }
+			catch (error) {
+				if (error instanceof Error && ['luogu-read-http-404', 'luogu-record-unverified', 'luogu-record-context'].includes(error.message)) { continue; }
+				throw error;
+			}
+			if (this.luoguAttempts.get(attemptId) !== entry) { throw new Error('luogu-attempt-unavailable'); }
+			clearTimeout(entry.timer);
+			this.luoguAttempts.delete(attemptId);
+			return { kind: 'record', record };
 		}
-		return { kind: 'unconfirmed', problem: entry.problem, attemptId, message: 'Open the new official record to continue verification.' };
+		return { kind: 'unconfirmed', problem: entry.problem, attemptId, message: 'luogu-receipt-unconfirmed' };
 	}
 
 	async readCurrentPage(id: string, windowId: number, expectedURL: string): Promise<string> {
@@ -1337,6 +1351,11 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		return this._getBrowserView(id).emulator.setDevice(device);
 	}
 
+	async answerAtCoderVerification(id: string, windowId: number, shown: boolean): Promise<void> {
+		if (this._getBrowserView(id).owner.mainWindowId !== windowId) { throw new Error('atcoder-owner'); }
+		this.atCoderVerifications.get(id)?.(shown === true);
+	}
+
 	async cancelAtCoderTask(id: string, windowId: number): Promise<void> {
 		if (this._getBrowserView(id).owner.mainWindowId !== windowId) { throw new Error('atcoder-owner'); }
 		this.atCoderRequests.get(id)?.abort();
@@ -1353,6 +1372,31 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		const result = await runAtCoderTransaction({
 			view: this._getBrowserView(id), requests: this.atCoderRequests,
 			prepare: value => this.prepareAtCoderTask(id, windowId, expectedURL, value),
+			requestVerification: async signal => {
+				// This disposable task is for verification only. The transaction owns the sole POST.
+				const contents = this._getBrowserView(id).getWebContentsView().webContents;
+				const guarded = await contents.executeJavaScriptInIsolatedWorld(1005, [{ code: `(() => {
+					const button = document.querySelector('#submit');
+					if (!button?.form || location.href !== ${JSON.stringify(atCoderSubmitURL(expectedURL))}) { return false; }
+					const stop = event => { event.preventDefault(); event.stopImmediatePropagation(); };
+					window.addEventListener('submit', event => { if (event.target === button.form) { stop(event); } }, true);
+					window.addEventListener('click', event => { if (button.contains(event.target)) { stop(event); } }, true);
+					return true;
+				})()` }]);
+				signal.throwIfAborted();
+				if (guarded !== true) { return false; }
+				return new Promise<boolean>(resolve => {
+					const abort = () => finish(false);
+					const finish = (shown: boolean) => {
+						this.atCoderVerifications.delete(id);
+						signal.removeEventListener('abort', abort);
+						resolve(shown);
+					};
+					this.atCoderVerifications.set(id, finish);
+					signal.addEventListener('abort', abort, { once: true });
+					this._onDidChangeAtCoderSubmission.fire({ windowId, viewId: id, phase: 'verification-request' });
+				});
+			},
 			onProgress: phase => this._onDidChangeAtCoderSubmission.fire({ windowId, viewId: id, phase }),
 			trace: (phase, elapsedMs, verificationMs) => this.logService.info('[OJ Connect AtCoder]', phase, { windowId, elapsedMs, verificationMs }),
 			onAttempt: value => { attempt = value; },

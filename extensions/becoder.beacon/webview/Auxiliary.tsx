@@ -9,6 +9,7 @@ import type { AuxModels, AuxSelection, AuxTabView, AuxView } from '../src/auxili
 import { DictionaryCard, type DictionaryAction } from './DictionaryCard';
 import { MathFormula, MessageResponse } from './elements';
 import { Icon } from './Icon';
+import { AssistantActions, useClock } from './MessageActions';
 import { ModelPicker } from './ModelPicker';
 import './auxiliary.css';
 
@@ -211,7 +212,7 @@ function QuoteText({ source, blocks }: AuxTabView) {
 	return parts;
 }
 
-function Material({ tab, onChoose, act }: ContentProps) {
+function Material({ tab, onChoose, act }: Pick<ContentProps, 'tab' | 'onChoose' | 'act'>) {
 	switch (tab.kind) {
 		case 'quote': return <>
 			<div className="aux-label"><TaskIcon kind="quote" />{t('Quoted text', '引用内容')}</div>
@@ -243,23 +244,30 @@ interface ContentProps {
 	loading: boolean;
 	act(type: TaskAction): void;
 	onChoose(index: number): void;
+	onRegenerate(index: number): void;
+	canRegenerate: boolean;
 }
 
-function Contents({ tab, act, onChoose, loading }: ContentProps) {
+function Contents({ tab, act, onChoose, loading, canRegenerate, onRegenerate }: ContentProps) {
+	const now = useClock();
 	// This surface does not use the main conversation's scrolling/motion provider.
 	const reduced = useSyncExternalStore(onMotionChange, () => reducedMotion.matches);
 	return <div className="aux-content">
-		<Material tab={tab} onChoose={onChoose} loading={loading} act={act} />
-		{tab.messages.map(({ role, text, headword, turnIndex }, index) => {
+		<Material tab={tab} onChoose={onChoose} act={act} />
+		{tab.messages.map(({ role, text, headword, turnIndex, createdAt }, index) => {
 			const subject = headword && <div className="aux-headword">{t('Headword', '词头')} · <span lang="en">{headword}</span></div>;
 			if (role === 'user') { return <Fragment key={index}>{subject}<div className="user-content">{text}</div></Fragment>; }
 			const translation = tab.kind === 'translation' && index === 0;
-			const copy = text && <CopyButton text={text} label={translation ? t('Copy translation', '复制译文') : t('Copy response', '复制回复')} />;
-			return <div key={index} data-aux-part={turnIndex} className={translation ? 'aux-translation' : 'aux-response'}>
+			const copy = text && !(tab.kind === 'diagnostic' && index === 0) && <CopyButton text={text} label={translation ? t('Copy translation', '复制译文') : t('Copy response', '复制回复')} />;
+			return <div key={index} data-aux-part={turnIndex} className={translation ? 'aux-translation' : 'aux-response assistant'}>
 				{subject}
 				{translation && <div className="aux-label">{t('Translation', '译文')}{copy}</div>}
-				{translation ? <SelectionText text={text} /> : <MessageResponse streaming={!reduced && tab.busy && index === tab.messages.length - 1}>{text}</MessageResponse>}
-				{!translation && !(tab.kind === 'diagnostic' && index === 0) && copy}
+				{translation ? <SelectionText text={text} /> : <MessageResponse streaming={!reduced && tab.busy && turnIndex === undefined && index === tab.messages.length - 1}>{text}</MessageResponse>}
+				{!translation && (turnIndex !== undefined
+					? <AssistantActions key={createdAt} now={now} createdAt={createdAt} disabled={!canRegenerate} onRegenerate={() => onRegenerate(turnIndex)}>
+						{copy}
+					</AssistantActions>
+					: copy)}
 			</div>;
 		})}
 		{tab.busy && !tab.general?.localLoading && (tab.general?.stopped || tab.general?.status !== 'loading') && <div className="running-text" role="status">{t('Working…', '处理中…')}</div>}
@@ -272,8 +280,12 @@ function Contents({ tab, act, onChoose, loading }: ContentProps) {
 	</div>;
 }
 
-function Reading({ tab, positions, minimized, act, onChoose, loading }: ContentProps & { minimized: { readonly current: boolean }; positions: Map<string, number> }) {
+function Reading({ tab, positions, minimized, ...content }: ContentProps & { minimized: { readonly current: boolean }; positions: Map<string, number> }) {
 	const viewport = useRef<HTMLElement>(null);
+	const last = tab.messages.at(-1);
+	const answer = last?.role === 'assistant' && !(tab.kind === 'translation' && tab.messages.length === 1) ? last.text : undefined;
+	const currentAnswer = useRef(answer);
+	useLayoutEffect(() => { currentAnswer.current = answer; }, [answer]);
 	useLayoutEffect(() => {
 		const element = viewport.current!;
 		// Restore the actual offset, even when a background response has grown.
@@ -282,10 +294,14 @@ function Reading({ tab, positions, minimized, act, onChoose, loading }: ContentP
 		// previous layout, not the new bottom that the reader has never seen.
 		const limit = () => element.scrollHeight - element.clientHeight;
 		let bottom = limit();
+		let previousAnswer = currentAnswer.current;
 		const resize = new ResizeObserver(() => {
 			const next = limit();
-			if (bottom > 0 && Math.abs(bottom - element.scrollTop) <= 2 && !minimized.current && !document.hidden) { element.scrollTop = next; }
+			// A short answer may overflow for the first time. Opening long material or resizing alone must not jump to the end.
+			const newAnswer = currentAnswer.current !== undefined && currentAnswer.current !== previousAnswer;
+			if ((bottom > 0 || newAnswer) && Math.abs(bottom - element.scrollTop) <= 2 && !minimized.current && !document.hidden) { element.scrollTop = next; }
 			bottom = next;
+			previousAnswer = currentAnswer.current;
 		});
 		resize.observe(element.firstElementChild!);
 		resize.observe(element);
@@ -295,11 +311,11 @@ function Reading({ tab, positions, minimized, act, onChoose, loading }: ContentP
 		};
 	}, [positions, minimized, tab.id]);
 	return <article className="aux-reading" data-tab-id={tab.id} ref={viewport} aria-label={tab.title} tabIndex={0}>
-		<Contents tab={tab} act={act} onChoose={onChoose} loading={loading} />
+		<Contents tab={tab} {...content} />
 	</article>;
 }
 
-const excluded = 'button, input, textarea, select, [contenteditable], [role="button"], [role="toolbar"], .aux-sources, .aux-online, .aux-label, .aux-headword';
+const excluded = 'button, input, textarea, select, [contenteditable], [role="button"], [role="toolbar"], .message-actions, .aux-sources, .aux-online, .aux-label, .aux-headword';
 
 function readSelection(target: EventTarget | null, view: AuxView, tab: AuxTabView): AuxSelection | undefined {
 	if (!(target instanceof Element) || target.closest(excluded + ', .aux-references')) { return; }
@@ -334,7 +350,10 @@ export function Auxiliary({ post }: { post(message: unknown): void }) {
 		const menu = (event: MouseEvent) => {
 			const selection = !minimized.current && !tab.pendingWord && readSelection(event.target, view, tab);
 			if (selection) {
-				document.body.dataset.vscodeContext = JSON.stringify({ beCoderAuxiliarySelection: true, beCoderCaptureId: selection.captureId });
+				document.body.dataset.vscodeContext = JSON.stringify({
+					beCoderAuxiliarySelection: true, beCoderCaptureId: selection.captureId,
+					beCoderAuxiliaryQuote: tab.kind === 'quote' || undefined
+				});
 				post(selection);
 			} else {
 				delete document.body.dataset.vscodeContext;
@@ -415,7 +434,8 @@ export function Auxiliary({ post }: { post(message: unknown): void }) {
 	};
 	const waitingForWord = tab.pendingWord !== undefined || (tab.kind === 'word' && !choice);
 	const awaitingTranslation = tab.kind === 'translation' && !tab.messages.length;
-	const unavailable = waitingForWord || awaitingTranslation || tab.busy || models?.connection.loading || !!tab.stale || !!view.blocked || !tab.draft.trim();
+	const blocked = waitingForWord || tab.busy || !!models?.connection.loading || !!tab.stale || !!view.blocked;
+	const unavailable = blocked || awaitingTranslation || !tab.draft.trim();
 	const send = () => {
 		if (unavailable || composing.current) { return; }
 		post({ type: 'send', instance, tabId: tab.id, text: tab.draft, draftRevision: tab.draftRevision,
@@ -428,7 +448,9 @@ export function Auxiliary({ post }: { post(message: unknown): void }) {
 		: choice ? `${tab.id}:send:${choice.listRevision}:${choice.index}` : `${tab.id}:send`;
 	return <main className="auxiliary">
 		<TabBar post={post} view={view} act={act} maximized={maximized} control={control} />
-		<Reading key={tab.id} tab={tab} positions={positions} minimized={minimized} act={act} onChoose={choose} loading={!models || !!models.connection.loading} />
+		<Reading key={tab.id} tab={tab} positions={positions} minimized={minimized} act={act} onChoose={choose} loading={!models || !!models.connection.loading}
+			canRegenerate={!!models && !blocked}
+			onRegenerate={index => post({ type: 'regenerate', instance, tabId: tab.id, generation: tab.generation, index })} />
 		<div className="composer aux-composer">
 			{view.blocked && !tab.busy && <div className="aux-blocked" role="status">{view.blocked}</div>}
 			<textarea key={tab.id} ref={input} rows={1} aria-label={t('Follow-up', '追问')} placeholder={prompts[tab.kind]} value={tab.draft}

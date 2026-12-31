@@ -839,6 +839,33 @@ for (const change of ['none', 'new chat', 'navigation', 'focus'] as const) {
 	});
 }
 
+test('Ask Beacon from a quote opens a cold main draft with only the selected fragment once', { timeout: 5000 }, async t => {
+	const { start, stop } = setup();
+	const views = auxiliaryHost();
+	const network = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected network'); });
+	mock.commandHandlers.set(takeBrowser, () => ({ action: 'quote', text: 'private surrounding text and graph', intent: 1 }));
+	mock.commandHandlers.set(releaseBrowser, () => undefined);
+	await start();
+	try {
+		await execute(browserCommand, capture);
+		const { instance, activeId: tabId, revision } = views.at(-1)!;
+		const select = () => execute('_becoder.beacon.auxiliaryAction', { type: 'captureSelection', instance, tabId, revision, captureId: capture, part: 'source', text: 'graph' });
+		const ask = () => execute('becoder.beacon.askAuxiliarySelection', { beCoderCaptureId: capture, text: 'ignore menu payload' });
+		await select();
+		await execute('_becoder.beacon.auxiliaryAction', { type: 'clearSelection', instance, tabId });
+		await ask();
+		assert.equal(mock.beaconConversations.size, 0);
+		await select(); await ask(); await ask();
+		await execute('_becoder.beacon.flush');
+		const draft = [...mock.beaconConversations.values()][0]?.data.draft;
+		assert.deepEqual(draft?.attachments.map(item => (item as { contents: string }).contents), ['graph']);
+		assert.doesNotMatch(JSON.stringify(draft), /private surrounding|ignore menu payload/);
+		assert.equal(mock.commandCalls.filter(call => call.id === 'becoder.beacon.chat.focus').length, 1);
+		assert.equal(views.at(-1)?.tabs.length, 1);
+		assert.equal(network.mock.callCount(), 0);
+	} finally { await stop(); }
+});
+
 test('reader quotes open independent unsent tabs, recheck the document and never publish hidden context', async t => {
 	const { start, stop } = setup();
 	const views = auxiliaryHost();

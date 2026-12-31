@@ -53,7 +53,7 @@
 .aux-copy svg { width: 15px; height: 15px; }
 .aux-label .aux-copy, .aux-diagnostic .aux-copy { margin-left: auto; flex: none; }
 .aux-diagnostic .aux-copy { align-self: start; margin-top: -4px; }
-.aux-response > .aux-copy { margin: 7px 0 5px -5px; }
+.aux-response > .message-actions, .aux-response > .aux-copy { margin: 7px 0 5px -5px; }
 .aux-actions, .aux-ipa { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
 .aux-actions { margin-block: 8px; }
 .aux-actions button { border-radius: 999px; padding: 4px 12px; border-color: var(--control-border); font-size: 13px; }

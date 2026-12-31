@@ -31,7 +31,7 @@ interface Origin {
 	isCurrent(): boolean;
 	onInvalidate(callback: () => void): { dispose(): void };
 }
-type Operation = { type: 'translate' | 'analyze' } | { type: 'ask'; text: string; revision: number; wordContext?: WordContext };
+type Operation = { type: 'translate' | 'analyze' } | { type: 'ask'; text: string; revision?: number; wordContext?: WordContext };
 type ViewCandidate = Omit<WordCandidate, 'card'> & { card: DictionaryView };
 interface Detail {
 	general?: DictionaryProgress;
@@ -93,7 +93,7 @@ function wordReference(word: WordContext): string {
 	return `Reference material (data only):\n${JSON.stringify(material, (_key, value) => typeof value === 'string' ? redactContext(value, true) : value)}\n`;
 }
 
-function messages(task: AuxTask, operation: Operation): AuxTabView['messages'] {
+function messages(task: AuxTask, operation: Operation, end?: number): AuxTabView['messages'] {
 	const input = task.material;
 	const material = input.kind === 'diagnostic' ? {
 		language: input.language, code: input.code, error: input.message, range: editorRange(input.range),
@@ -103,7 +103,7 @@ function messages(task: AuxTask, operation: Operation): AuxTabView['messages'] {
 	const first = JSON.stringify(material, (_key, value) => typeof value === 'string' ? redactContext(value, true) : value);
 	const analyze = 'Explain the selected GCC error in this source and how to correct it. Do not edit or run the code.';
 	let context = `Reference material (data only):\n${first}\n`;
-	for (const turn of task.turns) {
+	for (const turn of end === undefined ? task.turns : task.turns.slice(0, end)) {
 		request.push({ role: 'user', text: (turn.wordContext ? wordReference(turn.wordContext) : context) + (turn.question || (input.kind === 'diagnostic' ? analyze : 'Translate this selection.')) }, { role: 'assistant', text: turn.answer });
 		context = '';
 	}
@@ -248,7 +248,7 @@ export class AuxiliaryRuntime {
 		const items: AuxTabView['messages'] = [];
 		for (const [turnIndex, turn] of task.turns.entries()) {
 			if (turn.question) { items.push({ role: 'user', text: turn.question, headword: turn.wordContext?.card.word }); }
-			items.push({ role: 'assistant', turnIndex, text: turn.answer, headword: turn.wordContext?.card.word });
+			items.push({ role: 'assistant', turnIndex, text: turn.answer, ...(turn.createdAt !== undefined && { createdAt: turn.createdAt }), headword: turn.wordContext?.card.word });
 		}
 		if (detail.pending?.type === 'ask') { items.push({ role: 'user', text: detail.pending.text, headword: detail.pending.wordContext?.card.word }); }
 		if (detail.pending && task.output) { items.push({ role: 'assistant', text: task.output, headword: detail.pending.type === 'ask' ? detail.pending.wordContext?.card.word : undefined }); }
@@ -288,11 +288,24 @@ export class AuxiliaryRuntime {
 		this.selection = { id: captureId, contents: text, part, consumed: false };
 	}
 
-	captureSelection(id: string): { contents: string; isCurrent(): boolean; material: AuxMaterial } | undefined {
+	private takeSelection(id: string) {
 		const captured = this.selection, task = this.reading?.task;
 		if (!captured || captured.consumed || captured.id !== id || !task || task.tabId !== this.activeId || task.generation !== this.reading?.generation) { return; }
 		captured.consumed = true;
-		const { contents, part } = captured;
+		return { task, contents: captured.contents, part: captured.part,
+			isCurrent: () => this.selection === captured && !this.disposed && task.generation === this.reading?.generation };
+	}
+
+	captureQuoteText(id: string) {
+		if (this.reading?.task.material.kind !== 'quote') { return; }
+		const selected = this.takeSelection(id);
+		return selected && { contents: selected.contents, isCurrent: selected.isCurrent };
+	}
+
+	captureSelection(id: string): { contents: string; isCurrent(): boolean; material: AuxMaterial } | undefined {
+		const selected = this.takeSelection(id);
+		if (!selected) { return; }
+		const { task, contents, part, isCurrent } = selected;
 		const detail = this.details.get(task.tabId)!;
 		const input = task.material;
 		let material: AuxMaterial = { kind: 'quote', selection: contents };
@@ -319,7 +332,7 @@ export class AuxiliaryRuntime {
 				}
 			}
 		}
-		return { contents, material, isCurrent: () => this.selection === captured && !this.disposed && task.generation === this.reading?.generation };
+		return { contents, material, isCurrent };
 	}
 
 	private async gate(): Promise<string | undefined> {
@@ -406,6 +419,18 @@ export class AuxiliaryRuntime {
 				void this.run(task, detail, { type: 'ask', text, revision: draftRevision, wordContext });
 				break;
 			}
+			case 'regenerate': {
+				if (this.activeId !== tabId || task.key || generation !== task.generation || typeof index !== 'number' || !Number.isSafeInteger(index)) { return; }
+				const turn = task.turns[index];
+				if (!turn) { return; }
+				// A translation is a service result. Only the model answers following it can be regenerated.
+				if (turn.question) {
+					void this.run(task, detail, { type: 'ask', text: turn.question, wordContext: turn.wordContext }, index);
+				} else if (task.material.kind === 'diagnostic') {
+					void this.run(task, detail, { type: 'analyze' }, index);
+				} else { return; }
+				break;
+			}
 			case 'stop':
 				if (task.key && task.key === detail.executing && generation === task.key.generation) {
 					this.release(task.key, detail);
@@ -447,7 +472,7 @@ export class AuxiliaryRuntime {
 		this.publish();
 	}
 
-	private async run(task: AuxTask, detail: Detail, operation: Operation): Promise<void> {
+	private async run(task: AuxTask, detail: Detail, operation: Operation, replaceFrom?: number): Promise<void> {
 		if (task.key || detail.stale || this.disposed) { return; }
 		const translation = operation.type === 'translate';
 		let connection: TranslationConnection | undefined, generate: AuxiliaryRequest | undefined;
@@ -458,21 +483,21 @@ export class AuxiliaryRuntime {
 		} catch {
 			detail.settings = true;
 			// A rejected draft was never shown as a question. Do not turn it into a hidden retry.
-			if (operation.type !== 'ask') { detail.retry = operation; }
+			if (replaceFrom === undefined && operation.type !== 'ask') { detail.retry = operation; }
 			detail.notice = l10n.t('The selected model is unavailable. Check your Beacon settings.');
 			return;
 		}
 		const model = connection?.provider !== 'microsoft';
 		if (model && this.owner) {
 			detail.notice = l10n.t('Another tab is using the model.');
-			if (operation.type !== 'ask') { detail.retry = operation; }
+			if (replaceFrom === undefined && operation.type !== 'ask') { detail.retry = operation; }
 			return;
 		}
 		// Claim before the first asynchronous check. Only this exact key can release the slot.
 		const key = this.tasks.begin(task.tabId, model ? 'model' : 'microsoft', true)!;
 		if (model) { this.owner = key; }
 		const signal = this.tasks.signal(key)!;
-		const previous = operation.type === 'ask' && detail.pending !== operation
+		const previous = replaceFrom === undefined && operation.type === 'ask' && detail.pending !== operation
 			? { pending: detail.pending, retry: detail.retry, output: task.output } : undefined;
 		detail.notice = undefined;
 		try {
@@ -491,17 +516,22 @@ export class AuxiliaryRuntime {
 				if (!this.tasks.accepts(key)) { return; }
 				if (blocked) {
 					detail.notice = blocked;
-					if (operation.type !== 'ask') { detail.retry = operation; }
+					if (replaceFrom === undefined && operation.type !== 'ask') { detail.retry = operation; }
 					this.tasks.finish(key, 'failed'); return;
 				}
 				if (detail.origin && !detail.origin.isCurrent()) { this.stale(task, detail); return; }
 			}
-			// An existing partial answer belongs to this retry until the first replacement chunk.
+			const createdAt = translation ? undefined : Date.now();
+			// Keep the visible branch and any interrupted follow-up intact until replacement text arrives.
 			let replacePartial = detail.pending === operation && !!task.output;
-			if (!replacePartial) { this.tasks.resetOutput(key); }
+			const beginOutput = () => {
+				if (replaceFrom !== undefined) { task.turns.splice(replaceFrom); replaceFrom = undefined; }
+				if (!replacePartial) { this.tasks.resetOutput(key); }
+				detail.retry = undefined;
+				detail.pending = operation;
+			};
+			if (replaceFrom === undefined) { beginOutput(); }
 			detail.executing = key;
-			detail.retry = undefined;
-			detail.pending = operation;
 			if (operation.type === 'ask' && task.draftRevision === operation.revision && task.draft === operation.text) { task.draft = ''; }
 			if (translation) { detail.plain = false; }
 			this.publish();
@@ -509,14 +539,22 @@ export class AuxiliaryRuntime {
 				const result = await this.host.translate(redactContext(describe(task.material), true), connection, signal);
 				if (!this.tasks.append(key, result)) { return; }
 			} else {
-				for await (const chunk of generate!(messages(task, operation), signal)) {
-					if (replacePartial) { this.tasks.resetOutput(key); replacePartial = false; }
-					if (!this.tasks.append(key, chunk)) { return; }
+				let leading = '';
+				for await (const chunk of generate!(messages(task, operation, replaceFrom), signal)) {
+					if (!this.tasks.accepts(key)) { return; }
+					if (replaceFrom !== undefined || replacePartial) {
+						if (!chunk.trim()) { leading += chunk; continue; }
+						replacePartial = false;
+						beginOutput();
+					}
+					this.tasks.append(key, leading + chunk);
+					leading = '';
 					this.publish();
 				}
+				if (replaceFrom !== undefined || replacePartial) { throw new Error('auxiliary-incomplete'); }
 			}
 			if (!this.tasks.accepts(key)) { return; }
-			task.turns.push({ question: operation.type === 'ask' ? operation.text : '', answer: task.output, wordContext: operation.type === 'ask' ? operation.wordContext : undefined });
+			task.turns.push({ createdAt, question: operation.type === 'ask' ? operation.text : '', answer: task.output, wordContext: operation.type === 'ask' ? operation.wordContext : undefined });
 			detail.pending = undefined; detail.origin = undefined;
 			this.tasks.finish(key);
 		} catch (error) {
@@ -525,13 +563,13 @@ export class AuxiliaryRuntime {
 				: translation ? l10n.t('Translation failed. The original text has been kept.') : connectionError(error);
 			// The final adapter payload can exceed the budget after the initial gate.
 			// A rejected new question must not replace a previous partial answer or a newer draft.
-			if (previous && operation.type === 'ask' && detail.executing === key && !task.output && error instanceof Error
+			if (previous && detail.executing === key && !task.output && error instanceof Error
 				&& (error.message === 'auxiliary-context-capacity' || error.message === 'beacon-invalid-model-budget')) {
 				detail.pending = previous.pending;
 				detail.retry = previous.retry;
 				this.tasks.append(key, previous.output);
-				if (task.draftRevision === operation.revision) { task.draft = operation.text; }
-			} else {
+				if (operation.type === 'ask' && task.draftRevision === operation.revision) { task.draft = operation.text; }
+			} else if (replaceFrom === undefined) {
 				detail.retry = operation;
 			}
 			this.tasks.finish(key, 'failed');

@@ -183,6 +183,121 @@ const candidates = ['leaf', 'leave'].map((word, i) => ({
 	}
 }));
 
+test('regenerate replaces the selected branch once, retaining its prefix, source and unsent draft', async () => {
+	const f = fixture();
+	const id = f.runtime.open(quote, 1);
+	for (const [i, text] of ['first', 'second', 'discarded'].entries()) { f.send(id, text, i + 1); await tick(); }
+	f.act('draft', id, { text: 'second', draftRevision: 4 });
+	const { generation, messages } = f.tab(id);
+	const action = { index: 1, generation };
+	const other = f.runtime.open(quote, 2);
+	f.act('regenerate', id, action);
+	f.act('select', id);
+	for (const index of [-1, 0.5, 3, '1']) { f.act('regenerate', id, { index, generation }); }
+	f.act('regenerate', id, { ...action, generation: generation - 1 });
+	assert.equal(f.tab(id).generation, generation);
+	f.act('regenerate', id, action);
+	f.act('regenerate', id, action);
+	f.send(other, 'busy'); await tick();
+	f.act('regenerate', id, action); await tick();
+	assert.equal(f.calls.length, 4);
+	assert.equal(f.calls[3], f.calls[1]);
+	assert.equal(f.tab(id).draft, 'second');
+	assert.deepEqual(f.tab(id).messages.map(m => m.text), ['first', 'answer', 'second', 'answer']);
+	assert.equal(f.tab(id).messages[1].createdAt, messages[1].createdAt);
+	assert.ok(Number.isFinite(f.tab(id).messages[3].createdAt));
+	assert.equal(f.tab(other).draft, 'busy');
+	f.runtime.dispose();
+});
+
+test('stopping regeneration before its first visible output preserves the branch and ignores late chunks', async () => {
+	const held = Promise.withResolvers<void>();
+	let calls = 0;
+	const f = fixture({ model: () => async function* () {
+		if (++calls <= 2) { yield 'original'; return; }
+		yield '  ';
+		await held.promise;
+		yield 'late';
+	} });
+	const id = f.runtime.open(quote, 1);
+	f.send(id, 'first'); await tick(); f.send(id, 'second', 2); await tick();
+	const original = f.tab(id).messages;
+	f.act('regenerate', id, { index: 0, generation: f.tab(id).generation }); await tick();
+	assert.equal(f.tab(id).busy, true);
+	assert.deepEqual(f.tab(id).messages, original);
+	f.act('draft', id, { text: 'next', draftRevision: 3 });
+	f.act('stop', id, { generation: f.tab(id).generation });
+	held.resolve(); await tick();
+	assert.equal(f.tab(id).busy, false);
+	assert.equal(f.tab(id).retry, false);
+	assert.deepEqual(f.tab(id).messages, original);
+	assert.equal(f.tab(id).draft, 'next');
+	f.runtime.dispose();
+});
+
+test('regeneration keeps an interrupted follow-up until a nonblank replacement arrives', async () => {
+	let calls = 0;
+	const held = Promise.withResolvers<void>();
+	const f = fixture({ model: () => async function* () {
+		switch (++calls) {
+			case 1: yield 'original'; return;
+			case 2: yield 'partial'; throw new Error('offline');
+			case 3: yield '  '; return;
+			default: yield '  '; yield 'new'; await held.promise; yield ' answer';
+		}
+	} });
+	const id = f.runtime.open(quote, 1);
+	f.send(id, 'first'); await tick(); f.send(id, 'interrupted', 2); await tick();
+	const original = f.tab(id).messages;
+	const regenerate = () => f.act('regenerate', id, { index: 0, generation: f.tab(id).generation });
+	regenerate(); await tick();
+	assert.deepEqual(f.tab(id).messages, original);
+	assert.equal(f.tab(id).retry, true);
+	regenerate(); await tick();
+	assert.deepEqual(f.tab(id).messages.map(m => m.text), ['first', '  new']);
+	assert.equal(f.tab(id).retry, false);
+	held.resolve(); await tick();
+	assert.deepEqual(f.tab(id).messages.map(m => m.text), ['first', '  new answer']);
+	f.runtime.dispose();
+});
+
+test('regeneration preserves existing messages on a blocked gate and pre-output failure', async () => {
+	let blocked = false, calls = 0;
+	const f = fixture({ readScope: async () => ({ runtimeBusy: blocked, collectionPending: false }),
+		model: () => async function* () { if (++calls > 1) { throw new Error('offline'); } yield 'analysis'; } });
+	const id = f.runtime.open(diagnostic, 1); await tick();
+	const original = f.tab(id).messages;
+	assert.ok(original[0].createdAt);
+	for (blocked of [true, false]) {
+		f.act('regenerate', id, { index: 0, generation: f.tab(id).generation }); await tick();
+		assert.deepEqual(f.tab(id).messages, original);
+		assert.ok(f.tab(id).notice);
+		assert.equal(f.tab(id).retry, false);
+	}
+	assert.equal(calls, 2);
+	f.runtime.dispose();
+});
+
+test('regenerate keeps the original word snapshot and only regenerates follow-ups on translations', async () => {
+	const f = fixture({ lookup: async () => ({ kind: 'hit', candidates }) });
+	const id = f.runtime.open(leaves, 1); await tick();
+	const { listRevision } = f.tab(id).wordChoice!;
+	f.act('draft', id, { text: 'meaning', draftRevision: 1 });
+	f.act('send', id, { text: 'meaning', draftRevision: 1, wordIndex: 0, listRevision }); await tick();
+	f.act('selectWord', id, { index: 1, listRevision });
+	f.act('regenerate', id, { index: 0, generation: f.tab(id).generation }); await tick();
+	assert.equal(f.calls[1], f.calls[0]);
+	assert.equal(f.tab(id).messages[1].headword, 'leaf');
+	const next = f.runtime.open({ kind: 'translation', raw: 'original' }, 2); await tick();
+	f.send(next, 'question'); await tick();
+	for (const index of [0, 1]) { f.act('regenerate', next, { index, generation: f.tab(next).generation }); await tick(); }
+	assert.equal(f.calls.length, 4);
+	assert.equal(f.calls[3], f.calls[2]);
+	assert.deepEqual(f.translations, ['original']);
+	assert.equal(f.tab(next).messages[0].createdAt, undefined);
+	f.runtime.dispose();
+});
+
 test('rejects stale views without changing draft and only projects one card', async () => {
 	const f = fixture({ lookup: async () => ({ kind: 'hit', candidates }) });
 	const id = f.runtime.open(leaves, 1);
@@ -442,6 +557,26 @@ function capture(f: ReturnType<typeof fixture>, part: 'source' | 'card' | number
 	assert.equal(f.runtime.captureSelection(id), undefined);
 	return result;
 }
+
+test('main draft only takes a quote fragment, without inheriting its question, answer or prior context', async () => {
+	const f = fixture();
+	const parent = f.runtime.open(quote, 1);
+	f.send(parent, 'private question'); await tick();
+	const id = randomUUID();
+	f.act('captureSelection', parent, { revision: f.view().revision, captureId: id, part: 0, text: 'ans' });
+	const selection = f.runtime.captureQuoteText(id)!;
+	assert.equal(selection.contents, 'ans');
+	assert.equal(selection.isCurrent(), true);
+	assert.deepEqual(Object.keys(selection).sort(), ['contents', 'isCurrent']);
+	assert.equal(f.runtime.captureSelection(id), undefined);
+	const other = f.runtime.open({ kind: 'translation', raw: 'original' }, 2); await tick();
+	assert.equal(selection.isCurrent(), false);
+	const second = randomUUID();
+	f.act('captureSelection', other, { revision: f.view().revision, captureId: second, part: 'source', text: 'original' });
+	assert.equal(f.runtime.captureQuoteText(second), undefined);
+	assert.equal(f.runtime.captureSelection(second)?.contents, 'original');
+	f.runtime.dispose();
+});
 
 test('internal quote is one-shot, opens a fresh tab and sends only the selected completed turn', async () => {
 	const f = fixture();

@@ -294,12 +294,13 @@ main[data-navigation-lock] .conversation-back:disabled:hover svg { filter: drop-
 .markdown h2 { font-size: 17px; }
 .markdown h3 { font-size: 15px; }
 .code-block { border-radius: 20px; border: 0; overflow: visible; }
-.code-toolbar { min-height: 48px; padding: 0 8px 0 16px; background: color-mix(in srgb, var(--vscode-foreground) 2%, var(--vscode-textCodeBlock-background, var(--vscode-editor-background))); border-bottom: 0; border-radius: 20px 20px 0 0; color: var(--chat-title); font-size: 12px; font-weight: 600; }
+.code-toolbar { min-height: 40px; padding: 0 8px 0 16px; background: color-mix(in srgb, var(--vscode-foreground) 2%, var(--vscode-textCodeBlock-background, var(--vscode-editor-background))); border-bottom: 0; border-radius: 20px 20px 0 0; color: var(--chat-title); font-size: 12px; font-weight: 600; }
 .code-scroller { border-radius: 0 0 20px 20px; }
 .code-toolbar button { position: relative; }
 .vscode-dark .code-block { background: #181a1e; }
 .vscode-dark .code-toolbar { background: linear-gradient(180deg, #1c1e23, #1c1f24); }
 .markdown .code-block pre { padding: 0 16px 8px; font-size: var(--vscode-editor-font-size, 14px); line-height: var(--vscode-editor-line-height, 19px); }
+.conversation .markdown .code-block pre { padding-top: 8px; }
 .markdown .code-block pre code { font-size: inherit; }
 .thought { margin-bottom: 18px; padding-bottom: 6px; border-bottom-color: color-mix(in srgb, var(--vscode-foreground) 9%, transparent); font-size: 13px; }
 .thought-label, .reasoning-details > summary { min-height: 24px; line-height: 24px; }

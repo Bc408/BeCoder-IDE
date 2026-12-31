@@ -107,17 +107,21 @@ Each code cell is an independent program; variables and declarations are not sha
 
 ### Beacon: discuss your own attempts
 
-Click **Beacon** at the top right of the editor, configure a model service in its separate settings page and choose a chat model. Beacon requires an available model connection of your own. Local programming, sample testing and Notebook do not depend on an AI service.
+Click **Beacon** at the top right of the editor. To chat, ask follow-up questions or analyze errors, configure a model service in Settings and select a chat model. The default Microsoft Translator and online dictionary work without a chat model. Local programming, sample testing and Notebook also work without an AI service.
 
-In the editor, a Notebook cell or a completed answer in the main Beacon chat, choose **Ask Beacon** to add selected text to the main draft without sending it. When reading a web page in the built-in browser, PDF, OJ Connect statement, Markdown preview, rendered Notebook cell or output, completed Beacon answer or auxiliary result, choose **Ask about Quote** to open a new tab and write your question.
+Right-click selected text to see the actions available in that [view](docs/getting-started.md#划词与整题翻译).
 
-**Translate Selection** is available in both editing and reading views. Phrases and sentences use your chosen translation service. For a single English word, BeCoder lists any [local competitive programming meanings](docs/beacon/offline-dictionary.md) first. It sends the selected word to [UApiPro](https://uapis.cn/docs/getting-started/privacy-policy) for general meanings grouped by part of speech. Do not use the online dictionary if you are under 14. Lookups use guest access unless you save a personal API key under **Beacon → Settings → Translation**.
+- **Ask Beacon** adds only the selection to the main chat draft. You can review it, remove it or add a question before sending. This works in code and Markdown source, editable Notebook cells, completed answers in the main chat, and both the quoted text and completed answers in an **Ask about Quote** tab.
+- **Ask about Quote** opens a temporary tab where you can write and send a question. Use it on web pages in the built-in browser, PDFs, OJ Connect statements, Markdown previews, rendered Notebook cells and outputs, completed Beacon answers and eligible text in the auxiliary window. Continue the conversation in the same tab.
+- **Translate Selection** starts immediately in any of these views. Phrases and sentences use your chosen translation service. For a single English word, BeCoder checks [local competitive programming meanings](docs/beacon/offline-dictionary.md) and [UApiPro general meanings](https://uapis.cn/docs/getting-started/privacy-policy) in parallel, listing competitive programming meanings first.
 
-Beacon automatically translates the original selection only if both dictionaries confirm there is no entry. If online lookup fails, choose **Use regular translation** instead. Online definitions are for reading only. Beacon excludes them from follow-ups and does not offer quoting or translation of those passages in the word card.
+Online lookups send the word without its surrounding text. Do not use the online dictionary if you are under 14. Lookups use guest access unless you save a personal API key under **Beacon → Settings → Translation**. Beacon translates the original selection automatically only if both dictionaries confirm there is no entry. If a lookup fails, choose **Use regular translation**. Online definitions are for reading only. Beacon excludes them from follow-ups and disables quoting and translation on those passages.
 
-On a uniquely identified BeCoder GCC error, **Analyze Error with Beacon** sends the diagnostic and the full current editor contents to the chat model. Translation, follow-ups and error analysis share a floating panel inside the workbench, separate from your main chat history. Minimizing keeps tasks running. Closing the panel closes all tabs and cancels their requests.
+Hover over a uniquely identified BeCoder GCC error and choose **Analyze Error with Beacon** to send the diagnostic and the full file, including unsaved changes, to the chat model.
 
-Ask about your current problem, visible source or notes. You can also add an editor selection to the draft, inspect it and then send. For example:
+Translation, quoted questions and error analysis share a floating window inside the workbench. Its contents stay out of the main chat history. Minimizing keeps tasks running. Closing the window closes all tabs and cancels their requests. When you choose **Regenerate response**, the original answer and all later turns stay visible until the new answer starts appearing. Your draft is preserved.
+
+In the main chat, you can ask about the current problem, visible source code or notes.
 
 > I have implemented this approach, but one test case gives an unexpected result. Please help me check the boundary conditions first. Give me hints rather than the complete code for now.
 

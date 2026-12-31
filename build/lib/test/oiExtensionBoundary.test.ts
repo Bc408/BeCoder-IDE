@@ -1512,6 +1512,7 @@ suite('OI extension boundary', () => {
 			['becoder.beacon.quotePdfSelection', pdf], ['becoder.beacon.translatePdfSelection', pdf],
 			['becoder.beacon.askAnswerSelection', answer], ['becoder.beacon.quoteSelection', answer], ['becoder.beacon.translateAnswerSelection', answer],
 			['becoder.beacon.quoteProblemSelection', problem], ['becoder.beacon.translateProblemSelection', problem],
+			['becoder.beacon.askAuxiliarySelection', auxiliary + ' && beCoderAuxiliaryQuote'],
 			['becoder.beacon.quoteAuxiliarySelection', auxiliary], ['becoder.beacon.translateAuxiliarySelection', auxiliary],
 			['becoder.beacon.quoteReadingSelection', reading], ['becoder.beacon.translateReadingSelection', reading]
 		];

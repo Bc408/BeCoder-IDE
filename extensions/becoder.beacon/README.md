@@ -48,18 +48,24 @@ Ollama 本地同步和测试无需密钥，代理服务可选填。回环地址�
 
 ## 选区与辅助窗口
 
-- **询问 Beacon** 把选区加入主聊天草稿，不直接发送。适用于编辑器、Markdown 源文、Notebook 的代码、Markdown、输入数据编辑区，以及 Beacon 主聊天中已完成的回答。选中回答文字时只添加该片段，不额外附加整轮问答。
-- **引用追问** 在辅助窗口新建标签，写好问题再发送。网页、PDF、Markdown 预览、Notebook 渲染正文和输出只带选区。OJ Connect 独立题面另附当前语种正文，已完成的 Beacon 回答另附对应问答。辅助窗口内也可引用：只关联当前原文和译文、当前词卡、分析结果或对应问答，不递归带入上游引用、源码、工具记录或其他轮次。网页引用会尽量保留标题、段落、代码块和带有 LaTeX 源码的 MathJax、KaTeX 公式，无法核对时沿用原选区文字。浏览器只接受主文档的可复制正文，排除输入框、子框架选区及已识别的登录、验证、提交和评测页面。
+- **询问 Beacon** 只把选中片段加入主聊天草稿，不附加整轮问答或上游引用，也不直接发送。可用于代码和 Markdown 源文、Notebook 的代码、Markdown 和输入数据编辑区、主聊天已完成的回答，以及引用追问标签中的引用原文和已完成的回答。
+- **引用追问** 在辅助窗口新建标签，写好问题再发送。网页、PDF、Markdown 预览、Notebook 渲染正文和输出只带选区。OJ Connect 独立题面另附当前语种正文，已完成的 Beacon 回答另附对应问答。在辅助窗口内引用时，只关联当前原文和译文、词卡、分析结果或对应问答，不递归带入上游引用、源码、工具记录或其他轮次。
 - **Beacon 报错分析** 位于可唯一确认的 BeCoder GCC 错误悬浮框。点击即尝试将当前文件整稿（含未保存修改）、错误和关联位置说明交给聊天模型。分析说明跟随 BeCoder 界面语言，使用编辑器行号，保留原始诊断和代码。不会打开关联文件、改写或运行代码。文件过大时拒绝发送，不改发局部代码。
 - **划词翻译** 在新标签中处理选区，不切换题面语种，也不写入整题缓存。短语、句子等走普通翻译，中文译为英文，其他语言译为简体中文。翻译期间可以写草稿，拿到译文后才能发送追问。
 - **英文词卡** 在本地查竞赛义与词形。同时由 UApiPro 按当前拼写查询通用义，不要求本地收录。先到的内容先显示，有竞赛义时排在前面。切换词头保留草稿；追问仅关联本轮词头及本地材料。在线释义、音标、搭配与例句只供阅读，不可直接引用或再次翻译。仅当两路都明确未收录时自动翻译原选词；查询失败时可手动使用普通翻译。
-- **在线查词** 请遵守 [UApiPro 使用条件](https://uapis.cn/docs/getting-started/privacy-policy)，未满 14 周岁请勿使用。主动划词时直接查询，默认使用访客额度。可在“设置 → 翻译”配置独立的个人 API Key。保存不测试，主动测试只查询一次 `constraint`。密钥失效、读取失败或额度不足时不自动切回访客；主动移除后下次恢复访客。
+- **在线查词** 请遵守 [UApiPro 使用条件](https://uapis.cn/docs/getting-started/privacy-policy)，未满 14 周岁请勿使用。默认使用访客额度，可在“设置 → 翻译”配置个人 API 密钥。密钥失效、读取失败或额度不足时不自动切回访客。主动移除密钥后，下次查询恢复访客身份。
 
-引用、分析和翻译共用工作台内的悬浮面板，每次新建一个标签。拖动顶栏空白处或标签可以移动面板，拖动边缘或四角可以调整大小。最大化只占用当前工作台，不会打开第二个系统窗口。
+“测试连接”使用输入的词典密钥或当前身份查询一次 `constraint`，通过设置页的黄色气泡反馈结果。测试可能消耗额度，不保存密钥。“保存密钥”不发起查询。
+
+内置浏览器只接受主文档的可复制正文，排除输入框、子框架选区及已识别的登录、验证、提交和评测页面。引用时会尽量保留标题、段落、代码块和带有 LaTeX 源码的 MathJax、KaTeX 公式，无法核对时沿用原选区文字。
+
+每次发起引用追问、报错分析或划词翻译，都会在当前工作台的悬浮面板中新建标签。后续提问留在原标签中。拖动顶栏空白处或标签可以移动面板，拖动边缘或四角可以调整大小。最大化只占用当前工作台，不会打开第二个系统窗口。
 
 最小化保留请求、草稿和阅读位置，点击右下角消息图标左边的按钮恢复。标签上的 × 只关闭该标签，关掉最后一个标签时面板一并关闭。右上角的 × 直接关闭全部标签和面板，取消所属请求，重开不恢复内容。
 
-一个辅助窗口同时只接受一次模型请求，忙时不排队；微软翻译不占这个名额。辅助任务不调用主聊天工具，不写聊天历史或行为记录。
+引用追问、译文和词卡后的追问、GCC 报错分析及其追问都支持**重新回答**。将鼠标移到已完成的回答上，或用键盘聚焦回答操作，可查看该次回答的开始时间。点击**重新回答**会沿用原问题和当时的材料，用当前模型从这一轮重新生成。新回答开始输出正文时才替换原回答及其后的对话。此前停止或请求失败，原对话仍在。重答保留输入框中的草稿。原始译文和词典释义没有重答按钮。
+
+每个辅助窗口同时只接受一个模型请求，忙时立即拒绝新请求，不排队。微软翻译独立运行。辅助任务不调用主聊天工具，不写聊天历史或行为记录。
 
 ## 翻译服务与整题翻译
 
@@ -151,13 +157,20 @@ Open it from the upper-right editor button or **Beacon: Toggle Beacon Sidebar**;
 
 ### Selections and the auxiliary window
 
-**Ask Beacon** adds a selection from the editor, a Notebook cell or a completed main chat answer to the main draft without sending it. **Ask about Quote** opens a new temporary tab. Web pages, PDFs, Markdown previews and rendered Notebook cells and outputs contribute only the selected text. An OJ Connect statement adds the displayed statement body. A completed answer adds its own question and answer. Auxiliary results include only the relevant translation pair, current word card, analysis result or completed exchange, not earlier references. **Analyze Error with Beacon** immediately requests analysis of the identified BeCoder GCC error and the full current file, including unsaved edits. It never reads related files or edits or runs code.
+- **Ask Beacon** adds only the selected text to the main chat draft without sending it. It works in code and Markdown source, editable Notebook cells, completed main chat answers, and both the quoted text and completed answers in an **Ask about Quote** tab. Beacon does not attach the surrounding conversation or earlier references.
+- **Ask about Quote** opens a temporary tab where you can write and send a question. Web pages, PDFs, Markdown previews and rendered Notebook cells and outputs contribute only the selected text. An OJ Connect statement adds the displayed statement body. A completed answer adds its own question and answer. Quotes from auxiliary tabs include only the relevant translation pair, word card, analysis result or exchange, without earlier references.
+- **Analyze Error with Beacon** immediately requests analysis of the identified BeCoder GCC error and the full current file, including unsaved edits. It never reads related files or edits or runs code.
+- **Translate Selection** starts immediately in a new tab. Chinese translates into English and other languages into Simplified Chinese. For a single English word, Beacon sends the word to [UApiPro](https://uapis.cn/docs/getting-started/privacy-policy) for general meanings and checks local competitive programming meanings in parallel. Only two confirmed misses trigger regular translation automatically. On failure, choose **Use regular translation** to send the selection instead.
+- **Word cards** put competitive programming meanings first and preserve drafts when switching headwords. Follow-ups use the headword and local material from that turn. Online meanings, IPA, word forms, phrases and examples are for reading only. Beacon excludes them from follow-ups, quotes and further translations.
+- **Online lookups** use guest access by default. Do not use the online dictionary if you are under 14. You can add a personal API key in **Settings → Translation**. Invalid keys, key retrieval failures and exhausted personal quotas never trigger a switch to guest access. Remove your key to restore guest access.
 
-**Translate Selection** works on all these editing and reading selections and starts immediately in a new tab. Browser actions exclude editable fields, subframe selections and recognized sign-in, verification, submission and judging pages. Chinese translates into English; other languages translate into Simplified Chinese. For a single English word, Beacon sends the word to [UApiPro](https://uapis.cn/docs/getting-started/privacy-policy) for general meanings and checks local competitive programming meanings in parallel. Only two confirmed misses trigger regular translation automatically. On failure, choose **Use regular translation** to send the selection instead.
+**Test connection** looks up `constraint` once using the entered dictionary key or current access and shows the result in a yellow notification bubble. Testing may use quota and does not save the key. **Save key** does not send a request.
 
-**Word cards** put competitive programming meanings first and preserve drafts when switching headwords. Online meanings, IPA, word forms, phrases and examples are for reading only. They are not included in follow-ups, quotes or further translations. Do not use the online dictionary if you are under 14. Guest access is the default. **Settings → Translation** accepts a personal API key. Saving does not send a request. Testing queries “constraint” once. Invalid keys or exhausted personal quotas never trigger a switch to guest access; remove the key to restore guest access.
+The built-in browser accepts copyable text from the main document. It excludes editable fields, subframes and recognized sign-in, verification, submission and judging pages. Quotes preserve headings, paragraphs, code blocks and MathJax or KaTeX formulas with LaTeX source where possible, falling back to the selected text.
 
-Translation, analysis and follow-ups open separate tabs in one temporary window per workbench. Restore it from the icon left of notifications. Its tabs are not saved or added to chat history. Only one auxiliary model request can run at once; additional requests are refused, not queued. Microsoft Translator runs independently.
+Hover over a completed answer or focus its controls to see when the response started. **Regenerate response** uses the current model with the original question and reference material. Regenerating an earlier answer replaces it and all later turns in that tab. Your draft stays intact. This applies to quoted questions, follow-ups on translations and word cards, and GCC error analysis and its follow-ups. Original translations and dictionary entries keep their own controls.
+
+Each new selection translation, quoted question or error analysis opens a tab in the workbench’s floating window. Continue asking questions in the same tab. Minimizing preserves requests, drafts and reading positions. Restore the window from the icon left of notifications. Closing the window cancels requests and discards all tabs. Auxiliary tasks do not use main chat tools or write to chat history or activity records. Each window accepts one auxiliary model request at a time and rejects additional requests immediately. Microsoft Translator runs independently.
 
 ### Problem translation
 

@@ -45,7 +45,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	const dictionary = new DictionarySettings(context.secrets, state => {
 		if (alive) { void configurationPanel?.webview.postMessage({ type: 'dictionaryState', state }); }
 	});
-	const auxiliary = registerAuxiliary({ extensionUri: context.extensionUri, connections, native, chat: () => chat, visible: () => !!readyView?.visible, settings: openSettings, dictionary, dictionarySettings: () => openSettings(true), editorSelection });
+	const auxiliary = registerAuxiliary({ extensionUri: context.extensionUri, connections, native, chat: () => chat, visible: () => !!readyView?.visible, settings: openSettings, dictionary, dictionarySettings: () => openSettings(true), editorSelection, addSelection });
 	context.subscriptions.push(auxiliary);
 
 	async function ensureConnections(): Promise<void> {
@@ -146,10 +146,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		};
 	}
 
-	async function addSelection(resource?: vscode.Uri): Promise<void> {
-		if (!alive) { return; }
-		const selected = editorSelection(resource);
-		if (!selected) { return; }
+	async function addSelection(selected: SelectionCapture | undefined): Promise<void> {
+		if (!alive || !selected) { return; }
 		const origin = view, target = chat?.viewKey();
 		let owner: typeof native.state;
 		try { owner = chat ? native.captureScope() : await native.readScope(); }
@@ -303,7 +301,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			}
 		}),
 		vscode.commands.registerCommand('becoder.beacon.settings', openSettings),
-		vscode.commands.registerCommand('becoder.beacon.askSelection', addSelection),
+		vscode.commands.registerCommand('becoder.beacon.askSelection', (resource?: vscode.Uri) => addSelection(editorSelection(resource))),
 		vscode.window.registerWebviewViewProvider('becoder.beacon.chat', {
 			resolveWebviewView(resolved) {
 				view = resolved; readyView = undefined; auxiliary.capture();

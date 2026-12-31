@@ -9,6 +9,7 @@ import type { HistoryItem } from '../src/history';
 import { installAnswerSelection } from './answerSelection';
 import { Conversation, MessageResponse } from './elements';
 import { Icon } from './Icon';
+import { AssistantActions, Timestamp, useClock } from './MessageActions';
 import { ModelPicker } from './ModelPicker';
 import { resolveCapabilities } from '../src/models';
 import { ResponseActivity } from './ResponseActivity';
@@ -28,30 +29,6 @@ const api = acquireVsCodeApi();
 const zh = document.documentElement.lang.startsWith('zh');
 const t = (en: string, cn: string) => zh ? cn : en;
 type State = Snapshot & { navigationBusy?: boolean; replacingDraft?: boolean; modeTransitionPending?: boolean; responseBusy?: boolean; context?: IBeaconContext; screen: 'home' | 'conversation'; canSend: boolean; temporary: boolean; viewKey: string; draftText?: string; homeHasDraft?: boolean; attachments: Attachment[]; connection: ConnectionState; configured: boolean; activeId: string; history: HistoryItem[]; saveFailed: boolean; historyUnreadable: boolean; permission: FilePermission; webEnabled: boolean; requestNotice?: { id: number; text: string } };
-// Reuse formatters across messages, history rows and minute ticks.
-const locale = zh ? 'zh-CN' : 'en';
-const clock = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hour12: false });
-const weekday = new Intl.DateTimeFormat(locale, { weekday: 'long' });
-const monthDay = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' });
-const fullDate = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric' });
-
-// Calendar-day comparison avoids daylight-saving transitions changing the date label.
-const formatTime = (date: Date, now: number) => {
-	const today = new Date(now);
-	const time = clock.format(date);
-	const day = (date: Date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
-	const distance = (day(today) - day(date)) / 86400000;
-	if (distance === 0) { return time; }
-	if (distance === 1) { return t('Yesterday', '昨天') + ' ' + time; }
-	if (distance > 1 && distance <= 7) { return weekday.format(date) + ' ' + time; }
-	return (date.getFullYear() === today.getFullYear() ? monthDay : fullDate).format(date) + ' ' + time;
-};
-
-// Streaming snapshots replace message objects, but not their timestamps.
-const Timestamp = memo(function Timestamp({ value, now }: { value: number; now: number }) {
-	const date = new Date(value);
-	return Number.isFinite(date.getTime()) ? <time dateTime={date.toISOString()}>{formatTime(date, now)}</time> : null;
-});
 
 function AttachmentCard({ item, remove, busy, preview }: { item: Attachment; remove?: () => void; busy?: boolean; preview: (item: Attachment, url?: string) => void }) {
 	const [url, setUrl] = useState<string>();
@@ -106,11 +83,9 @@ const MessageRow = memo(function MessageRow({ now, copied, disabled, defer, retr
 				{!!message.sources?.length && <details className="web-sources"><summary><Icon name="globe" />{t('Sources', '来源')} · {message.sources.length}<Icon name="chevron" /></summary><ul>{message.sources.map(source => <li key={source.id}><a href={source.url} data-becoder-tooltip={source.url}>{source.title}<span>{new URL(source.url).hostname}</span></a><small>{source.kind === 'search' ? t('Search excerpt', '搜索摘要') : t('Page excerpt', '网页节选')}{source.truncated ? t(' · truncated', ' · 已截断') : ''}</small></li>)}</ul></details>}
 				{message.status === 'stopped' && <div className="message-status">{t('Paused', '已暂停')}</div>}
 				{error && <div className={message.failure ? 'connection-notice' : 'error'} role="alert">{message.failure && <Icon name="info" />}{error}</div>}
-				{message.status !== 'streaming' && <div className="message-actions assistant-actions">
+				{message.status !== 'streaming' && <AssistantActions now={now} createdAt={message.createdAt} disabled={disabled} onRegenerate={() => onRegenerate(message.id)}>
 					{message.text && <button onClick={() => onCopy(message.id)} data-becoder-tooltip={copied ? t('Copied', '已复制') : t('Copy response', '复制回复')} aria-label={copied ? t('Copied', '已复制') : t('Copy response', '复制回复')}><Icon name={copied ? 'check' : 'copy'} /></button>}
-					<button disabled={disabled} onClick={() => onRegenerate(message.id)} data-becoder-tooltip={t('Regenerate response', '重新回答')} aria-label={t('Regenerate response', '重新回答')}><Icon name="retry" /></button>
-					{message.createdAt !== undefined && <Timestamp value={message.createdAt} now={now} />}
-				</div>}
+				</AssistantActions>}
 			</>}
 		</article>
 	</>;
@@ -124,7 +99,7 @@ export function App() {
 	const [ready, setReady] = useState(false);
 	const [loadFailed, setLoadFailed] = useState(false);
 	const [draft, setDraft] = useState('');
-	const [now, setNow] = useState(Date.now);
+	const now = useClock();
 	const [confirmDelete, setConfirmDelete] = useState<string>();
 	const draftRef = useRef('');
 	const draftEditRevision = useRef(0);
@@ -196,10 +171,6 @@ export function App() {
 		window.addEventListener('message', listener);
 		api.postMessage({ type: 'ready' });
 		return () => window.removeEventListener('message', listener);
-	}, []);
-	useEffect(() => {
-		const timer = setInterval(() => setNow(Date.now()), 60000);
-		return () => clearInterval(timer);
 	}, []);
 	useLayoutEffect(() => {
 		const textarea = editInput.current;

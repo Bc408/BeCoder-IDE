@@ -622,7 +622,23 @@ suite('Beacon auxiliary window', () => {
 		assert.deepStrictEqual(f.actions, [{ type: 'ready', instance: 'first' }, select]);
 	});
 
-	test('only stop carries a required generation, never substituted from a newer stream', async () => {
+	test('regenerate sends only the active tab, generation and completed turn index', async () => {
+		const f = fixture();
+		await f.open();
+		await f.host.handle({ ...view, tabs: [{ id: 't' }, { id: 'other' }] });
+		const redo = { type: 'regenerate', instance: 'first', tabId: 't', generation: 2, index: 0 };
+		for (const invalid of [undefined, null, '1', -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+			f.messages.fire({ message: { ...redo, generation: invalid } });
+			f.messages.fire({ message: { ...redo, index: invalid } });
+		}
+		for (const patch of [{ generation: 0 }, { text: 'override' }, { tabId: 'other' }, { instance: 'old' }]) {
+			f.messages.fire({ message: { ...redo, ...patch } });
+		}
+		f.messages.fire({ message: redo });
+		assert.deepStrictEqual(f.actions.slice(1), [redo]);
+	});
+
+	test('stop carries a required generation, never substituted from a newer stream', async () => {
 		const f = fixture();
 		await f.open();
 		await f.host.handle({ ...view, tabs: [{ id: 't', generation: 1 }] });

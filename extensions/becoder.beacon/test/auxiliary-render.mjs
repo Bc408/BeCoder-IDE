@@ -138,6 +138,44 @@ const models = {
 		choices: [{ provider: 'deepseek', id: 'flash', name: 'DeepSeek Flash' }, { provider: 'deepseek', id: 'chat', name: 'DeepSeek Chat' }] }
 };
 
+async function checkAnswerActions() {
+	const { page, actions, show, input } = await fixture('zh-CN', 600, 500);
+	const date = new Date();
+	date.setHours(17, 25, 0, 0);
+	const answer = { role: 'assistant', turnIndex: 0, text: '倒序更新时，只有上一轮的状态会参与转移。', createdAt: date.getTime() };
+	const tab = { ...quote, generation: 3, messages: [{ role: 'user', text: '为什么要倒序？' }, answer] };
+	await show([tab], {}, models);
+	const row = page.locator('.assistant-actions');
+	const time = row.locator('time');
+	const redo = row.getByRole('button', { name: '重新回答' });
+	assert.deepEqual(await row.evaluate(el => Array.from(el.children, item => item.tagName)), ['BUTTON', 'BUTTON', 'TIME']);
+	assert.equal(await time.isVisible(), false);
+	await page.locator('.aux-response p').hover();
+	await time.waitFor({ state: 'visible' });
+	assert.equal(await time.innerText(), '17:25');
+	await page.screenshot({ path: path.join(output, 'auxiliary-answer-actions.png') });
+	await input.hover();
+	await time.waitFor({ state: 'hidden' });
+	await redo.focus();
+	await time.waitFor({ state: 'visible' });
+	await redo.click();
+	assert.deepEqual(await actions(), [{ type: 'regenerate', instance, tabId: 'q', generation: 3, index: 0 }]);
+	await show([tab], { blocked: '正在保存用户行为上下文' });
+	assert.ok(await redo.isDisabled());
+	await show([{ ...tab, busy: true, messages: [...tab.messages, { role: 'assistant', text: '生成中' }] }]);
+	assert.ok(await redo.isDisabled());
+	assert.equal(await row.count(), 1);
+	await show([{ ...translation, messages: [{ ...translation.messages[0], turnIndex: 0 }] }]);
+	assert.equal(await row.count(), 0);
+	await show([{ ...translation, generation: 5, messages: [...translation.messages, tab.messages[0], { ...answer, turnIndex: 1 }] }]);
+	await redo.click();
+	assert.deepEqual(await actions(), [{ type: 'regenerate', instance, tabId: 't', generation: 5, index: 1 }]);
+	await show([{ ...diagnostic, generation: 1, messages: [answer] }]);
+	assert.equal(await page.getByRole('button', { name: '复制回复' }).count(), 1);
+	assert.ok(await redo.isEnabled());
+	await page.close();
+}
+
 async function checkReadingMenu() {
 	const { page, actions, show, input } = await fixture();
 	const menu = selector => page.locator(selector).first().evaluate(element => {
@@ -146,11 +184,11 @@ async function checkReadingMenu() {
 		element.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
 		return JSON.parse(document.body.dataset.vscodeContext ?? '{}');
 	});
-	const expectCapture = async (selector, part, text) => {
+	const expectCapture = async (selector, part, text, quoteTab = false) => {
 		const data = await menu(selector);
 		const [capture] = await actions();
 		assert.equal(capture.type, 'captureSelection');
-		assert.deepEqual(data, { beCoderAuxiliarySelection: true, beCoderCaptureId: capture.captureId });
+		assert.deepEqual(data, { beCoderAuxiliarySelection: true, beCoderCaptureId: capture.captureId, ...(quoteTab && { beCoderAuxiliaryQuote: true }) });
 		assert.match(capture.captureId, /^[\da-f-]{36}$/i);
 		assert.equal(capture.part, part);
 		assert.equal(capture.text, text);
@@ -162,7 +200,7 @@ async function checkReadingMenu() {
 	await expectCapture('.aux-original .aux-selection', 'source', translation.source);
 	await expectCapture('.aux-translation .aux-selection', 0, translation.messages[0].text);
 	await expectCapture('.aux-response p', 1, 'answer');
-	for (const selector of ['.user-content', '.aux-response:not([data-aux-part]) p', '.aux-copy', 'textarea']) {
+	for (const selector of ['.user-content', '.aux-response:not([data-aux-part]) p', '.aux-copy', '.assistant-actions', 'textarea']) {
 		assert.deepEqual(await menu(selector), {});
 		assert.deepEqual(await actions(), [{ type: 'clearSelection', instance, tabId: 't' }]);
 	}
@@ -170,7 +208,9 @@ async function checkReadingMenu() {
 	await show([quote, completed], {}, { type: 'focus', instance });
 	assert.ok(await input.evaluate(element => document.activeElement === element));
 	assert.equal(await page.locator('.aux-label').innerText(), '引用内容');
-	await expectCapture('.aux-quote .aux-selection', 'source', quote.source);
+	await expectCapture('.aux-quote .aux-selection', 'source', quote.source, true);
+	await show([{ ...quote, messages: [{ role: 'assistant', text: 'answer', turnIndex: 0 }] }]);
+	await expectCapture('.aux-response p', 0, 'answer', true);
 	await show([{ ...word, dictionary: { word: 'graph', senses: [], examples: [{ en: 'A graph', zh: '一张图', sourceIds: ['a'] }],
 		sources: [{ id: 'a', title: 'source' }] }, wordChoice: { index: 0, listRevision: 1, selectionRevision: 0, options: [{ word: 'graph', relations: ['exact'] }] } }]);
 	await expectCapture('.aux-dictionary p span[lang="en"]', 'card', 'A graph');
@@ -622,6 +662,39 @@ async function checkStream() {
 	await page.close();
 }
 
+async function checkFirstOverflow() {
+	const { page, show, deliver } = await fixture('zh-CN', 600, 500);
+	const read = page.getByRole('article');
+	const position = () => read.evaluate(el => [el.scrollTop, el.scrollHeight - el.clientHeight]);
+	const reply = (lines, busy = true) => ({ ...quote, generation: 1, busy, messages: [
+		{ role: 'user', text: 'Why?' }, { role: 'assistant', text: 'Explanation.\n\n'.repeat(lines), turnIndex: busy ? undefined : 0 }
+	] });
+	await show([reply(2)]);
+	assert.deepEqual(await position(), [0, 0]);
+	await show([reply(45)]);
+	const [top, bottom] = await position();
+	assert.ok(bottom > 500 && Math.abs(bottom - top) <= 2, 'Follow the first overflow of a foreground answer');
+	await read.evaluate(el => { el.scrollTop = 90; });
+	await show([reply(50, false)]);
+	assert.equal((await position())[0], 90, 'Do not steal an earlier reading position on completion');
+	await show([reply(2)]);
+	await deliver({ type: 'minimized', instance, value: true });
+	await show([reply(45)]);
+	await deliver({ type: 'minimized', instance, value: false });
+	assert.equal((await position())[0], 0, 'Do not follow first overflow when minimized');
+	await show([reply(2)]);
+	await show([reply(45, false)]);
+	const [end, limit] = await position();
+	assert.ok(limit > 500 && Math.abs(limit - end) <= 2, 'Follow a final chunk that first overflows');
+	await page.emulateMedia({ reducedMotion: 'no-preference' });
+	await show([{ ...reply(45, false), busy: true, generation: 2 }]);
+	assert.equal(await read.locator('.markdown[data-streaming]').count(), 0, 'Keep completed answers static while waiting');
+	await show([{ ...reply(45, false), notice: 'Stopped.' }]);
+	const [after, max] = await position();
+	assert.ok(max > 500 && Math.abs(max - after) <= 2, 'A pre-output stop preserves the visible end of the original branch');
+	await page.close();
+}
+
 async function checkReading() {
 	const { page, show, deliver, input, focusCalls } = await fixture('en', 354, 400);
 	const read = page.getByRole('article');
@@ -838,6 +911,7 @@ try {
 	await checkFocus();
 	await checkActivation();
 	await checkReadingMenu();
+	await checkAnswerActions();
 	await checkStream();
 	await checkComposerFocus();
 	await checkCompactPanel();
@@ -845,6 +919,7 @@ try {
 	await checkContent();
 	await checkDictionaryEdges();
 	await checkDictionarySamples(path.join(root, 'resources/dictionary'));
+	await checkFirstOverflow();
 	await checkReading();
 	await checkTabs();
 	await checkStopGeneration();

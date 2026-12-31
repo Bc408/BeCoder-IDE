@@ -83,6 +83,11 @@
 				"category": "Beacon"
 			},
 			{
+				"command": "becoder.beacon.askAuxiliarySelection",
+				"title": "%command.askSelection%",
+				"category": "Beacon"
+			},
+			{
 				"command": "becoder.beacon.quoteAuxiliarySelection",
 				"title": "%command.quoteSelection%",
 				"category": "Beacon"
@@ -163,6 +168,10 @@
 					"when": "false"
 				},
 				{
+					"command": "becoder.beacon.askAuxiliarySelection",
+					"when": "false"
+				},
+				{
 					"command": "becoder.beacon.quoteAuxiliarySelection",
 					"when": "false"
 				},
@@ -214,6 +223,11 @@
 					"command": "becoder.beacon.translateProblemSelection",
 					"when": "webviewId == becoder.ojConnect.problem && beCoderProblemSelection",
 					"group": "navigation@100"
+				},
+				{
+					"command": "becoder.beacon.askAuxiliarySelection",
+					"when": "webviewId == becoder.beacon.auxiliary && beCoderAuxiliarySelection && beCoderAuxiliaryQuote",
+					"group": "navigation@98"
 				},
 				{
 					"command": "becoder.beacon.quoteAuxiliarySelection",

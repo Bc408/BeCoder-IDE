@@ -65,7 +65,7 @@ export interface AuxTabView {
 	kind: 'diagnostic' | 'quote' | 'translation' | 'word';
 	source: string;
 	blocks?: readonly QuoteBlock[];
-	messages: { role: 'user' | 'assistant'; text: string; headword?: string; turnIndex?: number }[];
+	messages: { role: 'user' | 'assistant'; text: string; headword?: string; turnIndex?: number; createdAt?: number }[];
 	draft: string;
 	draftRevision: number;
 	unread: boolean;

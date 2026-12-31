@@ -30,6 +30,7 @@ export type BeaconAuxiliaryAction =
 	| { type: 'clearSelection'; instance: string; tabId: string }
 	| { type: 'selectModel'; instance: string; tabId: string; index: number; modelRevision: number }
 	| { type: 'selectWord'; instance: string; tabId: string; index: number; listRevision: number }
+	| { type: 'regenerate'; instance: string; tabId: string; generation: number; index: number }
 	| { type: 'stop'; instance: string; tabId: string; generation: number }
 	| { type: 'draft' | 'send'; instance: string; tabId: string; text: string; draftRevision: number; wordIndex?: never; listRevision?: never }
 	| { type: 'send'; instance: string; tabId: string; text: string; draftRevision: number; wordIndex: number; listRevision: number };
@@ -327,6 +328,7 @@ export class BeaconAuxiliaryWindow extends Disposable {
 			if (type === 'send' && (key === 'wordIndex' || key === 'listRevision')) { continue; }
 			if (type === 'selectWord' && (key === 'index' || key === 'listRevision')) { continue; }
 			if (type === 'selectModel' && (key === 'index' || key === 'modelRevision')) { continue; }
+			if (type === 'regenerate' && (key === 'index' || key === 'generation')) { continue; }
 			if (type === 'stop' && key === 'generation') { continue; }
 			return;
 		}
@@ -348,6 +350,9 @@ export class BeaconAuxiliaryWindow extends Disposable {
 			const { index, modelRevision } = message;
 			if (!natural(index) || !natural(modelRevision)) { return; }
 			event = { type, instance, tabId, index, modelRevision };
+		} else if (type === 'regenerate') {
+			if (binding.icon.value || tabId !== binding.activeId || !natural(generation) || !generation || !natural(message.index)) { return; }
+			event = { type, instance, tabId, generation, index: message.index };
 		} else if (type === 'stop') {
 			// Forward the generation the user saw. Only the task owner can decide
 			// whether that exact request is still running when the action arrives.

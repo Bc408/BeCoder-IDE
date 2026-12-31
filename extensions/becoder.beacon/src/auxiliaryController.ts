@@ -22,6 +22,7 @@ interface Host {
 	visible(): boolean;
 	settings(): Promise<void>;
 	editorSelection(resource?: vscode.Uri): SelectionCapture | undefined;
+	addSelection(selected: SelectionCapture): Promise<void>;
 }
 interface Selection { contents: string; isCurrent(): boolean }
 interface PdfSelection extends Selection { uri: string; firstPage?: number }
@@ -140,6 +141,12 @@ export function registerAuxiliary(host: Host) {
 		if (!current()) { return; }
 		return { frozen, selected: { contents: frozen.text, isCurrent: current } };
 	}
+	async function askAuxiliary(context: unknown): Promise<void> {
+		const id = captureId(context);
+		const selected = id && runtime?.captureQuoteText(id);
+		if (!selected) { return; }
+		await host.addSelection({ ...selected, uri: vscode.Uri.parse('becoder:quote'), name: vscode.l10n.t('Quote selection') });
+	}
 	async function askAnswer(context: unknown): Promise<void> {
 		const captured = takeAnswer(captureId(context));
 		if (!captured) { return; }
@@ -230,6 +237,7 @@ export function registerAuxiliary(host: Host) {
 		command('becoder.beacon.translateAnswerSelection', context => fromMenu(context, 'answer', 'translate')),
 		command('becoder.beacon.quoteReadingSelection', context => fromMenu(context, 'reading', 'quote')),
 		command('becoder.beacon.translateReadingSelection', context => fromMenu(context, 'reading', 'translate')),
+		command('becoder.beacon.askAuxiliarySelection', askAuxiliary),
 		command('becoder.beacon.quoteAuxiliarySelection', context => fromMenu(context, 'auxiliary', 'quote')),
 		command('becoder.beacon.translateAuxiliarySelection', context => fromMenu(context, 'auxiliary', 'translate'))
 	];

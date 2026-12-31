@@ -2,7 +2,7 @@
 
 2026-12-27 · D1.2 历史样本与 D9.2-r3 正式入库数据 · [词卡审阅稿](offline-dictionary-samples.md) · [来源、原页修订和贡献历史](offline-dictionary-sources.md) · [仓库许可索引](../../../licenses/README.md)
 
-**负责人分别批准 D9.2-r3 随 BeCoder 2.5.0、2.5.1、2.5.2 和 2.5.3 分发。** 负责人选择独立开放词典方案。BeCoder 有权授权的词典自编和改编内容采用 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/legalcode.en)。原始材料分别保留各自的许可、署名、修改说明及免责要求。该决定不改变 BeCoder 编辑器、查词引擎或 Beacon 扩展的源码许可，也不表示第三方材料已获重新授权。
+**负责人分别批准 D9.2-r3 随 BeCoder 2.5.0、2.5.1、2.5.2、2.5.3 和 2.5.4 分发。** 负责人选择独立开放词典方案。BeCoder 有权授权的词典自编和改编内容采用 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/legalcode.en)。原始材料分别保留各自的许可、署名、修改说明及免责要求。该决定不改变 BeCoder 编辑器、查词引擎或 Beacon 扩展的源码许可，也不表示第三方材料已获重新授权。
 
 ## 现行批次 D9.2-r3：从字段追溯原件
 

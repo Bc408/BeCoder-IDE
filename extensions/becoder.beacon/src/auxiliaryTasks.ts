@@ -33,7 +33,7 @@ export interface AuxTask {
 	draftRevision: number;
 	anchor: number;
 	unread: boolean;
-	turns: { question: string; answer: string; wordContext?: WordContext }[];
+	turns: { question: string; answer: string; createdAt?: number; wordContext?: WordContext }[];
 }
 
 function requireMaterial(valid: boolean): void {

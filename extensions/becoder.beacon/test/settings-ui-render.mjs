@@ -111,6 +111,20 @@ try {
 		const sent = await page.evaluate(() => window.messages.filter(item => item.type === 'dictionaryCommand'));
 		assert.equal(sent.length, 1);
 		assert.deepEqual([sent[0].action, sent[0].key], ['test', 'synthetic-test-key']);
+		const notice = page.locator('.settings-notifications .notification-card');
+		for (const [result, text] of [['hit', t('Connection successful.', '连接成功。')], ['timeout', t('The connection timed out.', '连接超时。')]]) {
+			if (result === 'timeout') { await testButton.click(); }
+			await page.evaluate(result => {
+				const { requestId } = window.messages.findLast(item => item.type === 'dictionaryCommand');
+				window.postMessage({ type: 'dictionaryResult', requestId, result }, '*');
+			}, result);
+			await notice.waitFor({ timeout: 2000 });
+			assert.equal(await notice.locator('.notification-text').innerText(), text);
+			assert.equal(await page.locator('.dictionary-settings .settings-feedback').count(), 0);
+			assert.equal(await key.inputValue(), 'synthetic-test-key');
+			await notice.locator('.notification-close').click();
+			await notice.waitFor({ state: 'detached' });
+		}
 		await key.fill('');
 		for (const theme of ['light', 'dark']) {
 			await page.evaluate(theme => { document.body.className = 'vscode-' + theme; document.documentElement.style.setProperty('--vscode-editor-background', theme === 'light' ? '#fff' : '#282c34'); document.documentElement.style.setProperty('--vscode-foreground', theme === 'light' ? '#222' : '#d4d5d8'); document.documentElement.style.setProperty('--vscode-input-background', theme === 'light' ? '#f4f5f6' : '#21252b'); document.documentElement.style.setProperty('--vscode-input-foreground', theme === 'light' ? '#222' : '#d4d5d8'); document.documentElement.style.setProperty('--vscode-menu-background', theme === 'light' ? '#fff' : '#21252b'); }, theme);

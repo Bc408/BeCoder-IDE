@@ -9,7 +9,7 @@ import { SettingsSelect, type SettingsSelectOption } from './SettingsDialogs';
 
 const zh = document.documentElement.lang.startsWith('zh');
 const t = (en: string, cn: string) => zh ? cn : en;
-export function TranslationSettings({ snapshot, run, error, dictionary, post }: { dictionary?: DictionaryState; post(message: unknown): void; snapshot: SettingsSnapshot; run(command: Omit<SettingsCommand, 'requestId' | 'revision'>): Promise<boolean>; error?: string }) {
+export function TranslationSettings({ snapshot, run, error, dictionary, post, notify }: { dictionary?: DictionaryState; post(message: unknown): void; notify(text: string): void; snapshot: SettingsSnapshot; run(command: Omit<SettingsCommand, 'requestId' | 'revision'>): Promise<boolean>; error?: string }) {
 	const selected = snapshot.translationSelection;
 	const service = snapshot.translationService ?? (selected ? 'model' : 'microsoft');
 	const choices = Object.entries(snapshot.providers).flatMap(([id, profile]) => profile.models.filter(model => ['chat', 'unknown'].includes(resolveCapabilities(id as ProviderId, profile.baseURL, model.id, model.discovered, model.settings).purpose)).map(model => ({ provider: id as ProviderId, id: model.id, name: providerName(id as ProviderId) + ' · ' + model.name })));
@@ -34,7 +34,7 @@ export function TranslationSettings({ snapshot, run, error, dictionary, post }: 
 		{!choices.length && <p className="settings-note">{t('Add a text model under Model configuration to use model translation.', '使用模型翻译前，请在“模型配置”中添加文本模型。')}</p>}</>}
 		{service === 'microsoft' && <p className="settings-note">{t('Only the problem text or selection is sent to Microsoft, without chat history. The original is kept if translation fails.', '仅将题面文字或所选文字发送给微软，不携带聊天历史；翻译失败时保留原文。')}</p>}
 		{(error || snapshot.translationError) && <p role="alert" className="settings-feedback failure">{error || snapshot.translationError}</p>}
-		{dictionary && <DictionaryCard state={dictionary} post={post} />}
+		{dictionary && <DictionaryCard state={dictionary} post={post} notify={notify} />}
 	</>;
 }
 
@@ -59,14 +59,17 @@ const feedback: Record<DictionaryFeedback, string> = {
 };
 
 let dictionaryRequest = 0;
-function DictionaryCard({ state, post }: { state: DictionaryState; post(message: unknown): void }) {
+function DictionaryCard({ state, post, notify }: { state: DictionaryState; post(message: unknown): void; notify(text: string): void }) {
 	const [draft, setDraft] = useState('');
 	const [result, setResult] = useState<DictionaryFeedback>('ok');
-	const latest = useRef(0);
+	const latest = useRef<{ requestId: number; test: boolean } | undefined>(undefined);
 	useEffect(() => {
 		const receive = (event: MessageEvent) => {
-			if (event.data?.type !== 'dictionaryResult' || event.data.requestId !== latest.current) { return; }
+			const request = latest.current;
+			if (!request || event.data?.type !== 'dictionaryResult' || event.data.requestId !== request.requestId) { return; }
+			latest.current = undefined;
 			const response: DictionaryFeedback = event.data.result;
+			if (request.test) { notify(feedback[response]); return; }
 			if (response === 'saved' || response === 'removed') { setDraft(''); }
 			setResult(response);
 		};
@@ -74,12 +77,13 @@ function DictionaryCard({ state, post }: { state: DictionaryState; post(message:
 		window.addEventListener('message', receive);
 		document.addEventListener('visibilitychange', hide);
 		return () => { window.removeEventListener('message', receive); document.removeEventListener('visibilitychange', hide); };
-	}, []);
+	}, [notify]);
 	const send = (action: 'console' | 'test' | 'save' | 'remove') => {
-		latest.current = ++dictionaryRequest;
+		const requestId = ++dictionaryRequest;
+		latest.current = { requestId, test: action === 'test' };
 		setResult('ok');
 		const key = (action === 'test' || action === 'save') && draft ? draft : undefined;
-		post({ type: 'dictionaryCommand', requestId: latest.current, action, key });
+		post({ type: 'dictionaryCommand', requestId, action, key });
 	};
 	const keyStatus = {
 		loading: t('Checking secret storage…', '正在读取密钥状态…'),
@@ -87,7 +91,7 @@ function DictionaryCard({ state, post }: { state: DictionaryState; post(message:
 		guest: t('Using guest quota.', '当前使用访客额度。'),
 		saved: t('Using your saved key.', '已使用个人密钥。')
 	}[state.credential];
-	const success = ['saved', 'removed', 'hit', 'miss'].includes(result);
+	const success = result === 'saved' || result === 'removed';
 	return <section className="settings-card dictionary-settings" aria-labelledby="dictionary-title">
 		<div className="settings-row"><div className="settings-row-copy">
 			<h2 className="settings-row-title" id="dictionary-title">{t('UApiPro dictionary', 'UApiPro 在线词典')}</h2>

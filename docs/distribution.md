@@ -6,7 +6,7 @@
 
 ## 源码版本与正式发行
 
-当前开发版本为 BeCoder `2.5.3`，基于 Code - OSS `1.150.0`，使用 Electron `43.10.1`。产品版本和运行时取自 [package.json](../package.json)，扩展 API 兼容号取自 [product.json](../product.json)。开发所需的 Node.js 和 pnpm 见[开发指南](development.md)，使用 Setup 无需另装这些工具。
+当前开发版本为 BeCoder `2.5.4`，基于 Code - OSS `1.150.0`，使用 Electron `43.10.1`。产品版本和运行时取自 [package.json](../package.json)，扩展 API 兼容号取自 [product.json](../product.json)。开发所需的 Node.js 和 pnpm 见[开发指南](development.md)，使用 Setup 无需另装这些工具。
 
 **版本号不是发布记录。** 推送开发分支、生成本地 Stage 或构建同版本 Setup 均不会发布正式版。已公开的安装包以 [GitHub Releases](https://github.com/Bc408/BeCoder-IDE/releases) 为准；各次构建和发布对应的提交见[维护记录](maintenance-history.md)。
 

@@ -823,20 +823,23 @@ export function createChatRuntime(host: ChatHost, binding: BeaconHistoryBinding)
 		await settle();
 		// A view save must not obscure a failed conversation save, nor prevent release.
 		let failure: { error: unknown } | undefined;
+		// The host may already have closed the command channel after the
+		// reversible flush. Only final view/busy/lease IPC can be cancelled safely.
+		const finish = async (operation: () => Promise<void>) => {
+			try { await operation(); }
+			catch (error) {
+				if (!(host.closing() && error instanceof Error && error.name === 'Canceled' && error.message === 'Canceled')) { failure ??= { error }; }
+			}
+		};
 		if (restored) {
-			try { await retryInput(); await recordView(); } catch (error) { failure = { error }; }
+			try { await retryInput(); await finish(recordView); } catch (error) { failure = { error }; }
 			try { await history.dispose(); history.throwIfSaveFailed(); } catch (error) { failure = { error }; }
 		} else {
 			session.dispose();
 		}
 		await busyTail;
-		for (const release of [() => native.setBusy(false), () => native.release()]) {
-			try { await release(); }
-			catch (error) {
-				// Only final IPC calls may race with the extension host channel closing.
-				if (!(host.closing() && error instanceof Error && error.name === 'Canceled' && error.message === 'Canceled')) { failure ??= { error }; }
-			}
-		}
+		await finish(() => native.setBusy(false));
+		await finish(() => native.release());
 		if (failure) { throw failure.error; }
 	}
 

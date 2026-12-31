@@ -185,10 +185,11 @@ for (const invalidation of ['root', 'editor', 'disposed view', 'closed document'
 	});
 }
 
-for (const failure of ['cancelled busy', 'release failed', 'save and release failed'] as const) {
+for (const failure of ['cancelled busy', 'cancelled view', 'view failed', 'cancelled save', 'release failed', 'save and release failed'] as const) {
 	test('shutdown releases once despite ' + failure, async () => {
 		const { native, start, stop } = setup();
-		const saveError = new Error('write failed'), releaseError = new Error('release failed');
+		const cancelled = Object.assign(new Error('Canceled'), { name: 'Canceled' });
+		const viewError = new Error('view failed'), saveError = new Error('write failed'), releaseError = new Error('release failed');
 		let releases = 0;
 		await start();
 		try {
@@ -196,17 +197,23 @@ for (const failure of ['cancelled busy', 'release failed', 'save and release fai
 			view.receive({ type: 'draft', text: 'keep this', viewKey });
 			await view.untilMessage('snapshot', message => message.draftText === 'keep this');
 			mock.commandHandlers.set(contextId, (operation, input) => {
-				if (operation === 'busy') { throw Object.assign(new Error('Canceled'), { name: 'Canceled' }); }
+				if (operation === 'busy') { throw cancelled; }
+				if (operation === 'view' && failure === 'cancelled view') { throw cancelled; }
+				if (operation === 'view' && failure === 'view failed') { throw viewError; }
+				if (operation === 'save' && failure === 'cancelled save') { throw cancelled; }
 				if (operation === 'save' && failure === 'save and release failed') { throw saveError; }
-				if (operation === 'release') { releases++; if (failure !== 'cancelled busy') { throw releaseError; } }
+				if (operation === 'release') { releases++; if (failure.endsWith('release failed')) { throw releaseError; } }
 				return native(operation, input);
 			});
 			const command = execute('_becoder.beacon.shutdown'), first = deactivate()!;
 			assert.equal(first, deactivate());
 			const outcomes = await Promise.allSettled([first, command]);
 			for (const outcome of outcomes) {
-				if (failure === 'cancelled busy') { assert.equal(outcome.status, 'fulfilled'); }
-				else { assert.equal(outcome.status, 'rejected'); assert.equal(outcome.reason, failure === 'release failed' ? releaseError : saveError); }
+				if (failure === 'cancelled busy' || failure === 'cancelled view') { assert.equal(outcome.status, 'fulfilled'); }
+				else {
+					assert.equal(outcome.status, 'rejected');
+					assert.equal(outcome.reason, { 'release failed': releaseError, 'save and release failed': saveError, 'cancelled save': cancelled, 'view failed': viewError }[failure]);
+				}
 			}
 			assert.equal(releases, 1);
 		} finally { await stop().catch(() => undefined); }

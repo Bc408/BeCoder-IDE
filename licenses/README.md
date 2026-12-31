@@ -38,7 +38,7 @@ BeCoder 主产品的公开许可标识是 **GPL-3.0-or-later**，完整条款见
 **仅在 BeCoder 有权授权的范围内，词典自编内容、改编、选编及适用的数据库权利采用 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/legalcode.en)。** 这不改变编辑器、Beacon 扩展或查词引擎的源码许可。Open English Wordnet 团队的 CC BY 4.0 声明、Princeton University 的 WordNet 3.1 原许可与免责条款、英文 Wiktionary 贡献者的署名和相应条款均单独保留。
 
 - **在应用目录中查阅：** 从应用目录打开 `resources/app/extensions/becoder.beacon/dist/ThirdPartyNotices.txt`，搜索 `BeCoder Dictionary:`。此处列出版本、清单摘要、来源、修订和贡献历史链接、修改说明与四份原文。产品的 `resources/app/ThirdPartyNotices.txt` 仅作索引。
-- **在源码中核对：** [来源与修改记录](../extensions/becoder.beacon/dictionary-src/sources.json)按 `licenseFiles` 引用[许可原文](../extensions/becoder.beacon/dictionary-src/licenses.json)。[批次记录](../extensions/becoder.beacon/dictionary-src/review.json)将入库决定与分发范围分开；`D9.2-r3` 已分别获准随 BeCoder 2.5.0、2.5.1 和 2.5.2 分发，不单独发布词库。[UApiPro 在线查询](../docs/beacon/review/2026-12-27-uapipro-dictionary-authorization.md)的返回内容不随包提供，也不适用本地数据许可。英文 Wikipedia 的数学条件义已补署名；`consecutive` 与 `transition` 的英美音标及其来源已从正式数据移除。详见[逐页台账](../docs/beacon/review/offline-dictionary-revisions.json)及[署名与分发条件](../docs/beacon/review/offline-dictionary-attribution.md)。
+- **在源码中核对：** [来源与修改记录](../extensions/becoder.beacon/dictionary-src/sources.json)按 `licenseFiles` 引用[许可原文](../extensions/becoder.beacon/dictionary-src/licenses.json)。[批次记录](../extensions/becoder.beacon/dictionary-src/review.json)将入库决定与分发范围分开；`D9.2-r3` 已分别获准随 BeCoder 2.5.0、2.5.1、2.5.2 和 2.5.3 分发，不单独发布词库。[UApiPro 在线查询](../docs/beacon/review/2026-12-27-uapipro-dictionary-authorization.md)的返回内容不随包提供，也不适用本地数据许可。英文 Wikipedia 的数学条件义已补署名；`consecutive` 与 `transition` 的英美音标及其来源已从正式数据移除。详见[逐页台账](../docs/beacon/review/offline-dictionary-revisions.json)及[署名与分发条件](../docs/beacon/review/offline-dictionary-attribution.md)。
 
 ### 扩展声明的生成
 

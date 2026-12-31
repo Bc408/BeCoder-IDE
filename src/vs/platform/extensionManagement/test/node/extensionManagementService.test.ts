@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import * as sinon from 'sinon';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
@@ -55,6 +56,37 @@ function createProfileCopyHarness(installed: readonly ILocalExtension[], blocked
 async function installExtensionsFromProfile(service: ExtensionManagementService, extensions: IExtensionIdentifier[]): Promise<ILocalExtension[]> {
 	return ExtensionManagementService.prototype.installExtensionsFromProfile.call(service, extensions, FROM_PROFILE, TO_PROFILE);
 }
+
+suite('ExtensionManagementService control manifest', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('failed refresh retains known reports until a successful empty response', async () => {
+		const reports = [{ extensionOrPublisher: { id: 'example.blocked' } }];
+		const request = sinon.stub();
+		request.onFirstCall().resolves({ malicious: reports, deprecated: {}, search: [] });
+		request.onSecondCall().rejects(new Error('connection reset'));
+		request.onThirdCall().resolves({ malicious: [], deprecated: {}, search: [] });
+		const service: ExtensionManagementService = Object.assign(Object.create(ExtensionManagementService.prototype), {
+			galleryService: { getExtensionsControlManifest: request }, logService: { trace() { } }
+		});
+		const clock = sinon.useFakeTimers({ toFake: ['Date'] });
+		try {
+			assert.deepStrictEqual((await service.getExtensionsControlManifest()).malicious, reports);
+			clock.tick(299_999);
+			await service.getExtensionsControlManifest();
+			assert.strictEqual(request.callCount, 1);
+			clock.tick(1);
+			const pending = service.getExtensionsControlManifest();
+			assert.strictEqual(pending, service.getExtensionsControlManifest());
+			const fallback = await pending;
+			assert.strictEqual(fallback.stale, true);
+			assert.deepStrictEqual(fallback.malicious, reports);
+			clock.tick(300_000);
+			assert.deepStrictEqual((await service.getExtensionsControlManifest()).malicious, []);
+			assert.strictEqual(request.callCount, 3);
+		} finally { clock.restore(); }
+	});
+});
 
 suite('ExtensionManagementService profile copy', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();

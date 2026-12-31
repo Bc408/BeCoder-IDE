@@ -362,6 +362,8 @@ export type MaliciousExtensionInfo = {
 };
 
 export interface IExtensionsControlManifest {
+	/** A failed refresh must not replace the last report in application storage. */
+	readonly stale?: boolean;
 	readonly malicious: ReadonlyArray<MaliciousExtensionInfo>;
 	readonly deprecated: IStringDictionary<IDeprecationInfo>;
 	readonly search: ISearchPrefferedResults[];

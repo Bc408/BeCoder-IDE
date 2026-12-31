@@ -161,26 +161,55 @@ export function Conversation({ conversationId, label, streaming, hidden, childre
 		}
 	};
 	useLayoutEffect(() => {
-		viewport.current!.scrollTop = 0;
+		const element = viewport.current!;
+		let bottom = element.scrollHeight - element.clientHeight;
+		let following = true;
+		element.scrollTop = bottom;
 		setAway(false);
-		return stopReturn;
-	}, [conversationId]);
+		// Scroll events can be delivered after the next chunk has reflowed.
+		// Compare with the previous bottom too, so an append cannot detach a
+		// pinned reader and a pending wheel movement cannot be overwritten.
+		const sync = () => {
+			if (!element.clientHeight) { return; }
+			const next = element.scrollHeight - element.clientHeight;
+			if (following && animation.current === undefined && next > bottom && element.scrollTop >= bottom - 2) {
+				element.scrollTop = next;
+			}
+			bottom = next;
+			const atBottom = bottom - element.scrollTop <= 2;
+			if (atBottom !== following) {
+				following = atBottom;
+				setAway(!following);
+			}
+		};
+		const resize = new ResizeObserver(sync);
+		resize.observe(element);
+		resize.observe(element.firstElementChild!);
+		element.addEventListener('scroll', sync);
+		return () => {
+			element.removeEventListener('scroll', sync);
+			resize.disconnect();
+			stopReturn();
+		};
+	}, [conversationId, hidden]);
 
 	const returnToBottom = () => {
 		const element = viewport.current!;
-		const start = element.scrollTop;
 		if (reduced || animation.current !== undefined) {
 			stopReturn();
-			element.scrollTop = 0;
+			element.scrollTop = element.scrollHeight;
 			return;
 		}
-		// Only an explicit return animates. Zero stays at the latest reply even
-		// when the sidebar reflows or the response grows during the animation.
+		// Ease over the remaining distance to the live bottom, including any
+		// text that arrived since the previous frame.
 		const started = performance.now();
+		let remaining = 1;
 		const step = (now: number) => {
-			const progress = Math.min(1, Math.max(0, (now - started) / 300));
-			element.scrollTop = start * (1 - progress) ** 3;
-			animation.current = progress < 1 ? requestAnimationFrame(step) : undefined;
+			const next = Math.max(0, Math.min(1, 1 - (now - started) / 300)) ** 3;
+			const gap = element.scrollHeight - element.clientHeight - element.scrollTop;
+			element.scrollTop += gap * (1 - next / remaining);
+			remaining = next;
+			animation.current = next > 0 ? requestAnimationFrame(step) : undefined;
 		};
 		animation.current = requestAnimationFrame(step);
 	};
@@ -188,13 +217,15 @@ export function Conversation({ conversationId, label, streaming, hidden, childre
 	return <ReducedMotionContext.Provider value={reduced}>
 		<div className="conversation" role="log" hidden={hidden} onWheel={event => { if (event.deltaY < 0) { stopReturn(); } }}
 			onKeyDown={event => { if (['ArrowUp', 'PageUp', 'Home'].includes(event.key) || (event.shiftKey && event.key === ' ')) { stopReturn(); } }}>
-			<div className="conversation-scroll" ref={viewport} onPointerDown={stopReturn}
-				onScroll={event => setAway(event.currentTarget.scrollTop < 0)}>
+			<div className="conversation-scroll" ref={viewport} data-reading={away || undefined}
+				onPointerDown={event => { if (!(event.target instanceof globalThis.Element && event.target.closest('.scroll-bottom'))) { stopReturn(); } }}>
 				{children}
+				{away && <div className="scroll-bottom-host">
+					<button className="scroll-bottom" type="button" data-becoder-tooltip={label} aria-label={label} onClick={returnToBottom}>
+						{streaming ? <span className="scroll-typing" aria-hidden="true"><span /><span /><span /></span> : <Icon name="down" />}
+					</button>
+				</div>}
 			</div>
-			{away && <button className="scroll-bottom" type="button" data-becoder-tooltip={label} aria-label={label} onClick={returnToBottom}>
-				{streaming ? <span className="scroll-typing" aria-hidden="true"><span /><span /><span /></span> : <Icon name="down" />}
-			</button>}
 		</div>
 	</ReducedMotionContext.Provider>;
 }

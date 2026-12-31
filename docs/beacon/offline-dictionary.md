@@ -21,7 +21,7 @@
 
 ### 入库、源码公开与发行分别记录
 
-负责人分别批准 D9.2-r3 随 BeCoder 2.5.0、2.5.1 和 2.5.2 分发，不单独发布词库。当前批次记录对应 2.5.2，前两版的批准记录分别保留在 `v2.5.0` 和 `v2.5.1` 标签。开发分支源码公开与各版本分发分别记录，见[发行规则](../distribution.md)。
+负责人分别批准 D9.2-r3 随 BeCoder 2.5.0、2.5.1、2.5.2 和 2.5.3 分发，不单独发布词库。当前批次记录对应 2.5.3，前三版的批准记录分别保留在 `v2.5.0`、`v2.5.1` 和 `v2.5.2` 标签。开发分支源码公开与各版本分发分别记录，见[发行规则](../distribution.md)。
 
 - `review.json` 的 `decision` 只说明入库结果。仅批准入库时使用 `development-only`，不得包含 `distributionApproval`。正式发行时编制器还会核对 `RELEASE_VERSION` 与批准的 `productVersion`。
 - 只有负责人明确批准该快照对外分发后，才将 `distribution` 设为 `approved`，并单独记录 `distributionApproval`：`authorization` 为 `project-owner`，`decision` 为 `approved-for-distribution`，`date` 为不早于入库日的批准日期，`version`、`contentSha256`、`licensesSha256` 必须逐项匹配。改动内容或许可后须重新核对并批准，不能沿用旧批准。摘要用来识别快照，不是签名或授权证明。

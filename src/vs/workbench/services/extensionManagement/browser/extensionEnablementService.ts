@@ -31,7 +31,7 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { equals } from '../../../../base/common/arrays.js';
 import { isString } from '../../../../base/common/types.js';
-import { Delayer } from '../../../../base/common/async.js';
+import { TimeoutTimer } from '../../../../base/common/async.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
 
 const SOURCE = 'IWorkbenchExtensionEnablementService';
@@ -50,7 +50,7 @@ export class ExtensionEnablementService extends Disposable implements IWorkbench
 	protected readonly extensionsManager: ExtensionsManager;
 	private readonly storageManager: StorageManager;
 	private extensionsDisabledExtensions: IExtension[] = [];
-	private readonly delayer = this._register(new Delayer<void>(0));
+	private readonly reportTimer = this._register(new TimeoutTimer());
 
 	private readonly productExtensionBlacklist: ReadonlySet<string>;
 
@@ -82,15 +82,13 @@ export class ExtensionEnablementService extends Disposable implements IWorkbench
 		this.storageManager = this._register(new StorageManager(storageService));
 
 		const uninstallDisposable = this._register(Event.filter(extensionManagementService.onDidUninstallExtension, e => !e.error)(({ identifier }) => this._reset(identifier)));
-		let isDisposed = false;
-		this._register(toDisposable(() => isDisposed = true));
 		this.extensionsManager = this._register(instantiationService.createInstance(ExtensionsManager));
 		this.extensionsManager.whenInitialized().then(() => {
-			if (!isDisposed) {
+			if (!this._store.isDisposed) {
 				uninstallDisposable.dispose();
 				this._onDidChangeExtensions([], [], false);
 				this._register(this.extensionsManager.onDidChangeExtensions(({ added, removed, isProfileSwitch }) => this._onDidChangeExtensions(added, removed, isProfileSwitch)));
-				this.loopCheckForMaliciousExtensions();
+				void this.loopCheckForMaliciousExtensions();
 			}
 		});
 
@@ -729,21 +727,28 @@ export class ExtensionEnablementService extends Disposable implements IWorkbench
 		this.globalExtensionEnablementService.enableExtension(extension);
 	}
 
-	private loopCheckForMaliciousExtensions(): void {
-		this.checkForMaliciousExtensions()
-			.then(() => this.delayer.trigger(() => { }, 1000 * 60 * 5)) // every five minutes
-			.then(() => this.loopCheckForMaliciousExtensions());
-	}
-
-	private async checkForMaliciousExtensions(): Promise<void> {
+	private async loopCheckForMaliciousExtensions(retryMinutes = 5): Promise<void> {
+		// Only slow background polling. Foreground installs retain the regular
+		// manifest freshness check even while the report endpoint is offline.
+		let retry = true;
 		try {
 			const extensionsControlManifest = await this.extensionManagementService.getExtensionsControlManifest();
+			if (extensionsControlManifest.stale || this._store.isDisposed) {
+				return;
+			}
+			retry = false;
 			const changed = this.storeMaliciousExtensions(extensionsControlManifest.malicious.map(({ extensionOrPublisher }) => extensionOrPublisher));
 			if (changed) {
 				this._onDidChangeExtensions([], [], false);
 			}
 		} catch (err) {
 			this.logService.error(err);
+		} finally {
+			if (!this._store.isDisposed) {
+				const delay = retry ? retryMinutes : 5;
+				const nextRetry = retry ? Math.min(retryMinutes * 2, 30) : 5;
+				this.reportTimer.setIfNotSet(() => this.loopCheckForMaliciousExtensions(nextRetry), delay * 60_000);
+			}
 		}
 	}
 

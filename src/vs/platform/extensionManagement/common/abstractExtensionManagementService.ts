@@ -122,6 +122,7 @@ export abstract class AbstractExtensionManagementService extends CommontExtensio
 	declare readonly _serviceBrand: undefined;
 
 	private extensionsControlManifest: Promise<IExtensionsControlManifest> | undefined;
+	private lastKnownMalicious: IExtensionsControlManifest['malicious'] = [];
 	private lastReportTimestamp = 0;
 	private readonly installingExtensions = new Map<string, { task: IInstallExtensionTask; waitingTasks: IInstallExtensionTask[] }>();
 	private readonly uninstallingExtensions = new Map<string, IUninstallExtensionTask>();
@@ -252,7 +253,7 @@ export abstract class AbstractExtensionManagementService extends CommontExtensio
 	getExtensionsControlManifest(): Promise<IExtensionsControlManifest> {
 		const now = new Date().getTime();
 
-		if (!this.extensionsControlManifest || now - this.lastReportTimestamp > 1000 * 60 * 5) { // 5 minute cache freshness
+		if (!this.extensionsControlManifest || now - this.lastReportTimestamp >= 1000 * 60 * 5) { // 5 minute cache freshness
 			this.extensionsControlManifest = this.updateControlCache();
 			this.lastReportTimestamp = now;
 		}
@@ -1004,10 +1005,12 @@ export abstract class AbstractExtensionManagementService extends CommontExtensio
 	private async updateControlCache(): Promise<IExtensionsControlManifest> {
 		try {
 			this.logService.trace('ExtensionManagementService.updateControlCache');
-			return await this.galleryService.getExtensionsControlManifest();
+			const manifest = await this.galleryService.getExtensionsControlManifest();
+			this.lastKnownMalicious = manifest.malicious;
+			return manifest;
 		} catch (err) {
 			this.logService.trace('ExtensionManagementService.refreshControlCache - failed to get extension control manifest', getErrorMessage(err));
-			return { malicious: [], deprecated: {}, search: [] };
+			return { stale: true, malicious: this.lastKnownMalicious, deprecated: {}, search: [] };
 		}
 	}
 

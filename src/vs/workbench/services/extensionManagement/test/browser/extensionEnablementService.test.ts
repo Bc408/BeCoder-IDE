@@ -1209,6 +1209,44 @@ suite('ExtensionEnablementService Test', () => {
 		assert.strictEqual(testObject.getEnablementState(target), EnablementState.EnabledGlobally);
 	});
 
+	test('offline checks preserve stored reports and back off until a fresh report arrives', async () => {
+		await testObject.waitUntilInitialized();
+		testObject.dispose();
+		const target = aLocalExtension2('malicious.offline');
+		const fetch = sinon.stub(instantiationService.get(IWorkbenchExtensionManagementService), 'getExtensionsControlManifest');
+		const empty = { malicious: [], deprecated: {}, search: [] };
+		const offline = { ...empty, stale: true };
+		fetch.onFirstCall().resolves({ ...empty, malicious: [{ extensionOrPublisher: target.identifier }] });
+		fetch.resolves(offline);
+		const clock = sinon.useFakeTimers();
+		try {
+			testObject = disposableStore.add(new TestExtensionEnablementService(instantiationService));
+			await clock.tickAsync(0);
+			assert.strictEqual(testObject.getEnablementState(target), EnablementState.DisabledByMalicious);
+			for (const minutes of [5, 5, 10, 20, 30, 30]) {
+				const calls = fetch.callCount;
+				await clock.tickAsync(minutes * 60_000 - 1);
+				assert.strictEqual(fetch.callCount, calls);
+				await clock.tickAsync(1);
+				assert.strictEqual(fetch.callCount, calls + 1);
+				assert.strictEqual(testObject.getEnablementState(target), EnablementState.DisabledByMalicious);
+			}
+			fetch.resolves(empty);
+			await clock.tickAsync(30 * 60_000);
+			assert.strictEqual(testObject.getEnablementState(target), EnablementState.EnabledGlobally);
+			const recovered = fetch.callCount;
+			await clock.tickAsync(5 * 60_000);
+			assert.strictEqual(fetch.callCount, recovered + 1);
+			testObject.dispose();
+			await clock.tickAsync(30 * 60_000);
+			assert.strictEqual(fetch.callCount, recovered + 1);
+		} finally {
+			testObject.dispose();
+			clock.restore();
+			fetch.restore();
+		}
+	});
+
 	test('test extension is disabled by malicious', async () => {
 		malicious.push({ id: 'malicious.extensionA' });
 		testObject = disposableStore.add(new TestExtensionEnablementService(instantiationService));

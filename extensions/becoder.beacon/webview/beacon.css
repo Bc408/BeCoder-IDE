@@ -231,24 +231,12 @@ main[data-navigation-lock] .send:disabled:not([data-unavailable]):hover { filter
 /* Chat rendering primitives. Captain Who motion reference: see UPSTREAM.md. */
 .streaming-run { animation: beacon-text-reveal 160ms ease-out both; }
 @keyframes beacon-text-reveal { from { opacity: .22; } to { opacity: 1; } }
-/* Only the scroll origin is reversed. Keep messages in reading and tab order. */
-.conversation-scroll { display: flex; flex-direction: column-reverse; height: 100%; overflow: auto; scrollbar-gutter: stable; }
-.conversation-content { flex: none; }
-/* Let the scrollport anchor the paragraph being read as older replies reflow. */
-.message.assistant:not(:last-child) { content-visibility: auto; contain-intrinsic-block-size: auto 16em; }
-.message.user:not(.editing) {
-	content-visibility: auto;
-	contain-intrinsic-size: auto 24em auto 6em;
-	/* Short bubbles have a wider timestamp and action strip below them. */
-	overflow-clip-margin: 16em;
-}
-/* A single reply can span many screens. Let Chromium skip distant blocks
-   without removing selectable text, code controls or the live response tail. */
-.message.assistant .markdown > :is(p, .code-block, blockquote, ul, ol):nth-last-child(n+4) {
-	content-visibility: auto;
-	contain-intrinsic-block-size: auto 5em;
-	overflow-clip-margin: 1em;
-}
+/* Keep the full measured transcript in normal flow. Estimated heights make
+   the scrollbar range change while crossing long replies and code blocks. */
+.conversation-scroll { height: 100%; overflow: auto; scrollbar-gutter: stable; }
+.conversation-scroll:not([data-reading]) { overflow-anchor: none; }
+/* A zero-height sticky host keeps wheel input inside the same scrollport. */
+.scroll-bottom-host { position: sticky; bottom: 24px; height: 0; z-index: 2; overflow-anchor: none; }
 .markdown li > p { margin-bottom: 6px; }
 .markdown li + li { margin-top: 4px; }
 .markdown del { color: var(--vscode-descriptionForeground); }
@@ -333,7 +321,7 @@ footer { padding: 8px 8px 12px; max-width: 920px; }
 .composer-toolbar .send { width: 28px; height: 28px; }
 .welcome { padding: 28px 16px; }
 .welcome p { font-size: 13px; line-height: 1.65; }
-.scroll-bottom { bottom: 24px; z-index: 2; width: 32px; height: 32px; left: calc(50% - 16px); border: 0; color: var(--vscode-foreground); background: color-mix(in srgb, var(--vscode-foreground) 5%, var(--surface)); box-shadow: none; }
+.scroll-bottom { bottom: 0; width: 32px; height: 32px; left: calc(50% - 16px); border: 0; color: var(--vscode-foreground); background: color-mix(in srgb, var(--vscode-foreground) 5%, var(--surface)); box-shadow: none; }
 .scroll-bottom:hover { background: color-mix(in srgb, var(--vscode-foreground) 9%, var(--surface)); }
 .scroll-bottom:disabled { opacity: 1; cursor: default; }
 .scroll-bottom:disabled:hover { background: color-mix(in srgb, var(--vscode-foreground) 5%, var(--surface)); }

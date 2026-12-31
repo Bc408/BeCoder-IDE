@@ -2006,44 +2006,42 @@ export abstract class AbstractExtensionGalleryService implements IExtensionGalle
 		}
 
 		const result = await asJson<IRawExtensionsControlManifest>(context);
+		if (!Array.isArray(result?.malicious) || !result.malicious.every(isString)) {
+			throw new Error('Invalid extensions report.');
+		}
 		const malicious: Array<MaliciousExtensionInfo> = [];
 		const deprecated: IStringDictionary<IDeprecationInfo> = {};
 		const search: ISearchPrefferedResults[] = [];
-		const autoUpdate: IStringDictionary<string> = result?.autoUpdate ?? {};
-		if (result) {
-			for (const id of result.malicious) {
-				if (!isString(id)) {
-					continue;
-				}
-				const publisherOrExtension = EXTENSION_IDENTIFIER_REGEX.test(id) ? { id } : id;
-				malicious.push({ extensionOrPublisher: publisherOrExtension, learnMoreLink: result.learnMoreLinks?.[id] });
-			}
-			if (result.migrateToPreRelease) {
-				for (const [unsupportedPreReleaseExtensionId, preReleaseExtensionInfo] of Object.entries(result.migrateToPreRelease)) {
-					if (!preReleaseExtensionInfo.engine || isEngineValid(preReleaseExtensionInfo.engine, getExtensionApiVersion(this.productService), this.productService.date)) {
-						deprecated[unsupportedPreReleaseExtensionId.toLowerCase()] = {
-							disallowInstall: true,
-							extension: {
-								id: preReleaseExtensionInfo.id,
-								displayName: preReleaseExtensionInfo.displayName,
-								autoMigrate: { storage: !!preReleaseExtensionInfo.migrateStorage },
-								preRelease: true
-							}
-						};
-					}
+		const autoUpdate: IStringDictionary<string> = result.autoUpdate ?? {};
+		for (const id of result.malicious) {
+			const publisherOrExtension = EXTENSION_IDENTIFIER_REGEX.test(id) ? { id } : id;
+			malicious.push({ extensionOrPublisher: publisherOrExtension, learnMoreLink: result.learnMoreLinks?.[id] });
+		}
+		if (result.migrateToPreRelease) {
+			for (const [unsupportedPreReleaseExtensionId, preReleaseExtensionInfo] of Object.entries(result.migrateToPreRelease)) {
+				if (!preReleaseExtensionInfo.engine || isEngineValid(preReleaseExtensionInfo.engine, getExtensionApiVersion(this.productService), this.productService.date)) {
+					deprecated[unsupportedPreReleaseExtensionId.toLowerCase()] = {
+						disallowInstall: true,
+						extension: {
+							id: preReleaseExtensionInfo.id,
+							displayName: preReleaseExtensionInfo.displayName,
+							autoMigrate: { storage: !!preReleaseExtensionInfo.migrateStorage },
+							preRelease: true
+						}
+					};
 				}
 			}
-			if (result.deprecated) {
-				for (const [deprecatedExtensionId, deprecationInfo] of Object.entries(result.deprecated)) {
-					if (deprecationInfo) {
-						deprecated[deprecatedExtensionId.toLowerCase()] = isBoolean(deprecationInfo) ? {} : deprecationInfo;
-					}
+		}
+		if (result.deprecated) {
+			for (const [deprecatedExtensionId, deprecationInfo] of Object.entries(result.deprecated)) {
+				if (deprecationInfo) {
+					deprecated[deprecatedExtensionId.toLowerCase()] = isBoolean(deprecationInfo) ? {} : deprecationInfo;
 				}
 			}
-			if (result.search) {
-				for (const s of result.search) {
-					search.push(s);
-				}
+		}
+		if (result.search) {
+			for (const s of result.search) {
+				search.push(s);
 			}
 		}
 

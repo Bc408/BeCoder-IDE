@@ -501,6 +501,9 @@ async function checkConversationLayout(page) {
 		const content = element.querySelector('.conversation-content');
 		const result = [];
 		try {
+			// Start the drag on a frame boundary. Each measurement then follows
+			// the previous frame's layout and pre-paint resize observers.
+			await new Promise(requestAnimationFrame);
 			for (const width of [695, 621, 547, 473, 399, 325, 300, 331, 390, 480, 590, 680, 760]) {
 				panel.style.width = width + 'px';
 				await new Promise(resolve => requestAnimationFrame(resolve));
@@ -581,6 +584,42 @@ async function checkConversationLayout(page) {
 	await page.locator('.reasoning-details summary').click();
 	await page.locator('.reasoning-content .katex').waitFor();
 	assert.equal(await page.locator('.reasoning-content .katex annotation').textContent(), 'z');
+
+	// Read an old reply while a multi-screen answer arrives below it. Traversing
+	// already settled text must not change the range of the scrollbar.
+	await resize(550);
+	const paragraph = '阅读这一段时应能一直看到相同的内容。';
+	const reply = paragraphs => Array.from({ length: paragraphs }, (_, i) => i + ' ' + paragraph).join('\n\n');
+	const history = [messages[0], { ...messages[1], text: reply(80) }, messages[2]];
+	await open('long-code', history);
+	await page.getByText('79 ' + paragraph, { exact: true }).waitFor({ state: 'attached' });
+	await frame();
+	await viewport.hover();
+	await page.mouse.wheel(0, -590);
+	await back.waitFor();
+	const marker = page.locator('.message.assistant').first().getByText('50 ' + paragraph, { exact: true });
+	const before = await marker.evaluate(node => node.getBoundingClientRect().top);
+	const code = Array.from({ length: 100 }, (_, i) => 'value = ' + i).join('\n');
+	await open('long-code', [...history, { ...messages[3], text: reply(70) + '\n\n```text\n' + code + '\n```\n\n' + reply(100) }]);
+	await page.getByText('99 ' + paragraph, { exact: true }).waitFor({ state: 'attached' });
+	await frame();
+	assert.ok(Math.abs(await marker.evaluate(node => node.getBoundingClientRect().top) - before) < 3, 'New answers preserve the reading position');
+	const range = await viewport.evaluate(node => node.scrollHeight);
+	await back.click();
+	await back.waitFor({ state: 'detached' });
+	await frame();
+	assert.equal(await viewport.evaluate(node => node.scrollHeight), range, 'Returning across long code must not resize the transcript');
+	for (let i = 0; i < 2; i++) {
+		await viewport.hover();
+		await page.mouse.wheel(0, -90);
+		await back.waitFor();
+		await frame();
+		assert.ok(Math.abs(await bottomGap() - 90) < 3, 'A small wheel movement after returning stays in the latest answer');
+		await back.hover();
+		await page.mouse.wheel(0, 120);
+		await back.waitFor({ state: 'detached', timeout: 2000 });
+		assert.ok(Math.abs(await bottomGap()) < 2, 'Wheel input over the return button reaches the transcript');
+	}
 	await page.setViewportSize({ width: 360, height: 1000 });
 }
 
@@ -613,6 +652,12 @@ async function renderExistingUI(context) {
 	await page.setViewportSize({ width: 760, height: 1000 });
 	await page.goto(`http://127.0.0.1:${server.address().port}`);
 	await page.addStyleTag({ content: ':root { --vscode-sideBar-background:#21262d; --vscode-editor-background:#181b20; --vscode-foreground:#d4d4d4; --vscode-descriptionForeground:#999fa8; --vscode-input-background:#1b1f24; --vscode-input-foreground:#d4d4d4; --vscode-input-placeholderForeground:#8b919a; --vscode-textCodeBlock-background:#171b20; --vscode-font-family:Segoe UI, sans-serif; --vscode-editor-font-family:Consolas, monospace; --vscode-button-background:#505965; --vscode-button-foreground:#fff; --vscode-scrollbarSlider-background:#454c57; --vscode-widget-border:#343b44; --vscode-focusBorder:#629ad1; }' });
+	if (process.argv.includes('--conversation')) {
+		await page.waitForFunction(() => window.messages?.some(message => message.type === 'ready'));
+		await checkConversationLayout(page);
+		assert.deepStrictEqual(errors, []);
+		return;
+	}
 	await checkLinkRouting(page);
 	// Editing stays local until the actual host has admitted this exact revision.
 	await page.evaluate(() => window.fixtureSnapshot({ type: 'snapshot', screen: 'conversation', activeId: 'edit-admission', configured: true, canSend: true, busy: false, responseBusy: false, context: { slot: 'test', root: 'C:/fixture', usable: true, workspaceState: 'ready', mode: 'spot', busy: false, runtimeBusy: false, collectionPending: false, recent: [] }, messages: [{ id: 1, role: 'user', text: 'original question', status: 'complete', activities: [] }, { id: 2, role: 'assistant', text: 'original answer', status: 'complete', activities: [] }] }, '*'));
@@ -2208,10 +2253,12 @@ async function renderExistingUI(context) {
 }
 try {
 	const context = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
-	await checkModeCopyAndSelection(context);
-	await checkBusyKeySetup(context);
-	await renderCustomSettings(context);
-	await renderTranslationSettings(context);
+	if (!process.argv.includes('--conversation')) {
+		await checkModeCopyAndSelection(context);
+		await checkBusyKeySetup(context);
+		await renderCustomSettings(context);
+		await renderTranslationSettings(context);
+	}
 	if (!process.argv.includes('--custom')) { await renderExistingUI(context); }
 } catch (error) {
 	const page = browser.contexts()[0]?.pages()[0];

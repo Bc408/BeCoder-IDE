@@ -161,6 +161,16 @@ suite('Extension Gallery Service', () => {
 		return new ExtensionGalleryServiceWithNoStorageService(requestService, logService, environmentService, NullTelemetryService, fileService, productService, configurationService, allowedExtensionsService, createExtensionGalleryManifestService());
 	}
 
+	test('a malformed control report is not an authoritative empty report', async () => {
+		productService = { ...productService, extensionsGallery: { ...productService.extensionsGallery!, controlUrl: 'https://example.test/extensions.json' } };
+		for (const report of [{}, { malicious: 'invalid' }, { malicious: [null] }]) {
+			const service = createExtensionGalleryService(new RecordingRequestService(() => requestContext(200, report)));
+			await assert.rejects(service.getExtensionsControlManifest(), /Invalid extensions report/);
+		}
+		const service = createExtensionGalleryService(new RecordingRequestService(() => requestContext(200, { malicious: [] })));
+		assert.deepStrictEqual((await service.getExtensionsControlManifest()).malicious, []);
+	});
+
 	test('marketplace machine id', async () => {
 		const headers = await resolveMarketplaceHeaders(product.version, productService, environmentService, configurationService, fileService, storageService, NullTelemetryService);
 		assert.ok(headers['X-Market-User-Id']);
